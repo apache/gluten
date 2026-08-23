@@ -50,7 +50,7 @@ starts failing** (a regression).
 
 Local workarounds live in `patches/`, one file per purpose. The patcher applies
 an explicit ordered list with `git apply` after the upstream cherry-picks,
-then verifies the expected fixture scopes and fail-fast counts.
+then verifies the expected fixture scopes.
 Patch paths are resolved relative to the script, independent of the caller's
 working directory. Missing patches, incompatible source context, or unexpected
 counts fail setup explicitly. Run through `setup-delta.sh` to reset the Delta
@@ -66,10 +66,6 @@ tests. Without a shuffle, one file has five IDs (0–4) and the other has six
 (5–10). The unequal counts catch a writer that reports the same count for both
 files. After `OPTIMIZE`, the test expects one file with all 11 IDs. The
 file-pruning checks are unchanged.
-
-The `dv-2b-row-fail-fast.patch` keeps the two memory-hog DV tests failing
-immediately rather than skipping them. Their known-failure entries remain
-enforced until the underlying native-memory issue is fixed.
 
 ## Temporary MERGE file-count fixture workaround
 
