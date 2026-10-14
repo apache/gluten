@@ -206,6 +206,31 @@ TEST_F(SparkFunctionTest, integralRoundNullScaleSkipsChild) {
       evaluate("round(round(c0, cast(-1 as integer)), cast(null as integer))", input));
 }
 
+TEST_F(SparkFunctionTest, integralRoundUsesSessionAnsi) {
+  const auto input = makeRowVector({makeNullableFlatVector<int8_t>({127, -128, 25, -25, std::nullopt})});
+  for (const auto ansi : {false, true}) {
+    queryCtx_->testingOverrideConfigUnsafe({{sparkAnsiEnabledConfigKey(), ansi ? "true" : "false"}});
+    const auto expression = "round(c0, cast(-1 as integer))";
+    if (ansi) {
+      VELOX_ASSERT_USER_THROW(evaluate(expression, input), "overflow");
+      facebook::velox::test::assertEqualVectors(
+          makeNullableFlatVector<int8_t>({std::nullopt, std::nullopt, 30, -30, std::nullopt}),
+          evaluate("try(round(c0, cast(-1 as integer)))", input));
+    } else {
+      facebook::velox::test::assertEqualVectors(
+          makeNullableFlatVector<int8_t>({-126, 126, 30, -30, std::nullopt}), evaluate(expression, input));
+    }
+  }
+}
+
+TEST_F(SparkFunctionTest, integralRoundNullScaleSkipsChild) {
+  queryCtx_->testingOverrideConfigUnsafe({{sparkAnsiEnabledConfigKey(), "true"}});
+  const auto input = makeRowVector({makeNullableFlatVector<int8_t>({127, -128, 25, std::nullopt})});
+  facebook::velox::test::assertEqualVectors(
+      makeNullableFlatVector<int8_t>({std::nullopt, std::nullopt, std::nullopt, std::nullopt}),
+      evaluate("round(round(c0, cast(-1 as integer)), cast(null as integer))", input));
+}
+
 TEST_F(SparkFunctionTest, integralRoundScaleValidation) {
   const auto validate = [&](std::optional<int32_t> scale, bool castInput) {
     ::substrait::Expression expression;
@@ -288,6 +313,8 @@ TEST_F(SparkFunctionTest, integralRoundScaleValidation) {
   };
   EXPECT_FALSE(validateMissingValue(std::nullopt));
   EXPECT_FALSE(validateMissingValue(0));
+}
+
 }
 
 TEST_F(SparkFunctionTest, expressionLevelAnsiCastIgnoresSessionAnsiOff) {
