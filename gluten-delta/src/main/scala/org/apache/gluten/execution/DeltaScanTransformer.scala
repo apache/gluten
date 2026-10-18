@@ -27,7 +27,8 @@ import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.connector.read.streaming.SparkDataStream
-import org.apache.spark.sql.delta.{DeltaParquetFileFormat, IdMapping, NameMapping, NoMapping}
+import org.apache.spark.sql.delta.{DeltaParquetFileFormat, IdMapping, NameMapping, NoMapping, SnapshotDescriptor}
+import org.apache.spark.sql.delta.commands.DeletionVectorUtils.deletionVectorsReadable
 import org.apache.spark.sql.delta.files.{CdcAddFileIndex, TahoeFileIndex, TahoeRemoveFileIndex}
 import org.apache.spark.sql.delta.stats.PreparedDeltaFileIndex
 import org.apache.spark.sql.execution.FileSourceScanExec
@@ -87,12 +88,6 @@ case class DeltaScanTransformer(
       metrics("dvPayloadReadBytes"),
       metrics("dvPayloadReadAttempts"))
 
-  // Delta CDF over a deletion-vector-enabled table needs DV-aware, row-level reconciliation that
-  // the native scan path does not do yet: it would surface rows that are still live (not covered
-  // by the DV) as CDF `delete` change rows. Fall back to Spark for both CDF scan sides -- the add
-  // side (`CdcAddFileIndex`) and the remove side (`TahoeRemoveFileIndex`) -- whenever the touched
-  // files carry DVs. Normal (non-CDF) DV scans are unaffected: those apply the DV natively through
-  // the per-file split-info handoff and never reach this guard.
   override protected def doValidateInternal(): ValidationResult = {
     // Delta adds Parquet field IDs during the post-transform schema rewrite, after validation.
     // Check the mapping mode here rather than relying on the generic scan's hasFieldIds check.
@@ -101,18 +96,28 @@ case class DeltaScanTransformer(
         return ValidationResult.failed(DeltaScanTransformer.ID_MAPPING_UNSUPPORTED)
       case _ =>
     }
-    if (cdfFilesHaveDeletionVectors) {
-      return ValidationResult.failed(DeltaScanTransformer.DELETION_VECTOR_UNSUPPORTED)
+    if (cdfDeletionVectorsIgnoredByDelta) {
+      return ValidationResult.failed(DeltaScanTransformer.CDF_DELETION_VECTORS_IGNORED)
     }
     super.doValidateInternal()
   }
 
-  private def cdfFilesHaveDeletionVectors: Boolean = relation.location match {
-    case index: TahoeRemoveFileIndex =>
-      index.filesByVersion.exists(_.actions.exists(_.deletionVector != null))
-    case index: CdcAddFileIndex =>
-      index.addFiles.exists(_.deletionVector != null)
-    case _ => false
+  // The native scan applies every deletion vector in the file metadata of Delta's CDF indexes.
+  // Delta applies them only when the index's snapshot can read deletion vectors, and reads whole
+  // files otherwise, e.g. for a stream that started before deletion vectors were enabled. Keep
+  // those scans on Spark so the results match Delta.
+  private def cdfDeletionVectorsIgnoredByDelta: Boolean = {
+    val filesHaveDeletionVectors = relation.location match {
+      case index: TahoeRemoveFileIndex =>
+        index.filesByVersion.exists(_.actions.exists(_.deletionVector != null))
+      case index: CdcAddFileIndex =>
+        index.addFiles.exists(_.deletionVector != null)
+      case _ => false
+    }
+    filesHaveDeletionVectors && {
+      val snapshot = relation.location.asInstanceOf[SnapshotDescriptor]
+      !deletionVectorsReadable(snapshot.protocol, snapshot.metadata)
+    }
   }
 
   // For Delta column-mapping tables, `dataFilters` on the scan node are LOGICAL-named so Delta's
@@ -288,8 +293,9 @@ case class DeltaScanTransformer(
 
 object DeltaScanTransformer {
 
-  val DELETION_VECTOR_UNSUPPORTED = "Deletion vector is not supported in native."
   val ID_MAPPING_UNSUPPORTED = "Delta column mapping mode 'id' is not supported in native scans."
+  val CDF_DELETION_VECTORS_IGNORED =
+    "Delta reads this change data feed scan without its deletion vectors."
 
   def apply(scanExec: FileSourceScanExec): DeltaScanTransformer = {
     new DeltaScanTransformer(
