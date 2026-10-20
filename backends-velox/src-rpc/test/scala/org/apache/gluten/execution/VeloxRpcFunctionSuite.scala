@@ -143,6 +143,21 @@ class VeloxRpcFunctionSuite extends VeloxRpcSuiteBase {
     assert(messages(e).exists(_.contains("LEFT OUTER join")), messages(e))
   }
 
+  test("a Parquet table: native scan, then the RPC operator") {
+    withTempPath {
+      dir =>
+        spark.table("t").write.parquet(dir.getCanonicalPath)
+        spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("p")
+        // Scan columns reach the RPC operator as lazy vectors, which a function must decode
+        // (velox's demo_rpc does not), so the argument here is computed.
+        val df = checkRpc(
+          "SELECT k, demo_rpc(lower(a)) FROM p WHERE demo_rpc(concat(c, '')) = 'demo: x'",
+          Seq(0, 2, 4, 6).map(i => Row(i, demo(s"a$i"))),
+          numCalls = 2)
+        assert(plans(df).exists(_.isInstanceOf[FileSourceScanExecTransformer]))
+    }
+  }
+
   test("PER_ROW and BATCH with batch sizes 0 and 16 return the same rows") {
     // demo_rpc serves only PER_ROW and demo_batch_rpc only BATCH; they differ in the reply prefix.
     def run(function: String, mode: String, size: Int): Seq[Row] = {

@@ -5,17 +5,26 @@ nav_order: 23
 parent: Developer Overview
 ---
 
-# Velox RPC functions
+# Velox RPC functions in Spark SQL
 
 Velox RPC functions (`AsyncRPCFunction`, registered in `AsyncRPCFunctionRegistry`) call a remote
 service for each row or batch of rows, with asynchronous dispatch, admission control and
-congestion control in Velox's `RPCOperator`. Gluten loads libraries of such functions into the
-driver and every executor, and runs a Substrait `RPCRel` as one native `RPCOperator`.
+congestion control in Velox's `RPCOperator`. Gluten loads libraries of such functions, makes
+their functions callable by name in Spark SQL, and runs each call as one native `RPCOperator`.
 Velox's guide [How to add an async RPC function](https://velox-lib.io/docs/develop/async-rpc-functions.html)
 describes the function interface and the operator. Unlike a [UDF library](VeloxUDF.md), whose
 functions run as ordinary native scalar functions, an RPC function runs in an operator of its own.
 
-## Loading RPC function libraries
+## Build
+
+The native side is always built. The Spark side is in `backends-velox/src-rpc`, enabled by the
+Maven profile `rpc`:
+
+```bash
+./build/mvn clean install -Pspark-3.5 -Pjava-17 -Pbackends-velox -Prpc -DskipTests
+```
+
+## Configuration
 
 The prefix is `spark.gluten.sql.columnar.backend.velox.`.
 
@@ -23,22 +32,68 @@ The prefix is `spark.gluten.sql.columnar.backend.velox.`.
 |---|---|---|
 | `rpcLibraryPaths` | unset | Comma-separated RPC function libraries, in load order: names shipped with `--files`/`--archives`, or URIs such as `file:///abs/libmyrpc.so`. Loaded on the driver and on every executor with `RTLD_NOW \| RTLD_GLOBAL`; `registerExtensions()` is called if the library has it. |
 | `driver.rpcLibraryPaths` | `rpcLibraryPaths` | Driver-side paths (YARN client mode). |
+| `rpc.streamingMode` | `PER_ROW` | `PER_ROW` or `BATCH`, for calls that do not choose. |
+| `rpc.dispatchBatchSize` | `0` | Rows per batch in `BATCH` mode; `0` sends the task's whole input as one batch. |
+| `rpc.allowScalarFallback` | `false` | Lets a call the RPC operator cannot serve run as the native scalar function of the same name. |
+| `rpc.congestion.*`, `rpc.ratelimiter.*` | Velox defaults | Passed to Velox's `rpc.*` [query configs](https://velox-lib.io/docs/configs.html). |
 
-A library that cannot be loaded, or whose `registerExtensions()` throws, fails the backend's
-initialization with the error.
+The rate limiter of an admission key is configured by the first query that reaches it in an
+executor process; later queries cannot change it. Set `spark.speculation=false`: a speculative or
+retried task sends its requests again.
 
-## The `RPCRel` relation
+### ANSI mode
 
-`RPCRel` (`Rel.rpc`, a Gluten-local relation) calls an RPC function on each input row and appends
-its result as the last column. Its fields are `input`, `function_name`, `arguments` (input columns
-or literals; a projection below it computes anything else), `output_type`, `streaming_mode`
-(`PER_ROW` or `BATCH`; unspecified is `PER_ROW`) and `dispatch_batch_size` (rows per request in
-`BATCH` mode; `0` sends the task's whole input as one batch).
+With `spark.sql.ansi.enabled=true` (Spark 4's default) and `spark.gluten.sql.ansiFallback.enabled`
+at its default, `true`, Gluten runs the whole query in vanilla Spark. An RPC call has no JVM
+implementation, so such a query fails, and the error names the two ways out:
 
-It is converted to Velox's `RPCNode`, built with Velox's inline execution phase; Velox's deferred
-RPC execution is not used. Native validation refuses a function that is not registered, an
-argument that is neither an input column nor a literal, a negative `dispatch_batch_size`, and a
-call that no signature of the function binds to `output_type`.
+- `spark.gluten.sql.ansiFallback.enabled=false` runs the query natively with ANSI semantics. The
+  RPC calls run in their operator, and Velox raises the ANSI errors of the native expressions
+  around them (an overflowing cast, say).
+- `spark.sql.ansi.enabled=false` turns ANSI mode off.
+
+Gluten's ANSI CI job runs with `spark.gluten.sql.ansiFallback.enabled=false`.
+
+## Planning
+
+At driver start, the Velox backend sends the signatures of every registered RPC function to the
+JVM. A signature with type variables is sent with its arity, its return type and the concrete
+argument types; signatures whose return type is a type variable are skipped. Names with a dot,
+names of Spark built-ins and names that differ only in case are not registered.
+
+A call resolves to an `RPCFunctionCall` (nondeterministic, so Spark neither merges two calls nor
+moves one across a join), with the return type of the first signature of that arity. Then:
+
+1. `NormalizeRPCPositions` (post-hoc resolution) moves calls out of aggregate-function arguments
+   into a projection below the aggregate, and the RPC conjuncts of an inner or cross join
+   condition into a filter above the join. A call in any other join condition fails analysis.
+2. `PushDownPastRPC` (optimizer) pushes deterministic conjuncts that do not read an RPC result
+   below a projection holding RPC calls.
+3. `ExtractRPCCalls` (pre-CBO) gives each call its own `RPCEval` node, whose arguments are
+   attributes or literals of a projection below it. Inner calls go first; equal calls are not
+   merged. A call inside a lambda function stays where it is.
+4. `RPCEval` is planned as `RPCEvalExec` and offloaded to `RPCEvalExecTransformer`, which emits a
+   Substrait `RPCRel` (`input`, `function_name`, `arguments`, `output_type`, `streaming_mode`,
+   `dispatch_batch_size`). The driver validates it natively: the function must be registered and
+   one of its signatures must bind the argument types exactly and return `output_type`. The
+   `RPCNode` is built with Velox's inline execution phase; Velox's deferred RPC execution is not
+   used.
+5. A query fails if a call is left in a plan node that runs in vanilla Spark.
+
+A call left inside a lambda runs as a scalar function of the same name, which the library must
+register with Velox's function registry, if `rpc.allowScalarFallback` is true.
+
+## Output order
+
+In `PER_ROW` mode the operator emits rows as their requests complete, so `RPCEvalExecTransformer`
+reports no output ordering.
+
+## Metrics
+
+The `RPCEvalExecTransformer` node shows the operator's output rows and time, and its runtime
+counters: requests dispatched, responses received, errors, retries, peak in-flight requests, the
+final congestion window, round-trip times and the rate-limiter settings. A counter is summed over
+tasks; a per-task maximum (peak, window, limiter setting) is also added up over tasks.
 
 ## Writing an RPC function library
 
