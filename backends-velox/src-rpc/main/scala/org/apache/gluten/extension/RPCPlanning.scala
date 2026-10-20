@@ -23,8 +23,10 @@ import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.extension.columnar.offload.OffloadSingleNode
 
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
+import org.apache.spark.sql.catalyst.plans.physical.{RangePartitioning, RoundRobinPartitioning}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.{CollectLimitExec, SparkPlan, SparkStrategy}
+import org.apache.spark.sql.execution.exchange.{REPARTITION_BY_NUM, ShuffleExchangeExec}
 import org.apache.spark.sql.expression.RPCFunctionCall
 
 /** Plans an `RPCEval` as an `RPCEvalExec`, which Gluten offloads. */
@@ -112,5 +114,31 @@ object KeepLimitInRPCStage extends Rule[SparkPlan] {
     case _: RPCEvalExecTransformer => true
     case t: TransformSupport => t.children.exists(containsRPC)
     case _ => false
+  }
+}
+
+/**
+ * Evaluates an RPC call once when its result is range-partitioned (a global `ORDER BY`).
+ *
+ * A range exchange samples its input to choose partition bounds, in a job of its own that runs the
+ * input plan once more: each call in it is sent twice, and, as calls are nondeterministic, the
+ * sample may not even see the rows that are later shuffled. A round-robin exchange under the range
+ * exchange materializes the calls' results once; the sampling job and the range shuffle both read
+ * them.
+ */
+object ShuffleRPCResultsBeforeRangeExchange extends Rule[SparkPlan] {
+  override def apply(plan: SparkPlan): SparkPlan = plan.transformUp {
+    case e: ShuffleExchangeExec
+        if e.outputPartitioning.isInstanceOf[RangePartitioning] && computesRPC(e.child) =>
+      val n = e.outputPartitioning.numPartitions
+      e.withNewChildren(
+        Seq(ShuffleExchangeExec(RoundRobinPartitioning(n), e.child, REPARTITION_BY_NUM)))
+  }
+
+  /** Whether `plan` runs an RPC call in the same stage, i.e. without an exchange in between. */
+  private def computesRPC(plan: SparkPlan): Boolean = plan match {
+    case _: ShuffleExchangeExec => false
+    case _: RPCEvalExec | _: RPCEvalExecTransformer => true
+    case p => p.children.exists(computesRPC)
   }
 }

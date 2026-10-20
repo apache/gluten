@@ -18,7 +18,7 @@ package org.apache.gluten.component
 
 import org.apache.gluten.backendsapi.velox.VeloxBackend
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.extension.{ExtractRPCCalls, KeepLimitInRPCStage, NormalizeRPCPositions, OffloadRPCEval, PushDownPastRPC, RPCEvalOffloadGuard, RPCEvalStrategy}
+import org.apache.gluten.extension.{ExtractRPCCalls, KeepLimitInRPCStage, NormalizeRPCPositions, OffloadRPCEval, PushDownPastRPC, RPCEvalOffloadGuard, RPCEvalStrategy, ShuffleRPCResultsBeforeRangeExchange}
 import org.apache.gluten.extension.columnar.heuristic.HeuristicTransform
 import org.apache.gluten.extension.columnar.validator.Validators
 import org.apache.gluten.extension.injector.Injector
@@ -46,6 +46,8 @@ class VeloxRpcComponent extends Component {
     injector.spark.injectOptimizerRule(_ => PushDownPastRPC)
     injector.spark.injectPreCBORule(_ => ExtractRPCCalls)
     injector.spark.injectPlannerStrategy(_ => RPCEvalStrategy)
+    // Before AQE creates query stages; and, without AQE, before the Gluten offload.
+    injector.spark.injectQueryStagePrepRule(_ => ShuffleRPCResultsBeforeRangeExchange)
 
     val legacy = injector.gluten.legacy
     legacy.injectTransform {
@@ -56,6 +58,7 @@ class VeloxRpcComponent extends Component {
           offload)
     }
     legacy.injectPostTransform(_ => RPCEvalOffloadGuard)
+    legacy.injectPreTransform(_ => ShuffleRPCResultsBeforeRangeExchange)
     legacy.injectPostTransform(_ => KeepLimitInRPCStage)
   }
 }

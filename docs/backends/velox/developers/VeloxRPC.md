@@ -83,6 +83,10 @@ moves one across a join), with the return type of the first signature of that ar
    which has no native counterpart in the stage. Above a native stage that runs an RPC operator, a
    native limit of `n` (plus the offset) is added under it, so that a library can read the limit
    from the task's plan (to stop asking about rows no one will read). It returns the same rows.
+7. `ShuffleRPCResultsBeforeRangeExchange` (query-stage preparation, and pre-transform without AQE):
+   a range exchange (global `ORDER BY`) samples its input in a job of its own, which would run
+   the RPC calls below it a second time. A round-robin exchange is put under it, so the calls run
+   once and both the sampling and the range shuffle read their results.
 
 A call left inside a lambda runs as a scalar function of the same name, which the library must
 register with Velox's function registry, if `rpc.allowScalarFallback` is true.
