@@ -231,6 +231,21 @@ target_link_libraries(rpc_demo_plugin $<TARGET_FILE:velox> fmt::fmt glog::glog)
 target_link_options(rpc_demo_plugin PRIVATE "-Wl,--exclude-libs,ALL")
 add_dependencies(rpc_demo_plugin velox)
 
+# Libraries the loader must refuse: one with a symbol nothing defines (linked
+# with undefined symbols allowed), one whose registerExtensions() throws.
+add_library(rpc_unresolved_plugin SHARED RpcUnresolvedPlugin.cc)
+target_link_options(rpc_unresolved_plugin PRIVATE "-Wl,--allow-shlib-undefined"
+                    "-Wl,-z,undefs")
+add_library(rpc_failing_plugin SHARED RpcFailingPlugin.cc)
+# Depends on rpc_failing_plugin and has no registerExtensions() of its own.
+add_library(rpc_failing_dependent_plugin SHARED RpcFailingDependentPlugin.cc)
+target_link_libraries(rpc_failing_dependent_plugin rpc_failing_plugin)
+# A library whose registerExtensions() counts its calls, and one that depends on
+# it and has none of its own.
+add_library(rpc_counting_plugin SHARED RpcCountingPlugin.cc)
+add_library(rpc_dependent_plugin SHARED RpcDependentPlugin.cc)
+target_link_libraries(rpc_dependent_plugin rpc_counting_plugin)
+
 # Loads plugins into a process that holds libvelox.so, as a Spark executor does.
 add_executable(velox_rpc_plugin_load_test RpcPluginLoadTest.cc)
 target_include_directories(
@@ -239,8 +254,21 @@ target_include_directories(
 target_compile_definitions(
   velox_rpc_plugin_load_test
   PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_COMPILE_DEFINITIONS>
-          RPC_DEMO_PLUGIN_PATH="$<TARGET_FILE:rpc_demo_plugin>")
+          RPC_DEMO_PLUGIN_PATH="$<TARGET_FILE:rpc_demo_plugin>"
+          RPC_UNRESOLVED_PLUGIN_PATH="$<TARGET_FILE:rpc_unresolved_plugin>"
+          RPC_FAILING_PLUGIN_PATH="$<TARGET_FILE:rpc_failing_plugin>"
+          RPC_COUNTING_PLUGIN_PATH="$<TARGET_FILE:rpc_counting_plugin>"
+          RPC_DEPENDENT_PLUGIN_PATH="$<TARGET_FILE:rpc_dependent_plugin>"
+          RPC_FAILING_DEPENDENT_PLUGIN_PATH="$<TARGET_FILE:rpc_failing_dependent_plugin>")
 target_link_libraries(velox_rpc_plugin_load_test $<TARGET_FILE:velox> $<TARGET_FILE:gluten>
                       fmt::fmt GTest::gtest ${CMAKE_DL_LIBS})
-add_dependencies(velox_rpc_plugin_load_test velox rpc_demo_plugin)
+add_dependencies(
+  velox_rpc_plugin_load_test
+  velox
+  rpc_demo_plugin
+  rpc_unresolved_plugin
+  rpc_failing_plugin
+  rpc_failing_dependent_plugin
+  rpc_counting_plugin
+  rpc_dependent_plugin)
 gtest_discover_tests(velox_rpc_plugin_load_test DISCOVERY_MODE PRE_TEST)

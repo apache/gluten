@@ -57,6 +57,7 @@
 #include "memory/GlutenBufferedInputBuilder.h"
 #include "operators/functions/SparkExprToSubfieldFilterParser.h"
 #include "operators/plannodes/RowVectorStream.h"
+#include "rpc/RpcLibraryLoader.h"
 #include "rpc/RpcRegistration.h"
 #include "shuffle/ArrowShuffleDictionaryWriter.h"
 #include "udf/UdfLoader.h"
@@ -307,6 +308,7 @@ void VeloxBackend::init(
   }
 
   initUdf();
+  RpcLibraryLoader::instance().load(backendConf_->get<std::string>(kVeloxRpcLibraryPaths, ""));
   registerRpcSupport();
 
   // Initialize Velox-side memory manager for current process. The memory manager

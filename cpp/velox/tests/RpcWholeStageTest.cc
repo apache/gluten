@@ -109,6 +109,52 @@ TEST_F(RpcWholeStageTest, batch) {
       250);
 }
 
+// The ten Velox rpc.* query configs are set from Spark confs by the backend
+// prefix strip (spark.gluten.sql.columnar.backend.velox.rpc.<key> ->
+// rpc.<key>), with no RPC-specific forwarding code.
+TEST_F(RpcWholeStageTest, rpcQueryConfigsAreForwarded) {
+  using QC = core::QueryConfig;
+  const std::string prefix = "spark.gluten.sql.columnar.backend.velox.";
+  const std::unordered_map<std::string, std::string> rpcConfs{
+      {QC::kRpcCongestionBatchStartWindow, "3"},
+      {QC::kRpcCongestionMinWindow, "4"},
+      {QC::kRpcCongestionStepCoef, "1.5"},
+      {QC::kRpcCongestionMaxWindow, "2400"},
+      {QC::kRpcCongestionAsyncGrowthMaxWindow, "77"},
+      {QC::kRpcRateLimiterAdaptiveEnabled, "false"},
+      {QC::kRpcRateLimiterMinLimit, "0"},
+      {QC::kRpcRateLimiterDecreaseFactor, "0.25"},
+      {QC::kRpcRateLimiterMaxLimit, "4096"},
+      {QC::kRpcRateLimiterHardLimit, "5000"}};
+  ASSERT_EQ(rpcConfs.size(), 10);
+  auto* backend = VeloxBackend::get();
+  auto confs = backend->getBackendConf()->rawConfigsCopy();
+  for (const auto& [key, value] : rpcConfs) {
+    ASSERT_TRUE(key.starts_with("rpc.")) << key;
+    confs[prefix + key] = value;
+  }
+  auto config = std::make_shared<config::ConfigBase>(std::move(confs));
+  VeloxMemoryManager mm(kVeloxBackendKind, AllocationListener::noop(), *config);
+  auto values = std::make_shared<core::ValuesNode>("values", std::vector<RowVectorPtr>{});
+  auto spill = TempDirectoryPath::create();
+  WholeStageResultIterator iter(
+      &mm, values, {}, {}, {}, backend->executor(), backend->spillExecutor(), {}, spill->getPath(), config, {});
+  const auto& queryConfig = iter.task()->queryCtx()->queryConfig();
+  EXPECT_EQ(queryConfig.rpcCongestionBatchStartWindow(), 3);
+  EXPECT_EQ(queryConfig.rpcCongestionMinWindow(), 4);
+  EXPECT_DOUBLE_EQ(queryConfig.rpcCongestionStepCoef(), 1.5);
+  EXPECT_EQ(queryConfig.rpcCongestionMaxWindow(), 2400);
+  EXPECT_EQ(queryConfig.rpcCongestionAsyncGrowthMaxWindow(), 77);
+  EXPECT_FALSE(queryConfig.rpcRateLimiterAdaptiveEnabled());
+  EXPECT_EQ(queryConfig.rpcRateLimiterMinLimit(), 0);
+  EXPECT_DOUBLE_EQ(queryConfig.rpcRateLimiterDecreaseFactor(), 0.25);
+  EXPECT_EQ(queryConfig.rpcRateLimiterMaxLimit(), 4096);
+  EXPECT_EQ(queryConfig.rpcRateLimiterHardLimit(), 5000);
+  iter.noMoreSplits();
+  while (iter.next()) {
+  }
+}
+
 } // namespace gluten
 
 // RPC functions time their calls with folly's global Timekeeper, a singleton.

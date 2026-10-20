@@ -41,8 +41,10 @@
 
 #include <dlfcn.h>
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -54,6 +56,9 @@
 
 #include "compute/VeloxBackend.h"
 #include "config/GlutenConfig.h"
+#include "config/VeloxConfig.h"
+#include "rpc/RpcLibraryLoader.h"
+#include "utils/Exception.h"
 #include "velox/common/memory/Memory.h"
 #include "velox/core/PlanNode.h"
 #include "velox/core/QueryCtx.h"
@@ -86,23 +91,13 @@ std::vector<std::string> splitNames(const std::string& list) {
   return names;
 }
 
-// Opens the library and runs its registerExtensions(), if it has one. Returns
-// the error text, or an empty string on success.
+// Loads the library through Gluten's loader. Returns the error text, or an
+// empty string on success.
 std::string loadLibrary(const std::string& path) {
-  void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
-  if (handle == nullptr) {
-    const char* error = dlerror();
-    return std::string("dlopen failed: ") + (error != nullptr ? error : "unknown error");
-  }
-  dlerror();
-  auto* registerExtensions = reinterpret_cast<void (*)()>(dlsym(handle, "registerExtensions"));
-  if (registerExtensions == nullptr) {
-    return "";
-  }
   try {
-    registerExtensions();
-  } catch (const std::exception& e) {
-    return std::string("registerExtensions failed: ") + e.what();
+    RpcLibraryLoader::instance().load(path);
+  } catch (const GlutenException& e) {
+    return e.what();
   }
   return "";
 }
@@ -223,10 +218,12 @@ core::PlanNodePtr makeSpecPlan(
 class RpcPluginLoadTest : public ::testing::Test {
  protected:
   // Starts the backend as an executor does: VeloxBackend::init sets up
-  // memory, registers Velox's functions and the RPC operator. The test adds no
-  // registration of its own.
+  // memory, registers Velox's functions and the RPC operator, and loads the
+  // demo plugin named by the RPC library key. The test adds no registration of
+  // its own.
   static void SetUpTestSuite() {
-    VeloxBackend::create(AllocationListener::noop(), {{kSessionTimezone, "UTC"}});
+    VeloxBackend::create(
+        AllocationListener::noop(), {{kSessionTimezone, "UTC"}, {kVeloxRpcLibraryPaths, RPC_DEMO_PLUGIN_PATH}});
     Type::registerSerDe();
     core::ITypedExpr::registerSerDe();
   }
@@ -235,6 +232,12 @@ class RpcPluginLoadTest : public ::testing::Test {
     VeloxBackend::get()->tearDown();
   }
 };
+
+// VeloxBackend::init loaded the plugin: both its static registration and its
+// registerExtensions() ran.
+TEST_F(RpcPluginLoadTest, backendInitLoadsLibraries) {
+  expectRegistered("demo_rpc,demo_batch_rpc,demo_failing_batch_rpc", "", "");
+}
 
 TEST_F(RpcPluginLoadTest, demoPlugin) {
   ASSERT_EQ(loadLibrary(RPC_DEMO_PLUGIN_PATH), "");
@@ -272,7 +275,78 @@ TEST_F(RpcPluginLoadTest, pluginErrorReachesTheCaller) {
 }
 
 TEST_F(RpcPluginLoadTest, missingLibrary) {
-  EXPECT_NE(loadLibrary("/nonexistent/librpc_missing.so").find("dlopen failed"), std::string::npos);
+  const auto error = loadLibrary("/nonexistent/librpc_missing.so");
+  EXPECT_NE(error.find("Failed to load RPC library /nonexistent/librpc_missing.so"), std::string::npos) << error;
+  // The dlerror() text.
+  EXPECT_NE(error.find("cannot open shared object file"), std::string::npos) << error;
+}
+
+// RTLD_NOW reports an unresolvable symbol at load time, not at first call.
+TEST_F(RpcPluginLoadTest, unresolvedSymbol) {
+  const auto error = loadLibrary(RPC_UNRESOLVED_PLUGIN_PATH);
+  EXPECT_NE(error.find("Failed to load RPC library"), std::string::npos) << error;
+  EXPECT_NE(error.find("undefined symbol: rpcTestSymbolNobodyDefines"), std::string::npos) << error;
+}
+
+// An exception thrown by registerExtensions() crosses from the plugin into the
+// loader in libvelox.so and comes back as a GlutenException, and a second
+// load fails the same way instead of registering half a library again.
+TEST_F(RpcPluginLoadTest, failingRegisterExtensions) {
+  for (int i = 0; i < 2; ++i) {
+    const auto error = loadLibrary(RPC_FAILING_PLUGIN_PATH);
+    EXPECT_NE(error.find("Failed to register RPC library"), std::string::npos) << error;
+    EXPECT_NE(error.find("the plugin refuses to register"), std::string::npos) << error;
+  }
+}
+
+// A library that failed to register fails again under another path to the
+// same file (dlopen returns the same handle).
+TEST_F(RpcPluginLoadTest, failingRegisterExtensionsThroughSymlink) {
+  ASSERT_NE(loadLibrary(RPC_FAILING_PLUGIN_PATH), "");
+  const auto dir = std::filesystem::temp_directory_path() / ("rpc_plugin_load_test_" + std::to_string(getpid()));
+  std::filesystem::create_directories(dir);
+  const auto link = dir / "librpc_failing_plugin_link.so";
+  std::filesystem::remove(link);
+  std::filesystem::create_symlink(RPC_FAILING_PLUGIN_PATH, link);
+  const auto error = loadLibrary(link.string());
+  std::filesystem::remove_all(dir);
+  EXPECT_NE(error.find("Failed to register RPC library"), std::string::npos) << error;
+  EXPECT_NE(error.find("the plugin refuses to register"), std::string::npos) << error;
+}
+
+// dlsym() on a library's handle also finds the registerExtensions() of a
+// library it depends on: loading the dependent library must not call that
+// one a second time.
+TEST_F(RpcPluginLoadTest, registerExtensionsOfADependencyRunsOnce) {
+  ASSERT_EQ(loadLibrary(RPC_COUNTING_PLUGIN_PATH), "");
+  auto* registrations = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rpcCountingPluginRegistrations"));
+  ASSERT_NE(registrations, nullptr);
+  EXPECT_EQ(registrations(), 1);
+  ASSERT_EQ(loadLibrary(RPC_DEPENDENT_PLUGIN_PATH), "");
+  ASSERT_EQ(loadLibrary(std::string(RPC_COUNTING_PLUGIN_PATH) + "," + RPC_DEPENDENT_PLUGIN_PATH), "");
+  EXPECT_EQ(registrations(), 1);
+}
+
+// A library that depends on one whose registerExtensions() failed, and has none
+// of its own, fails with that error, whichever of the two is loaded first.
+TEST_F(RpcPluginLoadTest, dependentOfAFailingLibraryFails) {
+  for (int i = 0; i < 2; ++i) {
+    for (const auto* path : {RPC_FAILING_DEPENDENT_PLUGIN_PATH, RPC_FAILING_PLUGIN_PATH}) {
+      const auto error = loadLibrary(path);
+      EXPECT_NE(error.find(std::string("Failed to register RPC library ") + path), std::string::npos) << error;
+      EXPECT_NE(error.find("the plugin refuses to register"), std::string::npos) << error;
+    }
+  }
+}
+
+// The loader returns the RPC names a load added; a second load adds none.
+TEST_F(RpcPluginLoadTest, loadIsIdempotent) {
+  RpcLibraryLoader::instance().load(RPC_DEMO_PLUGIN_PATH);
+  const auto before = AsyncRPCFunctionRegistry::registeredFunctions();
+  EXPECT_TRUE(
+      RpcLibraryLoader::instance().load(std::string(RPC_DEMO_PLUGIN_PATH) + "," + RPC_DEMO_PLUGIN_PATH).empty());
+  EXPECT_EQ(AsyncRPCFunctionRegistry::registeredFunctions(), before);
+  EXPECT_TRUE(RpcLibraryLoader::instance().load("").empty());
 }
 
 TEST_F(RpcPluginLoadTest, externalPluginQuery) {
