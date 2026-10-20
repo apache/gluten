@@ -230,6 +230,24 @@ class RPCRulesSuite extends PlanTest {
     assert(PushDownPastRPC(plan) eq plan)
   }
 
+  test("a reserved name is not injected by the generic resolver") {
+    import org.apache.spark.sql.expression.{RPCFunctionResolver, RPCFunctionSignature}
+    val signature = RPCFunctionSignature(StringType, Seq(Some(StringType)), false, false)
+    RPCFunctionResolver.registerRPCFunction("rules_suite_free", signature)
+    RPCFunctionResolver.registerRPCFunction("rules_suite_taken", signature)
+    RPCFunctionResolver.setCallBuilder((n, c, t) => RPCFunctionCall(n, c, t)())
+    RPCFunctionResolver.reserveName("Rules_Suite_Taken")
+    val injected = RPCFunctionResolver.getFunctionDescriptions.map(_._1.funcName).toSet
+    assert(injected.contains("rules_suite_free"))
+    assert(!injected.contains("rules_suite_taken"))
+    val builder = RPCFunctionResolver.getFunctionDescriptions
+      .find(_._1.funcName == "rules_suite_free")
+      .get
+      ._3
+    assert(builder(Seq(Literal("x"))).isInstanceOf[RPCFunctionCall])
+    intercept[AnalysisException](builder(Nil))
+  }
+
   test("RPCEval output is the child's output plus the result") {
     val call = rpc('a)
     val result = Alias(call, "r")().toAttribute

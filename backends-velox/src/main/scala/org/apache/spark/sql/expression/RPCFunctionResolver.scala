@@ -103,6 +103,18 @@ object RPCFunctionResolver extends Logging {
   }
 
   /**
+   * Names that another component registers itself, with its own function builder. They are not
+   * injected here. (Gluten injects the rules of a component before those of the components it
+   * depends on, and Spark keeps the last builder of a name, so a dependent component's own
+   * injection would otherwise be replaced.)
+   */
+  private val reserved = mutable.Set[String]()
+
+  def reserveName(name: String): Unit = synchronized(reserved += name.toLowerCase(Locale.ROOT))
+
+  def isReserved(name: String): Boolean = synchronized(reserved(name.toLowerCase(Locale.ROOT)))
+
+  /**
    * The return type of `name` called with `numArgs` arguments: that of the first signature with
    * this arity.
    */
@@ -125,14 +137,14 @@ object RPCFunctionResolver extends Logging {
   /**
    * One Spark function per RPC function, with the same filters as
    * [[UDFResolver.getFunctionDescriptions]]: names with a dot, names that shadow a Spark built-in,
-   * and names that differ only in case are skipped.
+   * and names that differ only in case are skipped, and so are reserved names.
    */
   def getFunctionDescriptions: Seq[FunctionDescription] = {
     val build = callBuilder match {
       case Some(b) => b
       case None => return Nil
     }
-    val candidates = names.filterNot(_.contains(".")).sorted
+    val candidates = names.filterNot(_.contains(".")).filterNot(isReserved).sorted
     val byLowerCase = candidates.groupBy(_.toLowerCase(Locale.ROOT))
 
     val (ambiguous, distinct) =
