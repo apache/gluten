@@ -79,6 +79,10 @@ moves one across a join), with the return type of the first signature of that ar
    `RPCNode` is built with Velox's inline execution phase; Velox's deferred RPC execution is not
    used.
 5. A query fails if a call is left in a plan node that runs in vanilla Spark.
+6. `KeepLimitInRPCStage` (post-transform): Spark plans a top-level `LIMIT n` as a collect limit,
+   which has no native counterpart in the stage. Above a native stage that runs an RPC operator, a
+   native limit of `n` (plus the offset) is added under it, so that a library can read the limit
+   from the task's plan (to stop asking about rows no one will read). It returns the same rows.
 
 A call left inside a lambda runs as a scalar function of the same name, which the library must
 register with Velox's function registry, if `rpc.allowScalarFallback` is true.

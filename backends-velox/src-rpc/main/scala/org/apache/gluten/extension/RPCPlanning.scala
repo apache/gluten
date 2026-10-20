@@ -18,13 +18,13 @@ package org.apache.gluten.extension
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.exception.GlutenException
-import org.apache.gluten.execution.{GlutenPlan, RPCEvalExec, RPCEvalExecTransformer}
+import org.apache.gluten.execution.{GlutenPlan, LimitExecTransformer, RPCEvalExec, RPCEvalExecTransformer, TransformSupport}
 import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.extension.columnar.offload.OffloadSingleNode
 
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{SparkPlan, SparkStrategy}
+import org.apache.spark.sql.execution.{CollectLimitExec, SparkPlan, SparkStrategy}
 import org.apache.spark.sql.expression.RPCFunctionCall
 
 /** Plans an `RPCEval` as an `RPCEvalExec`, which Gluten offloads. */
@@ -84,5 +84,33 @@ object RPCEvalOffloadGuard extends Rule[SparkPlan] {
     } else {
       ""
     }
+  }
+}
+
+/**
+ * Keeps the limit of a top-level `LIMIT n` in the native stage that runs an RPC operator.
+ *
+ * Spark plans a top-level `LIMIT n` as a `CollectLimitExec`, which takes the first `n` rows on the
+ * driver, and drops the `LocalLimit` below it; so the native plan has no limit, and a function that
+ * reads its plan to stop asking for rows the query will not use cannot see one. A per-partition
+ * limit of `n` (plus the offset) under the collect limit returns the same rows.
+ */
+object KeepLimitInRPCStage extends Rule[SparkPlan] {
+  override def apply(plan: SparkPlan): SparkPlan = plan.transformUp {
+    case c: CollectLimitExec if c.limit >= 0 && runsRPCInStage(c.child) =>
+      c.withNewChildren(Seq(LimitExecTransformer(c.child, 0, c.limit.toLong + c.offset)))
+  }
+
+  /** Whether `plan` is native and runs an RPC operator in its own stage. */
+  private def runsRPCInStage(plan: SparkPlan): Boolean = plan match {
+    case _: LimitExecTransformer => false
+    case t: TransformSupport => containsRPC(t)
+    case _ => false
+  }
+
+  private def containsRPC(plan: SparkPlan): Boolean = plan match {
+    case _: RPCEvalExecTransformer => true
+    case t: TransformSupport => t.children.exists(containsRPC)
+    case _ => false
   }
 }

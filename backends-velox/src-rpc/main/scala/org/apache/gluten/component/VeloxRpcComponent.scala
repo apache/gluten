@@ -18,7 +18,7 @@ package org.apache.gluten.component
 
 import org.apache.gluten.backendsapi.velox.VeloxBackend
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.extension.{ExtractRPCCalls, NormalizeRPCPositions, OffloadRPCEval, PushDownPastRPC, RPCEvalOffloadGuard, RPCEvalStrategy}
+import org.apache.gluten.extension.{ExtractRPCCalls, KeepLimitInRPCStage, NormalizeRPCPositions, OffloadRPCEval, PushDownPastRPC, RPCEvalOffloadGuard, RPCEvalStrategy}
 import org.apache.gluten.extension.columnar.heuristic.HeuristicTransform
 import org.apache.gluten.extension.columnar.validator.Validators
 import org.apache.gluten.extension.injector.Injector
@@ -56,5 +56,6 @@ class VeloxRpcComponent extends Component {
           offload)
     }
     legacy.injectPostTransform(_ => RPCEvalOffloadGuard)
+    legacy.injectPostTransform(_ => KeepLimitInRPCStage)
   }
 }

@@ -158,6 +158,27 @@ class VeloxRpcFunctionSuite extends VeloxRpcSuiteBase {
     }
   }
 
+  test("a top-level LIMIT over an RPC filter keeps a native limit in the RPC operator's stage") {
+    val df = spark.sql("SELECT k FROM t WHERE demo_rpc(c) = 'demo: x' LIMIT 2")
+    assert(df.collect().length == 2)
+    val plan = getExecutedPlan(df)
+    val limits = plan.collect { case l: LimitExecTransformer => l }
+    assert(limits.map(_.count) == Seq(2L), df.queryExecution.executedPlan)
+    // In the same whole stage as the RPC operator.
+    val stages = df.queryExecution.executedPlan.collect { case w: WholeStageTransformer => w }
+    assert(
+      stages.exists(
+        w =>
+          w.child.find(_.isInstanceOf[LimitExecTransformer]).isDefined &&
+            w.child.find(_.isInstanceOf[RPCEvalExecTransformer]).isDefined),
+      df.queryExecution.executedPlan
+    )
+    // Without an RPC operator in the stage, the plan is Gluten's usual one.
+    val plain = spark.sql("SELECT k FROM t WHERE c = 'x' LIMIT 2")
+    assert(plain.collect().length == 2)
+    assert(getExecutedPlan(plain).collect { case l: LimitExecTransformer => l }.isEmpty)
+  }
+
   test("PER_ROW and BATCH with batch sizes 0 and 16 return the same rows") {
     // demo_rpc serves only PER_ROW and demo_batch_rpc only BATCH; they differ in the reply prefix.
     def run(function: String, mode: String, size: Int): Seq[Row] = {
