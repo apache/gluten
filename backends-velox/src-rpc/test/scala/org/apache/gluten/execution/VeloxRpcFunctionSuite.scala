@@ -18,7 +18,7 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.config.VeloxConfig
 
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.ExtendedMode
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.expression.RPCFunctionResolver
@@ -198,6 +198,44 @@ class VeloxRpcFunctionSuite extends VeloxRpcSuiteBase {
           assert(requestCount(df) == 8, s"aqe=$aqe ${df.queryExecution.executedPlan}")
         }
     }
+  }
+
+  test("WHERE rpc(...) AND k < 2: the call is sent only the rows the other conjunct keeps") {
+    val df = checkRpc(
+      "SELECT k FROM t WHERE demo_rpc(c) = 'demo: x' AND k < 2",
+      Seq(Row(0)),
+      numCalls = 1)
+    assert(requestCount(df) == 2, df.queryExecution.executedPlan)
+  }
+
+  test("a filter with an RPC call and a Scala UDF: the UDF takes the partial project") {
+    spark.udf.register("plus_one", (i: Int) => i + 1)
+    spark.udf.register("exclaim", (s: String) => s + "!")
+    def partialProjects(df: DataFrame) =
+      plans(df).collect { case p: ColumnarPartialProjectExec => p }
+    withTempPath {
+      dir =>
+        spark.table("t").write.parquet(dir.getCanonicalPath)
+        spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("p")
+        // The UDF conjunct is pushed below the call, so the call is sent only the rows it keeps.
+        val below = checkRpc(
+          "SELECT k FROM p WHERE demo_rpc(concat(c, '')) = 'demo: x' AND plus_one(k) < 3",
+          Seq(Row(0)),
+          numCalls = 1)
+        assert(requestCount(below) == 2, below.queryExecution.executedPlan)
+        assert(
+          rpcNodes(below).exists(_.exists(_.isInstanceOf[ColumnarPartialProjectExec])),
+          below.queryExecution.executedPlan)
+    }
+    // The UDF reads the call's result, so it runs above the RPC operator.
+    val above = checkRpc(
+      "SELECT k FROM t WHERE exclaim(demo_rpc(c)) = 'demo: x!'",
+      Seq(0, 2, 4, 6).map(Row(_)),
+      numCalls = 1)
+    assert(requestCount(above) == 8, above.queryExecution.executedPlan)
+    assert(
+      partialProjects(above).exists(_.exists(_.isInstanceOf[RPCEvalExecTransformer])),
+      above.queryExecution.executedPlan)
   }
 
   test("PER_ROW and BATCH with batch sizes 0 and 16 return the same rows") {

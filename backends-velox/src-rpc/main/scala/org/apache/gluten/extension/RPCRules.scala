@@ -129,6 +129,15 @@ object PushDownPastRPC extends Rule[LogicalPlan] with PredicateHelper {
           p.copy(child = Filter(replaceAlias(pushable.reduce(And), aliasMap), grandChild))
         kept.reduceOption(And).map(Filter(_, project)).getOrElse(project)
       }
+
+    // A call in the filter itself (WHERE rpc(...) AND k = 1): the other conjuncts go first, in a
+    // filter below, so the call is not sent rows the filter drops anyway.
+    case f @ Filter(condition, child) if containsRPC(condition) =>
+      val (pushable, kept) = splitConjunctivePredicates(condition).partition {
+        c => c.deterministic && !containsRPC(c)
+      }
+      if (pushable.isEmpty || kept.isEmpty) f
+      else Filter(kept.reduce(And), Filter(pushable.reduce(And), child))
   }
 }
 

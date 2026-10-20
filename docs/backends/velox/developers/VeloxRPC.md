@@ -68,7 +68,8 @@ moves one across a join), with the return type of the first signature of that ar
    into a projection below the aggregate, and the RPC conjuncts of an inner or cross join
    condition into a filter above the join. A call in any other join condition fails analysis.
 2. `PushDownPastRPC` (optimizer) pushes deterministic conjuncts that do not read an RPC result
-   below a projection holding RPC calls.
+   below a projection holding RPC calls; and, for a filter that calls an RPC function itself,
+   evaluates its deterministic, call-free conjuncts first, in a filter below.
 3. `ExtractRPCCalls` (pre-CBO) gives each call its own `RPCEval` node, whose arguments are
    attributes or literals of a projection below it. Inner calls go first; equal calls are not
    merged. A call inside a lambda function stays where it is.

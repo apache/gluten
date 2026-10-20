@@ -210,6 +210,8 @@ class RPCRulesSuite extends PlanTest {
 
   // PushDownPastRPC
 
+  private def containsCall(e: Expression): Boolean = e.exists(_.isInstanceOf[RPCFunctionCall])
+
   test("a deterministic conjunct that does not read an RPC result is pushed below") {
     val project = t.select('a, 'k, rpc('a).as("r")).analyze.asInstanceOf[Project]
     val r = project.output.find(_.name == "r").get
@@ -221,6 +223,19 @@ class RPCRulesSuite extends PlanTest {
         assert(pushed.references.map(_.name).toSet == Set("k"))
       case other => fail(s"unexpected plan:\n$other")
     }
+  }
+
+  test("a call in a filter: the other conjuncts are evaluated first, in a filter below") {
+    val analyzed = t.where(('k > 1) && (rpc('a) === "x")).analyze.asInstanceOf[Filter]
+    PushDownPastRPC(analyzed) match {
+      case Filter(kept, Filter(pushed, _)) =>
+        assert(containsCall(kept) && !containsCall(pushed))
+        assert(pushed.references.map(_.name).toSet == Set("k"))
+      case other => fail(s"unexpected plan:\n$other")
+    }
+    // Only the call: unchanged.
+    val only = t.where(rpc('a) === "x").analyze
+    assert(PushDownPastRPC(only) eq only)
   }
 
   test("nothing moves when every conjunct reads an RPC result") {
