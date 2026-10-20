@@ -18,6 +18,10 @@ package org.apache.gluten.metrics
 
 import org.apache.spark.SparkContext
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
+import org.apache.spark.util.AccumulatorV2
+
+import scala.collection.JavaConverters._
+import scala.collection.mutable
 
 /**
  * Maps the stats of the native RPC operator to SQL metrics: the usual operator metrics, and the
@@ -27,7 +31,10 @@ import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
  * tasks a gauge shows the sum of their maxima: an upper bound for the requests in flight and the
  * congestion window, and the task's own value only for a stage of one task.
  */
-class RPCMetricsUpdater(val metrics: Map[String, SQLMetric]) extends MetricsUpdater {
+class RPCMetricsUpdater(
+    val metrics: Map[String, SQLMetric],
+    val otherStats: RPCRuntimeStatsAccumulator = null)
+  extends MetricsUpdater {
 
   override def updateNativeMetrics(opMetrics: IOperatorMetrics): Unit = {
     if (opMetrics != null) {
@@ -47,6 +54,13 @@ class RPCMetricsUpdater(val metrics: Map[String, SQLMetric]) extends MetricsUpda
                 case RPCMetricsUpdater.Max => stat(3)
               })
           }
+      }
+      if (otherStats != null && operatorMetrics.customStats != null) {
+        operatorMetrics.customStats.asScala.foreach {
+          case (statName, stat) if !RPCMetricsUpdater.mapped(statName) =>
+            otherStats.add(statName -> stat(0))
+          case _ =>
+        }
       }
     }
   }
@@ -72,6 +86,19 @@ object RPCMetricsUpdater {
     ("rpcRateLimiterPeakPending", "rpcRateLimiterPeakPending", Max, "RPC rate limiter peak pending")
   )
 
+  private val mapped: Set[String] = runtimeStats.map(_._2).toSet
+
+  /**
+   * The function's own runtime stats (all but the operator's `rpc*` counters above), each summed
+   * over tasks. A library may report any number of them, so they are kept by name in one
+   * accumulator rather than as SQL metrics.
+   */
+  def createOtherStats(sparkContext: SparkContext): RPCRuntimeStatsAccumulator = {
+    val acc = new RPCRuntimeStatsAccumulator
+    sparkContext.register(acc, "rpcRuntimeStats")
+    acc
+  }
+
   def createMetrics(sparkContext: SparkContext): Map[String, SQLMetric] =
     Map(
       "numOutputRows" -> SQLMetrics.createMetric(sparkContext, "number of output rows"),
@@ -83,4 +110,28 @@ object RPCMetricsUpdater {
     ) ++ runtimeStats.map {
       case (key, _, _, description) => key -> SQLMetrics.createMetric(sparkContext, description)
     }
+}
+
+/** Runtime stats by name, summed. */
+class RPCRuntimeStatsAccumulator extends AccumulatorV2[(String, Long), Map[String, Long]] {
+  private val sums = mutable.HashMap[String, Long]()
+
+  override def isZero: Boolean = synchronized(sums.isEmpty)
+
+  override def copy(): RPCRuntimeStatsAccumulator = synchronized {
+    val acc = new RPCRuntimeStatsAccumulator
+    acc.sums ++= sums
+    acc
+  }
+
+  override def reset(): Unit = synchronized(sums.clear())
+
+  override def add(v: (String, Long)): Unit = synchronized {
+    sums(v._1) = sums.getOrElse(v._1, 0L) + v._2
+  }
+
+  override def merge(other: AccumulatorV2[(String, Long), Map[String, Long]]): Unit =
+    other.value.foreach(add)
+
+  override def value: Map[String, Long] = synchronized(sums.toMap)
 }

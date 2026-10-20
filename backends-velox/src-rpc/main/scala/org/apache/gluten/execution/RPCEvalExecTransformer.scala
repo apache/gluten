@@ -60,7 +60,10 @@ case class RPCEvalExecTransformer(call: RPCFunctionCall, resultAttr: Attribute, 
 
   @transient override lazy val metrics = RPCMetricsUpdater.createMetrics(sparkContext)
 
-  override def metricsUpdater(): MetricsUpdater = new RPCMetricsUpdater(metrics)
+  /** The function's own runtime stats, by name, summed over tasks (see [[RPCMetricsUpdater]]). */
+  @transient lazy val runtimeStats = RPCMetricsUpdater.createOtherStats(sparkContext)
+
+  override def metricsUpdater(): MetricsUpdater = new RPCMetricsUpdater(metrics, runtimeStats)
 
   override def output: Seq[Attribute] = child.output :+ resultAttr
 

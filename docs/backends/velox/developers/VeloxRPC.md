@@ -99,6 +99,10 @@ counters: requests dispatched, responses received, errors, retries, peak in-flig
 final congestion window, round-trip times and the rate-limiter settings. A counter is summed over
 tasks; a per-task maximum (peak, window, limiter setting) is also added up over tasks.
 
+Every other runtime stat of the operator, including the stats the function itself reports, is
+summed over tasks by name in the accumulator `RPCEvalExecTransformer.runtimeStats`
+(`Map[String, Long]`), which the Spark UI lists as `rpcRuntimeStats`.
+
 ## Writing an RPC function library
 
 `cpp/velox/tests/RpcDemoPluginRegistration.cc` (built as `librpc_demo_plugin.so` with
