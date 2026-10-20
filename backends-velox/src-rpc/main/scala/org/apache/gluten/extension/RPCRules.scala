@@ -19,7 +19,7 @@ package org.apache.gluten.extension
 import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, AttributeReference, AttributeSet, Expression, LambdaFunction, Literal, NamedExpression, PredicateHelper}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, AggregateFunction}
 import org.apache.spark.sql.catalyst.plans.{Cross, Inner}
-import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, Filter, Join, LogicalPlan, Project, Window}
+import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, Filter, Join, LocalLimit, LogicalPlan, Project, Window}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.expression.{RPCFunctionCall, RPCFunctionResolver}
 
@@ -246,4 +246,32 @@ object ExtractRPCCalls extends Rule[LogicalPlan] {
     plan.transformExpressionsDown {
       case c: RPCFunctionCall if c.callId == call.callId => result
     }
+}
+
+/**
+ * Pushes a `LocalLimit` below the RPC calls of a projection, as Spark's `LimitPushDown` does for
+ * Python UDFs (`BatchEvalPython`): an `RPCEval` returns one row per input row, so the calls need
+ * only the rows the limit keeps. Without it, a native stage sends a whole input batch to the RPC
+ * function before the limit above stops it.
+ */
+object PushLimitBelowRPC extends Rule[LogicalPlan] {
+  override def apply(plan: LogicalPlan): LogicalPlan = plan.transformDown {
+    case limit @ LocalLimit(n, child) if hasRPCThroughOneToOne(child) =>
+      limit.copy(child = pushInto(n, child))
+  }
+
+  private def hasRPCThroughOneToOne(plan: LogicalPlan): Boolean = plan match {
+    case _: RPCEval => true
+    case p: Project => hasRPCThroughOneToOne(p.child)
+    case _ => false
+  }
+
+  /** Puts `LocalLimit(n)` under the lowest `RPCEval` of a chain of projections and calls. */
+  private def pushInto(n: Expression, plan: LogicalPlan): LogicalPlan = plan match {
+    case e: RPCEval if hasRPCThroughOneToOne(e.child) => e.copy(child = pushInto(n, e.child))
+    case e: RPCEval if e.child.isInstanceOf[LocalLimit] => e
+    case e: RPCEval => e.copy(child = LocalLimit(n, e.child))
+    case p: Project if hasRPCThroughOneToOne(p.child) => p.copy(child = pushInto(n, p.child))
+    case other => other
+  }
 }

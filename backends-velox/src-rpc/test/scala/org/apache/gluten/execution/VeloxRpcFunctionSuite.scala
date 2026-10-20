@@ -238,6 +238,16 @@ class VeloxRpcFunctionSuite extends VeloxRpcSuiteBase {
       above.queryExecution.executedPlan)
   }
 
+  test("a LIMIT over a projection with RPC calls sends only the rows the limit keeps") {
+    val df = spark.sql("SELECT k, demo_rpc(a) FROM t LIMIT 3")
+    assert(df.collect().length == 3)
+    assert(requestCount(df) == 3, df.queryExecution.executedPlan)
+    // Twice, through a nested call.
+    val nested = spark.sql("SELECT upper(demo_rpc(demo_rpc(a))) FROM t LIMIT 2")
+    assert(nested.collect().length == 2)
+    assert(requestCount(nested) == 4, nested.queryExecution.executedPlan)
+  }
+
   test("PER_ROW and BATCH with batch sizes 0 and 16 return the same rows") {
     // demo_rpc serves only PER_ROW and demo_batch_rpc only BATCH; they differ in the reply prefix.
     def run(function: String, mode: String, size: Int): Seq[Row] = {
