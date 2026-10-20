@@ -213,6 +213,14 @@ object ExtractRPCCalls extends Rule[LogicalPlan] {
     var next = nextCall()
     while (next.isDefined) {
       val call = next.get
+      val missing = call.references.filterNot(current.outputSet.contains)
+      if (missing.nonEmpty) {
+        // A call that reads a column its operator's input does not have: in Spark 3.5 a call in a
+        // correlated subquery (EXISTS, IN) whose decorrelated join keeps it with the other side.
+        fail(
+          s"RPC function ${call.name} cannot read ${missing.map(_.sql).mkString(", ")} here: a " +
+            "call in a correlated subquery or in a semi/anti join condition is not supported.")
+      }
       val argAliases = mutable.ArrayBuffer[Alias]()
       val newArgs = call.children.map {
         case a: Attribute => a
