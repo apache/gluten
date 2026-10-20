@@ -3,6 +3,11 @@
     extern "C++" {
         *gluten::*;
         *facebook::velox::*;
+        # Libraries loaded at runtime (UDF and RPC function libraries) use the
+        # folly linked into this library: a second copy of folly in the process
+        # breaks its singletons and futures. (fmt, glog and gflags cannot be
+        # shared this way: vcpkg builds them with hidden visibility.)
+        *folly::*;
     };
 
     Java_org_apache_gluten_*;

@@ -57,6 +57,7 @@
 #include "memory/GlutenBufferedInputBuilder.h"
 #include "operators/functions/SparkExprToSubfieldFilterParser.h"
 #include "operators/plannodes/RowVectorStream.h"
+#include "rpc/RpcRegistration.h"
 #include "shuffle/ArrowShuffleDictionaryWriter.h"
 #include "udf/UdfLoader.h"
 #include "utils/Exception.h"
@@ -306,6 +307,7 @@ void VeloxBackend::init(
   }
 
   initUdf();
+  registerRpcSupport();
 
   // Initialize Velox-side memory manager for current process. The memory manager
   // will be used during spill calls so we don't track it with Spark off-heap memory instead

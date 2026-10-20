@@ -190,3 +190,57 @@ if(ENABLE_KAFKA)
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../gluten-ut/native/KafkaPollTimeoutTest.cc
   )
 endif()
+
+# Velox's demo RPC functions, compiled from its test sources (Velox builds them
+# only with VELOX_BUILD_TESTING).
+set(VELOX_RPC_DEMO_SRCS
+    ${VELOX_HOME}/velox/exec/rpc/tests/DemoRPCFunction.cpp
+    ${VELOX_HOME}/velox/exec/rpc/tests/DemoBatchRPCFunction.cpp
+    ${VELOX_HOME}/velox/exec/rpc/tests/ResponseSimulator.cpp)
+add_velox_test(
+  velox_rpc_serial_execution_test SOURCES RpcSerialExecutionTest.cc
+  ${VELOX_RPC_DEMO_SRCS}
+  ${VELOX_HOME}/velox/exec/rpc/tests/DemoRPCFunctionRegistration.cpp)
+add_velox_test(velox_rpc_whole_stage_test SOURCES RpcWholeStageTest.cc
+               ${VELOX_RPC_DEMO_SRCS})
+
+# The tests below build and load shared libraries with GNU ld options and check
+# glibc's dlopen() errors.
+if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
+  return()
+endif()
+
+# A plugin built the way an RPC function library is: against libvelox.so's
+# exported symbols (Velox and folly), never Velox's static libraries, whose
+# registries would be separate copies the operator never sees.
+add_library(
+  rpc_demo_plugin SHARED
+  ${VELOX_RPC_DEMO_SRCS}
+  ${VELOX_HOME}/velox/exec/rpc/tests/DemoRPCFunctionRegistration.cpp
+  RpcDemoPluginRegistration.cc)
+target_include_directories(
+  rpc_demo_plugin
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(
+  rpc_demo_plugin
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_COMPILE_DEFINITIONS>)
+# fmt and glog are linked privately: vcpkg builds them with hidden visibility,
+# so libvelox.so cannot export them.
+find_package(fmt CONFIG REQUIRED)
+target_link_libraries(rpc_demo_plugin $<TARGET_FILE:velox> fmt::fmt glog::glog)
+target_link_options(rpc_demo_plugin PRIVATE "-Wl,--exclude-libs,ALL")
+add_dependencies(rpc_demo_plugin velox)
+
+# Loads plugins into a process that holds libvelox.so, as a Spark executor does.
+add_executable(velox_rpc_plugin_load_test RpcPluginLoadTest.cc)
+target_include_directories(
+  velox_rpc_plugin_load_test
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(
+  velox_rpc_plugin_load_test
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_COMPILE_DEFINITIONS>
+          RPC_DEMO_PLUGIN_PATH="$<TARGET_FILE:rpc_demo_plugin>")
+target_link_libraries(velox_rpc_plugin_load_test $<TARGET_FILE:velox> $<TARGET_FILE:gluten>
+                      fmt::fmt GTest::gtest ${CMAKE_DL_LIBS})
+add_dependencies(velox_rpc_plugin_load_test velox rpc_demo_plugin)
+gtest_discover_tests(velox_rpc_plugin_load_test DISCOVERY_MODE PRE_TEST)
