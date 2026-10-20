@@ -115,6 +115,19 @@ object MetricsUtil extends Logging {
     metrics.physicalWrittenBytes = value(node, "physicalWrittenBytes")
     metrics.writeIOTime = customMetricSum(node, "writeIOWallNanos")
     metrics.numWrittenFiles = customMetricSum(node, "numWrittenFiles")
+    Option(node.get("customStats")).filter(_.size() > 0).foreach {
+      customStats =>
+        metrics.customStats = customStats
+          .fields()
+          .asScala
+          .map {
+            e =>
+              e.getKey -> Array("sum", "count", "min", "max").map(
+                f => Option(e.getValue.get(f)).map(_.asLong()).getOrElse(0L))
+          }
+          .toMap
+          .asJava
+    }
     metrics
   }
 
@@ -381,6 +394,9 @@ object MetricsUtil extends Logging {
         }
     }
     aggregated.expressionStats = expressionStats
+    if (operatorMetrics.size() == 1) {
+      aggregated.customStats = operatorMetrics.get(0).customStats
+    }
     aggregated
   }
 

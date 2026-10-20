@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -47,7 +48,9 @@
 #include "config/VeloxConfig.h"
 #include "memory/VeloxColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
+#include "rpc/RpcJni.h"
 #include "rpc/RpcLibraryLoader.h"
+#include "substrait/SubstraitParser.h"
 #include "substrait/SubstraitToVeloxPlan.h"
 #include "substrait/SubstraitToVeloxPlanValidator.h"
 #include "substrait/algebra.pb.h"
@@ -496,6 +499,57 @@ TEST_F(RpcSubstraitTest, validationBindsTypeVariables) {
   EXPECT_EQ(validationFailure(plan), "");
   rpcRel.mutable_output_type()->mutable_bool_();
   EXPECT_NE(validationFailure(plan).find("with result type BOOLEAN"), std::string::npos);
+}
+
+// The JVM learns each signature's arity and return type; argument types travel
+// only when concrete, and a signature whose result is a type variable is not sent.
+TEST_F(RpcSubstraitTest, signatureExport) {
+  using exec::FunctionSignatureBuilder;
+  auto parse = [](const std::string& bytes) {
+    ::substrait::Type type;
+    EXPECT_TRUE(type.ParseFromString(bytes));
+    return SubstraitParser::parseType(type);
+  };
+
+  auto concrete = toRpcSignatureExport(
+      "f", *FunctionSignatureBuilder().returnType("varchar").argumentType("varchar").build(), true);
+  ASSERT_TRUE(concrete.has_value());
+  EXPECT_EQ(parse(concrete->returnType)->toString(), "VARCHAR");
+  EXPECT_EQ(parse(concrete->concreteArgTypes)->toString(), "ROW<\"\":VARCHAR>");
+  EXPECT_EQ(concrete->argIsConcrete, std::vector<bool>{true});
+  EXPECT_FALSE(concrete->variableArity);
+  EXPECT_TRUE(concrete->deterministic);
+
+  auto generic = toRpcSignatureExport(
+      "g",
+      *FunctionSignatureBuilder()
+           .typeVariable("P")
+           .typeVariable("E")
+           .returnType("boolean")
+           .argumentType("P")
+           .argumentType("array(E)")
+           .argumentType("bigint")
+           .build(),
+      false);
+  ASSERT_TRUE(generic.has_value());
+  EXPECT_EQ(parse(generic->returnType)->toString(), "BOOLEAN");
+  EXPECT_EQ(parse(generic->concreteArgTypes)->toString(), "ROW<\"\":BIGINT>");
+  EXPECT_EQ(generic->argIsConcrete, (std::vector<bool>{false, false, true}));
+  EXPECT_FALSE(generic->deterministic);
+
+  EXPECT_FALSE(
+      toRpcSignatureExport(
+          "h", *FunctionSignatureBuilder().typeVariable("E").returnType("E").argumentType("array(E)").build(), true)
+          .has_value());
+
+  // The demo plugin's functions are all exported.
+  std::set<std::string> names;
+  for (const auto& exported : rpcSignatureExports()) {
+    names.insert(exported.name);
+  }
+  for (const auto* name : {"demo_rpc", "demo_batch_rpc", "demo_failing_batch_rpc"}) {
+    EXPECT_EQ(names.count(name), 1) << name;
+  }
 }
 
 // An RPC function library named by GLUTEN_RPC_TEST_PLUGIN, run through a
