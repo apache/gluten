@@ -72,7 +72,9 @@ moves one across a join), with the return type of the first signature of that ar
    evaluates its deterministic, call-free conjuncts first, in a filter below.
 3. `ExtractRPCCalls` (pre-CBO) gives each call its own `RPCEval` node, whose arguments are
    attributes or literals of a projection below it. Inner calls go first; equal calls are not
-   merged. A call inside a lambda function stays where it is.
+   merged. A call inside a lambda function stays where it is. A call that reads a column its
+   operator's input lacks fails analysis; in Spark 3.5 that is a call in a correlated `EXISTS` or
+   `IN` subquery, which decorrelation turns into a semi or anti join condition.
    `PushLimitBelowRPC` (pre-CBO, after it) pushes a `LocalLimit` below the calls of a projection,
    as Spark's `LimitPushDown` does for Python UDFs: an `RPCEval` returns a row per input row.
 4. `RPCEval` is planned as `RPCEvalExec` and offloaded to `RPCEvalExecTransformer`, which emits a
@@ -93,6 +95,17 @@ moves one across a join), with the return type of the first signature of that ar
 
 A call left inside a lambda runs as a scalar function of the same name, which the library must
 register with Velox's function registry, if `rpc.allowScalarFallback` is true.
+
+## Supported positions
+
+| Position | How the call runs |
+|---|---|
+| `SELECT` list, `WHERE`, nested in built-in functions, nested in another RPC call | RPC operator, one per call |
+| Aggregate-function argument or `FILTER`, `GROUP BY` expression, result over groups | RPC operator, in a projection below or above the aggregate |
+| Window-function argument, partition or order expression | RPC operator (Spark pre-projects it) |
+| Inner or cross join condition, or `WHERE` over a join | RPC operator, in a filter above the join |
+| Lambda body | Native scalar function, with `rpc.allowScalarFallback=true` |
+| Left, right, full outer, semi or anti join condition; correlated subquery | Fails analysis |
 
 ## Output order
 
