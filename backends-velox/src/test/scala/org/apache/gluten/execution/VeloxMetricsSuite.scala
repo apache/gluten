@@ -20,12 +20,16 @@ import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.SparkConf
-import org.apache.spark.scheduler.{SparkListener, SparkListenerStageCompleted}
+import org.apache.spark.scheduler.{SparkListener, SparkListenerStageCompleted, SparkListenerTaskEnd}
 import org.apache.spark.sql.GlutenTestUtils
 import org.apache.spark.sql.execution.{ColumnarInputAdapter, CommandResultExec, InputIteratorTransformer}
 import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanHelper, BroadcastQueryStageExec}
 import org.apache.spark.sql.execution.exchange.BroadcastExchangeLike
 import org.apache.spark.sql.internal.SQLConf
+
+import java.util.concurrent.ConcurrentLinkedQueue
+
+import scala.collection.JavaConverters._
 
 class VeloxMetricsSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
   override protected val resourcePath: String = "/tpch-data-parquet"
@@ -408,6 +412,27 @@ class VeloxMetricsSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
           assert(metrics("nestedLoopJoinProbeInputRows").value == 1)
           assert(metrics("numOutputRows").value == 200 * 1)
       }
+    }
+  }
+
+  test("Task stats of a task stopped early by a limit") {
+    // With a threshold of 0, every native task attaches its Velox task stats to its metrics. Under
+    // a LIMIT the consumer stops reading before the Velox task has finished.
+    withSQLConf(VeloxConfig.COLUMNAR_VELOX_TASK_METRICS_TO_EVENT_LOG_THRESHOLD.key -> "0") {
+      val stats = new ConcurrentLinkedQueue[String]()
+      val listener = new SparkListener {
+        override def onTaskEnd(taskEnd: SparkListenerTaskEnd): Unit = {
+          taskEnd.taskInfo.accumulables
+            .filter(_.name.contains("velox task stats"))
+            .flatMap(_.value)
+            .foreach(v => stats.add(v.toString))
+        }
+      }
+      GlutenTestUtils.withListener(spark.sparkContext, listener) {
+        _ => assert(spark.sql("SELECT c1 FROM metrics_t2 LIMIT 1").collect().length == 1)
+      }
+      assert(!stats.isEmpty)
+      stats.asScala.foreach(s => assert(s.contains("TableScan") && s.contains("inputRows"), s))
     }
   }
 }

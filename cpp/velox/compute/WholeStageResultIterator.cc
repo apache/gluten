@@ -34,6 +34,7 @@
 #ifdef ENABLE_KAFKA
 #include "operators/reader/KafkaSplitInfo.h"
 #endif
+#include "velox/common/time/Timer.h"
 #include "velox/exec/PlanNodeStats.h"
 #include "velox/functions/sparksql/SparkQueryConfig.h"
 #ifdef GLUTEN_ENABLE_GPU
@@ -554,12 +555,13 @@ void WholeStageResultIterator::collectMetrics() {
       "loadLazyVectorTime", loadLazyVectorTime_)("nodeStats", nodeStats);
   metrics_ = std::make_unique<Metrics>(statsNum, folly::toJson(payload));
 
-  // Populate the metrics with task stats for long running tasks.
+  // Populate the metrics with task stats for long running tasks. A task whose consumer stopped early (a LIMIT
+  // above it) has not terminated yet when its metrics are collected: measure it up to now.
+  const uint64_t endTimeMs = taskStats.terminationTimeMs != 0 ? taskStats.terminationTimeMs : velox::getCurrentTimeMs();
   if (const int64_t collectTaskStatsThreshold =
           veloxCfg_->get<int64_t>(kTaskMetricsToEventLogThreshold, kTaskMetricsToEventLogThresholdDefault);
       collectTaskStatsThreshold >= 0 &&
-      static_cast<int64_t>(taskStats.terminationTimeMs - taskStats.executionStartTimeMs) >
-          collectTaskStatsThreshold * 1'000) {
+      static_cast<int64_t>(endTimeMs - taskStats.executionStartTimeMs) > collectTaskStatsThreshold * 1'000) {
     auto jsonStats = velox::exec::toPlanStatsJson(taskStats);
     metrics_->stats = folly::toJson(jsonStats);
   }
