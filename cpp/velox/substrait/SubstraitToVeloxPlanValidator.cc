@@ -59,6 +59,8 @@ const std::unordered_set<std::string> kRegexFunctions =
 
 const std::unordered_set<std::string> kBlackList = {"split_part", "approx_percentile"};
 
+constexpr int32_t kMaxQualifiedIntegralRoundScale = 400;
+
 // DATE and the interval types share a TypeKind with the integer types, so compare exact types.
 bool isIntegerType(const TypePtr& type) {
   return TINYINT()->equivalent(*type) || SMALLINT()->equivalent(*type) || INTEGER()->equivalent(*type) ||
