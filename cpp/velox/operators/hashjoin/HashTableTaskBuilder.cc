@@ -101,13 +101,6 @@ std::string nextBuildId() {
   return std::to_string(id++);
 }
 
-// A table and the pool it is allocated from. Members are destroyed in reverse
-// order, so 'table' returns its memory before 'pool' goes.
-struct TableWithPool {
-  std::shared_ptr<memory::MemoryPool> pool;
-  std::shared_ptr<exec::BaseHashTable> table;
-};
-
 } // namespace
 
 std::shared_ptr<BroadcastHashTable> buildHashTableWithTask(
@@ -247,21 +240,11 @@ std::shared_ptr<BroadcastHashTable> buildHashTableWithTask(
     entry->table->setAllowDuplicates(false);
   }
 
-  // HashBuild allocated the table from 'entry->tablePool', but cached it as a
-  // plain pointer that does not keep that pool alive. Probe tasks copy that
-  // pointer out of the entry and can outlive both the entry and the returned
-  // table, e.g. when a task fails while Java releases the broadcast table.
-  // The pool would then go first and the table would free into a dead pool.
-  //
-  // So replace the cached pointer with one built by the shared_ptr aliasing
-  // constructor: it points to the table but shares ownership of a
-  // TableWithPool, so every copy keeps both the table and its pool alive. Velox
-  // does the same for cached Nimble tablets, see ReaderBase.cpp.
-  auto tableWithPool = std::make_shared<TableWithPool>(TableWithPool{entry->tablePool, entry->table});
-  entry->table = std::shared_ptr<exec::BaseHashTable>(tableWithPool, tableWithPool->table.get());
-
-  return std::make_shared<BroadcastHashTable>(
-      entry->table, entry->hasNullKeys, entry->tablePool->usedBytes(), std::move(queryCtx));
+  auto result = std::make_shared<BroadcastHashTable>(
+      entry->table, entry->tablePool, entry->hasNullKeys, entry->tablePool->usedBytes(), std::move(queryCtx));
+  // Probe tasks copy this pointer and can outlive the cache entry and the build task.
+  entry->table = result->hashTable();
+  return result;
 }
 
 } // namespace gluten
