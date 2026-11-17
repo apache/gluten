@@ -17,18 +17,22 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
+import org.apache.gluten.exception.GlutenException
 import org.apache.gluten.sql.shims.SparkShimLoader
+import org.apache.gluten.vectorized.HashJoinBuilder
 
-import org.apache.spark.{SparkConf, SparkException}
+import org.apache.spark.{SparkConf, SparkEnv, SparkException}
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.expressions.{Add, AttributeReference, AttributeSet, Coalesce, Expression, GreaterThan, IsNull, Literal, Or}
-import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarBuildSideRelation, ColumnarSubqueryBroadcastExec, InputIteratorTransformer, SerializedHashTableBroadcastRelation}
+import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarBuildSideRelation, ColumnarSubqueryBroadcastExec, InputIteratorTransformer, SerializedHashTableBroadcastRelation, SQLExecution}
 import org.apache.spark.sql.execution.exchange.ReusedExchangeExec
 import org.apache.spark.sql.execution.joins.BuildSideRelation
 import org.apache.spark.sql.execution.joins.HashedRelationBroadcastMode
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.functions.broadcast
 import org.apache.spark.sql.types.IntegerType
+
+import org.scalatest.time.{Seconds, Span}
 
 class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
   override protected val resourcePath: String = "/tpch-data-parquet"
@@ -483,6 +487,43 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
         VeloxBroadcastBuildSideCache.cleanAll()
         assert(VeloxBroadcastBuildSideCache.driverSerializedCacheSize() == 0)
       }
+    }
+  }
+
+  test("evicting a broadcast hash table keeps Spark storage reserved until its clone is released") {
+    withSQLConf(
+      "spark.sql.ansi.enabled" -> "false",
+      "spark.sql.adaptive.enabled" -> "false",
+      VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key -> "true") {
+      val df = sql("SELECT /*+ BROADCAST(b) */ a.id FROM range(8) a JOIN range(4) b ON a.id = b.id")
+      val serialized = SQLExecution.withNewExecutionId(df.queryExecution) {
+        collectBroadcastRelations(df).collectFirst {
+          case r: SerializedHashTableBroadcastRelation => r.getSerializedHashTable
+        }.getOrElse(fail("Expected a serialized broadcast hash table"))
+      }
+      val cache = VeloxBroadcastBuildSideCache
+      val mm = SparkEnv.get.memoryManager
+      val baseline = mm.offHeapStorageMemoryUsed
+      val key = "reservation-owner"
+      val original = cache.deserializeOnExecutor(serialized, key, HashTableBuildKey(false, Nil))
+      val cloneKey = "reservation-clone"
+      val clone = HashJoinBuilder.cloneHashTable(cloneKey, original.pointer)
+      try {
+        val size = HashJoinBuilder.getHashTableMemoryUsage(original.pointer)
+        assert(size > 0)
+        assert(mm.offHeapStorageMemoryUsed == baseline + size)
+
+        cache.invalidateBroadcastHashtable(cache.taskCacheKey(key))
+        // Cache removal is asynchronous. Wait until it has released the original native handle.
+        eventually(timeout(Span(10, Seconds))) {
+          intercept[GlutenException](HashJoinBuilder.getHashTableMemoryUsage(original.pointer))
+        }
+        assert(HashJoinBuilder.serializedHashTableSizeDirect(clone) == serialized.sizeInBytes)
+        assert(mm.offHeapStorageMemoryUsed == baseline + size)
+      } finally {
+        HashJoinBuilder.clearHashTable(cloneKey, clone)
+      }
+      assert(mm.offHeapStorageMemoryUsed == baseline)
     }
   }
 
