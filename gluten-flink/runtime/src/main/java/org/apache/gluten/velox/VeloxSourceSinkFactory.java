@@ -18,6 +18,13 @@ package org.apache.gluten.velox;
 
 import org.apache.flink.api.dag.Transformation;
 import org.apache.flink.table.data.RowData;
+import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.types.logical.ArrayType;
+import org.apache.flink.table.types.logical.LogicalType;
+import org.apache.flink.table.types.logical.LogicalTypeRoot;
+import org.apache.flink.table.types.logical.MapType;
+import org.apache.flink.table.types.logical.MultisetType;
+import org.apache.flink.table.types.logical.RowType;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +59,42 @@ public interface VeloxSourceSinkFactory {
   Transformation<RowData> buildVeloxSource(
       Transformation<RowData> transformation, Map<String, Object> parameters);
 
+  /**
+   * Whether the transformation carries a binary column, at the top level or inside a nested type.
+   * The velox connectors have not been verified against Flink for binary values (print rejects
+   * VARBINARY, and the encodings may differ elsewhere), so such tables stay on Flink.
+   */
+  static boolean hasBinaryColumn(Transformation<RowData> transformation) {
+    if (!(transformation.getOutputType() instanceof InternalTypeInfo)) {
+      return false;
+    }
+    LogicalType type = ((InternalTypeInfo<?>) transformation.getOutputType()).toLogicalType();
+    return type instanceof RowType
+        && ((RowType) type).getChildren().stream().anyMatch(VeloxSourceSinkFactory::containsBinary);
+  }
+
+  private static boolean containsBinary(LogicalType type) {
+    LogicalTypeRoot root = type.getTypeRoot();
+    if (root == LogicalTypeRoot.BINARY || root == LogicalTypeRoot.VARBINARY) {
+      return true;
+    }
+    if (root == LogicalTypeRoot.ARRAY) {
+      return containsBinary(((ArrayType) type).getElementType());
+    }
+    if (root == LogicalTypeRoot.MULTISET) {
+      return containsBinary(((MultisetType) type).getElementType());
+    }
+    if (root == LogicalTypeRoot.MAP) {
+      MapType map = (MapType) type;
+      return containsBinary(map.getKeyType()) || containsBinary(map.getValueType());
+    }
+    if (root == LogicalTypeRoot.ROW) {
+      return ((RowType) type)
+          .getChildren().stream().anyMatch(VeloxSourceSinkFactory::containsBinary);
+    }
+    return false;
+  }
+
   /** Build sink transformation that offload the operator to velox. */
   Transformation<RowData> buildVeloxSink(
       Transformation<RowData> transformation, Map<String, Object> parameters);
@@ -59,6 +102,14 @@ public interface VeloxSourceSinkFactory {
   /** Choose the matched source/sink factory by given transformation. */
   private static Optional<VeloxSourceSinkFactory> getFactory(
       Transformation<RowData> transformation, Map<String, Object> parameters) {
+    if (hasBinaryColumn(transformation)) {
+      LOG.warn(
+          "The transformation {} carries a binary column, which the velox source/sink"
+              + " connectors do not support; we will use the flink original transformation"
+              + " instead.",
+          transformation.getName());
+      return Optional.empty();
+    }
     ServiceLoader<VeloxSourceSinkFactory> factories =
         ServiceLoader.load(VeloxSourceSinkFactory.class);
     try {
