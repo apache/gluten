@@ -276,8 +276,8 @@ std::unordered_map<std::string, std::string> makeParquetWriteSerdeParameters(
 }
 
 RowTypePtr makeParquetWriteSchema(const std::shared_ptr<::arrow::Schema>& schema) {
-  // Arrow's C++ map import drops key-field metadata. Spark writer schemas still
-  // identify NTZ unambiguously through the Arrow timestamp's empty timezone.
+  // Arrow C++ can drop field metadata on map keys and values. Spark writer schemas
+  // still identify NTZ through the Arrow timestamp's empty timezone.
   return asRowType(parquetWriteType(fromArrowSchema(schema), *::arrow::struct_(schema->fields())));
 }
 
