@@ -29,15 +29,18 @@ import org.apache.gluten.utils.ArrowAbiUtil
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.execution.datasources._
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
 import org.apache.spark.sql.utils.SparkSchemaUtil
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import org.apache.arrow.c.ArrowSchema
+import org.apache.arrow.vector.types.pojo.{Field, Schema}
 import org.apache.hadoop.fs.{FileStatus, Path}
 import org.apache.hadoop.mapreduce.TaskAttemptContext
 
 import java.io.IOException
+
+import scala.collection.JavaConverters._
 
 trait VeloxFormatWriterInjects extends GlutenFormatWriterInjectsBase {
   def createOutputWriter(
@@ -55,7 +58,7 @@ trait VeloxFormatWriterInjects extends GlutenFormatWriterInjectsBase {
       }
     }
 
-    val arrowSchema = SparkSchemaUtil.toArrowSchema(dataSchema)
+    val arrowSchema = VeloxFormatWriterInjects.nativeArrowSchema(dataSchema)
     val cSchema = ArrowSchema.allocateNew(ArrowBufferAllocators.contextInstance())
     var dsHandle = -1L
     val runtime = Runtimes.contextInstance(BackendsApiManager.getBackendName, "VeloxWriter")
@@ -101,6 +104,37 @@ trait VeloxFormatWriterInjects extends GlutenFormatWriterInjectsBase {
       options: Map[String, String],
       files: Seq[FileStatus]): Option[StructType] = {
     VeloxDataSourceUtil.readSchema(files)
+  }
+}
+
+object VeloxFormatWriterInjects {
+
+  /** The Arrow schema the native writer writes a file with. */
+  def nativeArrowSchema(dataSchema: StructType): Schema = SparkSchemaUtil.toArrowSchema(dataSchema)
+
+  /**
+   * The data schema with the field names the native writer writes, taken from
+   * [[nativeArrowSchema]], so a file written by Spark for the same write gets the same names.
+   */
+  def nativeWriteSchema(dataSchema: StructType): StructType =
+    withNames(dataSchema, nativeArrowSchema(dataSchema).getFields.asScala.toSeq)
+
+  private def withNames(struct: StructType, fields: Seq[Field]): StructType =
+    StructType(struct.fields.zip(fields).map {
+      case (f, arrowField) =>
+        f.copy(name = arrowField.getName, dataType = withNames(f.dataType, arrowField))
+    })
+
+  private def withNames(dt: DataType, field: Field): DataType = dt match {
+    case s: StructType => withNames(s, field.getChildren.asScala.toSeq)
+    case a: ArrayType =>
+      a.copy(elementType = withNames(a.elementType, field.getChildren.get(0)))
+    case m: MapType =>
+      val entries = field.getChildren.get(0).getChildren
+      m.copy(
+        keyType = withNames(m.keyType, entries.get(0)),
+        valueType = withNames(m.valueType, entries.get(1)))
+    case other => other
   }
 }
 
