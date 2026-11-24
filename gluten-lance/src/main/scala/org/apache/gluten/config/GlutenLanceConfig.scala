@@ -22,6 +22,7 @@ class GlutenLanceConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
   import GlutenLanceConfig._
 
   def enableNativeRead: Boolean = getConf(ENABLE_NATIVE_READ)
+  def enableNativeWrite: Boolean = getConf(ENABLE_NATIVE_WRITE)
 }
 
 object GlutenLanceConfig extends ConfigRegistry {
@@ -36,4 +37,14 @@ object GlutenLanceConfig extends ConfigRegistry {
         " fall back to vanilla Spark while scans of other formats stay offloaded.")
       .booleanConf
       .createWithDefault(true)
+
+  val ENABLE_NATIVE_WRITE: ConfigEntry[Boolean] =
+    buildConf("spark.gluten.sql.columnar.lance.enableNativeWrite")
+      .experimental()
+      .doc("Enable offloading Lance writes to the native backend. When disabled, Lance writes" +
+        " fall back to lance-spark's writer. Note the Velox backend additionally requires" +
+        " spark.gluten.sql.enable.enhancedFeatures and spark.gluten.sql.columnar.appendData to be" +
+        " enabled.")
+      .booleanConf
+      .createWithDefault(false)
 }
