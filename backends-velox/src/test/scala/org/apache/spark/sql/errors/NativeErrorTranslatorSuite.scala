@@ -116,6 +116,15 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
     }
   }
 
+  test("translates a long overflow error") {
+    val reason = "Reason: long overflow"
+    val native = new GlutenException(s"Exception: VeloxUserError\n$reason\nRetriable: False")
+    val translated = NativeErrorTranslator.translate(native)
+    assert(translated.getClass == classOf[ArithmeticException])
+    assert(translated.getMessage == "long overflow")
+    assert(translated.getCause eq native)
+  }
+
   test("reads the first non-null message in the cause chain") {
     val native = new GlutenException("Reason: Not a valid type for INTEGER")
     val wrapper = new RuntimeException(null, native)
