@@ -81,6 +81,15 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
     }
   }
 
+  test("translates a null map key error") {
+    val reason = "Reason: Cannot use null as map key!"
+    val native = new GlutenException(s"Exception: VeloxUserError\n$reason\nRetriable: False")
+    val translated = NativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkRuntimeException])
+    assert(translated.getMessage.startsWith("[NULL_MAP_KEY]"), translated.getMessage)
+    assert(translated.getCause eq native)
+  }
+
   test("translates a getbit position error on Spark 3.x only") {
     Seq(
       "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero." ->

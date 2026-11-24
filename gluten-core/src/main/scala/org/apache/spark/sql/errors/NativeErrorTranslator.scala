@@ -43,6 +43,9 @@ object NativeErrorTranslator extends Logging {
   private val DuplicatedMapKey =
     "(?m)^Reason: Duplicate map key (?:was found: (.*)|(.*) was found\\.)$".r
 
+  // Velox's message when a map is built with a null key.
+  private val NullMapKey = "(?m)^Reason: Cannot use null as map key!$".r
+
   // Velox's messages when getbit's position is negative or not below the bit width of its input,
   // e.g. "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero.".
   private val InvalidBitPosition =
@@ -63,6 +66,7 @@ object NativeErrorTranslator extends Logging {
           .orElse(toCharVarcharLengthException(message, error))
           .orElse(toUserRaisedException(message, error))
           .orElse(toDuplicatedMapKeyException(message, error))
+          .orElse(toNullMapKeyException(message, error))
           .orElse(toInvalidBitPositionException(message, error))
           .orElse(toNotNullAssertViolation(message, error))
     }
@@ -144,6 +148,22 @@ object NativeErrorTranslator extends Logging {
         new SparkRuntimeException(
           "DUPLICATED_MAP_KEY",
           Map("key" -> key, "mapKeyDedupPolicy" -> "\"spark.sql.mapKeyDedupPolicy\""),
+          error,
+          Array.empty[QueryContext],
+          "")
+    }
+  }
+
+  // Translates a Velox null map key error into the exception Spark throws for a null map key.
+  private def toNullMapKeyException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    NullMapKey.findFirstIn(message).map {
+      _ =>
+        // Builds the exception QueryExecutionErrors.nullAsMapKeyNotAllowedError builds.
+        new SparkRuntimeException(
+          "NULL_MAP_KEY",
+          Map.empty[String, String],
           error,
           Array.empty[QueryContext],
           "")
