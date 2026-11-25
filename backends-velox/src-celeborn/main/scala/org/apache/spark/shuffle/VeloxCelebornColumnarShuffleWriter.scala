@@ -140,6 +140,8 @@ class VeloxCelebornColumnarShuffleWriter[K, V](
       compressionBufferSize,
       clientPushBufferMaxSize,
       clientPushSortMemoryThreshold,
+      nativeBufferSize,
+      GlutenConfig.get.columnarShuffleMergeThreshold,
       celebornPartitionPusher
     )
 
