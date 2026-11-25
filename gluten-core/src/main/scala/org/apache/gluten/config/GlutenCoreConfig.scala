@@ -163,7 +163,7 @@ object GlutenCoreConfig extends ConfigRegistry {
       .createWithDefault(0.3d)
 
   val COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE =
-    buildConf("spark.gluten.memory.reservationBlockSize")
+    buildStaticConf("spark.gluten.memory.reservationBlockSize")
       .doc("Block size of native reservation listener reserve memory from Spark.")
       .bytesConf(ByteUnit.BYTE)
       .createWithDefaultString("8MB")
