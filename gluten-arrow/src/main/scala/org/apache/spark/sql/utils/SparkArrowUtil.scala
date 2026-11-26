@@ -99,20 +99,34 @@ object SparkArrowUtil {
     case _ => throw new UnsupportedOperationException(s"Unsupported data type: $dt")
   }
 
-  /** Maps field from Spark to Arrow. NOTE: timeZoneId required for TimestampType */
+  /**
+   * Maps field from Spark to Arrow. NOTE: timeZoneId required for TimestampType
+   *
+   * When `normalizeFieldNames` is true, the names of nested struct fields are normalized the way
+   * the Substrait plan normalizes them: lower case unless the analysis is case sensitive. A writer
+   * passes false, because the names it gets become the field names of the file it writes.
+   */
   private[utils] def toArrowField(
       name: String,
       dt: DataType,
       nullable: Boolean,
       timeZoneId: String,
-      largeVarTypes: Boolean = false): Field = {
+      largeVarTypes: Boolean = false,
+      normalizeFieldNames: Boolean = true): Field = {
     dt match {
       case ArrayType(elementType, containsNull) =>
         val fieldType = new FieldType(nullable, ArrowType.List.INSTANCE, null)
         new Field(
           name,
           fieldType,
-          Seq(toArrowField("element", elementType, containsNull, timeZoneId, largeVarTypes)).asJava)
+          Seq(
+            toArrowField(
+              "element",
+              elementType,
+              containsNull,
+              timeZoneId,
+              largeVarTypes,
+              normalizeFieldNames)).asJava)
       case StructType(fields) =>
         val fieldType = new FieldType(nullable, ArrowType.Struct.INSTANCE, null)
         new Field(
@@ -122,11 +136,12 @@ object SparkArrowUtil {
             .map(
               field =>
                 toArrowField(
-                  normalizeColName(field.name),
+                  if (normalizeFieldNames) normalizeColName(field.name) else field.name,
                   field.dataType,
                   field.nullable,
                   timeZoneId,
-                  largeVarTypes))
+                  largeVarTypes,
+                  normalizeFieldNames))
             .toSeq
             .asJava
         )
@@ -144,11 +159,12 @@ object SparkArrowUtil {
                 .add(MapVector.VALUE_NAME, valueType, nullable = valueContainsNull),
               nullable = false,
               timeZoneId,
-              largeVarTypes
+              largeVarTypes,
+              normalizeFieldNames
             )).asJava
         )
       case udt: UserDefinedType[_] =>
-        toArrowField(name, udt.sqlType, nullable, timeZoneId, largeVarTypes)
+        toArrowField(name, udt.sqlType, nullable, timeZoneId, largeVarTypes, normalizeFieldNames)
       case dataType =>
         val fieldType =
           new FieldType(nullable, toArrowType(dataType, timeZoneId, largeVarTypes), null)
@@ -178,13 +194,26 @@ object SparkArrowUtil {
     }
   }
 
-  /** Maps schema from Spark to Arrow. NOTE: timeZoneId required for TimestampType in StructType */
+  /**
+   * Maps schema from Spark to Arrow. NOTE: timeZoneId required for TimestampType in StructType
+   *
+   * Top-level field names are kept as they are. See [[toArrowField]] for `normalizeFieldNames`,
+   * which applies to the names of nested struct fields.
+   */
   def toArrowSchema(
       schema: StructType,
       timeZoneId: String,
-      largeVarTypes: Boolean = false): Schema = {
+      largeVarTypes: Boolean = false,
+      normalizeFieldNames: Boolean = true): Schema = {
     new Schema(schema.map {
-      field => toArrowField(field.name, field.dataType, field.nullable, timeZoneId, largeVarTypes)
+      field =>
+        toArrowField(
+          field.name,
+          field.dataType,
+          field.nullable,
+          timeZoneId,
+          largeVarTypes,
+          normalizeFieldNames)
     }.asJava)
   }
 

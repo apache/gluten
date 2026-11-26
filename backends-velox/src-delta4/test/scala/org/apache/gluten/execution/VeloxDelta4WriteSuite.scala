@@ -29,11 +29,13 @@ import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.ParquetMetadata
 import org.apache.parquet.hadoop.util.HadoopInputFile
-import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation}
+import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, Type}
 import org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.json4s.{JInt, JNothing}
 import org.json4s.jackson.JsonMethods.parse
+
+import java.util.Locale
 
 import scala.jdk.CollectionConverters._
 
@@ -332,6 +334,57 @@ class VeloxDelta4WriteSuite extends DeltaSQLCommandTest {
                 file.path)
           }
           assertRows(path)
+      }
+    }
+  }
+
+  // The names of a Parquet type and of all the types below it.
+  private def allFieldNames(t: Type): Seq[String] =
+    t.getName +: (if (t.isPrimitive) Nil
+                  else t.asGroupType.getFields.asScala.toSeq.flatMap(allFieldNames))
+
+  test("nested field names keep their case when spark.sql.caseSensitive is false") {
+    withSQLConf(SQLConf.CASE_SENSITIVE.key -> "false") {
+      withTempDir {
+        dir =>
+          val path = dir.getCanonicalPath
+          spark
+            .range(3)
+            .selectExpr(
+              "id",
+              "named_struct('userId', id, 'homeAddr', named_struct('zipCode', id * 10)) AS Info",
+              "array(named_struct('itemId', id)) AS itemList",
+              "map(CAST(id AS STRING), named_struct('itemCount', id)) AS itemsByKey"
+            )
+            .write
+            .format("delta")
+            .save(path)
+
+          val nestedNames = Seq("userId", "homeAddr", "zipCode", "itemId", "itemCount")
+          val files = footers(path)
+          assert(files.nonEmpty)
+          files.foreach {
+            case (file, footer) =>
+              assert(writtenByVelox(footer), file.path)
+              val names = allFieldNames(footer.getFileMetaData.getSchema)
+              assert(nestedNames.forall(names.contains), names)
+              assert(!nestedNames.map(_.toLowerCase(Locale.ROOT)).exists(names.contains), names)
+          }
+          // A case-sensitive reader finds the nested fields by their original names.
+          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
+            val rows = spark.read
+              .format("delta")
+              .load(path)
+              .orderBy("id")
+              .selectExpr(
+                "Info.userId",
+                "Info.homeAddr.zipCode",
+                "itemList[0].itemId",
+                "itemsByKey")
+            assert(
+              rows.collect().toSeq ==
+                (0L until 3L).map(i => Row(i, i * 10, i, Map(i.toString -> Row(i)))))
+          }
       }
     }
   }
