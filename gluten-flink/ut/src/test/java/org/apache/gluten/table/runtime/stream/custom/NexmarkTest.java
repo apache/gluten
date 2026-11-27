@@ -84,6 +84,8 @@ public class NexmarkTest {
   // - group aggregation with DISTINCT aggregates
   // - aggregate type mismatches between the Velox signature and the handler
   //   output column (e.g. Flink AVG(BIGINT) is BIGINT, Velox avg(BIGINT) is DOUBLE)
+  // - keyless window TVF aggregation before the empty-key state backend lands
+  // - two-stage (local-global) window TVF before the native local-global PR
   private static final List<String> UNSUPPORTED_FEATURE_MARKERS =
       List.of(
           "not yet migrated to operator-owned keyed state",
@@ -93,6 +95,7 @@ public class NexmarkTest {
           "does not support keyless windows yet",
           "does not support update-stream input yet",
           "does not support CUMULATE windows yet",
+          "does not support two-stage (local-global) execution yet",
           "supports TUMBLE windows in this PR");
 
   private static final Map<String, String> NEXMARK_VARIABLES =
