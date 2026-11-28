@@ -24,6 +24,7 @@ import org.apache.gluten.memory.memtarget.{MemoryTarget, Spiller}
 import org.apache.gluten.proto.{ShuffleWriterInfo, ShuffleWriterResult}
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.shuffle.{BoltShuffleWriterJniWrapper, BoltSplitResult}
+import org.apache.gluten.vectorized.BoltShuffleConfig
 
 import org.apache.spark._
 import org.apache.spark.memory.SparkMemoryUtil
@@ -56,11 +57,7 @@ class BoltCelebornColumnarShuffleWriter[K, V](
   private val runtime =
     Runtimes.contextInstance(BackendsApiManager.getBackendName, "CelebornShuffleWriter")
 
-  private val forceShuffleWriterType =
-    BoltConfig.get.forceShuffleWriterType
-
-  private val shuffleRowFormat =
-    BoltConfig.get.shuffleRowFormat
+  private val shuffleConfig = BoltShuffleConfig.fromSerializer(dep.serializer)
 
   private val useV2PreAllocSizeThreshold =
     BoltConfig.get.useV2PreallocSizeThreshold
@@ -119,7 +116,9 @@ class BoltCelebornColumnarShuffleWriter[K, V](
     builder.setPushBufferMaxSize(clientPushBufferMaxSize)
     builder.setShuffleBatchByteSize(BoltConfig.get.maxShuffleBatchByteSize)
     builder.setWriterType(BoltShuffleWriterJniWrapper.RSS_PARTITION_WRITER_TYPE)
-    builder.setForcedWriterType(forceShuffleWriterType)
+    builder.setForcedWriterType(shuffleConfig.forceShuffleWriterType)
+    builder.setPreferCellShuffle(shuffleConfig.preferCellShuffle)
+    builder.setCell(shuffleConfig.cell)
     builder.setUseV2PreallocThreshold(useV2PreAllocSizeThreshold)
     builder.setRowCompressionMinCols(rowVectorModeCompressionMinColumns)
     builder.setRowCompressionMaxBuffer(rowVectorModeCompressionMaxBufferSize)
@@ -128,7 +127,8 @@ class BoltCelebornColumnarShuffleWriter[K, V](
     builder.setAccumulateBatchMaxBatches(accumulateBatchMaxBatches)
     builder.setRecommendedC2RSize(recommendedColumn2RowSize)
     builder.setShuffleCheckRatio(shuffleCheckRatio)
-    builder.setRowFormat(shuffleRowFormat)
+    builder.setRowFormat(shuffleConfig.rowFormat)
+    builder.setRowBasedShuffleThreshold(shuffleConfig.rowBasedShuffleThreshold)
 
     builder.build()
   }

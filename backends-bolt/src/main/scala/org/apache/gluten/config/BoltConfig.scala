@@ -16,6 +16,9 @@
  */
 package org.apache.gluten.config
 
+import org.apache.gluten.proto.CellShuffleInfo
+import org.apache.gluten.vectorized.BoltShuffleConfig
+
 import org.apache.spark.network.util.ByteUnit
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.util.SparkShimVersionUtil
@@ -100,6 +103,33 @@ class BoltConfig(conf: SQLConf) extends GlutenConfig(conf) {
   def forceShuffleWriterType: Int = {
     getConf(FORCE_SHUFFLE_WRITER_TYPE)
   }
+
+  def shuffleConfig: BoltShuffleConfig = {
+    val uniffle = isUseUniffleShuffleManager
+    val writerType = forceShuffleWriterType
+    require(writerType != 4 || !uniffle, "Uniffle does not support the Cell shuffle writer")
+    BoltShuffleConfig(
+      shuffleRowFormat,
+      writerType,
+      rowBasedShuffleThreshold,
+      getConf(PREFER_CELL_SHUFFLE) && !uniffle,
+      CellShuffleInfo
+        .newBuilder()
+        .setEnableStringDictionary(getConf(CELL_ENABLE_STRING_DICTIONARY))
+        .setStringDictionaryProbeRowCount(getConf(CELL_STRING_DICTIONARY_PROBE_ROW_COUNT))
+        .setEnableNonTemporalStores(getConf(CELL_ENABLE_NON_TEMPORAL_STORES))
+        .setStreamCompression(getConf(CELL_STREAM_COMPRESSION))
+        .setNativeNestedTypes(getConf(CELL_NATIVE_NESTED_TYPES))
+        .setAdaptiveCompression(getConf(CELL_ADAPTIVE_COMPRESSION))
+        .setSpillMemoryBytes(getConf(CELL_SPILL_MEMORY_BYTES))
+        .setCellMemorySpillRatio(getConf(CELL_MEMORY_SPILL_RATIO))
+        .setCellSpillBytesPerStream(getConf(CELL_SPILL_BYTES_PER_STREAM))
+        .build()
+    )
+  }
+
+  def rowBasedShuffleThreshold: Long =
+    getConf(BOLT_ROW_BASED_SHUFFLE_THRESHOLD)
 
   def shuffleRowFormat: String =
     getConf(COLUMNAR_SHUFFLE_ROW_FORMAT)
@@ -985,9 +1015,116 @@ object BoltConfig extends ConfigRegistry {
       .internal()
       .intConf
       .checkValue(
-        v => v >= 0 && v <= 3,
-        "ShuffleWriterType should be 0(adaptive), 1(V1) or 2(V2) or 3(Sort-Based Row-Format)")
+        v => v >= 0 && v <= 4,
+        "ShuffleWriterType should be 0(adaptive), 1(V1), 2(V2), " +
+          "3(Sort-Based Row-Format) or 4(Cell)")
       .createWithDefault(0)
+
+  val DEFAULT_ROW_BASED_SHUFFLE_THRESHOLD: Long = 40000L
+
+  val PREFER_CELL_SHUFFLE =
+    buildConf("spark.gluten.sql.columnar.shuffle.preferCellShuffle")
+      .internal()
+      .doc("Use Cell for forced or adaptive V1/V2 on all partitionings. " +
+        "Forced row-based and adaptive row-based hash/range exchanges take precedence.")
+      .booleanConf
+      .createWithDefault(false)
+
+  val CELL_ENABLE_STRING_DICTIONARY =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.enableStringDictionary")
+      .internal()
+      .doc("Enable string dictionary encoding for Cell shuffle.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val CELL_STRING_DICTIONARY_PROBE_ROW_COUNT =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.stringDictionaryProbeRowCount")
+      .internal()
+      .doc(
+        "Minimum first-batch row count for Cell shuffle string dictionary probing. " +
+          "A smaller first batch disables dictionary encoding for the writer. " +
+          "0 enables all eligible string columns without probing, including all-null columns; " +
+          "runtime fallback still applies. Ignored when cell.enableStringDictionary is false.")
+      .longConf
+      .checkValue(
+        v => v >= 0L && v <= 0xffffffffL,
+        "Cell string dictionary probe row count must be within [0, 4294967295]")
+      .createWithDefault(64L)
+
+  val CELL_ENABLE_NON_TEMPORAL_STORES =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.enableNonTemporalStores")
+      .internal()
+      .doc(
+        "Enable explicit non-temporal stores in Cell shuffle where supported. " +
+          "Each write path still requires suitable sizes and alignment; " +
+          "paths without non-temporal writes use ordinary stores.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val CELL_STREAM_COMPRESSION =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.streamCompression")
+      .internal()
+      .doc("Enable stream compression for Cell shuffle.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val CELL_NATIVE_NESTED_TYPES =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.nativeNestedTypes")
+      .internal()
+      .doc("Use native nested type encoding for Cell shuffle. The reader and writer must use " +
+        "the same value; disabling this selects the nested type adapter.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val CELL_ADAPTIVE_COMPRESSION =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.adaptiveCompression")
+      .internal()
+      .doc("Enable adaptive compression for Cell shuffle.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val CELL_SPILL_MEMORY_BYTES =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.spillMemoryBytes")
+      .internal()
+      .doc(
+        "Maximum bytes of local Cell shuffle spill data retained in memory. " +
+          "-1 imposes no separate cap and allows growth until the first memory pressure; " +
+          "0 writes all spill data to disk. Does not apply to Celeborn.")
+      .bytesConf(ByteUnit.BYTE)
+      .checkValue(_ >= -1, "Cell spill memory bytes must be -1 or non-negative")
+      .createWithDefault(-1L)
+
+  val CELL_MEMORY_SPILL_RATIO =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.cellMemorySpillRatio")
+      .internal()
+      .doc(
+        "Cell chunk memory plus in-memory spill data threshold as a fraction of the smaller " +
+          "of the pool cap and task execution memory. Must be within [0, 2]; 0 or no memory " +
+          "limit disables it. This is a spill trigger, not a hard cap. Celeborn requests a " +
+          "window push at the next batch boundary instead of spilling.")
+      .doubleConf
+      .checkValue(v => v >= 0.0 && v <= 2.0, "Cell memory spill ratio must be within [0, 2]")
+      .createWithDefault(0.0)
+
+  val CELL_SPILL_BYTES_PER_STREAM =
+    buildConf("spark.gluten.sql.columnar.shuffle.cell.cellSpillBytesPerStream")
+      .internal()
+      .doc(
+        "Local Cell shuffle spills at batch boundaries when cell data exceeds the larger of " +
+          "64 MiB and partitions times streams times this byte count. It spills the largest " +
+          "partitions first until half the threshold remains.")
+      .bytesConf(ByteUnit.BYTE)
+      .checkValue(_ > 0, "Cell spill bytes per stream must be positive")
+      .createWithDefault(512L << 10)
+
+  val BOLT_ROW_BASED_SHUFFLE_THRESHOLD =
+    buildConf("spark.gluten.sql.columnar.shuffle.rowBasedShuffleThreshold")
+      .internal()
+      .doc("Additionally force row-based shuffle when the number of partitions multiplied by " +
+        "the number of columns is greater than this threshold.")
+      .longConf
+      .checkValue(_ > 0, "Row-based shuffle threshold must be positive")
+      .createWithDefault(DEFAULT_ROW_BASED_SHUFFLE_THRESHOLD)
 
   val COLUMNAR_SHUFFLE_ROW_FORMAT =
     buildConf("spark.gluten.sql.columnar.shuffle.rowFormat")

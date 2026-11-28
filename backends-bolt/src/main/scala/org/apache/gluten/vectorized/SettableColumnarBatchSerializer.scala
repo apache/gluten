@@ -16,8 +16,34 @@
  */
 package org.apache.gluten.vectorized
 
+import org.apache.gluten.config.BoltConfig
+import org.apache.gluten.proto.{CellShuffleInfo, ShuffleReaderInfo}
+
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.sql.execution.metric.SQLMetric
+
+case class BoltShuffleConfig(
+    rowFormat: String,
+    forceShuffleWriterType: Int,
+    rowBasedShuffleThreshold: Long = BoltConfig.DEFAULT_ROW_BASED_SHUFFLE_THRESHOLD,
+    preferCellShuffle: Boolean,
+    cell: CellShuffleInfo) {
+  def newReaderInfoBuilder(): ShuffleReaderInfo.Builder =
+    ShuffleReaderInfo
+      .newBuilder()
+      .setForcedWriterType(forceShuffleWriterType)
+      .setRowFormat(rowFormat)
+      .setRowBasedShuffleThreshold(rowBasedShuffleThreshold)
+      .setPreferCellShuffle(preferCellShuffle)
+      .setCellNativeNestedTypes(cell.getNativeNestedTypes)
+}
+
+object BoltShuffleConfig {
+  def fromSerializer(serializer: Serializer): BoltShuffleConfig = serializer match {
+    case s: SettableColumnarBatchSerializer => s.getShuffleConfig
+    case _ => BoltConfig.get.shuffleConfig
+  }
+}
 
 abstract class SettableColumnarBatchSerializer(
     val readBatchNumRows: SQLMetric,
@@ -34,6 +60,14 @@ abstract class SettableColumnarBatchSerializer(
 
   protected var numPartitions = -1
   protected var partitionShortName = ""
+
+  private var shuffleConfig = Option.empty[BoltShuffleConfig]
+
+  def setShuffleConfig(config: BoltShuffleConfig): Unit = {
+    shuffleConfig = Some(config)
+  }
+
+  def getShuffleConfig: BoltShuffleConfig = shuffleConfig.getOrElse(BoltConfig.get.shuffleConfig)
 
   // if true, return raw stream instead of columnar batch
   // if returnRawStream is False, then it cannot be modified anymore

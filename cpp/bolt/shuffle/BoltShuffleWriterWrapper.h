@@ -19,15 +19,17 @@
 
 #include <arrow/ipc/writer.h>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <utility>
 
 #include "bolt/row/RowFormat.h"
 #include "bolt/shuffle/sparksql/BoltShuffleWriter.h"
-#include "memory/ColumnarBatch.h"
+#include "memory/BoltColumnarBatch.h"
 #include "shuffle/RssClientWrapper.h"
 #include "shuffle/ShuffleWriterBase.h"
 #include "shuffle_writer_info.pb.h"
+#include "utils/Exception.h"
 #include "utils/StringUtil.h"
 
 namespace gluten {
@@ -44,6 +46,7 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
         .taskAttemptId = info.task_attempt_id(),
         .startPartitionId = info.start_partition_id(),
         .forceShuffleWriterType = info.forced_writer_type(),
+        .preferCellShuffle = info.prefer_cell_shuffle(),
         .useV2PreallocSizeThreshold = info.use_v2_prealloc_threshold(),
         .rowvectorModeCompressionMinColumns = info.row_compression_min_cols(),
         .rowvectorModeCompressionMaxBufferSize = info.row_compression_max_buffer(),
@@ -52,9 +55,30 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
         .accumulateBatchMaxBatches = info.accumulate_batch_max_batches(),
         .recommendedColumn2RowSize = info.recommended_c2r_size(),
         .shuffleCheckRatio = info.shuffle_check_ratio(),
+        .rowFormat = info.row_format() == "dense" ? bytedance::bolt::row::RowFormat::DENSE
+                                                  : bytedance::bolt::row::RowFormat::COMPACT,
+        .rowBasedShuffleThreshold = info.row_based_shuffle_threshold() > 0
+            ? info.row_based_shuffle_threshold()
+            : bytedance::bolt::shuffle::sparksql::kDefaultRowBasedShuffleThreshold,
     };
-    shuffleWriterOptions.rowFormat = info.row_format() == "dense" ? bytedance::bolt::row::RowFormat::DENSE
-                                                                  : bytedance::bolt::row::RowFormat::COMPACT;
+
+    if (info.has_cell()) {
+      const auto& cell = info.cell();
+      const auto probeRowCount = cell.string_dictionary_probe_row_count();
+      GLUTEN_CHECK(
+          probeRowCount >= 0 && probeRowCount <= std::numeric_limits<uint32_t>::max(),
+          "Cell string dictionary probe row count must be within [0, 4294967295]");
+      auto& options = shuffleWriterOptions.cellOptions;
+      options.enableStringDictionary = cell.enable_string_dictionary();
+      options.stringDictionaryProbeRowCount = static_cast<uint32_t>(probeRowCount);
+      options.enableNonTemporalStores = cell.enable_non_temporal_stores();
+      options.streamCompression = cell.stream_compression();
+      options.nativeNestedTypes = cell.native_nested_types();
+      options.adaptiveCompression = cell.adaptive_compression();
+      options.spillMemoryBytes = cell.spill_memory_bytes();
+      options.cellMemorySpillRatio = cell.cell_memory_spill_ratio();
+      options.cellSpillBytesPerStream = cell.cell_spill_bytes_per_stream();
+    }
 
     // Convert codec string into lowercase.
     std::string codecLower;
@@ -112,6 +136,7 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     metrics->set_flatten_time(m.flattenTime);
     metrics->set_data_size(m.dataSize);
     metrics->set_use_row_based(m.useRowBased);
+    metrics->set_use_cell_shuffle(m.useCellShuffle);
     metrics->set_total_bytes_written(m.totalBytesWritten);
     metrics->set_total_write_time(m.totalWriteTime);
     metrics->set_shuffle_write_time(m.shuffleWriteTime);
@@ -126,7 +151,8 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
       int64_t firstBatchFlatSize,
       bytedance::bolt::memory::MemoryPool* boltPool,
       arrow::MemoryPool* pool)
-      : shuffleWriter_(bytedance::bolt::shuffle::sparksql::BoltShuffleWriter::create(
+      : boltPool_(boltPool),
+        shuffleWriter_(bytedance::bolt::shuffle::sparksql::BoltShuffleWriter::createShuffleWriter(
             getOptionsFromInfo(info, rssClient),
             numColumnsExcludePid,
             firstBatchRowNumber,
@@ -136,11 +162,11 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
             pool)) {}
 
   BoltShuffleWriterWrapper(std::shared_ptr<bytedance::bolt::shuffle::sparksql::BoltShuffleWriter> shuffleWriter)
-      : shuffleWriter_(std::move(shuffleWriter)) {}
+      : boltPool_(shuffleWriter->boltPool()), shuffleWriter_(std::move(shuffleWriter)) {}
 
   virtual arrow::Status split(std::shared_ptr<ColumnarBatch> cb, int64_t memLimit) {
     // Note: if cb is a CompositeColumnarBatch, it will combine into one RowVector here.
-    auto boltColumnBatch = BoltColumnarBatch::from(shuffleWriter_->boltPool(), cb);
+    auto boltColumnBatch = BoltColumnarBatch::from(boltPool_, cb);
     BOLT_CHECK_NOT_NULL(boltColumnBatch);
     return shuffleWriter_->split(boltColumnBatch->getRowVector(), memLimit);
   }
@@ -209,6 +235,10 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     return shuffleWriter_->useRowBased();
   }
 
+  int64_t useCellShuffle() const override {
+    return shuffleWriter_->useCellShuffle();
+  }
+
   virtual int64_t totalConvertTime() const {
     return shuffleWriter_->totalConvertTime();
   }
@@ -240,7 +270,8 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
   virtual ~BoltShuffleWriterWrapper() {}
 
  private:
-  std::shared_ptr<bytedance::bolt::shuffle::sparksql::BoltShuffleWriter> shuffleWriter_;
+  bytedance::bolt::memory::MemoryPool* const boltPool_;
+  std::shared_ptr<bytedance::bolt::shuffle::sparksql::ShuffleWriter> shuffleWriter_;
 };
 
 } // namespace gluten

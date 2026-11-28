@@ -16,4 +16,7 @@ message ShuffleReaderInfo {
     string partition_short_name = 6;
     int32 forced_writer_type = 7;
     string row_format = 10;  // On-wire row format for row-based shuffle, "dense"/"compact". Must match the writer side.
+    int64 row_based_shuffle_threshold = 11;  // Must match the writer-side threshold
+    bool prefer_cell_shuffle = 12;  // Must match the writer-side preference
+    bool cell_native_nested_types = 13;  // Must match the writer-side Cell option
 }
