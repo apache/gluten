@@ -178,3 +178,17 @@ Type: ⚓ Static - can only be set before the Spark application starts; 🔄 Dyn
 | spark.gluten.sql.columnar.hybridExecution.gpuResource.amountPerTask | ⚓    | 0.1     | The GPU resource amount per task. This is used to limit GPU tasks to target nodes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | spark.gluten.sql.columnar.hybridExecution.gpuResource.name          | ⚓    | gpu     | The GPU resource name (Spark custom resource). This must match the resource name configured via spark.<component>.resource.<name>.* for GPU-stage scheduling to take effect.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
+
+### Experimental Velox Paimon reader
+
+`spark.gluten.sql.columnar.backend.velox.paimon.reader.enabled` defaults to `false`.
+When enabled with the existing Paimon source offload setting, qualified batch scans use
+structured table and logical-split metadata with the Velox Paimon connector. The default
+raw-file route is unchanged. The connector preserves all files and deletion vectors of
+one Java-planned split and does not select a new snapshot in native code.
+
+PK scans initially require integer/string keys, deduplicate, no sequence-field override,
+and a Velox baseline with merge-on-read, unknown delete-count handling and lookup merge.
+Unsupported native capabilities fail plan validation. Mixed-schema files and unsupported
+file formats fail explicitly; the reader does not switch implementations after output.
+This experimental path does not add native writes or change the ClickHouse SDK protocol.

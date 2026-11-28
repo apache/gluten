@@ -16,7 +16,9 @@
  */
 package org.apache.gluten.substrait.rel;
 
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import io.substrait.proto.AdvancedExtension;
 import io.substrait.proto.ReadRel;
 
 import java.util.ArrayList;
@@ -25,6 +27,8 @@ import java.util.List;
 import java.util.Map;
 
 public class PaimonLocalFilesNode extends LocalFilesNode {
+  private ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.NativeTableSpec nativeTable;
+  private List<ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.NativeReadSpec> nativeReads;
   private final List<byte[]> serializedSplits;
   private final String branch;
   private final Map<String, String> readOptions;
@@ -81,9 +85,41 @@ public class PaimonLocalFilesNode extends LocalFilesNode {
     this.readOptions = readOptions;
   }
 
+  /** Preserves one logical Paimon split per item, including all of its files and DVs. */
+  public PaimonLocalFilesNode(
+      Integer index,
+      ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.NativeTableSpec table,
+      List<ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.NativeReadSpec> reads,
+      List<String> preferredLocations) {
+    this(
+        index,
+        table.getTableName(),
+        "main",
+        Collections.emptyMap(),
+        Collections.nCopies(reads.size(), new byte[0]),
+        preferredLocations);
+    this.nativeTable = table;
+    this.nativeReads = new ArrayList<>(reads);
+  }
+
+  @Override
+  public ReadRel.LocalFiles toProtobuf() {
+    ReadRel.LocalFiles.Builder files = super.toProtobuf().toBuilder();
+    if (nativeTable != null) {
+      files.setAdvancedExtension(
+          AdvancedExtension.newBuilder().setEnhancement(Any.pack(nativeTable)));
+    }
+    return files.build();
+  }
+
   @Override
   protected void processFileBuilder(ReadRel.LocalFiles.FileOrFiles.Builder fileBuilder, int index) {
-    if (serializedSplits != null) {
+    if (nativeReads != null) {
+      fileBuilder.setPaimon(
+          ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.newBuilder()
+              .setNativeRead(nativeReads.get(index))
+              .build());
+    } else if (serializedSplits != null) {
       ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec splitReadSpec =
           ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec.newBuilder()
               .setTablePath(getPaths().get(index))

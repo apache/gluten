@@ -251,6 +251,46 @@ message ReadRel {
       }
 
       message PaimonReadOptions {
+        // Structured input for the Velox connector. Independent of the CH SDK payload.
+        message NativeTableSpec {
+          uint32 version = 1;
+          string table_name = 2;
+          int64 schema_id = 3;
+          NamedStruct schema = 4;
+          repeated int32 field_ids = 5;
+          repeated string primary_keys = 6;
+          repeated string partition_keys = 7;
+          map<string, string> options = 8;
+        }
+        message NativeDeletionFile {
+          string path = 1;
+          uint64 offset = 2;
+          uint64 length = 3;
+          optional uint64 cardinality = 4;
+        }
+        message NativeDataFile {
+          string path = 1;
+          string format = 2;
+          uint64 size = 3;
+          uint64 row_count = 4;
+          int32 level = 5;
+          int64 min_sequence_number = 6;
+          int64 max_sequence_number = 7;
+          optional int64 delete_row_count = 8;
+          int64 creation_time_ms = 9;
+          string source = 10;
+          NativeDeletionFile deletion_file = 11;
+          int64 schema_id = 12;
+        }
+        message NativeReadSpec {
+          NativeTableSpec table = 1;
+          int64 snapshot_id = 2;
+          bool raw_convertible = 3;
+          repeated NativeDataFile data_files = 4;
+          map<string, string> partition_values = 5;
+          repeated string null_partition_keys = 6;
+          int32 bucket = 7;
+        }
         message PaimonSplitReadSpec {
           bytes serialized_data_split = 1;
           string table_path = 2;
@@ -270,6 +310,7 @@ message ReadRel {
         repeated string primary_keys = 9;
         // Native Paimon reader input.
         optional PaimonSplitReadSpec split_read_spec = 10;
+        optional NativeReadSpec native_read = 11;
       }
 
       // File reading options

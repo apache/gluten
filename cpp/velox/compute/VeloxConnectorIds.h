@@ -28,9 +28,11 @@ struct VeloxConnectorIds {
   std::string iterator;
   std::string kafka;
   std::string cudfHive;
+  std::string paimon;
   bool hiveRegistered{false};
   bool icebergRegistered{false};
   bool deltaRegistered{false};
+  bool paimonRegistered{false};
   bool iteratorRegistered{false};
   bool kafkaRegistered{false};
   bool cudfHiveRegistered{false};

@@ -156,6 +156,9 @@ class SubstraitToVeloxPlanConverter {
   // Construct a table scan node accepting value streams as input.
   core::PlanNodePtr constructValueStreamNode(const ::substrait::ReadRel& sRead, int32_t streamIdx);
 
+  // Paimon reads preserve complete logical splits instead of flattening files.
+  core::PlanNodePtr constructPaimonScanNode(const ::substrait::ReadRel& readRel);
+
   // Construct a cuDF value stream node.
   core::PlanNodePtr constructCudfValueStreamNode(const ::substrait::ReadRel& sRead, int32_t streamIdx);
 
