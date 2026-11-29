@@ -215,8 +215,13 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
           s"${SQLConf.IGNORE_MISSING_FILES.key} (${SQLConf.get.ignoreMissingFiles}).")
     }
 
-    // The native scan fails on a corrupt file, where Spark skips it, so fall back.
-    if (ignoreCorruptFiles) {
+    // The native scan fails on a corrupt file, where Spark skips it, so fall back. A MergeTree
+    // scan stays native, as Spark can't read MergeTree parts.
+    if (
+      ignoreCorruptFiles &&
+      fileFormat != ReadFileFormat.MergeTreeReadFormat &&
+      GlutenConfig.get.scanFallbackOnIgnoreCorruptFilesEnabled
+    ) {
       return ValidationResult.failed(
         "The native scan can't skip corrupt files, which ignoreCorruptFiles asks for.")
     }

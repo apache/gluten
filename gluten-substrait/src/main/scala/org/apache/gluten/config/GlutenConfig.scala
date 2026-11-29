@@ -180,6 +180,9 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
   def scanFallbackOnExistenceDefaultsEnabled: Boolean =
     getConf(SCAN_FALLBACK_ON_EXISTENCE_DEFAULTS_ENABLED)
 
+  def scanFallbackOnIgnoreCorruptFilesEnabled: Boolean =
+    getConf(SCAN_FALLBACK_ON_IGNORE_CORRUPT_FILES_ENABLED)
+
   // Whether to use GlutenShuffleManager (experimental).
   def isUseGlutenShuffleManager: Boolean =
     conf
@@ -1695,6 +1698,17 @@ object GlutenConfig extends ConfigRegistry {
           "populated files also fall back. Set false only if all read files contain the columns " +
           "or incorrect results for missing fields are acceptable. Native readers do not " +
           "materialize these defaults; other fallback checks still apply.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val SCAN_FALLBACK_ON_IGNORE_CORRUPT_FILES_ENABLED =
+    buildConf("spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled")
+      .doc(
+        "When true, file source and Hive table scans fall back to Spark when Spark would " +
+          "skip corrupt files (spark.sql.files.ignoreCorruptFiles or the ignoreCorruptFiles " +
+          "read option, or spark.files.ignoreCorruptFiles for Hive tables before Spark 4.0), " +
+          "also when no file is corrupt. Set false to keep these scans native, where a corrupt " +
+          "file fails the query. ClickHouse MergeTree scans stay native either way.")
       .booleanConf
       .createWithDefault(true)
 

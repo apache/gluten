@@ -459,5 +459,17 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
             }
         }
     }
+
+    // With the fallback disabled, the scan stays native and fails on the corrupt file
+    withTempDir {
+      dir =>
+        withSQLConf(
+          SQLConf.IGNORE_CORRUPT_FILES.key -> "true",
+          GlutenConfig.SCAN_FALLBACK_ON_IGNORE_CORRUPT_FILES_ENABLED.key -> "false") {
+          val df = readWithCorruptFile(dir.getCanonicalPath, Map.empty)
+          intercept[Exception](df.collect())
+          assert(isOffloaded(df))
+        }
+    }
   }
 }
