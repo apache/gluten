@@ -219,6 +219,8 @@ object GlutenIcebergSourceUtil {
    * Scan#toBatch().planInputPartitions(), and was the root cause of the DPP regression from
    * https://github.com/apache/gluten/issues/12712 when a prior revision of this fix read paths from
    * BatchScanExecTransformerBase#finalPartitions).
+   *
+   * A scan that plans no data files reports Parquet, since there is nothing to read.
    */
   def getFileFormatAndRootPaths(
       sparkScan: Scan,
@@ -246,7 +248,12 @@ object GlutenIcebergSourceUtil {
       }
     }
 
-    asFileScanTask(getScanTasks(sparkScan).toList).foreach {
+    val tasks = asFileScanTask(getScanTasks(sparkScan).toList)
+    if (tasks.isEmpty) {
+      return (ReadFileFormat.ParquetReadFormat, Seq.empty)
+    }
+
+    tasks.foreach {
       task =>
         val currentFileFormat = convertFileFormat(task.file().format())
         if (fileFormat == ReadFileFormat.UnknownFormat) {
@@ -262,18 +269,19 @@ object GlutenIcebergSourceUtil {
     }
 
     if (fileFormat == ReadFileFormat.UnknownFormat) {
-      fileFormat = convertFileFormat(
-        FileFormat.fromString(
-          PropertyUtil.propertyAsString(
-            getTable(sparkScan).properties(),
-            TableProperties.DEFAULT_FILE_FORMAT,
-            TableProperties.DEFAULT_FILE_FORMAT_DEFAULT)))
+      throw new GlutenNotSupportException("Iceberg Only support parquet and orc file format.")
     }
     (fileFormat, rootPathsBuilder.result())
   }
 
   def getReadPartitionSchema(sparkScan: Scan): StructType = {
-    asFileScanTask(getScanTasks(sparkScan).toList).foreach {
+    val tasks = asFileScanTask(getScanTasks(sparkScan).toList)
+    // No splits are generated, so this schema never lays out any output rows.
+    if (tasks.isEmpty) {
+      return new StructType()
+    }
+
+    tasks.foreach {
       task =>
         val spec = task.spec()
         if (spec.isPartitioned) {
@@ -308,7 +316,7 @@ object GlutenIcebergSourceUtil {
           return new StructType()
         }
     }
-    new StructType()
+    throw new UnsupportedOperationException("Failed to get partition schema from iceberg scan.")
   }
 
   def getTable(sparkScan: Scan): Table = sparkScan match {

@@ -627,10 +627,23 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
   }
 
   test("iceberg scan with no data files") {
-    withTable("iceberg_empty", "iceberg_pruned") {
+    withTable("iceberg_empty", "iceberg_empty_orc", "iceberg_empty_avro", "iceberg_pruned") {
       spark.sql("create table iceberg_empty (id int, name string) using iceberg")
       runQueryAndCompare("select * from iceberg_empty") {
         checkGlutenPlan[IcebergScanTransformer]
+      }
+
+      // The default write format doesn't matter when there is nothing to read; scans that plan
+      // files still validate their real format.
+      Seq("orc", "avro").foreach {
+        format =>
+          spark.sql(s"""
+                       |create table iceberg_empty_$format (id int) using iceberg
+                       | tblproperties ('write.format.default' = '$format')
+                       |""".stripMargin)
+          runQueryAndCompare(s"select * from iceberg_empty_$format") {
+            checkGlutenPlan[IcebergScanTransformer]
+          }
       }
 
       spark.sql("""
