@@ -445,12 +445,36 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
         checkSparkPlan[ProjectExec]
       }
 
-      runQueryAndCompare("""select to_json(named_struct('A"B', a)) from t""") {
-        checkSparkPlan[ProjectExec]
+      Seq("""A"B""", """a"b""").foreach {
+        fieldName =>
+          runQueryAndCompare(s"select to_json(named_struct('$fieldName', a)) from t") {
+            checkSparkPlan[ProjectExec]
+          }
       }
 
       withSQLConf("spark.gluten.sql.columnar.backend.velox.cast_match_struct_by_name" -> "true") {
         runQueryAndCompare("select to_json(e) from t") {
+          checkSparkPlan[ProjectExec]
+        }
+      }
+    }
+  }
+
+  test("to_json falls back when restoring field names requires a timestamp cast") {
+    withTable("json_events") {
+      spark.sql("""
+                  |CREATE TABLE json_events USING parquet AS
+                  |SELECT id, timestamp_micros(id) AS event_time FROM range(3)
+                  |""".stripMargin)
+      withSQLConf("spark.sql.caseSensitive" -> "false") {
+        runQueryAndCompare(
+          "SELECT to_json(named_struct('eventid', id, 'eventtime', event_time)) FROM json_events") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+
+        // Native cast validation rejects the unchanged TIMESTAMP child of the renamed struct.
+        runQueryAndCompare(
+          "SELECT to_json(named_struct('eventId', id, 'eventTime', event_time)) FROM json_events") {
           checkSparkPlan[ProjectExec]
         }
       }
