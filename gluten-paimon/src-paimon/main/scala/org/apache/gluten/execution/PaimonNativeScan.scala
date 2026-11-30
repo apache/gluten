@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.expression.ConverterUtils
 
-import io.substrait.proto.{NamedStruct, ReadRel, Type}
+import io.substrait.proto.{NamedStruct, Type}
 import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.{NativeDataFile, NativeDeletionFile, NativeReadSpec, NativeTableSpec}
 import org.apache.paimon.spark.SparkTypeUtils
 import org.apache.paimon.table.FileStoreTable

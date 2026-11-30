@@ -37,7 +37,6 @@ import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.Scan
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
-import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
@@ -73,7 +72,7 @@ case class PaimonScanTransformer(
 
   private def nativeReaderEnabled: Boolean =
     BackendsApiManager.getBackendName == "velox" &&
-      SQLConf.get.getConf(GlutenConfig.VELOX_PAIMON_READER_ENABLED)
+      GlutenConfig.get.getConf(GlutenConfig.VELOX_PAIMON_READER_ENABLED)
 
   override protected def makeReadRel(
       context: SubstraitContext,
