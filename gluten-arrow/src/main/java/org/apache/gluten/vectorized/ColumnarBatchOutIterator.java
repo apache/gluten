@@ -18,7 +18,7 @@ package org.apache.gluten.vectorized;
 
 import org.apache.gluten.columnarbatch.ColumnarBatches;
 import org.apache.gluten.exception.GlutenException;
-import org.apache.gluten.exception.NativeCastException;
+import org.apache.gluten.exception.GlutenNativeException;
 import org.apache.gluten.iterator.ClosableIterator;
 import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.RuntimeAware;
@@ -143,13 +143,14 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     if (e instanceof SparkThrowable && e instanceof RuntimeException) {
       return (RuntimeException) e;
     }
-    if (e instanceof NativeCastException) {
-      // The native side attributed this error to a cast. The message-based translations below
-      // target other errors, and a cast reason can contain user data.
-      NativeCastException nativeCast = (NativeCastException) e;
-      RuntimeException castEx =
-          GlutenCastErrors.fromNativeReason(nativeCast.getReason(), nativeCast);
-      return castEx != null ? castEx : nativeCast;
+    if (e instanceof GlutenNativeException) {
+      GlutenNativeException nativeError = (GlutenNativeException) e;
+      if ("cast".equals(nativeError.getFunctionName())) {
+        // A cast reason can contain user data. Don't try the unrelated message rules below.
+        RuntimeException castEx =
+            GlutenCastErrors.fromNativeReason(nativeError.getReason(), nativeError);
+        return castEx != null ? castEx : nativeError;
+      }
     }
     RuntimeException translated = NativeErrorTranslator.translate(e);
     if (translated != null) {

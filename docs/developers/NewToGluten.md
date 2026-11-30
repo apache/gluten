@@ -187,23 +187,23 @@ Native C++ iterators throw the original Velox error, even when a JVM is loaded.
 Velox registers a `JniExceptionMetadataRegistration` provider (see
 [Java exceptions crossing native code](#java-exceptions-crossing-native-code))
 for `USER` / `INVALID_ARGUMENT` errors whose reason starts with `Cannot cast `
-and that `ExpressionExceptionProperties` attribute to a built-in `cast`, so the
-boundary raises them as `NativeCastException`. If a field contains a NUL, the
-diagnostic is built from Velox's length-aware fields and original captured stack
-rather than the NUL-terminated `what()` string.
+and that `ExpressionExceptionProperties` attribute to a built-in `cast`. The
+JNI boundary reports these as `GlutenNativeException` with function name `cast`.
+If a field contains a NUL, the diagnostic is built from Velox's length-aware
+fields and original captured stack rather than the NUL-terminated `what()` string.
 
-`ColumnarBatchOutIterator` translates recognized numeric overflow, decimal precision,
-and string-to-integral failures using Spark's `QueryExecutionErrors` factories and
-retains the native diagnostic as the cause. Recognition depends on the pinned
-Velox cast-reason grammar, not diagnostic stack traces. Unrecognized types or
-reasons and ambiguous unescaped string delimiters keep `NativeCastException`.
+`ColumnarBatchOutIterator` checks the function name before translating numeric
+overflow, decimal precision, and string-to-integral failures into Spark exceptions.
+The `GlutenNativeException` is kept as the cause. Recognition depends on the
+pinned Velox cast-reason grammar, not diagnostic stack traces. Unrecognized types
+or reasons and ambiguous unescaped string delimiters keep the original exception.
 For string-to-integral failures, Spark's exact parser checks the reported value
 against the target type. If Spark accepts it, the iterator preserves the native
 failure rather than reporting `CAST_INVALID_INPUT`.
-The message-based translations for other native errors don't apply to it,
-because a cast reason can contain user data. The iterator returns Spark
-exceptions unchanged, including those from nested native iterators, so Spark 4
-reports them instead of "Job aborted". Velox doesn't carry the SQL query
+The iterator never applies unrelated message-based rules to a cast reason, which
+can contain user data. Other functions keep their existing handling. Spark exceptions
+from nested native iterators pass through unchanged, so Spark 4 reports them
+instead of "Job aborted". Velox doesn't carry the SQL query
 context, so `CAST_INVALID_INPUT` and `NUMERIC_VALUE_OUT_OF_RANGE` errors have
 none. When updating Velox, run the native cast-attribution and JVM
 exception-metadata tests together. Cast evaluation and ANSI, legacy, and TRY

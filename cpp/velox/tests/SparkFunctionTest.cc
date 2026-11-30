@@ -388,6 +388,7 @@ TEST_F(SparkFunctionTest, nativeCastExceptionAttribution) {
     } catch (const VeloxException& error) {
       auto metadata = gluten::describeNativeCastException(error);
       ASSERT_TRUE(metadata.has_value()) << error.what();
+      EXPECT_EQ(metadata->functionName, "cast");
       EXPECT_EQ(metadata->reason, reason);
     }
   }

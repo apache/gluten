@@ -16,13 +16,11 @@
  */
 package org.apache.gluten.vectorized
 
-import org.apache.gluten.exception.{GlutenException, NativeCastException}
+import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 
 import org.apache.spark.SparkFunSuite
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.sql.vectorized.ColumnarBatch
-
-import java.nio.charset.StandardCharsets.UTF_8
 
 class ColumnarBatchOutIteratorExceptionSuite extends SparkFunSuite {
   private def iterator(error: RuntimeException): ColumnarBatchOutIterator = {
@@ -38,8 +36,7 @@ class ColumnarBatchOutIteratorExceptionSuite extends SparkFunSuite {
   test("specific native cast translation precedes GlutenException pass-through") {
     Seq(true, false).foreach {
       hasNext =>
-        val original =
-          new NativeCastException(overflow.getBytes(UTF_8), "native trace".getBytes(UTF_8))
+        val original = new GlutenNativeException("cast", overflow, "native trace")
         val it = iterator(original)
         val error = intercept[ArithmeticException] {
           if (hasNext) it.hasNext() else it.next()
@@ -50,17 +47,19 @@ class ColumnarBatchOutIteratorExceptionSuite extends SparkFunSuite {
     }
   }
 
-  test("an existing GlutenException with cast-like text is returned unchanged") {
-    val original = new GlutenException(overflow)
-    val error = intercept[GlutenException] {
-      iterator(original).hasNext()
+  test("cast-like text alone does not classify an error as a cast failure") {
+    Seq(
+      new GlutenException(overflow),
+      new GlutenNativeException("", overflow, "native trace"),
+      new GlutenNativeException("divide", overflow, "native trace")).foreach {
+      original =>
+        val error = intercept[GlutenException](iterator(original).hasNext())
+        assert(error eq original)
     }
-    assert(error eq original)
   }
 
   test("a Spark exception from a nested iterator is returned unchanged") {
-    val original =
-      new NativeCastException(overflow.getBytes(UTF_8), "native trace".getBytes(UTF_8))
+    val original = new GlutenNativeException("cast", overflow, "native trace")
     val translated = intercept[ArithmeticException](iterator(original).next())
     Seq(true, false).foreach {
       hasNext =>
@@ -73,22 +72,22 @@ class ColumnarBatchOutIteratorExceptionSuite extends SparkFunSuite {
   }
 
   test("untranslated native casts retain their original exception and diagnostic") {
-    val diagnostic = "Not a valid type for x".getBytes(UTF_8)
+    val diagnostic = "Not a valid type for x"
     val validForSpark = "Cannot cast VARCHAR '\u000042' to INTEGER. Invalid leading character: \"\""
     Seq("unknown", validForSpark).foreach {
       reason =>
-        val original = new NativeCastException(reason.getBytes(UTF_8), diagnostic)
-        val error = intercept[NativeCastException](iterator(original).next())
+        val original = new GlutenNativeException("cast", reason, diagnostic)
+        val error = intercept[GlutenNativeException](iterator(original).next())
         assert(error eq original)
     }
   }
 
-  test("native string input survives UTF-8 transport and translation") {
+  test("string cast translation keeps the full native reason and cause") {
     // scalastyle:off nonascii
     val value = "bad'\"\\\n\r\t\u0000\u00e9\uD83D\uDE00"
     // scalastyle:on nonascii
     val reason = s"""Cannot cast VARCHAR '$value' to INTEGER. Invalid leading character: """""
-    val original = new NativeCastException(reason.getBytes(UTF_8), "native trace".getBytes(UTF_8))
+    val original = new GlutenNativeException("cast", reason, "native trace")
     val error = intercept[NumberFormatException](iterator(original).next())
     assert(original.getReason == reason)
     assert(error.getCause eq original)
@@ -103,13 +102,12 @@ class ColumnarBatchOutIteratorExceptionSuite extends SparkFunSuite {
   }
 
   test("schema conversion precedes GlutenException pass-through and preserves the cause") {
-    Seq("not allowed for requested type", "Not a valid type for").foreach {
-      message =>
-        val original = new GlutenException(message)
-        val error = intercept[SchemaColumnConvertNotSupportedException] {
-          iterator(original).hasNext()
-        }
-        assert(error.getCause eq original)
+    for {
+      message <- Seq("not allowed for requested type", "Not a valid type for")
+      original <- Seq(new GlutenException(message), new GlutenNativeException("scan", "", message))
+    } {
+      val error = intercept[SchemaColumnConvertNotSupportedException](iterator(original).hasNext())
+      assert(error.getCause eq original)
     }
   }
 }
