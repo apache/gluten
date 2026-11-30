@@ -148,6 +148,16 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
   private static final Pattern DUPLICATED_MAP_KEY =
       Pattern.compile(
           "^Reason: Duplicate map key (?:was found: (.*)|(.*) was found\\.)$", Pattern.MULTILINE);
+  // Velox's messages when getbit's position is negative or not below the bit width of its input,
+  // e.g. "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero.".
+  private static final Pattern INVALID_BIT_POSITION =
+      Pattern.compile(
+          "\\((-?\\d+) vs\\. -?\\d+\\) The value of 'pos' argument must "
+              + "(be greater than or equal to zero|not exceed the number of bits in 'x' - 1)\\.");
+
+  // Velox's message when assert_not_null finds a null in a non-nullable field.
+  private static final Pattern NOT_NULL_ASSERT_VIOLATED =
+      Pattern.compile("^Reason: Null value appeared in non-nullable field$", Pattern.MULTILINE);
 
   /**
    * Translates a Velox type conversion error into a SchemaColumnConvertNotSupportedException.
@@ -194,6 +204,38 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     return new SparkRuntimeException(
         "DUPLICATED_MAP_KEY",
         new Map.Map2<>("key", key, "mapKeyDedupPolicy", "\"spark.sql.mapKeyDedupPolicy\""),
+   * Translates a Velox getbit position check failure into the exception Spark 3.x throws for a
+   * position outside the bits of its input. Returns null if the message does not indicate one.
+   */
+  private static RuntimeException translateToInvalidBitPositionException(String msg, Exception e) {
+    // Spark 4.x names the function, getbit or bit_get, in this error, and Velox's message does not.
+    if (SparkVersionUtil.gteSpark40()) {
+      return null;
+    }
+    Matcher matcher = INVALID_BIT_POSITION.matcher(msg);
+    if (!matcher.find()) {
+      return null;
+    }
+    String reason =
+        matcher.group(2).startsWith("be") ? "is less than zero" : "exceeds the bit upper limit";
+    return new IllegalArgumentException(
+        "Invalid bit position: " + matcher.group(1) + " " + reason, e);
+  }
+
+  /**
+   * Translates a Velox assert_not_null failure into the exception Spark throws for a null in a
+   * non-nullable field. Returns null if the message does not indicate one.
+   */
+  private static RuntimeException translateToNotNullAssertViolation(String msg, Exception e) {
+    // Spark 3.x throws a NullPointerException whose message names the field instead.
+    if (!SparkVersionUtil.gteSpark40() || !NOT_NULL_ASSERT_VIOLATED.matcher(msg).find()) {
+      return null;
+    }
+    // Builds the exception QueryExecutionErrors.notNullAssertViolation builds. Velox's message
+    // does not name the field, so the path is "\n\n", the value Spark uses when it has none.
+    return new SparkRuntimeException(
+        "NOT_NULL_ASSERT_VIOLATION",
+        new Map.Map1<>("walkedTypePath", "\n\n"),
         e,
         new QueryContext[0],
         "");
@@ -215,6 +257,13 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
       RuntimeException mapKeyEx = translateToDuplicatedMapKeyException(msg, e);
       if (mapKeyEx != null) {
         return mapKeyEx;
+      RuntimeException bitPositionEx = translateToInvalidBitPositionException(msg, e);
+      if (bitPositionEx != null) {
+        return bitPositionEx;
+      }
+      RuntimeException notNullEx = translateToNotNullAssertViolation(msg, e);
+      if (notNullEx != null) {
+        return notNullEx;
       }
     }
     // A GlutenException raised by native/nested code is already translated; return it
