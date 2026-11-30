@@ -121,9 +121,13 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
    *
    * Recurses into finalized AQE subqueries and query stages, and into each visited operator's
    * `innerChildren`. Unfinished AQE subqueries are skipped because their columnar rules have not
-   * run yet; their plans are checked when AQE prepares their stages. Subqueries reached purely via
-   * expressions on a vanilla Spark plan are not visited here; callers that need full subquery
-   * coverage should use [[processPlan]], which performs an explicit subquery walk.
+   * run yet; their plans are checked when AQE prepares their stages. A subquery that never
+   * executes, e.g. one skipped because of a LIMIT, is therefore omitted from the fallback stats.
+   * Subqueries reached purely via expressions on a vanilla Spark plan are not visited here; callers
+   * that need full subquery coverage should use [[processPlan]], which performs an explicit
+   * subquery walk.
+   *
+   * Each node instance is visited at most once, even if it is reachable through multiple paths.
    */
   def visitFallbackNodes(
       plan: QueryPlan[_],
@@ -163,7 +167,7 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
               case p: GlutenPlan =>
                 onGluten(p)
                 p.innerChildren.foreach(visit)
-              case _: BaseSubqueryExec =>
+              case _: SubqueryExec =>
               case p: SparkPlan =>
                 onFallback(p, fallbackReason(p))
                 p.innerChildren.foreach(visit)
