@@ -148,6 +148,7 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
   private static final Pattern DUPLICATED_MAP_KEY =
       Pattern.compile(
           "^Reason: Duplicate map key (?:was found: (.*)|(.*) was found\\.)$", Pattern.MULTILINE);
+
   // Velox's messages when getbit's position is negative or not below the bit width of its input,
   // e.g. "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero.".
   private static final Pattern INVALID_BIT_POSITION =
@@ -204,6 +205,12 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     return new SparkRuntimeException(
         "DUPLICATED_MAP_KEY",
         new Map.Map2<>("key", key, "mapKeyDedupPolicy", "\"spark.sql.mapKeyDedupPolicy\""),
+        e,
+        new QueryContext[0],
+        "");
+  }
+
+  /**
    * Translates a Velox getbit position check failure into the exception Spark 3.x throws for a
    * position outside the bits of its input. Returns null if the message does not indicate one.
    */
@@ -257,6 +264,7 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
       RuntimeException mapKeyEx = translateToDuplicatedMapKeyException(msg, e);
       if (mapKeyEx != null) {
         return mapKeyEx;
+      }
       RuntimeException bitPositionEx = translateToInvalidBitPositionException(msg, e);
       if (bitPositionEx != null) {
         return bitPositionEx;
