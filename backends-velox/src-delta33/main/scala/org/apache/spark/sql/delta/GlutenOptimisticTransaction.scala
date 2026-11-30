@@ -31,7 +31,7 @@ import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.DateType
+import org.apache.spark.sql.types.{DateType, TimestampType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
@@ -79,21 +79,6 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       logInfo("Writing with vanilla Delta to honor Parquet encryption or maxRecordsPerFile.")
       return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
     }
-    // Velox does not rebase dates or reject ancient dates. Check nested data columns too
-    // partition only dates are stored in directory names, not Parquet data columns.
-    val hasDateData = inputData.schema.fields.exists {
-      field =>
-        !metadata.partitionColumns.exists(spark.sessionState.conf.resolver(_, field.name)) &&
-        SchemaUtils.typeExistsRecursively(field.dataType)(_ == DateType)
-    }
-    if (
-      hasDateData &&
-      !spark.sessionState.conf.getConf(SQLConf.PARQUET_REBASE_MODE_IN_WRITE)
-        .equalsIgnoreCase("CORRECTED")
-    ) {
-      logInfo("Writing with vanilla Delta to honor the DATE rebase policy.")
-      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
-    }
     hasWritten = true
 
     val (data, partitionSchema) = performCDCPartition(inputData)
@@ -106,6 +91,27 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     val trackIdentityHighWaterMarks = trackHighWaterMarks.getOrElse(trackFromData)
 
     val partitioningColumns = getPartitioningColumns(partitionSchema, output)
+
+    // As in the Delta 4.x write gate, check the normalized output so generated columns are included.
+    // Partition-only values live in directory names rather than Parquet data columns.
+    val dataOutput = output.filterNot(partitioningColumns.contains)
+    val hasDateData = dataOutput.exists {
+      field => SchemaUtils.typeExistsRecursively(field.dataType)(_ == DateType)
+    }
+    val hasTimestampData = dataOutput.exists {
+      field => SchemaUtils.typeExistsRecursively(field.dataType)(_ == TimestampType)
+    }
+    val conf = spark.sessionState.conf
+    val needsRebase = (hasDateData || hasTimestampData) &&
+      !conf.getConf(SQLConf.PARQUET_REBASE_MODE_IN_WRITE).equalsIgnoreCase("CORRECTED")
+    // Velox only writes microsecond timestamps and never rebases dates or timestamps. Let Delta
+    // write INT96 (using its separate int96RebaseModeInWrite policy) and TIMESTAMP_MILLIS.
+    val unsupportedTimestampEncoding = hasTimestampData &&
+      conf.parquetOutputTimestampType != SQLConf.ParquetOutputTimestampType.TIMESTAMP_MICROS
+    if (needsRebase || unsupportedTimestampEncoding) {
+      logInfo("Writing with vanilla Delta to preserve datetime encoding and rebase policies.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
 
     val committer = getCommitter(outputPath)
 
