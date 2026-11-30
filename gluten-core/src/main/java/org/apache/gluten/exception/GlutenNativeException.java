@@ -1,0 +1,54 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.gluten.exception;
+
+import java.nio.charset.StandardCharsets;
+
+/**
+ * A native error that its backend described at the JNI boundary. The message is the native
+ * diagnostic. Java code can use the function name and reason to raise a more specific exception,
+ * keeping this one as the cause.
+ */
+public final class GlutenNativeException extends GlutenException {
+  private final String functionName;
+  private final String reason;
+
+  public GlutenNativeException(String functionName, String reason, String diagnostic) {
+    super(diagnostic);
+    this.functionName = functionName;
+    this.reason = reason;
+  }
+
+  // Called by the JNI boundary with UTF-8 bytes; NewStringUTF would need modified UTF-8.
+  private GlutenNativeException(byte[] functionName, byte[] reason, byte[] diagnostic) {
+    this(utf8(functionName), utf8(reason), utf8(diagnostic));
+  }
+
+  private static String utf8(byte[] bytes) {
+    return new String(bytes, StandardCharsets.UTF_8);
+  }
+
+  /** The SQL function that failed, such as {@code cast}, or an empty string if unknown. */
+  public String getFunctionName() {
+    return functionName;
+  }
+
+  /** The native error message without its native context. */
+  public String getReason() {
+    return reason;
+  }
+}

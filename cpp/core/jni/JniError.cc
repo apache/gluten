@@ -109,29 +109,19 @@ jbyteArray toJavaBytes(JNIEnv* env, const std::string& value) {
   return env->ExceptionCheck() ? nullptr : bytes;
 }
 
-// On success the new throwable is pending. A Java exception raised while creating it, such as
-// OutOfMemoryError, is left pending instead.
+// On success the new GlutenNativeException is pending. A Java exception raised while creating it, such
+// as OutOfMemoryError, is left pending instead.
 void throwMetadataException(JNIEnv* env, const JniExceptionMetadata& metadata) {
-  // Two classes, two byte arrays and the throwable. The JNI method returns right after this handler.
-  constexpr jint kMetadataLocalCapacity = 5;
+  auto* state = getJniErrorState();
+  const auto type = state->glutenNativeExceptionClass();
+  const auto constructor = state->glutenNativeExceptionConstructor();
+  // Three byte arrays and the throwable. The JNI method returns right after this handler.
+  constexpr jint kMetadataLocalCapacity = 4;
   if (env->EnsureLocalCapacity(kMetadataLocalCapacity) != JNI_OK) {
     return;
   }
-  const auto type = env->FindClass(metadata.className.c_str());
-  if (type == nullptr || env->ExceptionCheck()) {
-    return;
-  }
-  const auto throwableType = env->FindClass("java/lang/Throwable");
-  if (throwableType == nullptr || env->ExceptionCheck()) {
-    return;
-  }
-  // JNI Throw requires a Throwable, so never run another class's constructor.
-  if (!env->IsAssignableFrom(type, throwableType)) {
-    LOG(ERROR) << "Unable to throw " << metadata.className << " at JNI boundary: not a java.lang.Throwable";
-    return;
-  }
-  const auto constructor = env->GetMethodID(type, "<init>", "([B[B)V");
-  if (constructor == nullptr || env->ExceptionCheck()) {
+  const auto functionName = toJavaBytes(env, metadata.functionName);
+  if (functionName == nullptr) {
     return;
   }
   const auto reason = toJavaBytes(env, metadata.reason);
@@ -142,9 +132,9 @@ void throwMetadataException(JNIEnv* env, const JniExceptionMetadata& metadata) {
   if (diagnostic == nullptr) {
     return;
   }
-  const auto throwable = static_cast<jthrowable>(env->NewObject(type, constructor, reason, diagnostic));
+  const auto throwable = static_cast<jthrowable>(env->NewObject(type, constructor, functionName, reason, diagnostic));
   if (throwable != nullptr && !env->ExceptionCheck() && env->Throw(throwable) != JNI_OK) {
-    LOG(ERROR) << "Unable to throw " << metadata.className << " at JNI boundary";
+    LOG(ERROR) << "Unable to throw GlutenNativeException at JNI boundary";
   }
 }
 } // namespace
@@ -222,6 +212,16 @@ jclass gluten::JniErrorState::glutenExceptionClass() {
   return glutenExceptionClass_;
 }
 
+jclass gluten::JniErrorState::glutenNativeExceptionClass() {
+  assertInitialized();
+  return glutenNativeExceptionClass_;
+}
+
+jmethodID gluten::JniErrorState::glutenNativeExceptionConstructor() {
+  assertInitialized();
+  return glutenNativeExceptionConstructor_;
+}
+
 void gluten::JniErrorState::initialize(JNIEnv* env) {
   glutenExceptionClass_ = createGlobalClassReference(env, "org/apache/gluten/exception/GlutenException");
   ioExceptionClass_ = createGlobalClassReference(env, "java/io/IOException");
@@ -234,6 +234,10 @@ void gluten::JniErrorState::initialize(JNIEnv* env) {
     throw gluten::GlutenException("Unable to get JavaVM instance");
   }
   vm_ = vm;
+  // Resolved when the library loads, so a missing class or constructor fails then, not while handling an error.
+  glutenNativeExceptionClass_ =
+      createGlobalClassReferenceOrError(env, "org/apache/gluten/exception/GlutenNativeException");
+  glutenNativeExceptionConstructor_ = getMethodIdOrError(env, glutenNativeExceptionClass_, "<init>", "([B[B[B)V");
 }
 
 void gluten::JniErrorState::close() {
@@ -249,5 +253,6 @@ void gluten::JniErrorState::close() {
   env->DeleteGlobalRef(unsupportedOperationExceptionClass_);
   env->DeleteGlobalRef(illegalAccessExceptionClass_);
   env->DeleteGlobalRef(illegalArgumentExceptionClass_);
+  env->DeleteGlobalRef(glutenNativeExceptionClass_);
   closed_ = true;
 }

@@ -17,6 +17,7 @@
 package org.apache.gluten.jni;
 
 import org.apache.gluten.exception.GlutenException;
+import org.apache.gluten.exception.GlutenNativeException;
 
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -24,10 +25,8 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -49,33 +48,6 @@ public final class JavaExceptionJniTest {
     }
   }
 
-  private static final class MetadataException extends RuntimeException {
-    private final String reason;
-
-    private MetadataException(byte[] reason, byte[] diagnostic) {
-      super(new String(diagnostic, StandardCharsets.UTF_8));
-      this.reason = new String(reason, StandardCharsets.UTF_8);
-    }
-  }
-
-  private static final class FailingMetadataException extends RuntimeException {
-    private static final OutOfMemoryError FAILURE =
-        new OutOfMemoryError("injected constructor failure");
-
-    private FailingMetadataException(byte[] reason, byte[] diagnostic) {
-      throw FAILURE;
-    }
-  }
-
-  /** Has the metadata constructor, but JNI must not construct or throw a non-Throwable. */
-  private static final class NonThrowableMetadata {
-    private static final AtomicInteger CONSTRUCTIONS = new AtomicInteger();
-
-    private NonThrowableMetadata(byte[] reason, byte[] diagnostic) {
-      CONSTRUCTIONS.incrementAndGet();
-    }
-  }
-
   private static native int roundTrip(Callback callback, boolean nested);
 
   private static native void roundTripWithFailedCapture(Callback callback, Throwable failure);
@@ -91,12 +63,11 @@ public final class JavaExceptionJniTest {
 
   private static native void throwNativeException();
 
-  /** Throws a native error that the test provider describes as an instance of {@code className}. */
-  private static native void throwNativeMetadata(String className, boolean failThrow);
-
-  private static String jniName(Class<?> type) {
-    return type.getName().replace('.', '/');
-  }
+  /**
+   * Throws a native error that the test provider describes. A non-null {@code constructionFailure}
+   * is raised in place of creating the described exception.
+   */
+  private static native void throwNativeMetadata(Throwable constructionFailure, boolean failThrow);
 
   private static native void close();
 
@@ -335,47 +306,38 @@ public final class JavaExceptionJniTest {
   }
 
   @Test
-  public void nativeMetadataRetainsEmbeddedNul() {
+  public void nativeMetadataReachesJavaUnchanged() {
     try {
-      throwNativeMetadata(jniName(MetadataException.class), false);
+      throwNativeMetadata(null, false);
       Assert.fail("Expected the described native exception");
-    } catch (MetadataException actual) {
-      Assert.assertEquals("a\0b", actual.reason);
+    } catch (GlutenNativeException actual) {
+      Assert.assertEquals("test_function", actual.getFunctionName());
+      Assert.assertEquals("a\0b", actual.getReason());
       Assert.assertEquals("native metadata diagnostic", actual.getMessage());
+      Assert.assertNull(actual.getCause());
     }
   }
 
   @Test
-  public void nativeMetadataConstructorFailureRemainsPending() {
+  public void nativeMetadataConstructionFailureRemainsPending() {
+    OutOfMemoryError failure = new OutOfMemoryError("injected construction failure");
     try {
-      throwNativeMetadata(jniName(FailingMetadataException.class), false);
-      Assert.fail("Expected the constructor's failure");
+      throwNativeMetadata(failure, false);
+      Assert.fail("Expected the construction failure");
     } catch (OutOfMemoryError actual) {
-      Assert.assertSame(FailingMetadataException.FAILURE, actual);
+      Assert.assertSame(failure, actual);
     }
   }
 
   @Test
   public void failedNativeMetadataThrowUsesOriginalDiagnostic() {
     try {
-      throwNativeMetadata(jniName(MetadataException.class), true);
+      throwNativeMetadata(null, true);
       Assert.fail("Expected the native fallback");
     } catch (GlutenException actual) {
       Assert.assertSame(GlutenException.class, actual.getClass());
       Assert.assertEquals("native metadata diagnostic", actual.getMessage());
     }
-  }
-
-  @Test
-  public void nonThrowableNativeMetadataUsesOriginalDiagnostic() {
-    try {
-      throwNativeMetadata(jniName(NonThrowableMetadata.class), false);
-      Assert.fail("Expected the native fallback");
-    } catch (GlutenException actual) {
-      Assert.assertSame(GlutenException.class, actual.getClass());
-      Assert.assertEquals("native metadata diagnostic", actual.getMessage());
-    }
-    Assert.assertEquals(0, NonThrowableMetadata.CONSTRUCTIONS.get());
   }
 
   @Test

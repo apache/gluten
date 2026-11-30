@@ -55,14 +55,17 @@ class JniExceptionUnwrapperRegistration final {
   ExceptionUnwrapper unwrap_;
 };
 
-// A Java throwable to raise for a native error. className uses JNI's slash-separated form and is resolved by
-// FindClass with the class loader of the class declaring the native method. The class must extend
-// java.lang.Throwable and have a (byte[] reason, byte[] diagnostic) constructor. The reason and diagnostic
-// should be UTF-8; their bytes, including NULs, are passed unchanged. The strings are owned, so the JNI
-// boundary uses no backend memory.
+// What a backend knows about one of its native errors. JNI_METHOD_END raises it as an
+// org.apache.gluten.exception.GlutenNativeException, and Java code uses these fields to choose the
+// exception users see, for example a Spark exception for a failed cast. Native code names no Java class.
+// The strings should be UTF-8; their bytes, including NULs, reach Java unchanged. They are owned, so the
+// JNI boundary uses no backend memory.
 struct JniExceptionMetadata {
-  std::string className;
+  // The SQL function that failed, such as "cast", or empty if unknown.
+  std::string functionName;
+  // The error message without its native context.
   std::string reason;
+  // The full native diagnostic, which becomes the Java exception's message.
   std::string diagnostic;
 };
 
@@ -73,9 +76,8 @@ using ExceptionMetadataProvider = std::optional<JniExceptionMetadata> (*)(const 
 // errors (otherwise std::nullopt). If the callback throws, the boundary inspects and releases its
 // reference to that exception before unlocking, so unregistering waits for that. Other references, such
 // as a retained std::exception_ptr that the callback rethrew, remain their owners' responsibility.
-// Raising the throwable is best effort: a Java exception raised while constructing it stays pending.
-// Any other failure keeps the GlutenException fallback, including a callback exception or a class that
-// isn't a Throwable, which is never constructed.
+// Raising the GlutenNativeException is best effort: a Java exception raised while creating it stays
+// pending. Any other failure, including a callback exception, keeps the GlutenException fallback.
 class JniExceptionMetadataRegistration final {
  public:
   explicit JniExceptionMetadataRegistration(ExceptionMetadataProvider describe);
@@ -105,6 +107,10 @@ class JniErrorState {
 
   jclass glutenExceptionClass();
 
+  jclass glutenNativeExceptionClass();
+
+  jmethodID glutenNativeExceptionConstructor();
+
  private:
   void initialize(JNIEnv* env);
 
@@ -114,6 +120,8 @@ class JniErrorState {
   jclass illegalAccessExceptionClass_ = nullptr;
   jclass illegalArgumentExceptionClass_ = nullptr;
   jclass glutenExceptionClass_ = nullptr;
+  jclass glutenNativeExceptionClass_ = nullptr;
+  jmethodID glutenNativeExceptionConstructor_ = nullptr;
   JavaVM* vm_;
   bool initialized_{false};
   bool closed_{false};

@@ -20,7 +20,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <utility>
 
 #include "jni/JniCommon.h"
 #include "jni/JniError.h"
@@ -80,6 +79,34 @@ class ScopedCaptureFailure : public JNINativeInterface_ {
   jthrowable failure_;
 };
 
+// Fails every NewObject call as a constructor would, leaving the given Java exception pending.
+class ScopedConstructionFailure : public JNINativeInterface_ {
+ public:
+  ScopedConstructionFailure(JNIEnv* env, jthrowable failure) noexcept
+      : JNINativeInterface_(*env->functions), env_(env), original_(env->functions), failure_(failure) {
+    NewObjectV = [](JNIEnv* env, jclass, jmethodID, va_list) -> jobject {
+      const auto* functions = static_cast<const ScopedConstructionFailure*>(env->functions);
+      if (functions->original_->Throw(env, functions->failure_) != JNI_OK) {
+        LOG(ERROR) << "Unable to install injected Java construction failure";
+      }
+      return nullptr;
+    };
+    env_->functions = this;
+  }
+
+  ~ScopedConstructionFailure() {
+    env_->functions = original_;
+  }
+
+  ScopedConstructionFailure(const ScopedConstructionFailure&) = delete;
+  ScopedConstructionFailure& operator=(const ScopedConstructionFailure&) = delete;
+
+ private:
+  JNIEnv* env_;
+  const JNINativeInterface_* original_;
+  jthrowable failure_;
+};
+
 void invokeCallback(JNIEnv* env, jobject callback) {
   auto callbackClass = env->GetObjectClass(callback);
   checkException(env);
@@ -110,25 +137,22 @@ jint roundTrip(JNIEnv* env, jobject callback, jboolean nested, jthrowable pendin
 }
 
 struct MetadataTestError : std::runtime_error {
-  explicit MetadataTestError(std::string className)
-      : std::runtime_error("native metadata diagnostic"), className(std::move(className)) {}
-  std::string className;
+  MetadataTestError() : std::runtime_error("native metadata diagnostic") {}
 };
 
 std::optional<gluten::JniExceptionMetadata> describeMetadataTestError(const std::exception& error) {
-  const auto* testError = dynamic_cast<const MetadataTestError*>(&error);
-  if (testError == nullptr) {
+  if (dynamic_cast<const MetadataTestError*>(&error) == nullptr) {
     return std::nullopt;
   }
-  return gluten::JniExceptionMetadata{testError->className, std::string("a\0b", 3), error.what()};
+  return gluten::JniExceptionMetadata{"test_function", std::string("a\0b", 3), error.what()};
 }
 
-void throwMetadataError(JNIEnv* env, jstring className) {
+void throwMetadataError(JNIEnv* env) {
   JNI_METHOD_START
   gluten::getJniErrorState()->ensureInitialized(env);
   checkException(env);
   static const gluten::JniExceptionMetadataRegistration registration(describeMetadataTestError);
-  throw MetadataTestError(jStringToCString(env, className));
+  throw MetadataTestError();
   JNI_METHOD_END()
 }
 } // namespace
@@ -257,14 +281,17 @@ Java_org_apache_gluten_jni_JavaExceptionJniTest_throwNativeException(JNIEnv* env
 extern "C" JNIEXPORT void JNICALL Java_org_apache_gluten_jni_JavaExceptionJniTest_throwNativeMetadata(
     JNIEnv* env,
     jclass,
-    jstring className,
+    jthrowable constructionFailure,
     jboolean failThrow) {
-  if (failThrow) {
-    // Keep fault injection active through the production boundary's catch handler.
+  // Keep fault injection active through the production boundary's catch handler.
+  if (constructionFailure != nullptr) {
+    const ScopedConstructionFailure functions(env, constructionFailure);
+    throwMetadataError(env);
+  } else if (failThrow) {
     const ScopedThrowFailure functions(env, nullptr);
-    throwMetadataError(env, className);
+    throwMetadataError(env);
   } else {
-    throwMetadataError(env, className);
+    throwMetadataError(env);
   }
 }
 

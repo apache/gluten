@@ -131,21 +131,22 @@ If carrier restoration leaves no pending Java exception, the boundary attempts
 that same fallback using the caught exception's diagnostic. A newer pending Java
 exception is left untouched; failure to throw the fallback is logged.
 
-A backend can register a `JniExceptionMetadataRegistration` to raise a typed Java
-exception for its own native errors. The boundary asks the registered providers
-only when no Java exception is pending or carried. Providers must not call JNI;
-they return a class name, a reason and a diagnostic as owned strings. If a
-provider throws, the boundary inspects and releases its reference to that
-exception before releasing the registry lock, so destroying a registration
-waits for that. A provider that rethrows an exception it still references, for
-example through a `std::exception_ptr`, remains responsible for that reference.
-After releasing the registry lock, the boundary checks that the class extends
-`java.lang.Throwable`, then constructs it through its
-`(byte[] reason, byte[] diagnostic)` constructor, passing the UTF-8 bytes
-unchanged, including NULs. A Java exception raised while constructing it, such
-as `OutOfMemoryError`, stays pending. Any other failure, such as a class that
-isn't a `Throwable` or a provider exception of any type, keeps the
-`GlutenException` fallback with the original diagnostic.
+A backend can register a `JniExceptionMetadataRegistration` to describe its own
+native errors to Java. The boundary asks the registered providers only when no
+Java exception is pending or carried. Providers must not call JNI; they return
+the name of the SQL function that failed, the error's reason and its diagnostic
+as owned strings. If a provider throws, the boundary inspects and releases its
+reference to that exception before releasing the registry lock, so destroying a
+registration waits for that. A provider that rethrows an exception it still
+references, for example through a `std::exception_ptr`, remains responsible for
+that reference. After releasing the registry lock, the boundary raises a
+`GlutenNativeException` carrying these fields. They pass through as UTF-8 bytes,
+so NULs are kept. Native code doesn't name Java classes: Java code that catches
+the `GlutenNativeException`, such as an iterator's `translateException`, chooses
+the exception users see. A Java exception raised while creating the
+`GlutenNativeException`, such as `OutOfMemoryError`, stays pending. Any other
+failure, such as a provider exception of any type, keeps the `GlutenException`
+fallback with the original diagnostic.
 
 The Velox JNI input iterator uses `wrapJavaException` for both initial inputs
 and inputs added later through `addIteratorSplits`. This preserves the throwable
