@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.delta.{DeletionVectorReadMetrics, DeltaDeletionVectorScanInfo}
+import org.apache.gluten.delta.{DeletionVectorReadMetrics, DeltaDeletionVectorScanInfo, DeltaRowTrackingScanInfo}
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.rel.{DeltaLocalFilesBuilder, LocalFilesNode, SplitInfo}
 import org.apache.gluten.substrait.rel.LocalFilesNode.ColumnMappingMode
@@ -26,6 +26,7 @@ import org.apache.spark.Partition
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
+import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 import org.apache.spark.sql.connector.read.streaming.SparkDataStream
 import org.apache.spark.sql.delta.{DeltaParquetFileFormat, IdMapping, NameMapping, NoMapping}
 import org.apache.spark.sql.delta.files.{CdcAddFileIndex, TahoeFileIndex, TahoeRemoveFileIndex}
@@ -104,8 +105,29 @@ case class DeltaScanTransformer(
     if (cdfFilesHaveDeletionVectors) {
       return ValidationResult.failed(DeltaScanTransformer.DELETION_VECTOR_UNSUPPORTED)
     }
+    // Delta's reader fails a read of a non-nullable `_metadata.base_row_id` or
+    // `_metadata.default_row_commit_version` from a file that has no value for it, where the
+    // native reader would return NULL. Fall back so the read fails as in Delta. Delta assigns both
+    // values to every file once row tracking is on, so only an inconsistent table gets here.
+    if (missingRowTrackingMetadata) {
+      return ValidationResult.failed(DeltaScanTransformer.MISSING_ROW_TRACKING_METADATA)
+    }
     super.doValidateInternal()
   }
+
+  // The check lists the scan's files, so its result is kept on the scan and carried to the copy
+  // that `withNewPushdownFilters` returns for validation. Pushed-down filters do not change the
+  // files the scan reads.
+  private def missingRowTrackingMetadata: Boolean =
+    getTagValue(DeltaScanTransformer.MISSING_ROW_TRACKING_METADATA_TAG).getOrElse {
+      val missing = DeltaRowTrackingScanInfo.missingRequiredRowTrackingMetadata(
+        relation,
+        output,
+        partitionFilters,
+        dataFilters)
+      setTagValue(DeltaScanTransformer.MISSING_ROW_TRACKING_METADATA_TAG, missing)
+      missing
+    }
 
   private def cdfFilesHaveDeletionVectors: Boolean = relation.location match {
     case index: TahoeRemoveFileIndex =>
@@ -270,8 +292,12 @@ case class DeltaScanTransformer(
     )
   }
 
-  override def withNewPushdownFilters(filters: Seq[Expression]): BasicScanExecTransformer =
-    copy(pushDownFilters = Some(filters))
+  override def withNewPushdownFilters(filters: Seq[Expression]): BasicScanExecTransformer = {
+    val newScan = copy(pushDownFilters = Some(filters))
+    getTagValue(DeltaScanTransformer.MISSING_ROW_TRACKING_METADATA_TAG).foreach(
+      newScan.setTagValue(DeltaScanTransformer.MISSING_ROW_TRACKING_METADATA_TAG, _))
+    newScan
+  }
 
   // Under name or id column mapping the scan reads physical `col-<uuid>` names, which the rule
   // renders from the logical schema; the paths would not match the file. Only a Delta Parquet
@@ -290,6 +316,12 @@ object DeltaScanTransformer {
 
   val DELETION_VECTOR_UNSUPPORTED = "Deletion vector is not supported in native."
   val ID_MAPPING_UNSUPPORTED = "Delta column mapping mode 'id' is not supported in native scans."
+
+  val MISSING_ROW_TRACKING_METADATA =
+    "Reading Delta row tracking metadata that a scanned file lacks is not supported in native."
+
+  private val MISSING_ROW_TRACKING_METADATA_TAG =
+    TreeNodeTag[Boolean]("org.apache.gluten.delta.MissingRowTrackingMetadata")
 
   def apply(scanExec: FileSourceScanExec): DeltaScanTransformer = {
     new DeltaScanTransformer(
