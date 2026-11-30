@@ -159,8 +159,7 @@ case class BroadcastHashJoinExecTransformer(
           case a: Attribute if buildOutputSet.contains(a) =>
             ConverterUtils.genColumnNameWithExprId(a)
         }.toArray
-        val propagates = SparkShimLoader.getSparkShims.isNullIntolerant(expr)
-        (cols, propagates)
+        (cols, BroadcastHashJoinFilter.isNullOnNullBuildColumn(expr, buildOutputSet))
       case None =>
         (Array.empty[String], false)
     }
@@ -251,6 +250,27 @@ case class BroadcastHashJoinExecTransformer(
   }
 }
 
+object BroadcastHashJoinFilter {
+
+  /**
+   * Whether `condition` is null when any build-side column it references is null. The native hash
+   * table build of an anti join then leaves out the build rows that are null in these columns,
+   * since they can't match.
+   */
+  def isNullOnNullBuildColumn(condition: Expression, buildOutput: AttributeSet): Boolean = {
+    val buildColumns = condition.references.filter(buildOutput.contains)
+    buildColumns.nonEmpty && buildColumns.subsetOf(nullPropagatingColumns(condition))
+  }
+
+  // The columns whose null makes `expr` null.
+  private def nullPropagatingColumns(expr: Expression): AttributeSet = expr match {
+    case a: Attribute => AttributeSet(a)
+    case e if SparkShimLoader.getSparkShims.isNullIntolerant(e) =>
+      AttributeSet(e.children.flatMap(nullPropagatingColumns(_)))
+    case _ => AttributeSet.empty
+  }
+}
+
 case class BroadcastHashJoinContext(
     buildSideJoinKeys: Seq[Expression],
     substraitJoinType: JoinRel.JoinType,
@@ -268,10 +288,40 @@ case class BroadcastHashJoinContext(
     deserializeHashTableTimeMetric: Option[SQLMetric] = None,
     serializedHashTableSizeMetric: Option[SQLMetric] = None,
     hashTableMemorySizeMetric: Option[SQLMetric] = None) {
+
+  /**
+   * Whether the native hash table keeps only one row per key, as Velox HashBuild::canDropDuplicates
+   * decides: a semi or anti join with no filter, or with a filter that reads no build column and is
+   * not null-aware. Spark does not allow nondeterministic join conditions, so the filter's
+   * determinism, which Velox also checks, does not matter here.
+   */
   def droppedDuplicates: Boolean = {
-    !hasMixedFiltCondition && (
-      substraitJoinType == JoinRel.JoinType.JOIN_TYPE_LEFT_SEMI ||
-        substraitJoinType == JoinRel.JoinType.JOIN_TYPE_LEFT_ANTI
-    )
+    (substraitJoinType == JoinRel.JoinType.JOIN_TYPE_LEFT_SEMI ||
+      substraitJoinType == JoinRel.JoinType.JOIN_TYPE_LEFT_ANTI) &&
+    (!hasMixedFiltCondition || (filterBuildColumns.isEmpty && !isNullAwareAntiJoin))
+  }
+
+  /**
+   * Identifies the native hash table this join needs from a broadcast relation, which every join
+   * reusing the broadcast exchange shares. Joins with the same key can share a hash table.
+   */
+  def hashTableBuildKey: HashTableBuildKey = {
+    // An anti join with a null-intolerant filter leaves out the build rows that are null in the
+    // filter's build columns (Velox HashBuild::removeInputRowsForAntiJoinFilter). The columns
+    // are given by position: a reused exchange gives them other expression IDs.
+    val nullFilteredColumns =
+      if (
+        substraitJoinType == JoinRel.JoinType.JOIN_TYPE_LEFT_ANTI &&
+        hasMixedFiltCondition && filterPropagatesNulls
+      ) {
+        val buildColumns = buildSideStructure.map(ConverterUtils.genColumnNameWithExprId)
+        filterBuildColumns.map(buildColumns.indexOf(_)).sorted.distinct.toList
+      } else {
+        Nil
+      }
+    HashTableBuildKey(droppedDuplicates, nullFilteredColumns)
   }
 }
+
+/** See [[BroadcastHashJoinContext.hashTableBuildKey]]. */
+case class HashTableBuildKey(droppedDuplicates: Boolean, nullFilteredColumns: List[Int])
