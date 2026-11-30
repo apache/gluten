@@ -83,8 +83,7 @@ std::optional<JniExceptionMetadata> describeNativeCastException(const std::excep
   if (!std::string_view(native->message()).starts_with("Cannot cast ")) {
     return std::nullopt;
   }
-  return JniExceptionMetadata{
-      "org/apache/gluten/exception/NativeCastException", native->message(), castDiagnostic(*native)};
+  return JniExceptionMetadata{properties->functionName, native->message(), castDiagnostic(*native)};
 }
 
 } // namespace gluten
