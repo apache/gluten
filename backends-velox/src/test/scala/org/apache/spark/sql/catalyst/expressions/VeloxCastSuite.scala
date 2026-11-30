@@ -17,7 +17,7 @@
 package org.apache.spark.sql.catalyst.expressions
 
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
-import org.apache.gluten.exception.NativeCastException
+import org.apache.gluten.exception.GlutenNativeException
 import org.apache.gluten.execution.{ProjectExecTransformer, VeloxResizeBatchesExec, VeloxWholeStageTransformerSuite}
 
 import org.apache.spark.{SparkArithmeticException, SparkConf, SparkThrowable}
@@ -149,13 +149,14 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
   private def checkNativeCastError(
       input: DataFrame,
       expression: String,
-      expectedError: RuntimeException): NativeCastException = {
+      expectedError: RuntimeException): GlutenNativeException = {
     val query = input.selectExpr(expression)
     assert(query.queryExecution.executedPlan.exists(_.isInstanceOf[ProjectExecTransformer]))
     val error = intercept[Exception](query.collect())
     val causes = Iterator.iterate[Throwable](error)(_.getCause).takeWhile(_ != null).toList
-    val original = causes.collectFirst { case e: NativeCastException => e }
+    val original = causes.collectFirst { case e: GlutenNativeException => e }
       .getOrElse(fail(s"No native cast error for $expression", error))
+    assert(original.getFunctionName == "cast")
     val translated = causes.find(_.getCause eq original)
       .getOrElse(fail(s"No translated error for $expression", error))
     assert(translated.getClass == expectedError.getClass)
@@ -197,7 +198,7 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
     ) {
       withNativeCastInput(-129, Double.NaN, text) {
         input =>
-          def compare(expression: String, value: Any, target: DataType): NativeCastException = {
+          def compare(expression: String, value: Any, target: DataType): GlutenNativeException = {
             val expected = intercept[RuntimeException](cast(value, target).eval())
             checkNativeCastError(input, expression, expected)
           }
