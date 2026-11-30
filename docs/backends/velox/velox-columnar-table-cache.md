@@ -147,11 +147,16 @@ for example `time in aggregation build` of a `HashAggregate` in the same whole-s
 | `number of cached batches` | Cached batches before partition-statistics pruning |
 | `number of cached batches read after pruning` | Cached batches left after pruning and read |
 | `cached bytes read` | Serialized size of the cached batches read |
-| `time to read cached batches` | Time spent decoding cached batches into Velox batches |
+| `time to read cached batches` | Time to fetch cached batches and turn them into Velox batches. For V1/V2 this includes decoding every column. For V3 it covers only frame parsing and building the lazy batch; columns are decoded on first access, so that time is counted in the consuming operator (see below) |
 | `number of columnar to row batches` | Batches converted to rows for a vanilla Spark consumer |
 | `time of columnar to row` | Time of that conversion, in milliseconds |
 
 The columnar-to-row metrics stay at zero when Velox operators read the cache.
+
+For a V3 cache, `time to read cached batches` therefore does not show decoding cost. When a V3
+cache scan is slow, look at the operator that consumes the scan, or at `time of columnar to row`
+when the consumer is a vanilla Spark operator, since that is where the deferred column decoding
+runs.
 
 ## 5. Partition statistics and pruning
 
