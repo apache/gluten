@@ -26,7 +26,7 @@ import org.apache.gluten.vectorized.ArrowColumnVectors
 import org.apache.spark.{SparkEnv, TaskContext}
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeSet, Expression, GenericInternalRow, UnsafeProjection, UnsafeRow}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeSet, Expression, UnsafeProjection, UnsafeRow}
 import org.apache.spark.sql.execution.{SparkPlan, UnaryExecNode}
 import org.apache.spark.sql.execution.arrow.ArrowWriter
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
@@ -119,9 +119,8 @@ case class ColumnarArrowEvalPythonUDTFExec(
     val childOutput = child.output
     val requiredOutput = requiredChildOutput
     val pruneChild = child.outputSet != AttributeSet(requiredOutput)
-    // Nullable since `terminate` results of an empty partition are joined with a null row.
     val parentSchema = StructType(requiredOutput.map {
-      a => StructField(a.name, a.dataType, nullable = true)
+      a => StructField(a.name, a.dataType, a.nullable)
     })
     val resultTypes = resultAttrs.map(_.dataType)
     val maxBatchRows = glutenConf.maxBatchSize
@@ -156,8 +155,9 @@ case class ColumnarArrowEvalPythonUDTFExec(
           new UDTFOutputBuilder(parentSchema, ArrowBufferAllocators.contextInstance())
 
         class OutputIterator extends Iterator[ColumnarBatch] {
-          // As in Spark, `terminate` results are joined with the last input row.
-          private var left: InternalRow = new GenericInternalRow(requiredOutput.length)
+          // As in Spark, `terminate` results are joined with the last input row. Null until the
+          // first input row is dequeued.
+          private var left: InternalRow = _
           // Index of `left` in the batch being built, or -1 if it isn't written there yet.
           private var leftIndex = -1
           private var typesChecked = false
@@ -213,6 +213,13 @@ case class ColumnarArrowEvalPythonUDTFExec(
                         s"${resultTypes.mkString(", ")}, got ${actualTypes.mkString(", ")}")
                   }
                   typesChecked = true
+                }
+                if (left == null) {
+                  // Results of `terminate` for a partition without input rows have no input row to
+                  // be joined with. Spark (3.5 to 4.2) fails on them too.
+                  throw new IllegalStateException(
+                    "Arrow-enabled Python UDTF returned `terminate` results for a partition " +
+                      "without input rows")
                 }
                 if (leftIndex < 0) {
                   leftIndex = builder.addParent(left)

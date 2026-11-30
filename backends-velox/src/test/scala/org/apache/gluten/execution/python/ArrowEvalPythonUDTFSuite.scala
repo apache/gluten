@@ -25,6 +25,8 @@ import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.python.ColumnarArrowEvalPythonUDTFExec
 import org.apache.spark.sql.types.StructType
 
+import scala.reflect.ClassTag
+
 class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
 
   import testImplicits._
@@ -71,6 +73,22 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
       |
       |    def terminate(self):
       |        yield self._count, self._sum
+      |""".stripMargin
+
+  // Like terminateUDTF, but `terminate` only yields if `eval` was called.
+  private val terminateIfRowsUDTF =
+    """
+      |class TestUDTF:
+      |    def __init__(self):
+      |        self._count = 0
+      |
+      |    def eval(self, a: int):
+      |        self._count += 1
+      |        yield a, 0
+      |
+      |    def terminate(self):
+      |        if self._count > 0:
+      |            yield -1, self._count
       |""".stripMargin
 
   // Yields `a` rows (a, 0), (a, 1), ..., and none if `a` <= 0.
@@ -239,6 +257,23 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
         df.queryExecution.executedPlan)
   }
 
+  /**
+   * Checks that running `query` fails with a `T` containing `message`, either in the cause chain or
+   * in the message of a wrapping exception (as Spark reports task failures).
+   */
+  private def assertFailsWith[T <: Throwable](query: => DataFrame, message: String = "")(implicit
+      tag: ClassTag[T]): Unit = {
+    val e = intercept[Exception](query.collect())
+    val causes = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).toSeq
+    def messageOf(t: Throwable): String = Option(t.getMessage).getOrElse("")
+    val failedWith = causes.exists {
+      c =>
+        (tag.runtimeClass.isInstance(c) || messageOf(c).contains(tag.runtimeClass.getName)) &&
+        messageOf(c).contains(message)
+    }
+    assert(failedWith, s"Expected a ${tag.runtimeClass.getSimpleName} with '$message', got: $e")
+  }
+
   private def withInputTable(f: => Unit): Unit = {
     withTempView("t") {
       Seq((1, 2), (0, 0), (-1, 3), (3, 1), (2, 2)).toDF("a", "b").createOrReplaceTempView("t")
@@ -326,24 +361,25 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
     registerArrowUDTF("terminateUDTF", terminateUDTF)
     // 2 rows in 4 partitions: a = 0 in partition 1, a = 1 in partition 3, and partitions 0 and 2
     // are empty.
+    registerArrowUDTF("terminateIfRowsUDTF", terminateIfRowsUDTF)
     withRangeTable(2, 4) {
       checkUDTF(spark.sql("SELECT r.a, u.* FROM r, LATERAL rangeUDTF(r.a + 1) u"))
-      // Each partition, including the empty ones, yields one `terminate` row (count, sum).
-      checkUDTF(spark.sql("SELECT u.* FROM r, LATERAL terminateUDTF(r.a, r.a) u"))
-      // With child columns, `terminate` results of an empty partition are joined with a null row.
-      // Vanilla Spark (3.5 to 4.2) throws a NullPointerException here, since it joins them with a
-      // row that was never set, so the result is checked against explicit rows.
-      checkOffloaded(
-        spark.sql("SELECT r.a, u.* FROM r, LATERAL terminateUDTF(r.a, r.a) u"),
-        Seq(
-          Row(null, 0, 0), // partition 0: terminate
-          Row(0, 0, 0), // partition 1: eval(0, 0)
-          Row(0, 1, 0), // partition 1: terminate
-          Row(null, 0, 0), // partition 2: terminate
-          Row(1, 1, 1), // partition 3: eval(1, 1)
-          Row(1, 1, 1) // partition 3: terminate
-        )
-      )
+      // `terminate` yields nothing for the empty partitions.
+      checkUDTF(spark.sql("SELECT r.a, u.* FROM r, LATERAL terminateIfRowsUDTF(r.a) u"))
+      // `terminate` results of an empty partition have no input row to be joined with. Vanilla
+      // Spark (3.5 to 4.2) fails with a NullPointerException, and so does the offloaded UDTF, with
+      // a clear message.
+      Seq(
+        "SELECT u.* FROM r, LATERAL terminateUDTF(r.a, r.a) u",
+        "SELECT r.a, u.* FROM r, LATERAL terminateUDTF(r.a, r.a) u").foreach {
+        query =>
+          withSQLConf(GlutenConfig.COLUMNAR_ARROW_UDF_ENABLED.key -> "false") {
+            assertFailsWith[NullPointerException](spark.sql(query))
+          }
+          assertFailsWith[IllegalStateException](
+            spark.sql(query),
+            "returned `terminate` results for a partition without input rows")
+      }
     }
   }
 
