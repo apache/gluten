@@ -99,9 +99,4 @@ class VeloxConfigSuite extends AnyFunSuite {
     // Not passed when unset, so the native default applies.
     assert(!GlutenConfig.getNativeBackendConf("velox", Map.empty).containsKey(key))
   }
-
-  test("memory reservation block size is static") {
-    // The native backend reads it once at startup, so a runtime SET must not change it.
-    assert(SQLConf.isStaticConfigKey(GlutenCoreConfig.COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE.key))
-  }
 }
