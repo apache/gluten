@@ -90,6 +90,27 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
     )
   }
 
+  testWithMinSparkVersion("window group limit passes partial and final modes to Velox", "3.5") {
+    withSQLConf("spark.sql.adaptive.enabled" -> "false", "spark.sql.shuffle.partitions" -> "2") {
+      runQueryAndCompare("""
+                           |SELECT * FROM (
+                           |  SELECT l_partkey, l_orderkey,
+                           |    row_number() OVER (PARTITION BY l_partkey ORDER BY l_orderkey) AS rn
+                           |  FROM lineitem
+                           |) WHERE rn <= 2
+                           |""".stripMargin) {
+        df =>
+          val topNs = df.queryExecution.executedPlan.collect {
+            case stage: WholeStageTransformer => stage.nativePlanString()
+          }.flatMap(_.split("\n")).filter(_.contains("TopNRowNumber["))
+          // Spark visits the final stage first, then the partial stage below the exchange.
+          assert(topNs.size == 2, topNs.mkString("\n"))
+          assert(topNs.head.contains("limit 2]"), topNs.head)
+          assert(topNs.last.contains("limit 2 partial]"), topNs.last)
+      }
+    }
+  }
+
   test("collect_list / collect_set") {
     withTable("t") {
       val data = Seq(
