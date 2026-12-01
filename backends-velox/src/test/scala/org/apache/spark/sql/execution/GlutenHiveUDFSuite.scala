@@ -34,17 +34,24 @@ import org.apache.spark.sql.hive.{HiveTableScanExecTransformer, HiveUtils}
 import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
 import org.apache.spark.sql.test.SQLTestUtils
 
+import org.apache.commons.io.FileUtils
+
 import java.io.File
+import java.nio.file.Files
 
 import scala.collection.mutable
 import scala.reflect.ClassTag
 
 class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
+  private var baseDir: File = _
   private var _spark: SparkSession = _
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
 
+    if (baseDir == null) {
+      baseDir = Files.createTempDirectory(getClass.getSimpleName).toFile
+    }
     if (_spark == null) {
       // By default, the classic SparkSession is constructed.
       _spark = SparkSession.builder().config(sparkConf).enableHiveSupport().getOrCreate()
@@ -56,14 +63,35 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
   }
 
   override def afterAll(): Unit = {
-    super.afterAll()
+    try {
+      super.afterAll()
+    } finally {
+      try {
+        if (_spark != null) {
+          _spark.stop()
+          _spark = null
+        }
+      } finally {
+        SparkSession.clearActiveSession()
+        SparkSession.clearDefaultSession()
+        if (baseDir != null) {
+          FileUtils.deleteDirectory(baseDir)
+          baseDir = null
+        }
+      }
+    }
   }
 
   override protected def spark: ClassicSparkSession = _spark.asInstanceOf[ClassicSparkSession]
 
   protected def defaultSparkConf: SparkConf = {
-    val conf = new SparkConf()
+    val warehouseDir = new File(baseDir, "spark-warehouse").getAbsolutePath
+    val metastorePath = new File(baseDir, "metastore_db").getAbsolutePath
+
+    new SparkConf()
       .set("spark.master", "local[1]")
+      .set(StaticSQLConf.WAREHOUSE_PATH, warehouseDir)
+      .set("javax.jdo.option.ConnectionURL", s"jdbc:derby:;databaseName=$metastorePath;create=true")
       .set("spark.sql.test", "")
       .set("spark.sql.testkey", "true")
       .set(SQLConf.CODEGEN_FALLBACK.key, "false")
@@ -82,10 +110,6 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
       // this rule may potentially block testing of other optimization rules such as
       // ConstantPropagation etc.
       .set(SQLConf.OPTIMIZER_EXCLUDED_RULES.key, ConvertToLocalRelation.ruleName)
-
-    conf.set(
-      StaticSQLConf.WAREHOUSE_PATH,
-      conf.get(StaticSQLConf.WAREHOUSE_PATH) + "/" + getClass.getCanonicalName)
   }
 
   protected def sparkConf: SparkConf = {
@@ -113,6 +137,14 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
     val tablePath = new File(tableDir, table).getAbsolutePath
     val tableDF = spark.read.format("parquet").load(tablePath)
     tableDF.createOrReplaceTempView(table)
+  }
+
+  test("Hive metastore and default database are isolated to the suite") {
+    val database = spark.sessionState.catalog.getDatabaseMetadata("default")
+    assert(
+      new File(database.locationUri).getCanonicalFile ==
+        new File(baseDir, "spark-warehouse").getCanonicalFile)
+    assert(new File(baseDir, "metastore_db").isDirectory)
   }
 
   test("customer udf") {
