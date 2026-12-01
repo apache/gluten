@@ -152,7 +152,7 @@ function setup_minio {
   local spark_jars_dir="$workspace/tools/gluten-it/package/target/lib"
   local artifact
   for artifact in "org.apache.hadoop:hadoop-aws:$hadoop_aws_version" "$aws_sdk_artifact"; do
-    # Use the dependency plugin already cached by the gluten-it package build.
+    # Keep this version in sync with tools/gluten-it/package/pom.xml to reuse the cached plugin.
     "$workspace/build/mvn" -B -ntp -N -f "$workspace/pom.xml" \
       org.apache.maven.plugins:maven-dependency-plugin:3.6.0:copy \
       -Dartifact="$artifact" -DoutputDirectory="$spark_jars_dir" || return 1
