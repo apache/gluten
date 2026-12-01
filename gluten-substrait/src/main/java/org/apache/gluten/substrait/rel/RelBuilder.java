@@ -332,22 +332,13 @@ public class RelBuilder {
       List<ExpressionNode> partitionExpressions,
       List<SortField> sorts,
       Integer limit,
+      boolean partial,
       AdvancedExtensionNode extensionNode,
       SubstraitContext context,
       Long operatorId) {
     context.registerRelToOperator(operatorId);
-    return new WindowGroupLimitRelNode(input, partitionExpressions, sorts, limit, extensionNode);
-  }
-
-  public static RelNode makeWindowGroupLimitRel(
-      RelNode input,
-      List<ExpressionNode> partitionExpressions,
-      List<SortField> sorts,
-      Integer limit,
-      SubstraitContext context,
-      Long operatorId) {
-    context.registerRelToOperator(operatorId);
-    return new WindowGroupLimitRelNode(input, partitionExpressions, sorts, limit);
+    return new WindowGroupLimitRelNode(
+        input, partitionExpressions, sorts, limit, partial, extensionNode);
   }
 
   public static RelNode makeGenerateRel(
