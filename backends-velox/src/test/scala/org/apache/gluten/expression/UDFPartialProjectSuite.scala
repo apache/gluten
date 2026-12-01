@@ -20,7 +20,7 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{ColumnarPartialProjectExec, GenerateExecTransformer, ProjectExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.catalyst.expressions.LambdaFunction
+import org.apache.spark.sql.catalyst.expressions.{Alias, ArrayTransform, AttributeReference, Size}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.execution.ProjectExec
@@ -167,17 +167,39 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
           withSQLConf(
             GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true",
             GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> nativeValidation) {
-            runQueryAndCompare("""SELECT plus_one(id), transform(items, x -> x + 1), hash(extra)
+            runQueryAndCompare("""SELECT plus_one(id),
+                                 |       transform(items, x -> x + 1) AS native_items,
+                                 |       transform(items, x -> plus_one(x)) AS jvm_items,
+                                 |       hash(extra)
                                  |FROM partial_project_arrays""".stripMargin) {
               df =>
                 checkGlutenPlan[ColumnarPartialProjectExec](df)
-                assert(!getExecutedPlan(df).exists {
+                val nativeTransforms = getExecutedPlan(df).collect {
                   case p: ProjectExecTransformer =>
-                    p.projectList.exists(_.exists(_.isInstanceOf[LambdaFunction]))
-                  case _ => false
-                })
+                    p.projectList.filter(_.exists(_.isInstanceOf[ArrayTransform])).map(_.name)
+                }.flatten
+                assert(nativeTransforms == Seq("native_items"))
             }
           }
+      }
+
+      withSQLConf(
+        GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true",
+        GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> "true") {
+        // A non-literal sequence step is rejected by Velox, so the entire transform falls back.
+        runQueryAndCompare("""SELECT size(transform(items, x -> sequence(1L, 10L, x))), hash(extra)
+                             |FROM partial_project_arrays""".stripMargin) {
+          df =>
+            checkGlutenPlan[ColumnarPartialProjectExec](df)
+            assert(getExecutedPlan(df).exists {
+              case p: ProjectExecTransformer =>
+                p.projectList.exists {
+                  case Alias(Size(_: AttributeReference, _), _) => true
+                  case _ => false
+                }
+              case _ => false
+            })
+        }
       }
     }
   }
