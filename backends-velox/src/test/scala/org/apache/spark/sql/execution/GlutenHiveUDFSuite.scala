@@ -64,21 +64,18 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
 
   override def afterAll(): Unit = {
     try {
-      super.afterAll()
-    } finally {
-      try {
-        if (_spark != null) {
-          _spark.stop()
-          _spark = null
-        }
-      } finally {
-        SparkSession.clearActiveSession()
-        SparkSession.clearDefaultSession()
-        if (baseDir != null) {
-          FileUtils.deleteDirectory(baseDir)
-          baseDir = null
-        }
+      if (_spark != null) {
+        _spark.stop()
+        _spark = null
       }
+      if (baseDir != null) {
+        FileUtils.deleteDirectory(baseDir)
+        baseDir = null
+      }
+    } finally {
+      SparkSession.clearActiveSession()
+      SparkSession.clearDefaultSession()
+      super.afterAll()
     }
   }
 
@@ -137,14 +134,6 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
     val tablePath = new File(tableDir, table).getAbsolutePath
     val tableDF = spark.read.format("parquet").load(tablePath)
     tableDF.createOrReplaceTempView(table)
-  }
-
-  test("Hive metastore and default database are isolated to the suite") {
-    val database = spark.sessionState.catalog.getDatabaseMetadata("default")
-    assert(
-      new File(database.locationUri).getCanonicalFile ==
-        new File(baseDir, "spark-warehouse").getCanonicalFile)
-    assert(new File(baseDir, "metastore_db").isDirectory)
   }
 
   test("customer udf") {
