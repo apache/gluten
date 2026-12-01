@@ -18,13 +18,16 @@ package org.apache.gluten.expression
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{ColumnarPartialProjectExec, GenerateExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.utils.Arm
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.udf
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.ObjectOutputStream
 
 case class MyStruct(a: Long, b: Array[Long])
 
@@ -307,5 +310,26 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
                          |""".stripMargin) {
       checkGlutenPlan[ColumnarPartialProjectExec]
     }
+  }
+
+  test("partial project RDD does not serialize the enclosing operator") {
+    val df = spark.sql(
+      "SELECT plus_one(cast(l_orderkey as long)), hash(l_partkey) FROM lineitem")
+    val partialProjects = getExecutedPlan(df).collect {
+      case project: ColumnarPartialProjectExec => project
+    }
+    assert(partialProjects.size == 1)
+
+    val partialProject = partialProjects.head
+    val rdd = partialProject.executeColumnar()
+    val stream = new ObjectOutputStream(new ByteArrayOutputStream()) {
+      enableReplaceObject(true)
+
+      override protected def replaceObject(value: AnyRef): AnyRef = {
+        assert(value ne partialProject, "The RDD closure retained its ColumnarPartialProjectExec")
+        value
+      }
+    }
+    Arm.withResource(stream)(_.writeObject(rdd))
   }
 }

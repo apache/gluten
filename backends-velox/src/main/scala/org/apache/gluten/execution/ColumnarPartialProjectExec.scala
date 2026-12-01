@@ -35,6 +35,7 @@ import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.execution.{ExplainUtils, OrderPreservingUnaryExecNode, PartitioningPreservingUnaryExecNode, ProjectExec, SparkPlan, UnaryExecNode}
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
 import org.apache.spark.sql.hive.{HiveUDFTransformer, VeloxHiveUDFTransformer}
+import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import scala.collection.JavaConverters._
@@ -165,12 +166,17 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
     val totalTime = longMetric("time")
     val c2a = longMetric("velox_to_arrow_time")
     val a2c = longMetric("arrow_to_velox_time")
+    // Capture only the projection inputs and metrics in the task closure.
+    val aliases = replacedAlias
+    val inputAttributes = projectAttributes.toVector
+    val inputIndices = projectIndexInChild.toArray
     child.executeColumnar().mapPartitions {
       batches =>
+        val projectedSchema = ExpressionUtils.structFromAttributes(aliases.map(_.toAttribute))
         val res: Iterator[Iterator[ColumnarBatch]] = new Iterator[Iterator[ColumnarBatch]] {
           // select part of child output and child data
           val projection: MutableProjection =
-            MutableProjection.create(replacedAlias, projectAttributes.toSeq)
+            MutableProjection.create(aliases, inputAttributes)
           projection.initialize(TaskContext.getPartitionId())
 
           override def hasNext: Boolean = batches.hasNext
@@ -182,9 +188,14 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
             } else {
               val start = System.currentTimeMillis()
               val childData = ColumnarBatches
-                .select(BackendsApiManager.getBackendName, batch, projectIndexInChild.toArray)
+                .select(BackendsApiManager.getBackendName, batch, inputIndices)
               try {
-                val projectedBatch = getProjectedBatchArrow(childData, projection, c2a, a2c)
+                val projectedBatch = ColumnarPartialProjectExec.getProjectedBatchArrow(
+                  childData,
+                  projection,
+                  projectedSchema,
+                  c2a,
+                  a2c)
                 val batchIterator = projectedBatch.map {
                   b =>
                     if (b.numCols() != 0) {
@@ -215,39 +226,6 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
     }
   }
 
-  private def getProjectedBatchArrow(
-      childData: ColumnarBatch,
-      proj: MutableProjection,
-      c2a: SQLMetric,
-      a2c: SQLMetric): Iterator[ColumnarBatch] = {
-    val numRows = childData.numRows()
-    val start = System.currentTimeMillis()
-    val sparkColumnarBatch = if (childData.numCols() == 0) {
-      childData
-    } else {
-      ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), childData)
-    }
-    c2a += System.currentTimeMillis() - start
-
-    val schema =
-      ExpressionUtils.structFromAttributes(replacedAlias.map(_.toAttribute))
-    val targetBatch = ArrowColumnVectors.fromRows(
-      schema,
-      (0 until numRows).iterator.map(i => proj(sparkColumnarBatch.getRow(i))))
-    val start2 = System.currentTimeMillis()
-    val veloxBatch = VeloxColumnarBatches.toVeloxBatch(
-      ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), targetBatch))
-    a2c += System.currentTimeMillis() - start2
-    Iterators
-      .wrap(Iterator.single(veloxBatch))
-      .recycleIterator {
-        sparkColumnarBatch.close()
-        targetBatch.close()
-      }
-      .create()
-    // TODO: should check the size <= 1, but now it has bug, will change iterator to empty
-  }
-
   override def verboseStringWithOperatorId(): String = {
     s"""
        |$formattedNodeName
@@ -276,6 +254,38 @@ object ColumnarPartialProjectExec {
   val projectPrefix = "_SparkPartialProject"
 
   val dummyPrefix = "_dummy"
+
+  private def getProjectedBatchArrow(
+      childData: ColumnarBatch,
+      proj: MutableProjection,
+      schema: StructType,
+      c2a: SQLMetric,
+      a2c: SQLMetric): Iterator[ColumnarBatch] = {
+    val numRows = childData.numRows()
+    val start = System.currentTimeMillis()
+    val sparkColumnarBatch = if (childData.numCols() == 0) {
+      childData
+    } else {
+      ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), childData)
+    }
+    c2a += System.currentTimeMillis() - start
+
+    val targetBatch = ArrowColumnVectors.fromRows(
+      schema,
+      (0 until numRows).iterator.map(i => proj(sparkColumnarBatch.getRow(i))))
+    val start2 = System.currentTimeMillis()
+    val veloxBatch = VeloxColumnarBatches.toVeloxBatch(
+      ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), targetBatch))
+    a2c += System.currentTimeMillis() - start2
+    Iterators
+      .wrap(Iterator.single(veloxBatch))
+      .recycleIterator {
+        sparkColumnarBatch.close()
+        targetBatch.close()
+      }
+      .create()
+    // TODO: should check the size <= 1, but now it has bug, will change iterator to empty
+  }
 
   def validateExpression(expr: Expression): Boolean = {
     expr.deterministic && !expr.isInstanceOf[LambdaFunction] && expr.children
