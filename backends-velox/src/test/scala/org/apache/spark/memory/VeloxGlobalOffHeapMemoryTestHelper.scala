@@ -16,8 +16,6 @@
  */
 package org.apache.spark.memory
 
-import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget
-
 import org.apache.spark.SparkContext
 
 /**
@@ -27,11 +25,7 @@ import org.apache.spark.SparkContext
 object VeloxGlobalOffHeapMemoryTestHelper {
 
   /** Forgets the loans of the global off-heap memory target. */
-  def resetLedger(): Unit = GlobalOffHeapMemory.target match {
-    case t: ThrowOnOomMemoryTarget =>
-      t.target().asInstanceOf[GlobalOffHeapMemoryTarget].resetForTesting()
-    case _ =>
-  }
+  def resetLedger(): Unit = GlobalOffHeapMemory.resetForTesting()
 
   def offHeapStorageUsed(sc: SparkContext): Long = sc.env.memoryManager.offHeapStorageMemoryUsed
 }

@@ -16,19 +16,13 @@
  */
 package org.apache.spark.memory
 
-import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget
-
 import org.apache.spark.SparkContext
 
 /** Exposes private[spark] memory state to Gluten test suites. */
 object GlobalOffHeapMemoryTestHelper {
 
   /** Forgets the loans of the global off-heap memory target. */
-  def resetLedger(): Unit = GlobalOffHeapMemory.target match {
-    case t: ThrowOnOomMemoryTarget =>
-      t.target().asInstanceOf[GlobalOffHeapMemoryTarget].resetForTesting()
-    case _ =>
-  }
+  def resetLedger(): Unit = GlobalOffHeapMemory.resetForTesting()
 
   def storageUsed(sc: SparkContext, mode: MemoryMode): Long = mode match {
     case MemoryMode.ON_HEAP => sc.env.memoryManager.onHeapStorageMemoryUsed
