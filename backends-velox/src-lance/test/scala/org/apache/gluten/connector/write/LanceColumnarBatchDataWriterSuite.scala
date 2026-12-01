@@ -16,13 +16,17 @@
  */
 package org.apache.gluten.connector.write
 
-import org.apache.arrow.c.{ArrowArray, Data}
+import org.apache.arrow.c.{ArrowArray, ArrowArrayStream, Data}
 import org.apache.arrow.memory.{AllocationListener, BufferAllocator, OutOfMemoryException, RootAllocator}
-import org.apache.arrow.vector.{IntVector, VectorSchemaRoot}
+import org.apache.arrow.vector.{IntVector, ValueVector, VectorSchemaRoot}
 import org.apache.arrow.vector.types.TimeUnit
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
+import org.lance.FragmentMetadata
 import org.scalatest.funsuite.AnyFunSuite
 
+import java.io.IOException
+import java.util.{List => JList}
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 
 import scala.collection.JavaConverters._
@@ -117,6 +121,113 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
       parent.close()
       source.close()
     }
+  }
+
+  /**
+   * Fails like a page write in Lance: frees the stream and throws while an encode task still holds
+   * a column of the last batch.
+   */
+  private class FailedWrite(allocator: BufferAllocator, lance: BufferAllocator)
+    extends LanceFragmentWriter(null, schema(field("i", int32)), allocator) {
+    @volatile var held: ValueVector = _
+
+    override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
+      // A view, since Lance takes the stream by address and leaves our struct to us.
+      val reader = Data.importArrayStream(lance, ArrowArrayStream.wrap(stream.memoryAddress()))
+      try {
+        assert(reader.loadNextBatch())
+        val column = reader.getVectorSchemaRoot.getVector(0).getTransferPair(lance)
+        column.transfer()
+        held = column.getTo
+      } finally {
+        reader.close()
+      }
+      throw new IOException("page write failed")
+    }
+  }
+
+  test("close waits for Lance to release a batch after a failed write") {
+    val source = new RootAllocator()
+    val allocator = new RootAllocator()
+    val lance = new RootAllocator()
+    val writer = new FailedWrite(allocator, lance)
+    writer.ensureRunning()
+    writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 1000)))
+    val failed = intercept[IOException](writer.finish())
+    assert(failed.getCause.getMessage == "page write failed")
+    // Lance still holds the batch, so Velox can't free it yet.
+    assert(source.getAllocatedMemory > 0)
+    val closing = new Thread(
+      () => {
+        // A killed task is still interrupted here.
+        Thread.currentThread().interrupt()
+        writer.close()
+      })
+    closing.setDaemon(true)
+    closing.start()
+    closing.join(500)
+    assert(closing.isAlive, "close() returned while Lance still held the batch")
+    // The encode task finishes and lets go of the batch.
+    writer.held.close()
+    closing.join(10000)
+    assert(!closing.isAlive, "close() still waiting after Lance let go of the batch")
+    // The source allocator plays Velox: the task frees its memory once close() returns.
+    assert(source.getAllocatedMemory == 0)
+    assert(allocator.getAllocatedMemory == 0)
+    Seq(lance, allocator, source).foreach(_.close())
+  }
+
+  /** Reads the stream like Lance until it ends or fails, and keeps nothing. */
+  private class ReadAll(allocator: BufferAllocator, lance: BufferAllocator, afterSchema: () => Unit)
+    extends LanceFragmentWriter(null, schema(field("i", int32)), allocator) {
+    override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
+      val reader = Data.importArrayStream(lance, ArrowArrayStream.wrap(stream.memoryAddress()))
+      try {
+        reader.getVectorSchemaRoot
+        afterSchema()
+        while (reader.loadNextBatch()) {}
+      } finally {
+        reader.close()
+      }
+      Collections.emptyList()
+    }
+  }
+
+  /** Refuses the next reservation once armed. */
+  private class RefuseNext extends AllocationListener {
+    @volatile var armed = false
+
+    override def onPreAllocation(size: Long): Unit = if (armed) {
+      armed = false
+      throw new OutOfMemoryException(s"refused $size bytes")
+    }
+  }
+
+  test("close doesn't wait for what a refused import leaked") {
+    val source = new RootAllocator()
+    val refuse = new RefuseNext
+    val allocator = new RootAllocator(refuse, Long.MaxValue)
+    val lance = new RootAllocator()
+    // The next reservation after the schema is the import's struct copy, which Arrow leaks.
+    val writer = new ReadAll(allocator, lance, () => refuse.armed = true)
+    writer.ensureRunning()
+    writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 1000)))
+    val failed = intercept[IOException](writer.finish())
+    assert(failed.getCause.getMessage.contains("refused"), failed.getCause)
+    // On its own thread, so a wait for the leak fails here and not after minutes.
+    val closing = new Thread(() => writer.close())
+    closing.setDaemon(true)
+    closing.start()
+    closing.join(10000)
+    assert(!closing.isAlive, "close() waited for what the refused import leaked")
+    assert(source.getAllocatedMemory == 0)
+    // Only the leak is left, in the import allocator, for the task's leak check.
+    assert(allocator.getAllocatedMemory > 0)
+    assert(
+      allocator.getChildAllocators.asScala.toSeq.map(_.getAllocatedMemory).sum ==
+        allocator.getAllocatedMemory)
+    // allocator stays open, like the refused case above.
+    Seq(lance, source).foreach(_.close())
   }
 
   test("names, nullability and metadata are not compared") {
