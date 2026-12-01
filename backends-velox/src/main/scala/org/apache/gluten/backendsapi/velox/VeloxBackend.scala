@@ -601,4 +601,6 @@ object VeloxBackendSettings extends BackendSettingsApi {
 
   /** Velox does not support columnar shuffle with empty schema. */
   override def supportEmptySchemaColumnarShuffle(): Boolean = false
+
+  override def supportShufflePartitionIdPassThrough(): Boolean = true
 }

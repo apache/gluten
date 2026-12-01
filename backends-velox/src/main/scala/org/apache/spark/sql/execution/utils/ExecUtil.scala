@@ -23,6 +23,7 @@ import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.iterator.Iterators
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.runtime.Runtimes
+import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.vectorized.{ArrowColumnVectors, NativeColumnarToRowInfo, NativeColumnarToRowJniWrapper, NativePartitioning}
 
 import org.apache.spark.{Partitioner, RangePartitioner, ShuffleDependency}
@@ -179,6 +180,8 @@ object ExecUtil {
       // range partitioning fall back to row-based partition id computation
       case _: RangePartitioning =>
         new NativePartitioning(GlutenShuffleUtils.RangePartitioningShortName, numPartitions)
+      case p if SparkShimLoader.getSparkShims.getShufflePartitionIdPassThrough(p).isDefined =>
+        new NativePartitioning(GlutenShuffleUtils.PartitionIdPassThroughShortName, numPartitions)
       case other =>
         throw new GlutenNotSupportException(
           s"Partitioning $other is not supported by native shuffle")

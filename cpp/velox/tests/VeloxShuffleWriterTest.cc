@@ -447,6 +447,19 @@ class HashPartitioningShuffleWriterTest : public VeloxShuffleWriterTest {
   RowVectorPtr hashInputVector2_;
 };
 
+class PartitionIdPassThroughShuffleWriterTest : public VeloxShuffleWriterTest {
+ protected:
+  std::shared_ptr<ShuffleWriterOptions> defaultShuffleWriterOptions() override {
+    return createShuffleWriterOptions(Partitioning::kPartitionIdPassThrough, 4);
+  }
+
+  RowVectorPtr withPartitionIds(const RowVectorPtr& vector, std::vector<int32_t> pids) {
+    auto children = vector->children();
+    children.insert(children.begin(), makeFlatVector<int32_t>(pids));
+    return makeRowVector(children);
+  }
+};
+
 class RangePartitioningShuffleWriterTest : public VeloxShuffleWriterTest {
  protected:
   void SetUp() override {
@@ -1089,6 +1102,47 @@ TEST_P(RoundRobinPartitioningShuffleWriterTest, sortSpill) {
   shuffleWriteReadMultiBlocks(*shuffleWriter, 2, {blockPid1, blockPid2});
 }
 
+// shuffleWriteReadMultiBlocks reads partition i from offset lengths[i - 1], so these tests use 2 partitions.
+TEST_P(PartitionIdPassThroughShuffleWriterTest, passThrough1Vector) {
+  auto shuffleWriter = createShuffleWriter(2);
+  const auto input = withPartitionIds(inputVector1_, {1, 0, 0, 1, 1, 1, 0, 1, 0, 1});
+
+  const auto blocksPid0 = takeRows({inputVector1_}, {{1, 2, 6, 8}});
+  const auto blocksPid1 = takeRows({inputVector1_}, {{0, 3, 4, 5, 7, 9}});
+
+  testShuffleRoundTrip(*shuffleWriter, {input}, 2, {blocksPid0, blocksPid1});
+}
+
+TEST_P(PartitionIdPassThroughShuffleWriterTest, passThrough3VectorsWithEmptyPartition) {
+  auto shuffleWriter = createShuffleWriter(2);
+  const auto input1 = withPartitionIds(inputVector1_, std::vector<int32_t>(10, 1));
+  const auto input2 = withPartitionIds(inputVector2_, {1, 1});
+
+  const auto blocksPid1 = takeRows(
+      {inputVector1_, inputVector2_, inputVector1_},
+      {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, {0, 1}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}});
+
+  testShuffleRoundTrip(*shuffleWriter, {input1, input2, input1}, 2, {{}, blocksPid1});
+}
+
+TEST_P(PartitionIdPassThroughShuffleWriterTest, passThroughComplexType) {
+  auto shuffleWriter = createShuffleWriter(2);
+  const auto input = withPartitionIds(inputVectorComplex_, {1, 0});
+
+  testShuffleRoundTrip(
+      *shuffleWriter, {input}, 2, {takeRows({inputVectorComplex_}, {{1}}), takeRows({inputVectorComplex_}, {{0}})});
+}
+
+TEST_P(PartitionIdPassThroughShuffleWriterTest, outOfRangeIdFailsWrite) {
+  for (const int32_t bad : {-1, 2}) {
+    auto shuffleWriter = createShuffleWriter(2);
+    const auto input = withPartitionIds(inputVector2_, {0, bad});
+    auto status = splitRowVector(*shuffleWriter, input);
+    ASSERT_TRUE(status.IsInvalid()) << status.ToString();
+    ASSERT_NE(status.message().find("out of range"), std::string::npos) << status.message();
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     SinglePartitioningShuffleWriterGroup,
     SinglePartitioningShuffleWriterTest,
@@ -1102,6 +1156,11 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     HashPartitioningShuffleWriterGroup,
     HashPartitioningShuffleWriterTest,
+    ::testing::ValuesIn(getTestParams()));
+
+INSTANTIATE_TEST_SUITE_P(
+    PartitionIdPassThroughShuffleWriterGroup,
+    PartitionIdPassThroughShuffleWriterTest,
     ::testing::ValuesIn(getTestParams()));
 
 INSTANTIATE_TEST_SUITE_P(
