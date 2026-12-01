@@ -42,7 +42,10 @@ public final class GlutenNativeException extends GlutenException {
     return new String(bytes, StandardCharsets.UTF_8);
   }
 
-  /** The SQL function that failed, such as {@code cast}, or an empty string if unknown. */
+  /**
+   * The backend's name for the function that failed, such as {@code cast}, or an empty string if
+   * unknown. It can differ from the name of the Spark expression.
+   */
   public String getFunctionName() {
     return functionName;
   }

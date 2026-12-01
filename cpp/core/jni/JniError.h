@@ -57,11 +57,12 @@ class JniExceptionUnwrapperRegistration final {
 
 // What a backend knows about one of its native errors. JNI_METHOD_END raises it as an
 // org.apache.gluten.exception.GlutenNativeException, and Java code uses these fields to choose the
-// exception users see, for example a Spark exception for a failed cast. Native code names no Java class.
+// exception users see, for example a Spark exception for a failed cast. Backends don't name Java classes.
 // The strings should be UTF-8; their bytes, including NULs, reach Java unchanged. They are owned, so the
 // JNI boundary uses no backend memory.
 struct JniExceptionMetadata {
-  // The SQL function that failed, such as "cast", or empty if unknown.
+  // The backend's name for the function that failed, such as "cast", or empty if unknown. It can differ
+  // from the name of the Spark expression.
   std::string functionName;
   // The error message without its native context.
   std::string reason;

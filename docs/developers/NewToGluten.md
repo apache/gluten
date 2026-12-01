@@ -134,16 +134,17 @@ exception is left untouched; failure to throw the fallback is logged.
 A backend can register a `JniExceptionMetadataRegistration` to describe its own
 native errors to Java. The boundary asks the registered providers only when no
 Java exception is pending or carried. Providers must not call JNI; they return
-the name of the SQL function that failed, the error's reason and its diagnostic
-as owned strings. If a provider throws, the boundary inspects and releases its
+the backend's name for the function that failed, the error's reason and its
+diagnostic as owned strings. The function name can differ from the name of the
+Spark expression. If a provider throws, the boundary inspects and releases its
 reference to that exception before releasing the registry lock, so destroying a
 registration waits for that. A provider that rethrows an exception it still
 references, for example through a `std::exception_ptr`, remains responsible for
 that reference. After releasing the registry lock, the boundary raises a
 `GlutenNativeException` carrying these fields. They pass through as UTF-8 bytes,
-so NULs are kept. Native code doesn't name Java classes: Java code that catches
-the `GlutenNativeException`, such as an iterator's `translateException`, chooses
-the exception users see. A Java exception raised while creating the
+so NULs are kept. Backends don't name Java classes: Java code that catches the
+`GlutenNativeException`, such as an iterator's `translateException`, chooses the
+exception users see. A Java exception raised while creating the
 `GlutenNativeException`, such as `OutOfMemoryError`, stays pending. Any other
 failure, such as a provider exception of any type, keeps the `GlutenException`
 fallback with the original diagnostic.
