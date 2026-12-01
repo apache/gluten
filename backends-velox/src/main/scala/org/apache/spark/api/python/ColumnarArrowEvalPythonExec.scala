@@ -275,12 +275,9 @@ class ColumnarArrowPythonRunner(
       }
 
       def writeToStreamHelper(dataOut: DataOutputStream): Boolean = {
-        if (!inputIterator.hasNext) {
-          // See https://issues.apache.org/jira/browse/SPARK-44705:
-          // Starting from Spark 4.0, we should return false once the iterator is drained out,
-          // otherwise Spark won't stop calling this method repeatedly.
-          return false
-        }
+        // Called once per partition, and the worker expects an Arrow stream even if the partition
+        // has no input, so always write the schema and the end-of-stream marker. Returning early
+        // for an empty input left the worker with "Invalid IPC stream".
         val writer = new ArrowBatchStreamWriter(dataOut)
         writer.start()
         while (inputIterator.hasNext) {

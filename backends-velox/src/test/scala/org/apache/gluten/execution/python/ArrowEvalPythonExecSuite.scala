@@ -166,6 +166,24 @@ class ArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
     }
   }
 
+  test("arrow_udf test: empty input and empty partitions") {
+    withTempPath {
+      f =>
+        (0 until 20).map(i => (i.toLong, s"v$i")).toDF("id", "s").write.parquet(f.getCanonicalPath)
+        val base = spark.read.parquet(f.getCanonicalPath)
+        // No row at all: every partition's input is empty.
+        val none = base.filter("id < 0").withColumn("p_s", pyarrowTestUDFString(base("s")))
+        checkAnswer(none, Seq.empty[Row])
+        // Some partitions have rows and some don't.
+        val some = base
+          .filter("id < 3")
+          .repartition(8)
+          .withColumn("p_s", pyarrowTestUDFString(base("s")))
+        checkAnswer(some, (0 until 3).map(i => Row(i.toLong, s"v$i", s"v$i")))
+        checkSparkPlan[ColumnarArrowEvalPythonExec](some)
+    }
+  }
+
   test("arrow_udf test: several batches in one partition") {
     withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "16") {
       withTempPath {
