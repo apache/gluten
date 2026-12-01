@@ -149,3 +149,6 @@ are (see `spark.gluten.sql.columnar.maxBatchSize`).
   waits up to 5 minutes for Lance to stop. If Lance is still running after that, the task logs an
   error and ends without freeing the batches Lance holds, because Lance may still be reading them.
   That can abort the executor.
+- When a write fails inside Lance, for example on an upload error, Lance can still be encoding the
+  task's last batch on its own threads for a moment. The task waits up to 5 minutes for Lance to
+  let go of it, and if Lance doesn't, logs an error and ends the same way.

@@ -115,11 +115,36 @@ private[write] class LanceFragmentWriter(
         stream.close()
         stream = null
       }
-      // Anything left here is a refused buffer Arrow leaked. close() would throw on it, so leave it
-      // for the task's leak check.
+      if (failure != null) {
+        awaitLanceRelease()
+      }
+      // Anything left here is a refused buffer Arrow leaked, or part of a batch still held when the
+      // wait gave up. close() would throw on it, so leave it for the task's leak check.
       if (imports.getAllocatedMemory == 0) {
         imports.close()
       }
+    }
+  }
+
+  /**
+   * When a page write fails, Lance returns without waiting for the encode tasks it started, and
+   * they can still hold our last batch. allocator is this writer's own. Imported buffers move to
+   * it, and imports keeps only each import's struct copy and what refused imports leaked, so
+   * anything else in allocator is a batch that is still held.
+   */
+  private def awaitLanceRelease(): Unit = {
+    // Reads allocator first. imports can only shrink by now, so this never ends too early.
+    def held = allocator.getAllocatedMemory - imports.getAllocatedMemory
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(StopTimeoutMs)
+    while (held > 0 && System.nanoTime() < deadline) {
+      // A killed task is still interrupted here, as in stop().
+      Uninterruptibles.sleepUninterruptibly(PollIntervalMs, TimeUnit.MILLISECONDS)
+    }
+    val left = held
+    if (left > 0) {
+      logError(
+        s"$left bytes of this task's batches still held ${StopTimeoutMs / 1000}s after the Lance " +
+          "write failed. They stay allocated, which can abort the executor when the task ends.")
     }
   }
 
@@ -134,18 +159,22 @@ private[write] class LanceFragmentWriter(
   private def runWriter(): Unit = {
     val startNs = System.nanoTime()
     try {
-      fragments = Fragment
-        .write()
-        .datasetUri(spec.getDatasetUri)
-        .data(stream)
-        .writeParams(spec.toWriteParams())
-        .execute()
+      fragments = writeFragments(stream)
     } catch {
       case t: Throwable => failure = t
     } finally {
       wallNs = System.nanoTime() - startNs - queueWaitNs.get()
     }
   }
+
+  /** Lance's write call. Tests override it. */
+  protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] =
+    Fragment
+      .write()
+      .datasetUri(spec.getDatasetUri)
+      .data(stream)
+      .writeParams(spec.toWriteParams())
+      .execute()
 
   /** Fails fast if Lance has died, instead of blocking on a full queue. */
   private def enqueue(item: Item): Unit = {
