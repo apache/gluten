@@ -267,10 +267,6 @@ object GlutenIcebergSourceUtil {
           task.deletes().asScala.foreach(deleteFile => recordPath(deleteFile.path().toString))
         }
     }
-
-    if (fileFormat == ReadFileFormat.UnknownFormat) {
-      throw new GlutenNotSupportException("Iceberg Only support parquet and orc file format.")
-    }
     (fileFormat, rootPathsBuilder.result())
   }
 

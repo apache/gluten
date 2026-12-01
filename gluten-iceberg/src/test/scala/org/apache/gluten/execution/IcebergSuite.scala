@@ -688,6 +688,10 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
             checkGlutenPlan[IcebergScanTransformer]
           }
       }
+      spark.sql("insert into iceberg_empty_avro values (1)")
+      runQueryAndCompare("select * from iceberg_empty_avro") {
+        df => checkGlutenPlanCount[IcebergScanTransformer](df, 0)
+      }
 
       spark.sql("""
                   |create table iceberg_pruned (id int, name string)
