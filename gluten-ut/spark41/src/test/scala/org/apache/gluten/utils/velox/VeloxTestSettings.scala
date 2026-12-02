@@ -54,6 +54,7 @@ class VeloxTestSettings extends BackendTestSettings {
     sys.props.get(GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key).contains("false")
   enableSuite[GlutenStringFunctionsSuite]
   enableSuite[GlutenDecimalRoundSuite]
+  enableSuite[GlutenIntegralRoundSuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuiteCGOff]
   enableSuite[GlutenDataSourceV2DataFrameSessionCatalogSuite]
@@ -944,9 +945,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataFrameFunctionsSuite]
     // Rewrite this test because Velox sorts rows by key for primitive data types, which disrupts the original row sequence.
     .exclude("map_zip_with function - map of primitive types")
-    // Vanilla spark throw SparkRuntimeException, gluten throw SparkException.
-    .exclude("map_concat function")
-    .exclude("transform keys function - primitive data types")
     // Overridden.
     .exclude("map with arrays")
   enableSuite[GlutenDataFrameHintSuite]
