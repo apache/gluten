@@ -23,7 +23,6 @@ import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.types.StringType
-import org.apache.spark.utils.GlutenSuiteUtils
 
 class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
 
@@ -766,19 +765,16 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
   // Regression test: lookbehind patterns have no RE2 equivalent and must still fall back
   // gracefully to the Spark JVM engine rather than crashing or producing wrong results.
   test("rlike with lookbehind falls back to JVM") {
-    GlutenSuiteUtils.withFallbackEventListener(spark.sparkContext) {
-      events =>
-        runQueryAndCompare(
-          s"""select rlike(l_comment, "(?<=x)y") from $LINEITEM_TABLE limit 5""",
-          compareResult = true,
-          noFallBack = false)(_ => {})
-        GlutenSuiteUtils.waitUntilEmpty(spark.sparkContext)
-        // The fallback must come from rewriteRegexPattern rejecting the pattern; a query that
-        // ran natively would emit no such reason.
-        val reasons = events.flatMap(_.fallbackNodeToReason.values)
-        assert(
-          reasons.exists(_.contains("lookahead/lookbehind")),
-          s"Expected a lookahead/lookbehind fallback reason but got: $reasons")
-    }
+    val df = runQueryAndCompare(
+      s"""select rlike(l_comment, "(?<=x)y") from $LINEITEM_TABLE limit 5""",
+      compareResult = true,
+      noFallBack = false)(_ => {})
+    // The fallback must come from rewriteRegexPattern rejecting the pattern; a query that
+    // ran natively would emit no such reason. Read it synchronously from the plan rather than
+    // from the async fallback event, which can arrive after the assertion runs.
+    val reasons = df.fallbackSummary().fallbackNodeToReason.flatMap(_.values)
+    assert(
+      reasons.exists(_.contains("lookahead/lookbehind")),
+      s"Expected a lookahead/lookbehind fallback reason but got: ${reasons.mkString("\n")}")
   }
 }
