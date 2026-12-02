@@ -17,7 +17,6 @@
 package org.apache.spark.sql.execution.datasources
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.utils.BackendTestUtils
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{GlutenQueryTest, Row}
@@ -116,7 +115,6 @@ class GlutenDeltaStreamingDatetimeWriteSuite extends GlutenQueryTest with Shared
       s"Delta streaming datetime: $shape, encoding=$encoding, mode=$mode, " +
         s"stats=$collectStats, nativeStreaming=$nativeStreaming",
       "3.5") {
-      assume(BackendTestUtils.isVeloxBackendLoaded())
       val generated = shape.startsWith("generated")
       val partitioned = shape.endsWith("partition")
       val nested = shape.endsWith("struct")
