@@ -17,7 +17,6 @@
 package org.apache.gluten.execution.kafka
 
 import org.apache.gluten.execution.{MicroBatchScanExecTransformer, VeloxWholeStageTransformerSuite}
-import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
@@ -112,7 +111,7 @@ class VeloxGlutenKafkaScanSuite extends VeloxWholeStageTransformerSuite {
 
             try {
               assert(streamQuery.awaitTermination(60000), "Kafka micro-batch did not finish")
-              val scans = SparkShimLoader.getSparkShims.getStreamingQueryExecutedPlan(streamQuery)
+              val scans = KafkaTestUtils.executedPlan(streamQuery)
                 .collect { case p: MicroBatchScanExecTransformer => p }
               assert(scans.size == (if (includeHeaders) 0 else 1))
               val actual = spark.read.parquet(dir.getCanonicalPath + "/data")
@@ -172,7 +171,7 @@ class VeloxGlutenKafkaScanSuite extends VeloxWholeStageTransformerSuite {
               .start(dir.getCanonicalPath + "/data")
             try {
               assert(query.awaitTermination(60000), "Kafka micro-batch did not finish")
-              val scans = SparkShimLoader.getSparkShims.getStreamingQueryExecutedPlan(query)
+              val scans = KafkaTestUtils.executedPlan(query)
                 .collect { case p: MicroBatchScanExecTransformer => p }
               assert(scans.size == 1)
               checkAnswer(

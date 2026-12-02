@@ -17,7 +17,6 @@
 package org.apache.gluten.execution.kafka
 
 import org.apache.gluten.execution.{MicroBatchScanExecTransformer, WholeStageTransformerSuite}
-import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.sql.functions.{col, split}
 import org.apache.spark.sql.streaming.Trigger
@@ -75,7 +74,7 @@ trait GlutenKafkaScanSuite extends WholeStageTransformerSuite {
             .start(dir.getCanonicalPath)
 
           eventually(timeout(60.seconds), interval(5.seconds)) {
-            val size = SparkShimLoader.getSparkShims.getStreamingQueryExecutedPlan(streamQuery)
+            val size = KafkaTestUtils.executedPlan(streamQuery)
               .collect { case p: MicroBatchScanExecTransformer => p }
             assert(size.size == 1)
             streamQuery.awaitTermination(1000)
