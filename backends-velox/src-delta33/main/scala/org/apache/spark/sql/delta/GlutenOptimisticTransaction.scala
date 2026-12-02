@@ -20,6 +20,7 @@ import org.apache.gluten.backendsapi.velox.VeloxBatchType
 import org.apache.gluten.extension.columnar.transition.Transitions
 
 import org.apache.spark.sql.{AnalysisException, Dataset}
+import org.apache.spark.sql.catalyst.types.DataTypeUtils
 import org.apache.spark.sql.delta.actions.{AddFile, FileAction}
 import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
 import org.apache.spark.sql.delta.files.{GlutenDeltaFileFormatWriter, TransactionalWrite}
@@ -30,8 +31,9 @@ import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
+import org.apache.spark.sql.execution.datasources.parquet.ParquetUtils
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{DateType, TimestampType}
+import org.apache.spark.sql.types.{DateType, TimestampNTZType, TimestampType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
@@ -95,6 +97,15 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     // As in the Delta 4.x write gate, check the normalized output so generated columns are included.
     // Partition-only values live in directory names rather than Parquet data columns.
     val dataOutput = output.filterNot(partitioningColumns.contains)
+    val fileSchema = DataTypeUtils.fromAttributes(dataOutput)
+    val hasTimestampNtzData = SchemaUtils.typeExistsRecursively(fileSchema)(_ == TimestampNTZType)
+    // Velox writes NTZ timestamps with isAdjustedToUTC=true and drops explicit Parquet field IDs,
+    // even when Delta column mapping is disabled. Neither is compatible with Spark's file readers.
+    if (hasTimestampNtzData || ParquetUtils.hasFieldIds(fileSchema)) {
+      logInfo(
+        "Writing with vanilla Delta to preserve TIMESTAMP_NTZ annotations and Parquet field IDs.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     val hasDateData = dataOutput.exists {
       field => SchemaUtils.typeExistsRecursively(field.dataType)(_ == DateType)
     }
