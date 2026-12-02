@@ -143,6 +143,12 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
   private static final Pattern CHAR_VARCHAR_LENGTH_EXCEEDED =
       Pattern.compile("Exceeds allowed length limitation: (\\d+)");
 
+  // Velox's messages when a map has a duplicate key: "Duplicate map key was found: <key>", and
+  // "Duplicate map key <key> was found." from map_concat.
+  private static final Pattern DUPLICATED_MAP_KEY =
+      Pattern.compile(
+          "^Reason: Duplicate map key (?:was found: (.*)|(.*) was found\\.)$", Pattern.MULTILINE);
+
   // Velox's messages when getbit's position is negative or not below the bit width of its input,
   // e.g. "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero.".
   private static final Pattern INVALID_BIT_POSITION =
@@ -183,6 +189,25 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     // cause. SparkRuntimeException's cause can only be set through its constructor.
     return new SparkRuntimeException(
         "EXCEED_LIMIT_LENGTH", new Map.Map1<>("limit", limit), e, new QueryContext[0], "");
+  }
+
+  /**
+   * Translates a Velox duplicate map key error into the exception Spark throws for a duplicate map
+   * key. Returns null if the message does not indicate one.
+   */
+  private static RuntimeException translateToDuplicatedMapKeyException(String msg, Exception e) {
+    Matcher matcher = DUPLICATED_MAP_KEY.matcher(msg);
+    if (!matcher.find()) {
+      return null;
+    }
+    String key = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+    // Builds the exception QueryExecutionErrors.duplicateMapKeyFoundError builds.
+    return new SparkRuntimeException(
+        "DUPLICATED_MAP_KEY",
+        new Map.Map2<>("key", key, "mapKeyDedupPolicy", "\"spark.sql.mapKeyDedupPolicy\""),
+        e,
+        new QueryContext[0],
+        "");
   }
 
   /**
@@ -235,6 +260,10 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
       RuntimeException lengthEx = translateToCharVarcharLengthException(msg, e);
       if (lengthEx != null) {
         return lengthEx;
+      }
+      RuntimeException mapKeyEx = translateToDuplicatedMapKeyException(msg, e);
+      if (mapKeyEx != null) {
+        return mapKeyEx;
       }
       RuntimeException bitPositionEx = translateToInvalidBitPositionException(msg, e);
       if (bitPositionEx != null) {
