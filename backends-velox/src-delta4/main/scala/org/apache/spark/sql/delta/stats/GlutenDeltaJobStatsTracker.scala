@@ -28,6 +28,7 @@ import org.apache.gluten.extension.columnar.rewrite.PullOutPreProject
 import org.apache.gluten.extension.columnar.transition.Convention
 import org.apache.gluten.extension.columnar.validator.{Validator, Validators}
 import org.apache.gluten.iterator.Iterators
+import org.apache.gluten.logging.LogLevelUtil
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.plan.PlanBuilder
 import org.apache.gluten.vectorized.{ColumnarBatchInIterator, ColumnarBatchOutIterator, NativePlanEvaluator}
@@ -60,7 +61,8 @@ import scala.collection.mutable
 /** Gluten's stats tracker with vectorized aggregation inside to produce statistics efficiently. */
 private[stats] class GlutenDeltaJobStatsTracker(val delegate: DeltaJobStatisticsTracker)
   extends WriteJobStatsTracker
-  with Logging {
+  with Logging
+  with LogLevelUtil {
   import GlutenDeltaJobStatsTracker._
 
   @transient private val hadoopConf: Configuration = {
@@ -89,7 +91,9 @@ private[stats] class GlutenDeltaJobStatsTracker(val delegate: DeltaJobStatistics
         }
         new GlutenDeltaTaskStatsTracker(statsColExpr, aggregates, child)
       case _ =>
-        logWarning(GlutenDeltaJobStatsFallbackTracker.fallbackMessage(plan))
+        logOnLevel(
+          GlutenConfig.get.validationLogLevel,
+          GlutenDeltaJobStatsFallbackTracker.fallbackMessage(plan))
         new GlutenDeltaJobStatsFallbackTracker(delegate).newTaskInstance()
     }
   }

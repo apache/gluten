@@ -32,6 +32,7 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{LongType, StructType}
 
 import org.apache.hadoop.fs.Path
+import org.apache.logging.log4j.Level
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.json4s.{JInt, JNothing, JString}
@@ -128,6 +129,29 @@ class GlutenDeltaStatsFallbackSuite extends QueryTest with DeltaSQLCommandTest {
               checkAnswer(spark.read.format("delta").load(path), rows ++ rows)
             }
         }
+      }
+    }
+  }
+
+  test("statistics fallback uses the validation log level") {
+    def checkLevel(expected: Level): Unit = {
+      val appender = new LogAppender("Delta statistics fallback")
+      appender.setThreshold(Level.DEBUG)
+      val loggerName = GlutenDeltaJobStatsTracker.getClass.getName.stripSuffix("$")
+      withLogAppender(appender, loggerNames = Seq(loggerName), level = Some(Level.DEBUG)) {
+        withTempDir {
+          dir => spark.range(1).coalesce(1).write.format("delta").save(dir.getCanonicalPath)
+        }
+      }
+      val events = appender.loggingEvents.filter(
+        _.getMessage.getFormattedMessage.contains("Statistics plan could not be fully offloaded"))
+      assert(events.map(_.getLevel).toSet == Set(expected))
+    }
+
+    withSQLConf(GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> "false") {
+      checkLevel(Level.WARN)
+      withSQLConf(GlutenConfig.VALIDATION_LOG_LEVEL.key -> "DEBUG") {
+        checkLevel(Level.DEBUG)
       }
     }
   }
