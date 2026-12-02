@@ -22,6 +22,10 @@ import java.nio.charset.StandardCharsets;
  * A native error that its backend described at the JNI boundary. The message is the native
  * diagnostic. Java code can use the function name and reason to raise a more specific exception,
  * keeping this one as the cause.
+ *
+ * <p>Native code accesses this class and calls its private byte-array constructor over JNI. The JNI
+ * boundary in {@code cpp/core/jni/JniError.cc} looks them up when the library loads, so renaming or
+ * moving the class, or changing that constructor, needs the same change there.
  */
 public final class GlutenNativeException extends GlutenException {
   private final String functionName;

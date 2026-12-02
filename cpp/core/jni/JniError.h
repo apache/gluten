@@ -55,30 +55,35 @@ class JniExceptionUnwrapperRegistration final {
   ExceptionUnwrapper unwrap_;
 };
 
-// What a backend knows about one of its native errors. JNI_METHOD_END raises it as an
-// org.apache.gluten.exception.GlutenNativeException, and Java code uses these fields to choose the
-// exception users see, for example a Spark exception for a failed cast. Backends don't name Java classes.
-// The strings should be UTF-8; their bytes, including NULs, reach Java unchanged. They are owned, so the
-// JNI boundary uses no backend memory.
+// A backend's description of one of its native errors. When a JNI method throws, JNI_METHOD_END calls
+// handleJniException. If a registered provider (see JniExceptionMetadataRegistration) describes the exception,
+// handleJniException throws an org.apache.gluten.exception.GlutenNativeException whose getFunctionName(),
+// getReason() and getMessage() return these fields. Java code, such as an iterator's translateException, uses
+// them to choose the exception users see. The strings should be UTF-8; they reach Java unchanged, including NULs.
 struct JniExceptionMetadata {
   // The backend's name for the function that failed, such as "cast", or empty if unknown. It can differ
   // from the name of the Spark expression.
   std::string functionName;
   // The error message without its native context.
   std::string reason;
-  // The full native diagnostic, which becomes the Java exception's message.
+  // The full native diagnostic.
   std::string diagnostic;
 };
 
 using ExceptionMetadataProvider = std::optional<JniExceptionMetadata> (*)(const std::exception&);
 
-// Register for the lifetime of the backend library. Called under the registry lock only when no Java
-// throwable is pending or carried, the callback must not call JNI and returns metadata for its own
-// errors (otherwise std::nullopt). If the callback throws, the boundary inspects and releases its
-// reference to that exception before unlocking, so unregistering waits for that. Other references, such
-// as a retained std::exception_ptr that the callback rethrew, remain their owners' responsibility.
-// Raising the GlutenNativeException is best effort: a Java exception raised while creating it stays
-// pending. Any other failure, including a callback exception, keeps the GlutenException fallback.
+// Register a provider for the lifetime of the backend library, for example:
+//
+//   std::optional<JniExceptionMetadata> describeMyError(const std::exception& error) {
+//     if (const auto* myError = dynamic_cast<const MyError*>(&error)) {
+//       return JniExceptionMetadata{myError->functionName(), myError->reason(), myError->what()};
+//     }
+//     return std::nullopt; // Not this backend's error.
+//   }
+//   static const JniExceptionMetadataRegistration registration(describeMyError);
+//
+// The provider runs under the registry lock, only when no Java exception is pending or carried, and must not
+// call JNI. If no provider describes the exception, or one throws, a plain GlutenException is thrown.
 class JniExceptionMetadataRegistration final {
  public:
   explicit JniExceptionMetadataRegistration(ExceptionMetadataProvider describe);
