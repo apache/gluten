@@ -128,11 +128,14 @@ object VeloxRuleApi {
     injector.injectPostTransform(_ => ScanMapKeyPruning)
     injector.injectPostTransform(_ => PushDownInputFileExpression.PostOffload)
     injector.injectPostTransform(_ => V2WritePostRule())
-    // EliminateLocalSort runs first: removing a local sort can drop an ordering that a node
-    // above relies on, such as a sort merge join over a streaming aggregate. Running
-    // EnsureLocalSortRequirements afterwards adds a sort back where it is still needed.
-    // EliminateLocalSort runs again to remove a local sort made redundant by a sort Ensure
-    // added, such as for a window with a date type range frame.
+    // EliminateLocalSort removes two kinds of local sorts:
+    // 1. A sort its parent doesn't need, such as the sort under an aggregate. This must run
+    //    before EnsureLocalSortRequirements. A streaming aggregate reports its input order, so
+    //    Ensure adds no sort for a sort merge join above it. If Eliminate then removed the
+    //    aggregate's input sort, the aggregate would stop streaming and the join would read
+    //    unsorted input.
+    // 2. A sort made redundant by a newer local sort above it. Ensure can add that newer sort,
+    //    such as for a window with a date type range frame, so this needs a pass after Ensure.
     injector.injectPostTransform(_ => EliminateLocalSort)
     injector.injectPostTransform(_ => EnsureLocalSortRequirements)
     injector.injectPostTransform(_ => EliminateLocalSort)
