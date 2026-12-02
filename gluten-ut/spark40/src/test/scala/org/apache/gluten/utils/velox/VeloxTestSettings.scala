@@ -489,16 +489,14 @@ class VeloxTestSettings extends BackendTestSettings {
     // Expected exception org.apache.spark.sql.AnalysisException to be thrown
     // , but no exception was thrown
     .exclude("SPARK-20728 Make ORCFileFormat configurable between sql/hive and sql/core")
-    // Checks the error of Spark's reader, which the native scan doesn't give. Replaced by
-    // the Gluten test from GlutenIgnoreCorruptFilesTest.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // Schema mismatch, From Kind: BIGINT, To Kind: VARCHAR
     .exclude("SPARK-39830: Reading ORC table that requires type promotion may throw AIOOBE")
     // Unsupported.
     .exclude("SPARK-37463: read/write Timestamp ntz to Orc with different time zone")
   enableSuite[GlutenOrcV2QuerySuite]
-    // Checks the error of Spark's reader, which the native scan doesn't give. Replaced by
-    // the Gluten test from GlutenIgnoreCorruptFilesTest.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // Schema mismatch, From Kind: BIGINT, To Kind: VARCHAR
     .exclude("SPARK-39830: Reading ORC table that requires type promotion may throw AIOOBE")
@@ -588,8 +586,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenParquetV2PartitionDiscoverySuite]
   enableSuite[GlutenParquetProtobufCompatibilitySuite]
   enableSuite[GlutenParquetV1QuerySuite]
-    // Checks the error of Spark's reader, which the native scan doesn't give. Replaced by
-    // the Gluten test from GlutenIgnoreCorruptFilesTest.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // No fix needed: narrowing the scale should not be allowed.
     .exclude("SPARK-34212 Parquet should read decimals correctly")
@@ -600,8 +597,7 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-26677: negated null-safe equality comparison should not filter matched row groups")
   enableSuite[GlutenParquetV2QuerySuite]
-    // Checks the error of Spark's reader, which the native scan doesn't give. Replaced by
-    // the Gluten test from GlutenIgnoreCorruptFilesTest.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // No fix needed: narrowing the scale should not be allowed.
     .exclude("SPARK-34212 Parquet should read decimals correctly")
