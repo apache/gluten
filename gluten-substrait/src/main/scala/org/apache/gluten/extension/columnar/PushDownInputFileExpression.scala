@@ -21,7 +21,7 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{BatchScanExecTransformerBase, FileSourceScanExecTransformer, ProjectExecTransformer}
 import org.apache.gluten.expression.ConverterUtils
 
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, AttributeReference, Expression, ExprId, InputFileBlockLength, InputFileBlockStart, InputFileName, NamedExpression}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, AttributeReference, Expression, ExprId, InputFileBlockLength, InputFileBlockStart, InputFileName, Literal, NamedExpression}
 import org.apache.spark.sql.catalyst.optimizer.CollapseProjectShim
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
@@ -120,47 +120,77 @@ object PushDownInputFileExpression {
 
     private def addMetadataCol(
         plan: SparkPlan,
-        replacedExprs: mutable.Map[String, Alias]): SparkPlan =
-      plan match {
-        case p: BatchScanExecTransformerBase =>
-          // For BatchScanExecTransformerBase (includes Iceberg scans), add fallback tag
-          // to prevent offloading when input_file expressions are present
-          addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
-        case p: LeafExecNode if shouldAddInputFileExpr(p) =>
-          tagNameCollision(p, replacedExprs)
-          addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
-        case p: LeafExecNode =>
-          p
-        // Output of SerializeFromObjectExec's child and output of DeserializeToObjectExec must be
-        // a single-field row.
-        case p @ (_: SerializeFromObjectExec | _: DeserializeToObjectExec) =>
-          addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
-        // The project this rule added over the scan for a call below, recognized by its input file
-        // aliases: the new aliases go into it too, and PostOffload folds it into the scan.
-        case p @ ProjectExec(projectList, scan: LeafExecNode)
-            if isInputFileSource(scan) && isColumnsAndInputFileCalls(projectList) &&
-              projectList.exists(_.isInstanceOf[Alias]) =>
-          if (!scan.isInstanceOf[BatchScanExecTransformerBase]) {
-            tagNameCollision(scan, replacedExprs)
-          }
-          addFallbackTag(p.copy(projectList = projectList ++ replacedExprs.values))
-        case p: ProjectExec =>
-          p.copy(
-            projectList = p.projectList ++ replacedExprs.values.toSeq.map(_.toAttribute),
-            child = addMetadataCol(p.child, replacedExprs))
-        case u @ UnionExec(children) =>
-          val newFirstChild = addMetadataCol(children.head, replacedExprs)
-          val newOtherChildren = children.tail.map {
-            child =>
-              // Make sure exprId is unique in each child of Union.
-              val newReplacedExprs = replacedExprs.map {
-                expr => (expr._1, Alias(expr._2.child, expr._2.name)())
+        replacedExprs: mutable.Map[String, Alias]): SparkPlan = {
+      if (!hasInputFileRelatedSource(plan)) {
+        // Nothing below this node reads a file, so the functions would return what vanilla Spark
+        // returns with no file open. Leave the node as it is: adding a column here would change
+        // the branch's shape for no gain, and a project over a non-columnar leaf cannot be the
+        // build side of a broadcast join once it becomes a transformer.
+        plan
+      } else {
+        plan match {
+          case p: BatchScanExecTransformerBase =>
+            // For BatchScanExecTransformerBase (includes Iceberg scans), add fallback tag
+            // to prevent offloading when input_file expressions are present
+            addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
+          case p: LeafExecNode if shouldAddInputFileExpr(p) =>
+            tagNameCollision(p, replacedExprs)
+            addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
+          // Output of SerializeFromObjectExec's child and output of DeserializeToObjectExec must be
+          // a single-field row.
+          case p @ (_: SerializeFromObjectExec | _: DeserializeToObjectExec) =>
+            addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
+          // The project this rule added over the scan for a call below, recognized by its input file
+          // aliases: the new aliases go into it too, and PostOffload folds it into the scan.
+          case p @ ProjectExec(projectList, scan: LeafExecNode)
+              if isInputFileSource(scan) && isColumnsAndInputFileCalls(projectList) &&
+                projectList.exists(_.isInstanceOf[Alias]) =>
+            if (!scan.isInstanceOf[BatchScanExecTransformerBase]) {
+              tagNameCollision(scan, replacedExprs)
+            }
+            addFallbackTag(p.copy(projectList = projectList ++ replacedExprs.values))
+          case p: ProjectExec =>
+            p.copy(
+              projectList = p.projectList ++ replacedExprs.values.toSeq.map(_.toAttribute),
+              child = addMetadataCol(p.child, replacedExprs))
+          case u @ UnionExec(children) =>
+            // Every child of a union must output the same number of columns. A child that reads
+            // no file cannot produce the attribute from a scan, so produce the no-file values
+            // here as literals under the same names and exprIds.
+            def withMetadata(child: SparkPlan, exprs: mutable.Map[String, Alias]): SparkPlan = {
+              if (hasInputFileRelatedSource(child)) {
+                addMetadataCol(child, exprs)
+              } else {
+                ProjectExec(
+                  child.output ++ exprs.values.map {
+                    a => Alias(NoFileValue(a.child), a.name)(exprId = a.exprId)
+                  },
+                  child)
               }
-              addMetadataCol(child, newReplacedExprs)
-          }
-          u.copy(children = newFirstChild +: newOtherChildren)
-        case p => p.withNewChildren(p.children.map(child => addMetadataCol(child, replacedExprs)))
+            }
+            val newFirstChild = withMetadata(children.head, replacedExprs)
+            val newOtherChildren = children.tail.map {
+              child =>
+                // Make sure exprId is unique in each child of Union.
+                val newReplacedExprs = replacedExprs.map {
+                  expr => (expr._1, Alias(expr._2.child, expr._2.name)())
+                }
+                withMetadata(child, newReplacedExprs)
+            }
+            u.copy(children = newFirstChild +: newOtherChildren)
+          case p => p.withNewChildren(p.children.map(child => addMetadataCol(child, replacedExprs)))
+        }
       }
+    }
+
+    /** The value an input file function returns where no file is open, as in vanilla Spark. */
+    private object NoFileValue {
+      def apply(expr: Expression): Expression = expr match {
+        case _: InputFileName => Literal("")
+        case _: InputFileBlockStart | _: InputFileBlockLength => Literal(-1L)
+        case other => Literal.default(other.dataType)
+      }
+    }
 
     /**
      * Tags the scan when the injected attribute name would collide with a user data column under
