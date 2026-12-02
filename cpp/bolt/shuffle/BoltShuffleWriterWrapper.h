@@ -164,74 +164,74 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
   BoltShuffleWriterWrapper(std::shared_ptr<bytedance::bolt::shuffle::sparksql::BoltShuffleWriter> shuffleWriter)
       : boltPool_(shuffleWriter->boltPool()), shuffleWriter_(std::move(shuffleWriter)) {}
 
-  virtual arrow::Status split(std::shared_ptr<ColumnarBatch> cb, int64_t memLimit) {
+  arrow::Status split(std::shared_ptr<ColumnarBatch> cb, int64_t memLimit) override {
     // Note: if cb is a CompositeColumnarBatch, it will combine into one RowVector here.
     auto boltColumnBatch = BoltColumnarBatch::from(boltPool_, cb);
     BOLT_CHECK_NOT_NULL(boltColumnBatch);
     return shuffleWriter_->split(boltColumnBatch->getRowVector(), memLimit);
   }
 
-  virtual arrow::Status stop() {
+  arrow::Status stop() override {
     return shuffleWriter_->stop();
   }
 
-  virtual int32_t numPartitions() const {
+  int32_t numPartitions() const override {
     return shuffleWriter_->numPartitions();
   }
 
-  virtual int64_t partitionBufferSize() const {
+  int64_t partitionBufferSize() const override {
     return shuffleWriter_->partitionBufferSize();
   }
 
-  virtual int64_t maxPartitionBufferSize() const {
+  int64_t maxPartitionBufferSize() const override {
     return shuffleWriter_->maxPartitionBufferSize();
   }
 
-  virtual int64_t totalBytesWritten() const {
+  int64_t totalBytesWritten() const override {
     return shuffleWriter_->totalBytesWritten();
   }
 
-  virtual int64_t totalBytesEvicted() const {
+  int64_t totalBytesEvicted() const override {
     return shuffleWriter_->totalBytesEvicted();
   }
 
-  virtual int64_t totalWriteTime() const {
+  int64_t totalWriteTime() const override {
     return shuffleWriter_->totalWriteTime();
   }
 
-  virtual int64_t totalEvictTime() const {
+  int64_t totalEvictTime() const override {
     return shuffleWriter_->totalEvictTime();
   }
 
-  virtual int64_t totalCompressTime() const {
+  int64_t totalCompressTime() const override {
     return shuffleWriter_->totalCompressTime();
   }
 
-  virtual int64_t avgPeallocSize() const {
+  int64_t avgPeallocSize() const override {
     return shuffleWriter_->avgPeallocSize();
   }
 
-  virtual int64_t useV2() const {
+  int64_t useV2() const override {
     return shuffleWriter_->useV2();
   }
 
-  virtual int64_t rowVectorModeCompress() const {
+  int64_t rowVectorModeCompress() const override {
     return shuffleWriter_->rowVectorModeCompress();
   }
 
-  virtual int64_t combinedVectorNumber() const {
+  int64_t combinedVectorNumber() const override {
     return shuffleWriter_->combinedVectorNumber();
   }
 
-  virtual int64_t combineVectorTimes() const {
+  int64_t combineVectorTimes() const override {
     return shuffleWriter_->combineVectorTimes();
   }
 
-  virtual int64_t combineVectorCost() const {
+  int64_t combineVectorCost() const override {
     return shuffleWriter_->combineVectorCost();
   }
 
-  virtual int64_t useRowBased() const {
+  int64_t useRowBased() const override {
     return shuffleWriter_->useRowBased();
   }
 
@@ -239,35 +239,35 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     return shuffleWriter_->useCellShuffle();
   }
 
-  virtual int64_t totalConvertTime() const {
+  int64_t totalConvertTime() const override {
     return shuffleWriter_->totalConvertTime();
   }
 
-  virtual int64_t totalFlattenTime() const {
+  int64_t totalFlattenTime() const override {
     return shuffleWriter_->totalFlattenTime();
   }
 
-  virtual int64_t totalComputePidTime() const {
+  int64_t totalComputePidTime() const override {
     return shuffleWriter_->totalComputePidTime();
   }
 
-  virtual const std::vector<int64_t>& partitionLengths() const {
+  const std::vector<int64_t>& partitionLengths() const override {
     return shuffleWriter_->partitionLengths();
   }
 
-  virtual const std::vector<int64_t>& rawPartitionLengths() const {
+  const std::vector<int64_t>& rawPartitionLengths() const override {
     return shuffleWriter_->rawPartitionLengths();
   }
 
-  virtual const uint64_t cachedPayloadSize() const {
+  const uint64_t cachedPayloadSize() const override {
     return shuffleWriter_->cachedPayloadSize();
   }
 
-  virtual arrow::Status reclaimFixedSize(int64_t size, int64_t* actual) {
+  arrow::Status reclaimFixedSize(int64_t size, int64_t* actual) override {
     return shuffleWriter_->reclaimFixedSize(size, actual);
   }
 
-  virtual ~BoltShuffleWriterWrapper() {}
+  ~BoltShuffleWriterWrapper() override {}
 
  private:
   bytedance::bolt::memory::MemoryPool* const boltPool_;
