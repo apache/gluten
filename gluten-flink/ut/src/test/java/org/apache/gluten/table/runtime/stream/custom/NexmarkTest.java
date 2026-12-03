@@ -84,6 +84,7 @@ public class NexmarkTest {
   // - group aggregation with DISTINCT aggregates
   // - aggregate type mismatches between the Velox signature and the handler
   //   output column (e.g. Flink AVG(BIGINT) is BIGINT, Velox avg(BIGINT) is DOUBLE)
+  // - keyless window TVF aggregation before the empty-key state backend lands
   private static final List<String> UNSUPPORTED_FEATURE_MARKERS =
       List.of(
           "not yet migrated to operator-owned keyed state",
