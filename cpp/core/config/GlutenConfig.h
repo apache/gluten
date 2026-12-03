@@ -94,6 +94,8 @@ const std::string kColumnarToRowMemoryThreshold = "spark.gluten.sql.columnarToRo
 const std::string kUGIUserName = "spark.gluten.ugi.username";
 const std::string kUGITokens = "spark.gluten.ugi.tokens";
 
+const std::string kLegacyCeilFloorSaturation = "spark.gluten.legacyCeilFloorSaturation";
+
 const std::string kShuffleCompressionCodec = "spark.gluten.sql.columnar.shuffle.codec";
 const std::string kShuffleCompressionCodecBackend = "spark.gluten.sql.columnar.shuffle.codecBackend";
 const std::string kShuffleSpillDiskWriteBufferSize = "spark.shuffle.spill.diskWriteBufferSize";

@@ -663,6 +663,10 @@ object GlutenConfig extends ConfigRegistry {
       }
       .foreach { case (k, v) => nativeConfMap.put(k, v) }
 
+    nativeConfMap.put(
+      ReservedKeys.GLUTEN_LEGACY_CEIL_FLOOR_SATURATION,
+      (SparkVersionUtil.compareMajorMinorVersion((4, 3)) < 0).toString)
+
     // Pass the latest tokens to native
     nativeConfMap.put(
       ReservedKeys.GLUTEN_UGI_TOKENS,
