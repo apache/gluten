@@ -23,6 +23,10 @@
 #include <folly/executors/task_queue/UnboundedBlockingQueue.h>
 
 #include "compute/delta/DeltaConnector.h"
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonConnector.h"
+#include "compute/paimon/PaimonSplit.h"
+#endif
 #include "operators/functions/RegistrationAllFunctions.h"
 #include "operators/plannodes/RowVectorStream.h"
 #include "utils/ConfigExtractor.h"
@@ -168,6 +172,9 @@ void VeloxBackend::init(
   globalMemoryManager_ = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, std::move(listener), *backendConf_);
 
   // Register backend factories and JNI hooks.
+#ifdef ENABLE_PAIMON_CPP
+  PaimonConnectorSplit::registerSerDe();
+#endif
   MemoryManager::registerFactory(kVeloxBackendKind, veloxMemoryManagerFactory, veloxMemoryManagerReleaser);
   ThreadManager::registerFactory(kVeloxBackendKind, veloxThreadManagerFactory, veloxThreadManagerReleaser);
   Runtime::registerFactory(kVeloxBackendKind, veloxRuntimeFactory, veloxRuntimeReleaser);
@@ -438,6 +445,14 @@ std::shared_ptr<facebook::velox::connector::Connector> VeloxBackend::createHiveC
     folly::Executor* ioExecutor) const {
   return std::make_shared<velox::connector::hive::HiveConnector>(connectorId, hiveConnectorConfig_, ioExecutor);
 }
+
+#ifdef ENABLE_PAIMON_CPP
+std::shared_ptr<facebook::velox::connector::Connector> VeloxBackend::createPaimonConnector(
+    const std::string& connectorId,
+    folly::Executor* ioExecutor) const {
+  return std::make_shared<PaimonConnector>(connectorId, hiveConnectorConfig_, ioExecutor);
+}
+#endif
 
 std::shared_ptr<facebook::velox::connector::Connector> VeloxBackend::createDeltaConnector(
     const std::string& connectorId,

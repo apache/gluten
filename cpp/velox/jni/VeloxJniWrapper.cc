@@ -15,6 +15,11 @@
  * limitations under the License.
  */
 
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonConnector.h"
+#include "paimon/factories/factory_creator.h"
+#include "paimon/format/file_format_factory.h"
+#endif
 #include <jni.h>
 
 #include <folly/executors/CPUThreadPoolExecutor.h>
@@ -856,6 +861,41 @@ Java_org_apache_gluten_vectorized_UnifflePartitionWriterJniWrapper_createPartiti
 
   return ctx->saveObject(partitionWriter);
   JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_org_apache_gluten_execution_PaimonReadJniWrapper_registeredFormats(JNIEnv* env, jclass) {
+  JNI_METHOD_START
+  std::vector<std::string> formats;
+#ifdef ENABLE_PAIMON_CPP
+  const auto creator = ::paimon::FactoryCreator::GetInstance();
+  for (const auto& id : creator->GetRegisteredType()) {
+    if (dynamic_cast<::paimon::FileFormatFactory*>(creator->Create(id)) != nullptr) {
+      formats.push_back(id);
+    }
+  }
+#endif
+  auto result = env->NewObjectArray(formats.size(), env->FindClass("java/lang/String"), nullptr);
+  for (size_t i = 0; i < formats.size(); ++i) {
+    auto value = env->NewStringUTF(formats[i].c_str());
+    env->SetObjectArrayElement(result, i, value);
+    env->DeleteLocalRef(value);
+  }
+  return result;
+  JNI_METHOD_END(nullptr)
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_apache_gluten_execution_PaimonReadJniWrapper_validateRead(JNIEnv* env, jclass, jbyteArray tableSpec) {
+  JNI_METHOD_START
+#ifdef ENABLE_PAIMON_CPP
+  auto bytes = getByteArrayElementsSafe(env, tableSpec);
+  auto reason = PaimonConnector::validateRead(reinterpret_cast<const char*>(bytes.elems()), bytes.length());
+  return reason ? env->NewStringUTF(reason->c_str()) : nullptr;
+#else
+  return env->NewStringUTF("Gluten was built without ENABLE_PAIMON_CPP");
+#endif
+  JNI_METHOD_END(nullptr)
 }
 
 JNIEXPORT jboolean JNICALL Java_org_apache_gluten_config_ConfigJniWrapper_isEnhancedFeaturesEnabled( // NOLINT
