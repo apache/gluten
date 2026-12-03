@@ -196,10 +196,10 @@ still exclude partition columns, and readers continue to obtain partition values
 metadata. Enabling the feature does not rewrite older files. Column mapping and Iceberg compatibility
 still fall back as described above.
 
-Using the native writer for default partitioned tables also exposes existing limitations that
-fallback previously hid: CHECK and `replaceWhere` violations can lose Delta's exception type across
-JNI. Constraints are still enforced and rejected writes commit nothing. See
-[Error types](#error-types); native write can be disabled for affected workloads.
+Materialization does not bypass constraint checks, and rejected writes commit nothing.
+Java exceptions from native input iterators retain their original throwable across JNI.
+Errors originating in native code have separate translation requirements (see
+[Error types](#error-types)).
 On Spark 4.x, unsupported filesystems and connectors unavailable in the native build fall back to
 Delta's writer, including materialized writes and OPTIMIZE.
 
@@ -511,19 +511,15 @@ These operations fail as in Delta Lake, with a different exception type or error
 
 | Failure | Delta Lake raises | Gluten raises |
 |---|---|---|
-| CHECK or generated-column violation on a partitioned native write or an optimized write of several input partitions. The CHECK case is from code. | `DeltaInvariantViolationException` | `SparkException` wrapping `GlutenException` (`TASK_WRITE_FAILED` on partitioned writes) |
-| `replaceWhere` violation on a partitioned native write | `DeltaAnalysisException` (`DELTA_REPLACE_WHERE_MISMATCH`) | `SparkException` (`TASK_WRITE_FAILED`) wrapping `GlutenException` |
 | Store-assignment cast overflow in a MERGE `WHEN MATCHED THEN UPDATE` clause | `DeltaArithmeticException` (`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`) | `SparkException` wrapping `GlutenException` |
 | ANSI cast overflow evaluated in Velox. A MERGE that casts overflowing ARRAY or MAP values can complete without an error (see [MERGE, UPDATE and DELETE problems](#merge-update-and-delete-problems)). | `SparkArithmeticException` | `SparkException` wrapping `GlutenException` (`VeloxUserError`) |
 | Missing data file | `SparkException` (`FAILED_READ_FILE.FILE_NOT_EXIST`) on Spark 4.x | `SparkException` wrapping `GlutenException` (`FILE_NOT_FOUND`) |
 
-For errors raised on the JVM, the message of the exception raised in the task stays in the `GlutenException` message. For a `replaceWhere` violation, that is the CHECK constraint message. The `DELTA_REPLACE_WHERE_MISMATCH` line that Delta Lake puts before it, `Written data does not conform to partial table overwrite condition or constraint`, is missing. The lost exception types are tracked in [#11912](https://github.com/apache/gluten/issues/11912). On unpartitioned `save(path)` writes without optimized write, CHECK and NOT NULL violations keep Delta Lake's exception types. NOT NULL violations keep it on partitioned and optimized writes too: Gluten finds the violation's text in the `GlutenException` message and raises Delta Lake's exception. Gluten's tests check this when Gluten checks the Velox batches (Spark 3.5 to 4.2). When Delta checks the rows, it was seen on 4.1. Gluten's tests check NOT NULL on Spark 3.5 and 4.0, and Delta Lake's NOT NULL tests pass (seen on 4.1). The CHECK case is from code.
-
-Default Delta 4.4 partitioned writes now use the native path when otherwise eligible, so these
-CHECK and `replaceWhere` exception-type differences apply without explicitly enabling a table feature.
-The generic JNI exception-preservation fix is tracked in
-[#13561](https://github.com/apache/gluten/pull/13561) for native iterators; the core JNI transport
-is already merged. Materialization does not bypass constraint checks or allow invalid rows to commit.
+Java exceptions raised while supplying input to native execution are preserved by
+[#13561](https://github.com/apache/gluten/pull/13561), allowing Delta to recover CHECK, NOT NULL,
+and `replaceWhere` invariant violations. The eight upstream `replaceWhere` and backtick cases
+pass with materialized partition writes on Spark 4.1. This does not translate errors originating
+inside Velox; those remain tracked separately in [#11912](https://github.com/apache/gluten/issues/11912).
 
 ## Configuration
 ### Gluten Options
@@ -621,7 +617,7 @@ A blank cell means unknown.
 | compression | spark.sql.parquet.compression.codec | Native writes support the codecs in [Natively written files](#natively-written-files). On Spark 4.x, other codecs make the write fall back (from code). | ⚠️ |
 | maxRecordsPerFile | spark.sql.files.maxRecordsPerFile | Exact on partitioned native writes. On unpartitioned tables, Spark 4.x falls back (from code); for Spark 3.5, see [Write problems](#write-problems). | ⚠️ |
 | partitionOverwriteMode | spark.sql.sources.partitionOverwriteMode | `dynamic` works through `save(path)`. `INSERT OVERWRITE` and `insertInto` use Delta's writer (from code). | ✅ |
-| replaceWhere | (none) | A violating partitioned native write fails with a different error type (seen on 4.1) and commits nothing (from code). See [Error types](#error-types). | ⚠️ |
+| replaceWhere | (none) | A violating partitioned native write raises `DELTA_REPLACE_WHERE_MISMATCH` (seen on 4.1) and commits nothing (from code). See [Error types](#error-types). | ✅ |
 | mergeSchema | spark.databricks.delta.schema.autoMerge.enabled | Delta applies the schema change before the write. With native write on, Velox writes the evolved schema through `save(path)` (see [Schema evolution](#schema-evolution)). | ✅ |
 | overwriteSchema | false | Delta applies the schema change before the write. With native write on, Velox writes the files of `save(path)` (see [Schema evolution](#schema-evolution)). | ✅ |
 | optimizeWrite | (unset) | Runs the rebalancing shuffle in Velox before the native write. From code. | ✅ |
