@@ -192,7 +192,7 @@ JNI boundary reports these as `GlutenNativeException` with function name `cast`.
 If a field contains a NUL, the diagnostic is built from Velox's length-aware
 fields and original captured stack rather than the NUL-terminated `what()` string.
 
-`ColumnarBatchOutIterator` checks the function name before translating numeric
+`NativeErrorTranslator` checks the function name before translating numeric
 overflow, decimal precision, and string-to-integral failures into Spark exceptions.
 The `GlutenNativeException` is kept as the cause. Recognition depends on the
 pinned Velox cast-reason grammar, not diagnostic stack traces. Unrecognized types
@@ -200,12 +200,12 @@ or reasons and ambiguous unescaped string delimiters keep the original exception
 For string-to-integral failures, Spark's exact parser checks the reported value
 against the target type. If Spark accepts it, the iterator preserves the native
 failure rather than reporting `CAST_INVALID_INPUT`.
-The iterator never applies unrelated message-based rules to a cast reason, which
-can contain user data. Other functions keep their existing handling. Spark exceptions
-from nested native iterators pass through unchanged, so Spark 4 reports them
-instead of "Job aborted". Velox doesn't carry the SQL query
-context, so `CAST_INVALID_INPUT` and `NUMERIC_VALUE_OUT_OF_RANGE` errors have
-none. When updating Velox, run the native cast-attribution and JVM
+The translator never applies unrelated message-based rules to a cast diagnostic,
+which can contain user data. Other functions keep their existing handling.
+`ColumnarBatchOutIterator` preserves Spark exceptions from nested iterators, so
+Spark 4 reports the original error instead of "Job aborted". Velox doesn't carry
+the SQL query context, so `CAST_INVALID_INPUT` and `NUMERIC_VALUE_OUT_OF_RANGE`
+errors have none. When updating Velox, run the native cast-attribution and JVM
 exception-metadata tests together. Cast evaluation and ANSI, legacy, and TRY
 behavior are unchanged.
 

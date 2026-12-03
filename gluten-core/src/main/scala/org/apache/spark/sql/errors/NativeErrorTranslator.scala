@@ -16,14 +16,16 @@
  */
 package org.apache.spark.sql.errors
 
+import org.apache.gluten.exception.GlutenNativeException
+
 import org.apache.spark.{QueryContext, SparkRuntimeException}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
 /**
- * Translates native errors into the matching Spark exceptions. An error is recognized by the first
- * non-null message in its cause chain.
+ * Translates native errors into the matching Spark exceptions. Described cast errors are matched by
+ * their native reason; other errors are matched by the first non-null message in their cause chain.
  *
  * This is for the Velox backend only: the messages it recognizes are Velox's error messages.
  */
@@ -50,7 +52,14 @@ object NativeErrorTranslator extends Logging {
    * Returns the Spark exception for a native error, with the native error as its cause. Returns
    * null if the error cannot be translated.
    */
-  def translate(error: Throwable): RuntimeException = {
+  def translate(error: Throwable): RuntimeException = error match {
+    case native: GlutenNativeException if native.getFunctionName == "cast" =>
+      // Cast diagnostics can contain user data. Never apply unrelated message rules to them.
+      GlutenCastErrors.fromNativeReason(native.getReason, native)
+    case _ => translateByMessage(error)
+  }
+
+  private def translateByMessage(error: Throwable): RuntimeException = {
     val translated = firstNonNullMessage(error).flatMap {
       message =>
         toSchemaException(message, error)

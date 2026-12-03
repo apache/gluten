@@ -16,15 +16,27 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 
-import org.apache.spark.SparkRuntimeException
+import org.apache.spark.{SparkArithmeticException, SparkRuntimeException}
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
 import org.scalatest.funsuite.AnyFunSuite
 
 class NativeErrorTranslatorSuite extends AnyFunSuite {
+
+  test("cast metadata is not reinterpreted as a message-based error") {
+    val diagnostic = "Reason: Duplicate map key was found: 1"
+    val reason = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
+    val native = new GlutenNativeException("cast", reason, diagnostic)
+    val translated = NativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkArithmeticException])
+    assert(translated.getCause eq native)
+
+    val unknown = new GlutenNativeException("cast", "unrecognized cast reason", diagnostic)
+    assert(NativeErrorTranslator.translate(unknown) == null)
+  }
 
   test("translates a type conversion error") {
     Seq("not allowed for requested type", "Not a valid type for INTEGER").foreach {

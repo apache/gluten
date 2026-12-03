@@ -18,13 +18,11 @@ package org.apache.gluten.vectorized;
 
 import org.apache.gluten.columnarbatch.ColumnarBatches;
 import org.apache.gluten.exception.GlutenException;
-import org.apache.gluten.exception.GlutenNativeException;
 import org.apache.gluten.iterator.ClosableIterator;
 import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.RuntimeAware;
 
 import org.apache.spark.SparkThrowable;
-import org.apache.spark.sql.errors.GlutenCastErrors;
 import org.apache.spark.sql.errors.NativeErrorTranslator;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 
@@ -142,15 +140,6 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     // before a shuffle, unchanged.
     if (e instanceof SparkThrowable && e instanceof RuntimeException) {
       return (RuntimeException) e;
-    }
-    if (e instanceof GlutenNativeException) {
-      GlutenNativeException nativeError = (GlutenNativeException) e;
-      if ("cast".equals(nativeError.getFunctionName())) {
-        // A cast reason can contain user data. Don't try the unrelated message rules below.
-        RuntimeException castEx =
-            GlutenCastErrors.fromNativeReason(nativeError.getReason(), nativeError);
-        return castEx != null ? castEx : nativeError;
-      }
     }
     RuntimeException translated = NativeErrorTranslator.translate(e);
     if (translated != null) {
