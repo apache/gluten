@@ -1,0 +1,115 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.gluten.extension
+
+import org.apache.gluten.backendsapi.BackendsApiManager
+import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.execution.{ColumnarPartialProjectExec, ProjectExecTransformer, ValidationResult, WholeStageTransformer}
+import org.apache.gluten.extension.columnar.FallbackTags
+import org.apache.gluten.utils.PlanUtil
+
+import org.apache.spark.sql.catalyst.expressions.{And, PredicateHelper}
+import org.apache.spark.sql.catalyst.rules.Rule
+import org.apache.spark.sql.execution.{FilterExec, SparkPlan}
+
+/**
+ * Offloads a filter whose condition contains UDFs or blacklisted expressions:
+ * {{{
+ *   ProjectExecTransformer(filter.output)
+ *   +- FilterExecTransformer(conjuncts with UDFs, rewritten to use the partial project output)
+ *      +- ColumnarPartialProjectExec(UDFs)
+ *         +- FilterExecTransformer(conjuncts without UDFs)
+ *            +- child
+ * }}}
+ *
+ * The conjuncts without UDFs are evaluated first so the UDFs only see rows that pass them, as in
+ * vanilla Spark.
+ */
+case class PartialFilterRule() extends Rule[SparkPlan] with PredicateHelper {
+  override def apply(plan: SparkPlan): SparkPlan = {
+    if (!GlutenConfig.get.enableColumnarPartialProjectFilter) {
+      return plan
+    }
+
+    // Wrap a WholeStageTransformer to check if the top node supports partial fallback.
+    // It will be removed afterward.
+    val wrapped = WholeStageTransformer(plan)(-1)
+
+    wrapped
+      .transformUp {
+        case parent: SparkPlan
+            if parent.children.exists(_.isInstanceOf[FilterExec]) &&
+              (PlanUtil.isGlutenColumnarOp(parent) || PartialFallback.supportPartialFallback(
+                parent)) =>
+          parent.mapChildren {
+            case f: FilterExec
+                if PlanUtil.isGlutenColumnarOp(f.child) && PartialFilterRule.isCandidate(f) =>
+              tryAddColumnarPartialProjectExec(f)
+            case other => other
+          }
+      }
+      .children
+      .head
+  }
+
+  private def tryAddColumnarPartialProjectExec(filter: FilterExec): SparkPlan = {
+    val api = BackendsApiManager.getSparkPlanExecApiInstance
+    val (udfConditions, nativeConditions) = splitConjunctivePredicates(filter.condition)
+      .partition(ColumnarPartialProjectExec.containsUDFOrBlacklistExpression)
+
+    def reject(step: String, result: ValidationResult): SparkPlan = {
+      val reason = result.reason().trim.stripPrefix("- ")
+      FallbackTags.add(filter, s"Partial filter rejected ($step): $reason")
+      filter
+    }
+
+    val preFilter = if (nativeConditions.isEmpty) {
+      filter.child
+    } else {
+      val transformer = api.genFilterExecTransformer(nativeConditions.reduce(And), filter.child)
+      val result = transformer.doValidate()
+      if (!result.ok()) {
+        return reject("native conditions", result)
+      }
+      transformer
+    }
+
+    ColumnarPartialProjectExec.createForExpressions(udfConditions, preFilter) match {
+      case Right((rewrittenConditions, partialProject)) =>
+        val postFilter =
+          api.genFilterExecTransformer(rewrittenConditions.reduce(And), partialProject)
+        val postFilterResult = postFilter.doValidate()
+        if (!postFilterResult.ok()) {
+          return reject("rewritten conditions", postFilterResult)
+        }
+        val project = ProjectExecTransformer(filter.output, postFilter)
+        val projectResult = project.doValidate()
+        if (!projectResult.ok()) {
+          return reject("output project", projectResult)
+        }
+        filter.logicalLink.foreach(project.setLogicalLink)
+        project
+      case Left(result) => reject("partial project", result)
+    }
+  }
+}
+
+object PartialFilterRule {
+  def isCandidate(filter: FilterExec): Boolean =
+    filter.condition.deterministic &&
+      ColumnarPartialProjectExec.containsUDFOrBlacklistExpression(filter.condition)
+}

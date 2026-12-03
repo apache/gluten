@@ -17,12 +17,13 @@
 package org.apache.gluten.expression
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ColumnarPartialProjectExec, GenerateExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
+import org.apache.spark.sql.catalyst.expressions.{And, AttributeReference, GreaterThan}
+import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation, PushDownPredicates}
+import org.apache.spark.sql.execution.{FilterExec, ProjectExec}
 import org.apache.spark.sql.execution.GlutenImplicits._
-import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.udf
 
 import java.io.File
@@ -65,6 +66,12 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
     spark.udf.register("no_argument", noArgument)
     val concat = udf((x: String) => x + "_concat")
     spark.udf.register("concat_concat", concat)
+    val failIfLeFive = udf {
+      (x: Long) =>
+        if (x <= 5) throw new IllegalArgumentException(s"unexpected value $x")
+        x % 2 == 0
+    }
+    spark.udf.register("fail_if_le_five", failIfLeFive)
 
   }
 
@@ -110,6 +117,24 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
     assert(
       !accepted.fallbackSummary().fallbackNodeToReason.flatMap(_.values)
         .exists(_.contains("Partial project rejected")))
+  }
+
+  test("record partial filter rejection reason") {
+    val rejected = runQueryAndCompare(
+      "SELECT l_orderkey FROM lineitem WHERE plus_one(l_orderkey) > 3",
+      noFallBack = false)(_ => {})
+    assert(
+      rejected.fallbackSummary().fallbackNodeToReason.flatMap(_.values).exists(_.contains(
+        "Partial filter rejected (partial project): " +
+          "The partial projected expressions need all the columns in child output")))
+
+    val accepted =
+      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+        checkGlutenPlan[ColumnarPartialProjectExec]
+      }
+    assert(
+      !accepted.fallbackSummary().fallbackNodeToReason.flatMap(_.values)
+        .exists(_.contains("Partial filter rejected")))
   }
 
   test("test plus_one with many columns") {
@@ -323,6 +348,180 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
                          |)
                          |""".stripMargin) {
       checkGlutenPlan[ColumnarPartialProjectExec]
+    }
+  }
+
+  test("udf in filter") {
+    runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+      df =>
+        checkGlutenPlan[ColumnarPartialProjectExec](df)
+        checkGlutenPlan[FilterExecTransformerBase](df)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+    }
+  }
+
+  test("udf in filter evaluates only rows that pass the other conjuncts") {
+    runQueryAndCompare(
+      "SELECT l_partkey FROM lineitem WHERE l_orderkey > 5 AND fail_if_le_five(l_orderkey)") {
+      df =>
+        checkGlutenPlan[ColumnarPartialProjectExec](df)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+        val scanFilters = getExecutedPlan(df).collect {
+          case s: BasicScanExecTransformer => s.filterExprs()
+        }.flatten
+        assert(scanFilters.exists {
+          case GreaterThan(a: AttributeReference, _) => a.name == "l_orderkey"
+          case _ => false
+        })
+    }
+  }
+
+  test("udf in filter is not evaluated on rows that an OR branch already accepts") {
+    runQueryAndCompare(
+      "SELECT l_partkey FROM lineitem WHERE l_orderkey <= 5 OR fail_if_le_five(l_orderkey)") {
+      df =>
+        checkGlutenPlan[ColumnarPartialProjectExec](df)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+    }
+  }
+
+  test("udf in filter with several udf and native conjuncts") {
+    runQueryAndCompare(
+      "SELECT l_partkey FROM lineitem WHERE l_orderkey > 5 AND l_linenumber > 1 AND " +
+        "plus_one(l_orderkey) > 3 AND concat_concat(l_comment) != ''") {
+      df =>
+        checkGlutenPlanCount[ColumnarPartialProjectExec](df, 1)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+        val filters = getExecutedPlan(df).collect { case f: FilterExecTransformerBase => f }
+        assert(filters.size == 2)
+        assert(filters.forall(_.cond.isInstanceOf[And]))
+    }
+  }
+
+  test("udf in project is not evaluated on rows an AND conjunct already rejects") {
+    runQueryAndCompare(
+      "SELECT l_orderkey > 5 AND fail_if_le_five(l_orderkey) AS flag, l_partkey FROM lineitem") {
+      checkGlutenPlan[ColumnarPartialProjectExec]
+    }
+  }
+
+  test("udf in filter under a non-native parent stays on Spark") {
+    val query =
+      "SELECT l_partkey, sum(l_orderkey) FROM lineitem WHERE plus_one(l_orderkey) > 3 " +
+        "GROUP BY l_partkey"
+    runQueryAndCompare(query) {
+      df => assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.nonEmpty)
+    }
+    withSQLConf(GlutenConfig.COLUMNAR_HASHAGG_ENABLED.key -> "false") {
+      runQueryAndCompare(query) {
+        df =>
+          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
+          assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+      }
+    }
+  }
+
+  test("udf in filter with nullable input") {
+    runQueryAndCompare("""
+                         |SELECT l_partkey
+                         |FROM (
+                         |  SELECT l_partkey, CASE WHEN l_orderkey % 2 = 0 THEN l_orderkey END AS k
+                         |  FROM lineitem
+                         |)
+                         |WHERE plus_one(k) > 3
+                         |""".stripMargin) {
+      df =>
+        checkGlutenPlan[ColumnarPartialProjectExec](df)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+    }
+  }
+
+  test("non-deterministic filter condition falls back") {
+    val df =
+      spark.sql("SELECT l_partkey FROM lineitem WHERE rand() > 0.5 AND plus_one(l_orderkey) > 3")
+    df.collect()
+    assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
+    assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+  }
+
+  test("udf in filter above a project with a udf") {
+    // The shuffle keeps the Filter above the inner Project.
+    withSQLConf(
+      "spark.sql.optimizer.excludedRules" -> Seq(
+        ConstantFolding.ruleName,
+        NullPropagation.ruleName,
+        PushDownPredicates.ruleName).mkString(",")) {
+      runQueryAndCompare("""
+                           |SELECT l_partkey
+                           |FROM (
+                           |  SELECT plus_one(l_orderkey) AS x, l_partkey
+                           |  FROM (SELECT /*+ REPARTITION(1) */ * FROM lineitem)
+                           |)
+                           |WHERE plus_one(x) > 3
+                           |""".stripMargin) {
+        df =>
+          checkGlutenPlanCount[ColumnarPartialProjectExec](df, 2)
+          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+          assert(getExecutedPlan(df).collect { case p: ProjectExec => p }.isEmpty)
+      }
+    }
+  }
+
+  test("udf in filter and in the project above it") {
+    runQueryAndCompare(
+      "SELECT plus_one(l_partkey) FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+      df =>
+        checkGlutenPlanCount[ColumnarPartialProjectExec](df, 2)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+        assert(getExecutedPlan(df).collect { case p: ProjectExec => p }.isEmpty)
+    }
+  }
+
+  test("blacklisted expression in filter") {
+    withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "rlike") {
+      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE l_comment RLIKE 'ly.*ss'") {
+        df =>
+          checkGlutenPlan[ColumnarPartialProjectExec](df)
+          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+      }
+    }
+  }
+
+  test("udf in filter that needs all child columns falls back") {
+    runQueryAndCompare("SELECT l_orderkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+      df => assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
+    }
+  }
+
+  test("partial project for filter can be disabled") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER.key -> "false") {
+      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+        df =>
+          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
+          assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+      }
+    }
+  }
+
+  test("partial project for filter is disabled with columnar filter") {
+    withSQLConf(GlutenConfig.COLUMNAR_FILTER_ENABLED.key -> "false") {
+      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+        df =>
+          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
+          assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+      }
+    }
+  }
+
+  test("partial project for filter is disabled with partial project") {
+    withSQLConf(
+      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false",
+      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER.key -> "true") {
+      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+        df =>
+          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
+          assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+      }
     }
   }
 }

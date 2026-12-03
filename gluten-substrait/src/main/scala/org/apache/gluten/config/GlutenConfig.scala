@@ -386,6 +386,10 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
 
   def enableColumnarPartialProject: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT)
 
+  def enableColumnarPartialProjectFilter: Boolean =
+    enableColumnarPartialProject && enableColumnarFilter && enableColumnarProject &&
+      !enableScanOnly && getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER)
+
   def enableColumnarPartialGenerate: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_GENERATE)
 
   def enableCastAvgAggregateFunction: Boolean = getConf(COLUMNAR_NATIVE_CAST_AGGREGATE_ENABLED)
@@ -1610,6 +1614,16 @@ object GlutenConfig extends ConfigRegistry {
           "evaluates the offload-able expressions in native, " +
           "phase two preserves the output from phase one and evaluates the remaining " +
           "non-offload-able expressions using vanilla Spark projections")
+      .booleanConf
+      .createWithDefault(true)
+
+  val ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER =
+    buildConf("spark.gluten.sql.columnar.partial.project.filter")
+      .doc(
+        "When a filter condition contains UDFs or blacklisted expressions, evaluate those " +
+          "expressions using vanilla Spark projections in a partial project and run the filter " +
+          "in native. Takes effect only when spark.gluten.sql.columnar.partial.project, " +
+          "spark.gluten.sql.columnar.filter and spark.gluten.sql.columnar.project are enabled")
       .booleanConf
       .createWithDefault(true)
 
