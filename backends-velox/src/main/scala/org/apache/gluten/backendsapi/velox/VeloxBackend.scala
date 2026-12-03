@@ -155,6 +155,19 @@ object VeloxBackendSettings extends BackendSettingsApi {
 
   override def supportLargeVarTypes: Boolean = true
 
+  override def validateScanFileSchemes(rootPaths: Seq[String]): Option[String] = {
+    val filteredRootPaths = distinctRootPaths(rootPaths)
+    if (
+      filteredRootPaths.nonEmpty &&
+      !VeloxFileSystemValidationJniWrapper.allSupportedByRegisteredFileSystems(
+        filteredRootPaths.toArray)
+    ) {
+      Some(s"Scheme of [$filteredRootPaths] is not supported by registered file systems.")
+    } else {
+      None
+    }
+  }
+
   override def validateScanExec(
       format: ReadFileFormat,
       fields: Array[StructField],
@@ -163,19 +176,6 @@ object VeloxBackendSettings extends BackendSettingsApi {
       properties: Map[String, String],
       hadoopConf: Configuration,
       partitionFileFormats: Set[ReadFileFormat]): ValidationResult = {
-
-    def validateScheme(): Option[String] = {
-      val filteredRootPaths = distinctRootPaths(rootPaths)
-      if (
-        filteredRootPaths.nonEmpty &&
-        !VeloxFileSystemValidationJniWrapper.allSupportedByRegisteredFileSystems(
-          filteredRootPaths.toArray)
-      ) {
-        Some(s"Scheme of [$filteredRootPaths] is not supported by registered file systems.")
-      } else {
-        None
-      }
-    }
 
     def validateFormat(format: ReadFileFormat): Option[String] = {
       def validateTypes(
@@ -239,6 +239,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
             validateTypes(fieldTypeValidator, fields)
               .orElse(validateTypes(schemaTypeValidator, dataSchema.fields))
           }
+        case ReadFileFormat.PaimonReadFormat => None
         case KafkaReadFormat =>
           validateKafkaProperties(properties).orElse {
             fields
@@ -304,7 +305,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
       }
     }
     val validationChecks = Seq(
-      validateScheme(),
+      validateScanFileSchemes(rootPaths),
       validateFormats(),
       // Skip the storage I/O of the root-path pre-check when the validation is off.
       if (GlutenConfig.get.parquetMetadataValidationEnabled) validateMetadata() else None,
