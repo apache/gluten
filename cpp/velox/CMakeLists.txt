@@ -288,6 +288,20 @@ if(GLUTEN_VELOX_ENABLE_PARQUET)
   message(STATUS "Propagating VELOX_ENABLE_PARQUET to Gluten Velox backend")
 endif()
 
+# Native Spark Python UDF offload compiles against core::PythonCallNode and the
+# PythonCall operator, which Velox builds only when VELOX_ENABLE_PYTHON_CALL is
+# on. Mirror the VELOX_ENABLE_PARQUET propagation so the #ifdef-guarded code is
+# built exactly when the operator is present in libvelox.
+set(GLUTEN_VELOX_ENABLE_PYTHON_CALL ${VELOX_ENABLE_PYTHON_CALL})
+if(NOT GLUTEN_VELOX_ENABLE_PYTHON_CALL AND EXISTS "${GLUTEN_VELOX_CMAKE_CACHE}")
+  file(STRINGS "${GLUTEN_VELOX_CMAKE_CACHE}" GLUTEN_VELOX_ENABLE_PYTHON_CALL
+       REGEX "^VELOX_ENABLE_PYTHON_CALL:BOOL=(ON|TRUE|1)$")
+endif()
+if(GLUTEN_VELOX_ENABLE_PYTHON_CALL)
+  target_compile_definitions(gluten_velox_impl PRIVATE VELOX_ENABLE_PYTHON_CALL)
+  message(STATUS "Propagating VELOX_ENABLE_PYTHON_CALL to Gluten Velox backend")
+endif()
+
 if(ENABLE_GLUTEN_VCPKG AND NOT CMAKE_SYSTEM_NAME MATCHES "Darwin")
   # Hide some symbols to avoid conflict.
   target_link_options(

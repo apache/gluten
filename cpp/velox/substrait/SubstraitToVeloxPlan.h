@@ -131,6 +131,12 @@ class SubstraitToVeloxPlanConverter {
   /// Convert Substrait ProjectRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::ProjectRel& projectRel);
 
+  /// Build a Velox core::PythonCallNode from a ProjectRel whose advanced
+  /// extension carries a gluten::PythonUdfExtension. Used for native Spark
+  /// plain Python UDF evaluation. Only available when Velox is built with
+  /// VELOX_ENABLE_PYTHON_CALL.
+  core::PlanNodePtr toVeloxPythonCallPlan(const ::substrait::ProjectRel& projectRel);
+
   /// Convert Substrait FilterRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::FilterRel& filterRel);
 
