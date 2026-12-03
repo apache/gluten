@@ -87,6 +87,7 @@ verify_mvn() {
     if ! printf '%s  %s\n' "$CHECKSUM" "${ARCHIVE##*/}" |
             (cd "${ARCHIVE%/*}" && "${SHA512[@]}" -c -) >&2; then
         echo "ERROR: SHA-512 checksum verification failed for ${ARCHIVE}" >&2
+        echo "If you changed maven.version in pom.xml, update maven.dist.sha512 as well." >&2
         return 1
     fi
 }
@@ -133,9 +134,9 @@ install_mvn() {
         if ! MVN_SHA512=$(awk -F '[<>]' '
             /<!--/,/-->/ {next}
             $2 == "/properties" {exit}
-            $2 == "maven.distribution.sha512" && $4 == "/" $2 {print $3}
+            $2 == "maven.dist.sha512" && $4 == "/" $2 {print $3}
         ' "${GLUTEN_HOME}/pom.xml") || ! [[ "$MVN_SHA512" =~ ^[0-9a-fA-F]{128}$ ]]; then
-            echo "ERROR: Missing or invalid maven.distribution.sha512 in ${GLUTEN_HOME}/pom.xml" >&2
+            echo "ERROR: Missing or invalid maven.dist.sha512 in ${GLUTEN_HOME}/pom.xml" >&2
             exit 1
         fi
 
