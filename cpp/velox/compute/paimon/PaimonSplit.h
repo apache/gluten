@@ -25,6 +25,12 @@ namespace gluten {
 
 using PaimonSplitReadSpec = ::substrait::ReadRel_LocalFiles_FileOrFiles_PaimonReadOptions_PaimonSplitReadSpec;
 
+inline const std::string& paimonScanFieldName(const PaimonSplitReadSpec& spec, const std::string& sdkName) {
+  const auto& names = spec.normalized_field_names();
+  auto it = names.find(sdkName);
+  return it == names.end() ? sdkName : it->second;
+}
+
 inline constexpr char kPaimonDeletionFile[] = "paimon.deletion-file";
 
 // The remaining indices are clean file ranges read directly by Hive.

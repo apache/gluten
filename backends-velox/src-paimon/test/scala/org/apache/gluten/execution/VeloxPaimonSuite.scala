@@ -309,9 +309,7 @@ class VeloxPaimonSuite extends PaimonSuite {
     }
   }
 
-  testWithMinSparkVersion(
-    "ORC wall-clock timestamps keep their value across session zones",
-    "3.4") {
+  test("ORC wall-clock timestamps keep their value across session zones") {
     assume(PaimonReadJniWrapper.registeredFormats().contains("orc"), "requires the ORC SDK")
     withSQLConf(
       VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
@@ -419,6 +417,34 @@ class VeloxPaimonSuite extends PaimonSuite {
           }
         }
       }
+  }
+
+  test("SDK merge resolves Unicode column and nested field names") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false",
+      "spark.sql.caseSensitive" -> "true") {
+      withTable("paimon_unicode_pk") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_unicode_pk (id INT, `Ä` INT, payload STRUCT<x: INT, `İ`: INT>)
+                |USING paimon TBLPROPERTIES ('primary-key'='id', 'bucket'='1',
+                |'file.format'='parquet', 'write-only'='true')""".stripMargin)
+          sql("""INSERT INTO paimon_unicode_pk VALUES (1, 10, named_struct('x', 1, 'İ', 11)),
+                |(2, 30, named_struct('x', 3, 'İ', 31))""".stripMargin)
+          sql("INSERT INTO paimon_unicode_pk VALUES (1, 20, named_struct('x', 2, 'İ', 21))")
+        }
+        Seq(false, true).foreach {
+          caseSensitive =>
+            withSQLConf("spark.sql.caseSensitive" -> caseSensitive.toString) {
+              val df =
+                runAndCompare("SELECT `Ä`, payload.`İ` FROM paimon_unicode_pk WHERE `Ä` = 20")
+              checkAnswer(df, Seq(Row(20, 21)))
+              assert(files(df).exists(_.getPaimon.hasSplitReadSpec))
+            }
+        }
+      }
+    }
   }
 
   test("paimon-cpp returns the requested nested field after merging ORC files") {

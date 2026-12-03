@@ -563,7 +563,7 @@ PaimonPredicates paimonPredicates(const PaimonSplitReadSpec& spec, const common:
   // ScanSpec can also contain predicates inferred by Gluten or supplied at runtime.
   for (int index = 0; index < spec.read_fields_size(); ++index) {
     const auto& name = spec.read_fields(index);
-    const auto* col = scan.childByName(name);
+    const auto* col = scan.childByName(paimonScanFieldName(spec, name));
     if (!col || !col->filter()) {
       continue;
     }

@@ -18,6 +18,7 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.exception.GlutenNotSupportException
+import org.apache.gluten.expression.ConverterUtils
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.rel.{PaimonLocalFilesBuilder, SplitInfo}
 import org.apache.gluten.substrait.rel.LocalFilesNode.ColumnMappingMode
@@ -34,7 +35,7 @@ import org.apache.spark.sql.catalyst.util.CharVarcharUtils
 import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.Scan
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import com.google.protobuf.ByteString
@@ -90,7 +91,7 @@ case class PaimonScanTransformer(
     rawFormat)
 
   @transient private lazy val sdkReadSpec: PaimonSplitReadSpec = {
-    val readFields = scan.readSchema().fieldNames.toSeq
+    val readSchema = scan.readSchema()
     val spec = PaimonSplitReadSpec.newBuilder()
       .setTablePath(fileStore.location().toString)
       .setBranch(Option(coreOptions.branch()).getOrElse(""))
@@ -100,7 +101,24 @@ case class PaimonScanTransformer(
       .putReadOptions("parquet.read.executor.thread-count", "0")
       .putAllReadOptions(fileStore.options())
       .setTableSchema(fileStore.schema().toString)
-      .addAllReadFields(readFields.asJava)
+      .addAllReadFields(readSchema.fieldNames.toSeq.asJava)
+    def addFieldNames(dataType: DataType): Unit = dataType match {
+      case struct: StructType =>
+        struct.foreach {
+          field =>
+            val normalized = ConverterUtils.normalizeColName(field.name)
+            if (normalized != field.name) {
+              spec.putNormalizedFieldNames(field.name, normalized)
+            }
+            addFieldNames(field.dataType)
+        }
+      case ArrayType(element, _) => addFieldNames(element)
+      case MapType(key, value, _) =>
+        addFieldNames(key)
+        addFieldNames(value)
+      case _ =>
+    }
+    addFieldNames(readSchema)
     PaimonPredicateConverter.addPredicates(
       spec,
       fileStore.schema().logicalRowType(),
