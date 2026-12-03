@@ -20,6 +20,7 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{ColumnarPartialProjectExec, GenerateExecTransformer, ProjectExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
+import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.expressions.{Alias, ArrayTransform, AttributeReference, Size}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
 import org.apache.spark.sql.execution.GlutenImplicits._
@@ -200,6 +201,22 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
               case _ => false
             })
         }
+      }
+    }
+  }
+
+  test("lambda expression with null map values uses partial project") {
+    withTable("partial_project_maps") {
+      sql("""CREATE TABLE partial_project_maps
+            |(m MAP<INT, BIGINT>, extra BIGINT) USING PARQUET""".stripMargin)
+      sql("""INSERT INTO partial_project_maps VALUES
+            |(map(1, 10L, 2, CAST(NULL AS BIGINT)), 20L)""".stripMargin)
+
+      withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true") {
+        val df = sql("""SELECT transform_values(m, (k, v) -> plus_one(v)), extra + 1L
+                       |FROM partial_project_maps""".stripMargin)
+        checkAnswer(df, Row(Map(1 -> Long.box(11L), 2 -> null), 21L))
+        checkGlutenPlan[ColumnarPartialProjectExec](df)
       }
     }
   }

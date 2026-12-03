@@ -148,7 +148,7 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
       // e.g. udf1(col) + udf2(col), it will introduce 2 cols for a2c
       return ValidationResult.failed("Number of RowToColumn columns is more than ProjectExec")
     }
-    if (!projectList.forall(ColumnarPartialProjectExec.validateExpression)) {
+    if (!projectList.forall(_.deterministic)) {
       return ValidationResult.failed("Contains expression not supported")
     }
     if (
@@ -172,9 +172,8 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
           val projection = MutableProjection.create(replacedAlias, inputAttributes)
           projection.initialize(TaskContext.getPartitionId())
           if (replacedAlias.exists(_.exists(_.isInstanceOf[LambdaFunction]))) {
-            // Lambda evaluation needs null-aware array access, which ColumnarArray.get lacks.
-            // TODO: Remove this conversion once all supported Spark versions handle null elements
-            // correctly in ColumnarArray.get.
+            // Convert to UnsafeRow before evaluating JVM lambdas so that array element
+            // access preserves nulls. ColumnarArray.get skips the element null check.
             val toUnsafe = UnsafeProjection.create(inputAttributes, inputAttributes)
             row => projection(toUnsafe(row))
           } else projection
@@ -282,10 +281,6 @@ object ColumnarPartialProjectExec {
   val projectPrefix = "_SparkPartialProject"
 
   val dummyPrefix = "_dummy"
-
-  def validateExpression(expr: Expression): Boolean = {
-    expr.deterministic
-  }
 
   /** Check if it's a hive udf but not transformable */
   private def containsUnsupportedHiveUDF(h: Expression): Boolean = {
@@ -446,7 +441,7 @@ object ColumnarPartialProjectExec {
       replacedAlias: ListBuffer[Alias]): Expression = {
     if (expr == null) return null
     val newExpr = replaceExpression(expr, replacedAlias)
-    if (!GlutenConfig.get.enableNativeValidation || !validateExpression(newExpr)) {
+    if (!GlutenConfig.get.enableNativeValidation || !newExpr.deterministic) {
       return newExpr
     }
     newExpr match {
