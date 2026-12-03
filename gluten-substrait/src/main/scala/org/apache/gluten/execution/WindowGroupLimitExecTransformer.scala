@@ -147,7 +147,8 @@ case class WindowGroupLimitExecTransformer(
         mode == GlutenPartial,
         RelBuilder.createExtensionNode(originalInputAttributes.asJava),
         context,
-        operatorId)
+        operatorId
+      )
     }
   }
 
