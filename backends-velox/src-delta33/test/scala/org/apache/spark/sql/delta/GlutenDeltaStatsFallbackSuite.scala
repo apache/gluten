@@ -22,6 +22,7 @@ import org.apache.gluten.execution.{HashAggregateExecTransformer, RowToVeloxColu
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{QueryTest, Row}
 import org.apache.spark.sql.catalyst.plans.logical.Aggregate
+import org.apache.spark.sql.delta.files.GlutenDeltaFileFormatWriter
 import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.delta.stats.{DeltaFileStatistics, DeltaJobStatisticsTracker, GlutenDeltaJobStatsTracker}
 import org.apache.spark.sql.delta.test.DeltaSQLCommandTest
@@ -29,7 +30,7 @@ import org.apache.spark.sql.delta.util.DeltaFileOperations
 import org.apache.spark.sql.execution.{ProjectExec, SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.aggregate.SortAggregateExec
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{LongType, StructType}
+import org.apache.spark.sql.types.{IntegerType, LongType, StructType}
 
 import org.apache.hadoop.fs.Path
 import org.apache.logging.log4j.Level
@@ -56,6 +57,29 @@ class GlutenDeltaStatsFallbackSuite extends QueryTest with DeltaSQLCommandTest {
       .set("spark.databricks.delta.optimizeWrite.enabled", "false")
   }
 
+  private def nativeStatsPlans(path: String)(write: => Unit): Seq[SparkPlan] = {
+    val plans = new ConcurrentLinkedQueue[SparkPlan]()
+    GlutenDeltaJobStatsTracker.withStatsPlanObserver {
+      (statsPath, plan) =>
+        if (statsPath.toUri.getPath == path) {
+          plans.add(plan)
+        }
+    }(write)
+    plans.asScala.toSeq
+  }
+
+  private def assertNativeParquetFile(path: Path): Unit = {
+    val reader = ParquetFileReader.open(
+      HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf()))
+    try {
+      assert(
+        !reader.getFooter.getFileMetaData.getCreatedBy.startsWith("parquet-mr"),
+        s"$path did not use the native file writer")
+    } finally {
+      reader.close()
+    }
+  }
+
   // Disabling only aggregation leaves a native projection above a rejected Spark aggregate.
   for ((projectEnabled, aggregateEnabled) <- Seq((true, true), (false, true), (true, false))) {
     test(s"native writes preserve statistics: project=$projectEnabled, agg=$aggregateEnabled") {
@@ -78,20 +102,14 @@ class GlutenDeltaStatsFallbackSuite extends QueryTest with DeltaSQLCommandTest {
               Row(5L, null, Row(5L)),
               Row(null, null, null))
             val data = spark.createDataFrame(spark.sparkContext.parallelize(rows, 1), schema)
-            val plans = new ConcurrentLinkedQueue[SparkPlan]()
-            GlutenDeltaJobStatsTracker.withStatsPlanObserver {
-              (statsPath, plan) =>
-                if (statsPath.toUri.getPath == path) {
-                  plans.add(plan)
-                }
-            } {
+            val plans = nativeStatsPlans(path) {
               data.write.format("delta").save(path)
               data.write.format("delta").mode("append").save(path)
             }
             assert(
-              !plans.isEmpty == (projectEnabled && aggregateEnabled),
-              s"Unexpected native statistics execution: ${plans.asScala.map(_.treeString).mkString}")
-            plans.asScala.foreach {
+              plans.nonEmpty == (projectEnabled && aggregateEnabled),
+              s"Unexpected native statistics execution: ${plans.map(_.treeString).mkString}")
+            plans.foreach {
               plan =>
                 assert(plan.exists(_.isInstanceOf[HashAggregateExecTransformer]), plan.treeString)
                 assert(!plan.exists(_.isInstanceOf[SortAggregateExec]), plan.treeString)
@@ -104,15 +122,7 @@ class GlutenDeltaStatsFallbackSuite extends QueryTest with DeltaSQLCommandTest {
               files.foreach {
                 file =>
                   val filePath = DeltaFileOperations.absolutePath(path, file.path)
-                  val reader = ParquetFileReader.open(
-                    HadoopInputFile.fromPath(filePath, spark.sessionState.newHadoopConf()))
-                  try {
-                    assert(
-                      !reader.getFooter.getFileMetaData.getCreatedBy.startsWith("parquet-mr"),
-                      s"${file.path} did not use the native file writer")
-                  } finally {
-                    reader.close()
-                  }
+                  assertNativeParquetFile(filePath)
                   checkAnswer(spark.read.parquet(filePath.toString), rows)
                   val stats = parse(file.stats)
                   assert(stats \ "numRecords" == JInt(5), file.stats)
@@ -127,6 +137,64 @@ class GlutenDeltaStatsFallbackSuite extends QueryTest with DeltaSQLCommandTest {
                   assert(stats \ "maxValues" \ "all_null" == JNothing, file.stats)
               }
               checkAnswer(spark.read.format("delta").load(path), rows ++ rows)
+            }
+        }
+      }
+    }
+  }
+
+  // Four-row batches cross partition boundaries; a sixteen-row batch also spans multiple files.
+  for (batchSize <- Seq(4, 16)) {
+    test(s"partitioned native writes preserve per-file fallback statistics: batch=$batchSize") {
+      withSQLConf(
+        GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> batchSize.toString,
+        GlutenConfig.COLUMNAR_HASHAGG_ENABLED.key -> "false",
+        SQLConf.MAX_CONCURRENT_OUTPUT_FILE_WRITERS.key -> "0",
+        SQLConf.JSON_GENERATOR_IGNORE_NULL_FIELDS.key -> "true",
+        "spark.databricks.delta.properties.defaults.writePartitionColumnsToParquet" -> "false"
+      ) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            val schema = new StructType().add("id", LongType).add("part", IntegerType)
+            val expected = Seq((null, 3), (Int.box(0), 4), (Int.box(1), 9)).flatMap {
+              case (part, count) =>
+                (0 until count).map(i => Row(if (i % 3 == 0) null else Long.box(i / 2), part))
+            }
+            GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
+            val plans = nativeStatsPlans(path) {
+              spark.createDataFrame(spark.sparkContext.parallelize(expected, 1), schema)
+                .write.format("delta").partitionBy("part").option("maxRecordsPerFile", "4")
+                .save(path)
+            }
+            assert(GlutenDeltaFileFormatWriter.getExecutedPlanForTesting.nonEmpty)
+            assert(plans.isEmpty, s"Expected statistics fallback: ${plans.map(_.treeString)}")
+
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              val files = DeltaLog.forTable(spark, path).update().allFiles.collect()
+              val sizes = files.toSeq.map {
+                file =>
+                  val filePath = DeltaFileOperations.absolutePath(path, file.path)
+                  assertNativeParquetFile(filePath)
+                  val rows = spark.read.parquet(filePath.toString).select("id").collect()
+                  val values = rows.filterNot(_.isNullAt(0)).map(_.getLong(0))
+                  val stats = parse(file.stats)
+                  assert(stats \ "numRecords" == JInt(rows.length), file.stats)
+                  assert(
+                    stats \ "nullCount" \ "id" == JInt(rows.length - values.length),
+                    file.stats)
+                  assert(
+                    stats \ "minValues" \ "id" == (if (values.isEmpty) JNothing
+                                                   else JInt(values.min)),
+                    file.stats)
+                  assert(
+                    stats \ "maxValues" \ "id" == (if (values.isEmpty) JNothing
+                                                   else JInt(values.max)),
+                    file.stats)
+                  file.partitionValues("part") -> rows.length
+              }.groupBy(_._1).map { case (part, counts) => part -> counts.map(_._2).sorted }
+              assert(sizes == Map((null, Seq(3)), "0" -> Seq(4), "1" -> Seq(1, 4, 4)))
+              checkAnswer(spark.read.format("delta").load(path).select("id", "part"), expected)
             }
         }
       }
