@@ -295,6 +295,8 @@ message ReadRel {
             repeated PredicateNode children = 4;
           }
           repeated PredicateNode predicates = 10;
+          // SDK field names whose spelling differs in the Spark scan, including nested fields.
+          map<string, string> normalized_field_names = 11;
         }
         int32 bucket = 1;
         int64 first_row_id = 2;
