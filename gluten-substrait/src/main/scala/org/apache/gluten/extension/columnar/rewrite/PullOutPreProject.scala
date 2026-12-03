@@ -17,6 +17,7 @@
 package org.apache.gluten.extension.columnar.rewrite
 
 import org.apache.gluten.backendsapi.BackendsApiManager
+import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.utils.PullOutProjectHelper
 
@@ -24,7 +25,7 @@ import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, Complete, Partial}
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.aggregate.{BaseAggregateExec, TypedAggregateExpression}
-import org.apache.spark.sql.execution.python.ArrowEvalPythonExec
+import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, BatchEvalPythonExec}
 import org.apache.spark.sql.execution.window.WindowExec
 
 import scala.collection.mutable
@@ -47,6 +48,10 @@ object PullOutPreProject extends RewriteSingleNode with PullOutProjectHelper {
       case _: ExpandExec => true
       case _: GenerateExec => true
       case _: ArrowEvalPythonExec => true
+      // Plain Python UDFs are pre-projected so their arguments are plain column
+      // references, which the native Velox PythonCall path requires. Only when
+      // that path is enabled, so the fallback plan shape is otherwise untouched.
+      case _: BatchEvalPythonExec if GlutenConfig.get.enableNativePythonUDF => true
       case _ => false
     }
   }
@@ -281,6 +286,10 @@ object PullOutPreProject extends RewriteSingleNode with PullOutProjectHelper {
     case arrowEvalPythonExec: ArrowEvalPythonExec =>
       BackendsApiManager.getSparkPlanExecApiInstance.genPreProjectForArrowEvalPythonExec(
         arrowEvalPythonExec)
+
+    case batchEvalPythonExec: BatchEvalPythonExec =>
+      BackendsApiManager.getSparkPlanExecApiInstance.genPreProjectForBatchEvalPythonExec(
+        batchEvalPythonExec)
 
     case _ => plan
   }

@@ -42,6 +42,7 @@
 #include "utils/VeloxArrowUtils.h"
 #include "utils/VeloxWriterUtils.h"
 
+#include "PythonUdfExtension.pb.h"
 #include "RequiredSubfieldsExtension.pb.h"
 #include "config.pb.h"
 #include "config/GlutenConfig.h"
@@ -661,6 +662,22 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::
 }
 
 core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::ProjectRel& projectRel) {
+  // A ProjectRel that carries a gluten::PythonUdfExtension is a native Spark
+  // Python UDF evaluation, built as a Velox PythonCallNode rather than a
+  // ProjectNode. The Scala side only attaches the carrier when the Velox
+  // backend is built with the PythonCall operator, but guard anyway so a plan
+  // produced against a python-enabled build fails clearly on one that is not.
+  if (projectRel.has_advanced_extension() && projectRel.advanced_extension().has_enhancement() &&
+      projectRel.advanced_extension().enhancement().Is<gluten::PythonUdfExtension>()) {
+#ifdef VELOX_ENABLE_PYTHON_CALL
+    return toVeloxPythonCallPlan(projectRel);
+#else
+    VELOX_USER_FAIL(
+        "Plan carries a Python UDF (gluten::PythonUdfExtension) but this Velox "
+        "backend was built without VELOX_ENABLE_PYTHON_CALL");
+#endif
+  }
+
   auto childNode = convertSingleInput<::substrait::ProjectRel>(projectRel);
   // Construct Velox Expressions.
   const auto& projectExprs = projectRel.expressions();
@@ -712,6 +729,93 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::
         nextPlanNodeId(), std::move(projectNames), std::move(expressions), std::move(childNode));
   }
 }
+
+#ifdef VELOX_ENABLE_PYTHON_CALL
+core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPythonCallPlan(const ::substrait::ProjectRel& projectRel) {
+  auto childNode = convertSingleInput<::substrait::ProjectRel>(projectRel);
+  const auto& sourceType = childNode->outputType();
+
+  gluten::PythonUdfExtension extension;
+  VELOX_USER_CHECK(
+      projectRel.advanced_extension().enhancement().UnpackTo(&extension), "Failed to unpack PythonUdfExtension");
+  VELOX_USER_CHECK_GT(extension.udfs_size(), 0, "PythonUdfExtension has no UDF");
+
+  // Source columns pass through unchanged; each UDF's result column is appended
+  // after them, matching Spark BatchEvalPythonExec output = child.output ++ resultAttrs.
+  std::vector<std::string> outNames;
+  std::vector<TypePtr> outTypes;
+  const auto sourceSize = sourceType->size();
+  outNames.reserve(sourceSize + extension.udfs_size());
+  outTypes.reserve(sourceSize + extension.udfs_size());
+  for (uint32_t i = 0; i < sourceSize; ++i) {
+    outNames.emplace_back(sourceType->nameOf(i));
+    outTypes.emplace_back(sourceType->childAt(i));
+  }
+
+  folly::F14FastMap<std::string, core::PythonCallNode::Function> functions;
+  std::vector<std::string> names;
+  std::vector<core::CallTypedExprPtr> calls;
+  names.reserve(extension.udfs_size());
+  calls.reserve(extension.udfs_size());
+
+  // Result column names use the same convention as a ProjectNode's output
+  // columns (makeNodeName with the current plan node id), computed before
+  // nextPlanNodeId() consumes the id, so the parent plan references them the
+  // same way it would reference projected columns.
+  for (int i = 0; i < extension.udfs_size(); ++i) {
+    const auto& udf = extension.udfs(i);
+
+    // Result type, carried as a serialized substrait::Type to keep the gluten
+    // proto free of a substrait import.
+    ::substrait::Type substraitType;
+    VELOX_USER_CHECK(substraitType.ParseFromString(udf.result_type()), "Failed to parse Python UDF result type");
+    auto resultType = SubstraitParser::parseType(substraitType);
+
+    // Each argument is a source column referenced by position in the child
+    // output; pre-projection guarantees arguments are plain field accesses.
+    std::vector<core::TypedExprPtr> args;
+    args.reserve(udf.arg_indices_size());
+    for (const auto argIdx : udf.arg_indices()) {
+      VELOX_USER_CHECK_LT(
+          argIdx, static_cast<int32_t>(sourceSize), "Python UDF argument index out of range: {}", argIdx);
+      args.emplace_back(
+          std::make_shared<core::FieldAccessTypedExpr>(sourceType->childAt(argIdx), sourceType->nameOf(argIdx)));
+    }
+
+    // The function key the call names, unique per UDF within the node.
+    const auto functionKey = fmt::format("udf_{}", i);
+    functions.emplace(
+        functionKey,
+        core::PythonCallNode::Function{
+            .name = udf.name().empty() ? functionKey : udf.name(),
+            .pickledFunction = udf.command(),
+            .deterministic = udf.deterministic()});
+    calls.emplace_back(std::make_shared<core::CallTypedExpr>(resultType, std::move(args), functionKey));
+
+    auto resultName = SubstraitParser::makeNodeName(planNodeId_, static_cast<int>(sourceSize) + i);
+    names.emplace_back(resultName);
+    outNames.emplace_back(resultName);
+    outTypes.emplace_back(std::move(resultType));
+  }
+
+  auto outputType = std::make_shared<RowType>(std::move(outNames), std::move(outTypes));
+
+  std::string environmentUri = extension.environment_uri();
+  std::string pythonVersion = extension.python_version();
+  VELOX_USER_CHECK(!environmentUri.empty(), "Python environment URI must be set for native Python UDF");
+  VELOX_USER_CHECK(!pythonVersion.empty(), "Python version must be set for native Python UDF");
+
+  return std::make_shared<core::PythonCallNode>(
+      nextPlanNodeId(),
+      std::move(environmentUri),
+      std::move(pythonVersion),
+      std::move(functions),
+      std::move(names),
+      std::move(calls),
+      std::move(outputType),
+      childNode);
+}
+#endif
 
 std::shared_ptr<connector::hive::LocationHandle> makeLocationHandle(
     const std::string& targetDirectory,

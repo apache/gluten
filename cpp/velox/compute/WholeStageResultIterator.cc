@@ -36,6 +36,9 @@
 #include "operators/reader/KafkaSplitInfo.h"
 #endif
 #include "velox/exec/PlanNodeStats.h"
+#ifdef VELOX_ENABLE_PYTHON_CALL
+#include "velox/exec/python/PythonEnvironmentResolver.h"
+#endif
 #ifdef GLUTEN_ENABLE_GPU
 #include <cudf/io/types.hpp>
 #include "cudf/GpuLock.h"
@@ -314,6 +317,17 @@ std::shared_ptr<velox::core::QueryCtx> WholeStageResultIterator::createNewVeloxQ
           std::to_string(taskInfo_.stageId),
           std::to_string(taskInfo_.taskId),
           std::to_string(taskInfo_.vId)));
+#ifdef VELOX_ENABLE_PYTHON_CALL
+  // A PythonCall operator resolves its environment URI through the resolvers
+  // registered on the QueryCtx. Register the file:// resolver so a native Spark
+  // Python UDF plan (environment file://<interpreter>) can start its worker.
+  // Harmless when the plan has no PythonCallNode.
+  {
+    auto resolvers = std::make_shared<velox::exec::python::PythonEnvironmentResolvers>();
+    resolvers->insert("file", std::make_shared<velox::exec::python::FileEnvironmentResolver>());
+    ctx->setRegistry(velox::exec::python::PythonEnvironmentResolvers::kRegistryKey, std::move(resolvers));
+  }
+#endif
   return ctx;
 }
 
