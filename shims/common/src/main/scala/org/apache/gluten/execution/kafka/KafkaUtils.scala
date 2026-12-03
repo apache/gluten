@@ -29,8 +29,7 @@ object KafkaUtils {
   }
 
   private def lastExecution(query: StreamingQuery): QueryExecution = {
-    // Spark 4.1 moved StreamingQueryWrapper into execution.streaming.runtime. Its accessor methods
-    // remain unchanged, so reflection keeps this shared helper independent of the wrapper's package.
+    // Use reflection because Spark 4.1 moved StreamingQueryWrapper to a new package.
     val stream = query.getClass.getMethod("streamingQuery").invoke(query)
     val execution = stream.getClass.getMethod("lastExecution").invoke(stream)
       .asInstanceOf[QueryExecution]
