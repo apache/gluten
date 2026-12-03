@@ -113,6 +113,12 @@ class VeloxShuffleWriter : public ShuffleWriter {
     return partitionBufferPool_->max_memory() + veloxPool_->peakBytes();
   }
 
+  // Combines the XOR and the SUM of a partition's row hashes into its row-based checksum (SPARK-51756).
+  static int64_t combineRowBasedChecksum(int64_t xorValue, int64_t sumValue) {
+    auto rotated = (static_cast<uint64_t>(sumValue) << 27) | (static_cast<uint64_t>(sumValue) >> 37);
+    return xorValue ^ static_cast<int64_t>(rotated);
+  }
+
  protected:
   VeloxShuffleWriter(
       uint32_t numPartitions,

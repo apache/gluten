@@ -370,10 +370,7 @@ arrow::Status VeloxHashShuffleWriter::stop() {
   if (rowBasedChecksumEnabled_) {
     metrics_.rowBasedChecksums.resize(numPartitions_);
     for (auto pid = 0; pid < numPartitions_; ++pid) {
-      int64_t xorVal = checksumXor_[pid];
-      int64_t sumVal = checksumSum_[pid];
-      int64_t rotated = (static_cast<uint64_t>(sumVal) << 27) | (static_cast<uint64_t>(sumVal) >> 37);
-      metrics_.rowBasedChecksums[pid] = xorVal ^ rotated;
+      metrics_.rowBasedChecksums[pid] = combineRowBasedChecksum(checksumXor_[pid], checksumSum_[pid]);
     }
   }
 
