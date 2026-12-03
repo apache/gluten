@@ -22,7 +22,7 @@ import org.apache.gluten.exception.{GlutenExceptionUtil, GlutenNotSupportExcepti
 import org.apache.gluten.execution._
 import org.apache.gluten.expression._
 import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxBloomFilterAggregate, VeloxCollectList, VeloxCollectSet}
-import org.apache.gluten.extension.{BroadcastJoinContextInfo, BroadcastJoinContextTag}
+import org.apache.gluten.extension.BroadcastJoinContextTag
 import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.extension.columnar.offload.OffloadJoin
 import org.apache.gluten.shuffle.NeedCustomColumnarBatchSerializer
@@ -70,7 +70,7 @@ import org.apache.commons.lang3.ClassUtils
 
 import java.net.URI
 import java.util.{ArrayList => JArrayList, List => JList}
-import java.util.Locale
+import java.util.{Locale, UUID}
 import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.JavaConverters._
@@ -795,6 +795,11 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       }
     }
 
+    // The tag describes the logical output, before build-key pre-projection appends columns.
+    lazy val joinContextOpt = findLogicalLink(child)
+      .flatMap(_.getTagValue(BroadcastJoinContextTag.BROADCAST_JOIN_CONTEXT))
+      .flatMap(_.find(_.buildOutputSet == child.outputSet))
+
     val buildKeys = mode match {
       case mode1: HashedRelationBroadcastMode =>
         mode1.key
@@ -818,29 +823,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       if (VeloxConfig.get.enableBroadcastBuildOncePerExecutor) {
 
         // Try to lookup from TreeNodeTag using child's logical plan
-        val newBuildKeys = findLogicalLink(child)
-          .flatMap {
-            logicalPlan =>
-              logicalPlan
-                .getTagValue(BroadcastJoinContextTag.BROADCAST_JOIN_CONTEXT)
-                .flatMap {
-                  contexts =>
-                    val childOutputSet = child.outputSet
-                    contexts.find {
-                      ctx =>
-                        val buildOutputSet = ctx.buildOutputSet
-                        childOutputSet.subsetOf(buildOutputSet) && buildOutputSet.subsetOf(
-                          childOutputSet)
-                    }
-                }.map {
-                  ctx =>
-                    if (ctx.buildRight) {
-                      ctx.originalRightKeys
-                    } else {
-                      ctx.originalLeftKeys
-                    }
-                }
-          }
+        val newBuildKeys = joinContextOpt
+          .map(ctx => if (ctx.buildRight) ctx.originalRightKeys else ctx.originalLeftKeys)
           .getOrElse {
             if (SparkHashJoinUtils.canRewriteAsLongType(buildKeys) && buildKeys.nonEmpty) {
               SparkHashJoinUtils.getOriginalKeysFromPacked(buildKeys.head)
@@ -991,27 +975,6 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       offload
 
     if (shouldBuildOnDriver) {
-      // Try to get broadcast join context from logical plan tag
-      // In multi-join scenarios, there may be multiple contexts. Find the one that matches
-      // the current broadcast child's output.
-      val joinContextOpt: Option[BroadcastJoinContextInfo] =
-        findLogicalLink(child).flatMap {
-          logicalPlan =>
-            logicalPlan.getTagValue(
-              BroadcastJoinContextTag.BROADCAST_JOIN_CONTEXT
-            ).flatMap {
-              contexts =>
-                val childOutputSet = AttributeSet(newOutput)
-                // Find the context whose build output matches the child's output
-                contexts.find {
-                  ctx =>
-                    val buildOutputMatches = childOutputSet.subsetOf(ctx.buildOutputSet) &&
-                      ctx.buildOutputSet.subsetOf(childOutputSet)
-                    buildOutputMatches
-                }
-            }
-        }
-
       joinContextOpt match {
         case Some(joinContext) =>
           // We have join context information - build hash table on driver
@@ -1020,7 +983,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
               s"with join context: $joinContext")
 
           // Create a broadcast ID for this hash table
-          val broadcastId = s"broadcast_exchange_${child.id}_${System.identityHashCode(mode)}"
+          val broadcastId = s"broadcast_exchange_${UUID.randomUUID()}"
 
           // Convert Spark JoinType to Substrait JoinType
           val substraitJoinType = joinContext.joinType match {
@@ -1063,9 +1026,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             -1
           }
 
-          // Use the join keys from the matched context
-          // Since we already matched the context by comparing outputs,
-          // we know this is the correct one
+          // Several join contexts can match the same output. The exchange builds a table for
+          // the matched context during materialization.
           val joinKeys = if (joinContext.buildRight) {
             joinContext.originalRightKeys
           } else {
@@ -1091,25 +1053,11 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
 
           try {
             // Build and serialize hash table on driver
-            val (serializedHashTable, safeMode) = columnarRelation match {
-              case rel: ColumnarBuildSideRelation =>
-                (
-                  VeloxBroadcastBuildSideCache
-                    .buildAndSerializeOnDriverInBroadcastExchange(
-                      rel,
-                      buildContext,
-                      buildSideRowCount),
-                  rel.safeBroadcastMode
-                )
-              case rel: UnsafeColumnarBuildSideRelation =>
-                (
-                  VeloxBroadcastBuildSideCache
-                    .buildAndSerializeOnDriverInBroadcastExchange(
-                      rel,
-                      buildContext,
-                      buildSideRowCount),
-                  rel.getSafeBroadcastMode
-                )
+            val serializedHashTable = VeloxBroadcastBuildSideCache
+              .buildAndSerializeOnDriver(columnarRelation, buildContext, buildSideRowCount)
+            val safeMode = columnarRelation match {
+              case rel: ColumnarBuildSideRelation => rel.safeBroadcastMode
+              case rel: UnsafeColumnarBuildSideRelation => rel.getSafeBroadcastMode
             }
 
             logInfo(
@@ -1122,10 +1070,12 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             // Return SerializedHashTableBroadcastRelation
             SerializedHashTableBroadcastRelation(
               serializedHashTable,
+              buildContext.hashTableBuildKey,
               safeMode,
               newOutput,
               0L, // buildTimeMs - tracked inside SerializedBroadcastHashTable
-              0L // serializeTimeMs - tracked inside SerializedBroadcastHashTable
+              0L, // serializeTimeMs - tracked inside SerializedBroadcastHashTable
+              columnarRelation
             )
           } catch {
             case e: Exception =>
