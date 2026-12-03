@@ -16,12 +16,18 @@
  */
 package org.apache.spark.sql.execution.joins
 
+import org.apache.spark.{SparkContext, SparkContextUtils}
+import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.Expression
 import org.apache.spark.sql.catalyst.plans.physical.BroadcastMode
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 trait BuildSideRelation extends Serializable {
+
+  /** Materialize the broadcast, allowing a backend to retain driver-only build data. */
+  def broadcast(sc: SparkContext): Broadcast[BuildSideRelation] =
+    SparkContextUtils.broadcastInternal[BuildSideRelation](sc, this)
 
   /** Deserialized relation from broadcasted value */
   def deserialized: Iterator[ColumnarBatch]
