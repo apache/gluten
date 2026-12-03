@@ -22,12 +22,13 @@ import org.apache.gluten.expression.VeloxDummyExpression
 import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.SubstraitContext
+import org.apache.gluten.utils.ArrowUtil
 
 import org.apache.spark.SparkConf
 import org.apache.spark.shuffle.GlutenShuffleUtils
 import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row}
 import org.apache.spark.sql.catalyst.expressions.Cast
-import org.apache.spark.sql.catalyst.plans.physical.RangePartitioning
+import org.apache.spark.sql.catalyst.plans.physical.{HashPartitioning, RangePartitioning}
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanExec, AdaptiveSparkPlanHelper, AQEShuffleReadExec, ColumnarAQEShuffleReadExec, ShuffleQueryStageExec}
@@ -37,6 +38,7 @@ import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.sql.utils.SparkArrowUtil
 
 import java.nio.file.{Files, Paths}
 import java.util.concurrent.TimeUnit
@@ -2656,7 +2658,9 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
       SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
       SQLConf.SHUFFLE_PARTITIONS.key -> "4",
       GlutenConfig.COLUMNAR_RANGE_ENABLED.key -> "false",
-      VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "true"
+      GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "4096",
+      VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "true",
+      VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT_OUTPUT_MIN_SIZE.key -> "1024"
     ) {
       val start = java.time.LocalDateTime.of(2024, 1, 1, 0, 0)
       // A Scala UDF falls back, so its TimestampNTZ output enters native through
@@ -2679,12 +2683,55 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
           assert(row.get(0) == start.plusSeconds(i))
       }
       val plan = df.queryExecution.executedPlan
-      assert(find(plan)(_.isInstanceOf[RowToVeloxColumnarExec]).isDefined)
-      assert(find(plan) {
-        case e: ColumnarShuffleExchangeExec =>
-          e.outputPartitioning.isInstanceOf[RangePartitioning]
-        case _ => false
-      }.isDefined)
+      val exchange = plan.collectFirst {
+        case e: ColumnarShuffleExchangeExec
+            if e.outputPartitioning.isInstanceOf[RangePartitioning] =>
+          e
+      }.getOrElse(fail(s"Expected a columnar range shuffle:\n$plan"))
+      exchange.child match {
+        case VeloxResizeBatchesExec(WholeStageTransformer(project: ProjectExecTransformer, _), _) =>
+          assert(project.exists(_.isInstanceOf[RowToVeloxColumnarExec]), plan.treeString)
+        case _ =>
+          fail(s"Expected the range shuffle to resize the native project's batches:\n$plan")
+      }
+    }
+  }
+
+  test("shuffle read preserves TimestampNTZ map keys and values") {
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "false",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false"
+    ) {
+      val key = java.time.LocalDateTime.of(2024, 1, 1, 0, 0)
+      val schema = new StructType()
+        .add("id", LongType)
+        .add("m", MapType(TimestampNTZType, TimestampNTZType))
+      val input = Seq(Row(1L, Map(key -> key.plusSeconds(1))), Row(2L, Map(key -> null)))
+      val df = spark
+        .createDataFrame(spark.sparkContext.parallelize(input, 2), schema)
+        .repartition(2, col("id"))
+      val plan = df.queryExecution.executedPlan
+      val exchange = plan.collectFirst {
+        case e: ColumnarShuffleExchangeExec
+            if e.outputPartitioning.isInstanceOf[HashPartitioning] =>
+          e
+      }.getOrElse(fail(s"Expected a columnar hash shuffle:\n$plan"))
+
+      val batches = LoadArrowDataExec(exchange).executeColumnar().map {
+        batch =>
+          val fields = ArrowUtil.toSchema(batch).getFields.get(1).getChildren.get(0).getChildren
+          val metadataKey = SparkArrowUtil.VeloxTimestampTypeMetadataKey
+          val keyTag = fields.get(0).getMetadata.get(metadataKey)
+          val valueTag = fields.get(1).getMetadata.get(metadataKey)
+          (batch.numRows(), Option(keyTag), Option(valueTag))
+      }.collect()
+      assert(batches.map(_._1).sum == input.size)
+      val utc = Some(SparkArrowUtil.VeloxTimestampUtcMetadataValue)
+      batches.foreach {
+        case (_, keyTag, valueTag) =>
+          assert((keyTag, valueTag) == (utc, utc), "Expected TimestampNTZ tags on both map fields")
+      }
+      checkAnswer(df, input)
     }
   }
 
