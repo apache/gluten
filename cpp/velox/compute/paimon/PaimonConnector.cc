@@ -21,7 +21,6 @@
 #include <arrow/c/helpers.h>
 #include <arrow/type.h>
 #include <folly/ScopeGuard.h>
-#include <folly/String.h>
 #include <folly/json.h>
 #include <limits>
 #include <utility>
@@ -118,23 +117,24 @@ class SdkMemoryPool final : public ::paimon::MemoryPool {
   std::shared_ptr<memory::MemoryPool> pool_;
 };
 
-std::optional<column_index_t> findField(const RowType& type, const std::string& name) {
+column_index_t findField(const RowType& type, const std::string& name, const PaimonSplitReadSpec& spec) {
   if (auto exact = type.getChildIdxIfExists(name)) {
-    return exact;
+    return *exact;
   }
   std::optional<column_index_t> found;
   for (column_index_t i = 0; i < type.size(); ++i) {
-    if (folly::StringPiece(type.nameOf(i)).equals(name, folly::AsciiCaseInsensitive())) {
+    if (paimonScanFieldName(spec, type.nameOf(i)) == name) {
       VELOX_USER_CHECK(!found.has_value(), "Ambiguous Paimon field {}", name);
       found = i;
     }
   }
-  return found;
+  VELOX_USER_CHECK(found.has_value(), "Missing Paimon field {}", name);
+  return *found;
 }
 
 // Spark may request only a subset of a struct, including structs inside an
 // array or map. Reuse the SDK buffers while matching fields by name, not ordinal.
-VectorPtr projectField(VectorPtr value, const TypePtr& requested) {
+VectorPtr projectField(VectorPtr value, const TypePtr& requested, const PaimonSplitReadSpec& spec) {
   if (*value->type() == *requested) {
     return value;
   }
@@ -151,9 +151,8 @@ VectorPtr projectField(VectorPtr value, const TypePtr& requested) {
     const auto* row = value->asChecked<RowVector>();
     std::vector<VectorPtr> children;
     for (const auto& name : requested->asRow().names()) {
-      auto index = findField(row->type()->asRow(), name);
-      VELOX_USER_CHECK(index.has_value(), "Missing Paimon struct field {}", name);
-      children.push_back(projectField(row->childAt(*index), requested->childAt(children.size())));
+      auto index = findField(row->type()->asRow(), name, spec);
+      children.push_back(projectField(row->childAt(index), requested->childAt(children.size()), spec));
     }
     return std::make_shared<RowVector>(row->pool(), requested, row->nulls(), row->size(), std::move(children));
   }
@@ -166,7 +165,7 @@ VectorPtr projectField(VectorPtr value, const TypePtr& requested) {
         array->size(),
         array->offsets(),
         array->sizes(),
-        projectField(array->elements(), requested->childAt(0)));
+        projectField(array->elements(), requested->childAt(0), spec));
   }
   if (requested->isMap()) {
     const auto* map = value->asChecked<MapVector>();
@@ -177,8 +176,8 @@ VectorPtr projectField(VectorPtr value, const TypePtr& requested) {
         map->size(),
         map->offsets(),
         map->sizes(),
-        projectField(map->mapKeys(), requested->childAt(0)),
-        projectField(map->mapValues(), requested->childAt(1)));
+        projectField(map->mapKeys(), requested->childAt(0), spec),
+        projectField(map->mapValues(), requested->childAt(1), spec));
   }
   VELOX_USER_CHECK(value->type()->equivalent(*requested), "Paimon returned {}, expected {}", value->type(), requested);
   return value;
@@ -315,17 +314,16 @@ class PaimonSplitReader final : public FileSplitReader {
       row = importPaimonBatch(std::move(data.first), pool_);
       mutation.deletedRows = paimonDeletedRows(std::move(data.second), row->size(), pool_, deletedRows_);
     } while (row->size() == 0);
+    const auto& spec = fileSplit_->asChecked<PaimonConnectorSplit>()->readSpec;
     const auto& sdkType = row->type()->asRow();
     std::vector<std::string> names;
     std::vector<TypePtr> types;
     std::vector<VectorPtr> columns;
     for (const auto& child : scanSpec_->children()) {
       const auto& name = child->fieldName();
-      auto index = findField(sdkType, name);
-      VELOX_USER_CHECK(index.has_value(), "Missing Paimon column {}", name);
-      auto column = row->childAt(*index);
-      if (auto outputIndex = findField(*readerOutputType_, name)) {
-        column = projectField(column, readerOutputType_->childAt(*outputIndex));
+      auto column = row->childAt(findField(sdkType, name, spec));
+      if (auto outputIndex = readerOutputType_->getChildIdxIfExists(name)) {
+        column = projectField(column, readerOutputType_->childAt(*outputIndex), spec);
       }
       names.push_back(name);
       types.push_back(column->type());

@@ -256,8 +256,10 @@ endif()
 if(ENABLE_PAIMON_CPP)
   find_package(Paimon 0.4 CONFIG REQUIRED)
   if(NOT TARGET Paimon::paimon_avro_file_format_shared)
-    message(FATAL_ERROR
-      "Paimon batch reads require the Avro manifest plugin. Build paimon-cpp with PAIMON_ENABLE_AVRO=ON.")
+    message(
+      FATAL_ERROR
+        "Paimon batch reads require the Avro manifest plugin. Build paimon-cpp with PAIMON_ENABLE_AVRO=ON."
+    )
   endif()
   list(
     APPEND
@@ -367,13 +369,15 @@ if(ENABLE_PAIMON_CPP)
       Paimon::paimon_orc_file_format_shared)
   foreach(format blob lance mosaic vortex)
     if(TARGET Paimon::paimon_${format}_file_format_shared)
-      list(APPEND PAIMON_FILE_FORMATS Paimon::paimon_${format}_file_format_shared)
+      list(APPEND PAIMON_FILE_FORMATS
+           Paimon::paimon_${format}_file_format_shared)
     endif()
   endforeach()
-  target_link_libraries(gluten_velox_impl PUBLIC Paimon::paimon_shared
-    "$<$<PLATFORM_ID:Linux>:-Wl,--push-state,--no-as-needed>"
-    ${PAIMON_FILE_FORMATS}
-    "$<$<PLATFORM_ID:Linux>:-Wl,--pop-state>")
+  target_link_libraries(
+    gluten_velox_impl
+    PUBLIC Paimon::paimon_shared
+           "$<$<PLATFORM_ID:Linux>:-Wl,--push-state,--no-as-needed>"
+           ${PAIMON_FILE_FORMATS} "$<$<PLATFORM_ID:Linux>:-Wl,--pop-state>")
 endif()
 
 # Requires VELOX_MONO_LIBRARY=ON when building Velox.

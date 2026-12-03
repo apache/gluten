@@ -60,6 +60,19 @@ TEST(PaimonReaderTest, partiallyRepresentableConjunctionAndDisjunction) {
   EXPECT_TRUE(*predicates.front() == *expected);
 }
 
+TEST(PaimonReaderTest, usesOriginalSdkNamesForNormalizedScanFilters) {
+  PaimonSplitReadSpec spec;
+  spec.add_read_fields("Ä");
+  spec.add_predicate_fields()->set_type_root("BIGINT");
+  (*spec.mutable_normalized_field_names())["Ä"] = "ä";
+  common::ScanSpec scan("");
+  scan.getOrCreateChild("ä")->setFilter(std::make_shared<common::BigintRange>(7, 7, false));
+  auto predicates = paimonPredicates(spec, scan);
+  ASSERT_EQ(predicates.size(), 1);
+  auto expected = ::paimon::PredicateBuilder::Equal(0, "Ä", ::paimon::FieldType::BIGINT, ::paimon::Literal(int64_t{7}));
+  EXPECT_TRUE(*predicates.front() == *expected);
+}
+
 TEST(PaimonReaderTest, preservesBothZeroSignsAndNullableRuntimeFilters) {
   using Builder = ::paimon::PredicateBuilder;
   using FT = ::paimon::FieldType;
