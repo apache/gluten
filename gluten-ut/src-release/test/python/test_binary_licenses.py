@@ -52,7 +52,9 @@ class BinaryLicensesTest(unittest.TestCase):
         for name in references:
             self.assertEqual(read(name), (ROOT / name).read_bytes())
         checker = read("licenses-binary/LICENSE-checker-qual.txt").decode()
-        self.assertIn("Copyright 2004-present by the Checker Framework developers", checker)
+        self.assertIn(
+            "Copyright 2004-present by the Checker Framework developers", checker
+        )
         self.assertIn("this permission notice shall be included", checker)
         slf4j = read("licenses-binary/LICENSE-slf4j.txt").decode()
         self.assertIn("Copyright (c) 2004-2022 QOS.ch", slf4j)
@@ -66,11 +68,14 @@ class BinaryLicensesTest(unittest.TestCase):
         )
         shade_version = parent.find(
             "m:build/m:pluginManagement/m:plugins/"
-            "m:plugin[m:artifactId='maven-shade-plugin']/m:version", NS
+            "m:plugin[m:artifactId='maven-shade-plugin']/m:version",
+            NS,
         ).text
         for bundle_slf4j in (True, False):
             with self.subTest(bundle_slf4j=bundle_slf4j):
-                directory = self.root / ("with-slf4j" if bundle_slf4j else "without-slf4j")
+                directory = self.root / (
+                    "with-slf4j" if bundle_slf4j else "without-slf4j"
+                )
                 directory.mkdir()
                 project = ET.Element(f"{{{NS['m']}}}project")
                 for key, value in (
@@ -81,17 +86,25 @@ class BinaryLicensesTest(unittest.TestCase):
                 ):
                     element(project, key, value)
                 properties = element(project, "properties")
-                element(properties, "gluten.shade.packageName", "org.apache.gluten.shaded")
+                element(
+                    properties, "gluten.shade.packageName", "org.apache.gluten.shaded"
+                )
                 dependencies = element(project, "dependencies")
                 for group, artifact, version, scope in (
                     ("org.checkerframework", "checker-qual", "3.33.0", "compile"),
-                    ("org.slf4j", "slf4j-api", "2.0.6",
-                     "compile" if bundle_slf4j else "provided"),
+                    (
+                        "org.slf4j",
+                        "slf4j-api",
+                        "2.0.6",
+                        "compile" if bundle_slf4j else "provided",
+                    ),
                 ):
                     dependency = element(dependencies, "dependency")
                     for key, value in (
-                        ("groupId", group), ("artifactId", artifact),
-                        ("version", version), ("scope", scope),
+                        ("groupId", group),
+                        ("artifactId", artifact),
+                        ("version", version),
+                        ("scope", scope),
                     ):
                         element(dependency, key, value)
                 build = element(project, "build")
@@ -114,11 +127,17 @@ class BinaryLicensesTest(unittest.TestCase):
                     command.extend(["-s", settings])
                 command.extend(["-f", str(directory / "pom.xml"), "package"])
                 result = subprocess.run(
-                    command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, timeout=300,
+                    command,
+                    cwd=ROOT,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=300,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout)
-                with zipfile.ZipFile(directory / "target/gluten-package-1.0.jar") as jar:
+                with zipfile.ZipFile(
+                    directory / "target/gluten-package-1.0.jar"
+                ) as jar:
                     self.assertIn(
                         "org/checkerframework/checker/builder/qual/CalledMethods.class",
                         jar.namelist(),
@@ -127,14 +146,17 @@ class BinaryLicensesTest(unittest.TestCase):
                         "org/slf4j/Logger.class" in jar.namelist(), bundle_slf4j
                     )
                     self.assertEqual(
-                        len(jar.namelist()), len(set(jar.namelist())),
+                        len(jar.namelist()),
+                        len(set(jar.namelist())),
                         "Shading must not create duplicate license entries",
                     )
                     self.assertEqual(
-                        jar.read("META-INF/LICENSE"), (ROOT / "LICENSE-binary").read_bytes()
+                        jar.read("META-INF/LICENSE"),
+                        (ROOT / "LICENSE-binary").read_bytes(),
                     )
                     self.assertEqual(
-                        jar.read("META-INF/NOTICE"), (ROOT / "NOTICE-binary").read_bytes()
+                        jar.read("META-INF/NOTICE"),
+                        (ROOT / "NOTICE-binary").read_bytes(),
                     )
                     self.assert_license_references(
                         jar.read("META-INF/LICENSE").decode(),
@@ -149,11 +171,16 @@ class BinaryLicensesTest(unittest.TestCase):
         (self.root / "release").mkdir()
         (self.root / "licenses-binary").rename(self.root / "missing-licenses")
         result = subprocess.run(
-            ["bash", str(script), "v1.0-rc0"], text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+            ["bash", str(script), "v1.0-rc0"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=30,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("licenses-binary, required for the binary distribution", result.stdout)
+        self.assertIn(
+            "licenses-binary, required for the binary distribution", result.stdout
+        )
 
     def test_release_tarballs_include_referenced_licenses(self):
         script_directory = self.root / "dev/release"
@@ -166,7 +193,10 @@ class BinaryLicensesTest(unittest.TestCase):
         versions = re.search(r'SPARK_VERSIONS="([^"]+)"', script_text).group(1).split()
         for version in versions:
             scala = "2.13" if version.startswith("4.") else "2.12"
-            jar = release / f"gluten-velox-bundle-spark{version}_{scala}-linux_amd64-1.0.jar"
+            jar = (
+                release
+                / f"gluten-velox-bundle-spark{version}_{scala}-linux_amd64-1.0.jar"
+            )
             with zipfile.ZipFile(jar, "w"):
                 pass
         source_zip = self.root / "source.zip"
@@ -178,12 +208,17 @@ class BinaryLicensesTest(unittest.TestCase):
         wget.write_text('#!/bin/sh\ncp "$SOURCE_ZIP" "$(basename "$1")"\n')
         wget.chmod(0o755)
         environment = dict(
-            os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"],
+            os.environ,
+            PATH=str(commands) + os.pathsep + os.environ["PATH"],
             SOURCE_ZIP=str(source_zip),
         )
         result = subprocess.run(
-            ["bash", str(script), "v1.0-rc0"], env=environment,
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+            ["bash", str(script), "v1.0-rc0"],
+            env=environment,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
         for version in versions:
