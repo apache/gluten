@@ -311,6 +311,13 @@ object VeloxConfig extends ConfigRegistry {
       .intConf
       .createWithDefault(2)
 
+  val PAIMON_NATIVE_CPP_SOURCE_ENABLED =
+    buildConf("spark.gluten.paimon.native.cpp.source.enabled")
+      .doc("Use paimon-cpp for Paimon batch splits that cannot be read as ordinary files. " +
+        "Requires a Velox backend built with ENABLE_PAIMON_CPP.")
+      .booleanConf
+      .createWithDefault(false)
+
   val SCAN_MAP_KEY_PRUNING_ENABLED =
     buildConf("spark.gluten.sql.columnar.backend.velox.scanMapKeyPruningEnabled")
       .doc(

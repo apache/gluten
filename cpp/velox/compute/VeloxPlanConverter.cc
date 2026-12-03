@@ -25,6 +25,9 @@
 #include "compute/ProtobufUtils.h"
 #include "config/GlutenConfig.h"
 #include "delta/DeltaSplitInfo.h"
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonSplit.h"
+#endif
 #include "iceberg/IcebergPlanConverter.h"
 #include "operators/plannodes/IteratorSplit.h"
 #ifdef ENABLE_KAFKA
@@ -225,6 +228,13 @@ std::shared_ptr<SplitInfo> VeloxPlanConverter::parseScanSplitInfo(
         splitInfo =
             IcebergPlanConverter::parseIcebergSplitInfo(file, localFiles.advanced_extension(), std::move(splitInfo));
         break;
+      case SubstraitFileFormatCase::kPaimon:
+#ifdef ENABLE_PAIMON_CPP
+        splitInfo = PaimonSplitInfo::fromProtobuf(file.paimon(), std::move(splitInfo));
+        break;
+#else
+        VELOX_USER_FAIL("Gluten was built without ENABLE_PAIMON_CPP");
+#endif
       case SubstraitFileFormatCase::kDelta:
         splitInfo = parseDeltaSplitInfo(file, std::move(splitInfo));
         break;

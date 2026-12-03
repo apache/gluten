@@ -18,14 +18,19 @@ package org.apache.gluten.substrait.rel;
 
 import com.google.protobuf.ByteString;
 import io.substrait.proto.ReadRel;
+import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions;
+import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 public class PaimonLocalFilesNode extends LocalFilesNode {
+  private final Map<Integer, PaimonReadOptions> paimonFiles = new HashMap<>();
   private final List<byte[]> serializedSplits;
+
   private final String branch;
   private final Map<String, String> readOptions;
 
@@ -81,20 +86,33 @@ public class PaimonLocalFilesNode extends LocalFilesNode {
     this.readOptions = readOptions;
   }
 
+  public void setPaimonRead(int index, PaimonReadOptions options) {
+    paimonFiles.put(index, options);
+  }
+
   @Override
   protected void processFileBuilder(ReadRel.LocalFiles.FileOrFiles.Builder fileBuilder, int index) {
-    if (serializedSplits != null) {
-      ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec splitReadSpec =
-          ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec.newBuilder()
+    PaimonReadOptions options = paimonFiles.get(index);
+    if (options != null) {
+      PaimonReadOptions.Builder read = options.toBuilder();
+      if (options.hasDeletionFile()) {
+        if (fileBuilder.hasParquet()) {
+          read.setParquet(fileBuilder.getParquet());
+        } else if (fileBuilder.hasOrc()) {
+          read.setOrc(fileBuilder.getOrc());
+        } else {
+          throw new IllegalArgumentException("Paimon deletion vectors require Parquet or ORC");
+        }
+      }
+      fileBuilder.setPaimon(read);
+    } else if (serializedSplits != null) {
+      PaimonSplitReadSpec.Builder splitReadSpec =
+          PaimonSplitReadSpec.newBuilder()
               .setTablePath(getPaths().get(index))
               .setSerializedDataSplit(ByteString.copyFrom(serializedSplits.get(index)))
               .setBranch(branch)
-              .putAllReadOptions(readOptions)
-              .build();
-      fileBuilder.setPaimon(
-          ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.newBuilder()
-              .setSplitReadSpec(splitReadSpec)
-              .build());
+              .putAllReadOptions(readOptions);
+      fileBuilder.setPaimon(PaimonReadOptions.newBuilder().setSplitReadSpec(splitReadSpec));
     }
   }
 }
