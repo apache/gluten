@@ -111,7 +111,7 @@ class VeloxGlutenKafkaScanSuite extends VeloxWholeStageTransformerSuite {
 
             try {
               assert(streamQuery.awaitTermination(60000), "Kafka micro-batch did not finish")
-              val scans = KafkaTestUtils.executedPlan(streamQuery)
+              val scans = KafkaUtils.executedPlan(streamQuery)
                 .collect { case p: MicroBatchScanExecTransformer => p }
               assert(scans.size == (if (includeHeaders) 0 else 1))
               val actual = spark.read.parquet(dir.getCanonicalPath + "/data")
@@ -171,7 +171,7 @@ class VeloxGlutenKafkaScanSuite extends VeloxWholeStageTransformerSuite {
               .start(dir.getCanonicalPath + "/data")
             try {
               assert(query.awaitTermination(60000), "Kafka micro-batch did not finish")
-              val scans = KafkaTestUtils.executedPlan(query)
+              val scans = KafkaUtils.executedPlan(query)
                 .collect { case p: MicroBatchScanExecTransformer => p }
               assert(scans.size == 1)
               checkAnswer(

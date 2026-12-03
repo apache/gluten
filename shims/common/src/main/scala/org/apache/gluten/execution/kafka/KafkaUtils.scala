@@ -19,7 +19,7 @@ package org.apache.gluten.execution.kafka
 import org.apache.spark.sql.execution.{QueryExecution, SparkPlan}
 import org.apache.spark.sql.streaming.StreamingQuery
 
-object KafkaTestUtils {
+object KafkaUtils {
   def executedPlan(query: StreamingQuery): SparkPlan = lastExecution(query).executedPlan
 
   def executedBatchId(query: StreamingQuery): Long = {
@@ -30,7 +30,7 @@ object KafkaTestUtils {
 
   private def lastExecution(query: StreamingQuery): QueryExecution = {
     // Spark 4.1 moved StreamingQueryWrapper into execution.streaming.runtime. Its accessor methods
-    // remain unchanged, so reflection keeps this test helper independent of the wrapper's package.
+    // remain unchanged, so reflection keeps this shared helper independent of the wrapper's package.
     val stream = query.getClass.getMethod("streamingQuery").invoke(query)
     val execution = stream.getClass.getMethod("lastExecution").invoke(stream)
       .asInstanceOf[QueryExecution]

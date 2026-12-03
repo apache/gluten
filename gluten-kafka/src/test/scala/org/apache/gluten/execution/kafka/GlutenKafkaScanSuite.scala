@@ -74,7 +74,7 @@ trait GlutenKafkaScanSuite extends WholeStageTransformerSuite {
             .start(dir.getCanonicalPath)
 
           eventually(timeout(60.seconds), interval(5.seconds)) {
-            val size = KafkaTestUtils.executedPlan(streamQuery)
+            val size = KafkaUtils.executedPlan(streamQuery)
               .collect { case p: MicroBatchScanExecTransformer => p }
             assert(size.size == 1)
             streamQuery.awaitTermination(1000)
