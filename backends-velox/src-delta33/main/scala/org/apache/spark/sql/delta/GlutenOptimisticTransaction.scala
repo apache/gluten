@@ -33,11 +33,13 @@ import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetUtils
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{DateType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{DateType, StructType, TimestampNTZType, TimestampType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
 import org.apache.parquet.crypto.EncryptionPropertiesFactory
+
+import java.util.Locale
 
 import scala.collection.mutable.ListBuffer
 import scala.util.control.NonFatal
@@ -98,6 +100,22 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     // Partition-only values live in directory names rather than Parquet data columns.
     val dataOutput = output.filterNot(partitioningColumns.contains)
     val fileSchema = DataTypeUtils.fromAttributes(dataOutput)
+    val conf = spark.sessionState.conf
+    // Native batches lowercase nested field names during case-insensitive analysis, while Spark's
+    // empty-file writer preserves them. Choose one compatible writer for the entire normalized
+    // schema, including structs nested in arrays and map keys or values.
+    val changesNestedFieldNames = !conf.caseSensitiveAnalysis && dataOutput.exists {
+      field =>
+        SchemaUtils.typeExistsRecursively(field.dataType) {
+          case struct: StructType =>
+            struct.fields.exists(f => f.name != f.name.toLowerCase(Locale.ROOT))
+          case _ => false
+        }
+    }
+    if (changesNestedFieldNames) {
+      logInfo("Writing with vanilla Delta to preserve nested field names.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     val hasTimestampNtzData = SchemaUtils.typeExistsRecursively(fileSchema)(_ == TimestampNTZType)
     // Velox writes NTZ timestamps with isAdjustedToUTC=true and drops explicit Parquet field IDs,
     // even when Delta column mapping is disabled. Neither is compatible with Spark's file readers.
@@ -112,7 +130,6 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     val hasTimestampData = dataOutput.exists {
       field => SchemaUtils.typeExistsRecursively(field.dataType)(_ == TimestampType)
     }
-    val conf = spark.sessionState.conf
     val needsRebase = (hasDateData || hasTimestampData) &&
       !conf.getConf(SQLConf.PARQUET_REBASE_MODE_IN_WRITE).equalsIgnoreCase("CORRECTED")
     // Velox only writes microsecond timestamps and never rebases dates or timestamps. Let Delta

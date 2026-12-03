@@ -23,6 +23,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.{GlutenQueryTest, Row}
 import org.apache.spark.sql.delta.DeltaLog
 import org.apache.spark.sql.delta.util.DeltaFileOperations
+import org.apache.spark.sql.execution.streaming.MemoryStream
 import org.apache.spark.sql.test.SharedSparkSession
 import org.apache.spark.sql.types.{LongType, MetadataBuilder, StructType, TimestampNTZType}
 
@@ -35,6 +36,8 @@ import org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, StandardCopyOption}
+
+import scala.collection.JavaConverters._
 
 class GlutenDeltaStreamingSchemaWriteSuite extends GlutenQueryTest with SharedSparkSession {
   override protected def sparkConf: SparkConf = super.sparkConf
@@ -157,6 +160,97 @@ class GlutenDeltaStreamingSchemaWriteSuite extends GlutenQueryTest with SharedSp
         checkAnswer(spark.read.format("delta").load(path).select("id", "part"), Seq(Row(0L, 1L)))
         assert(!metadata.getSchema.containsField("part"))
         assert(!metadata.getCreatedBy.startsWith("parquet-mr"))
+    }
+  }
+
+  for {
+    (shape, caseSensitive, fieldName) <- Seq(
+      ("struct", false, "CamelCase"),
+      ("array", false, "CamelCase"),
+      ("map-value", false, "CamelCase"),
+      ("map-key", false, "CamelCase"),
+      ("struct", true, "CamelCase"),
+      ("struct", false, "camelcase")
+    )
+    collectStats <- Seq(false, true)
+  } {
+    testWithSpecifiedSparkVersion(
+      s"Delta streaming preserves nested spelling across empty batches: " +
+        s"shape=$shape, caseSensitive=$caseSensitive, field=$fieldName, stats=$collectStats",
+      "3.5"
+    ) {
+      assume(BackendTestUtils.isVeloxBackendLoaded())
+      import testImplicits._
+      val nested = s"named_struct('$fieldName', value)"
+      val (payload, selected) = shape match {
+        case "struct" => (nested, s"payload.$fieldName")
+        case "array" => (s"array($nested)", s"payload[0].$fieldName")
+        case "map-value" => (s"map('key', $nested)", s"payload['key'].$fieldName")
+        case "map-key" => (s"map($nested, value)", s"map_keys(payload)[0].$fieldName")
+      }
+      withSQLConf(
+        "spark.gluten.sql.columnar.backend.velox.delta.enableNativeStreamingWrite" -> "true",
+        "spark.databricks.delta.stats.collect" -> collectStats.toString,
+        "spark.sql.caseSensitive" -> caseSensitive.toString
+      ) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath + "/data"
+            val input = MemoryStream[Long](numPartitions = 1)(implicitly, spark.sqlContext)
+            val query = input.toDF().filter($"value" >= 0L)
+              .selectExpr("value AS id", s"$payload AS payload")
+              .writeStream.format("delta").outputMode("append")
+              .option("checkpointLocation", dir.getCanonicalPath + "/checkpoint").start(path)
+            val deltaLog = DeltaLog.forTable(spark, path)
+            try {
+              input.addData(17L)
+              query.processAllAvailable()
+              val version = deltaLog.update().version
+              // Advance the source offset, but give the writer no rows in the second batch.
+              input.addData(-1L)
+              query.processAllAvailable()
+              assert(deltaLog.update().version > version)
+            } finally {
+              query.stop()
+            }
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              checkAnswer(spark.read.format("delta").load(path).selectExpr(selected), Seq(Row(17L)))
+              // Read physical files too: stats may exclude the empty file from the Delta log.
+              checkAnswer(
+                spark.read.option("mergeSchema", "true").parquet(path).selectExpr(selected),
+                Seq(Row(17L)))
+              val hadoopConf = spark.sessionState.newHadoopConf()
+              val dataPath = new Path(path)
+              val files = dataPath.getFileSystem(hadoopConf).listFiles(dataPath, false)
+              var emptyFiles = 0
+              var populatedFiles = 0
+              while (files.hasNext) {
+                val file = files.next()
+                if (file.getPath.getName.endsWith(".parquet")) {
+                  val reader = ParquetFileReader.open(
+                    HadoopInputFile.fromPath(file.getPath, hadoopConf))
+                  try {
+                    val footer = reader.getFooter
+                    assert(
+                      footer.getFileMetaData.getSchema.getPaths.asScala
+                        .exists(_.last == fieldName),
+                      footer.getFileMetaData.getSchema.toString)
+                    val rows = footer.getBlocks.asScala.map(_.getRowCount).sum
+                    if (rows == 0) emptyFiles += 1 else populatedFiles += 1
+                    val expectSparkWriter =
+                      rows == 0 || (!caseSensitive && fieldName == "CamelCase")
+                    assert(footer.getFileMetaData.getCreatedBy.startsWith("parquet-mr") ==
+                      expectSparkWriter)
+                  } finally {
+                    reader.close()
+                  }
+                }
+              }
+              assert(emptyFiles > 0, "Missing schema-only empty-batch file")
+              assert(populatedFiles == 1)
+            }
+        }
+      }
     }
   }
 
