@@ -123,13 +123,17 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
     ExceptionUtils.getThrowableList(e).asScala.exists(
       t => String.valueOf(t.getMessage).contains(text))
 
-  /** Executed plans of the queries `action` runs. */
+  /**
+   * Executed plans of the queries `action` runs, including ones that fail while running. Catch the
+   * failure inside `action`, so the listener still sees the query.
+   */
   private def executedPlans(action: => Unit): Seq[SparkPlan] = {
     val plans = ArrayBuffer[SparkPlan]()
     val listener = new QueryExecutionListener {
       override def onSuccess(funcName: String, qe: QueryExecution, durationNs: Long): Unit =
         plans.synchronized(plans += qe.executedPlan)
-      override def onFailure(funcName: String, qe: QueryExecution, exception: Exception): Unit = {}
+      override def onFailure(funcName: String, qe: QueryExecution, exception: Exception): Unit =
+        plans.synchronized(plans += qe.executedPlan)
     }
     // Listener events are async; flush earlier ones (e.g. setup writes) so we don't collect them.
     GlutenSuiteUtils.waitUntilEmpty(spark.sparkContext)
@@ -285,17 +289,20 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
         val dataFiles = new File(uri, "data").list().toSet
         // 1,000-row batches and files, so Lance has finished several files before id 19000 fails.
         val failing = rows(50, 20000).where("assert_true(id < 19000) is null")
-        assertNoArrowLeak {
-          val e = intercept[Exception] {
-            failing.write
-              .format("lance")
-              .mode("append")
-              .option("path", uri)
-              .option("max_row_per_file", "1000")
-              .save()
+        val plans = executedPlans {
+          assertNoArrowLeak {
+            val e = intercept[Exception] {
+              failing.write
+                .format("lance")
+                .mode("append")
+                .option("path", uri)
+                .option("max_row_per_file", "1000")
+                .save()
+            }
+            assert(causedBy(e, "is not true"), e)
           }
-          assert(causedBy(e, "is not true"), e)
         }
+        assertOffloaded[VeloxLanceAppendDataExec](plans)
         checkAnswer(read(uri), rows(0, 50))
         // Abort fails the stream, so Lance deletes everything it wrote for the task.
         assert(new File(uri, "data").list().toSet == dataFiles)
@@ -354,12 +361,15 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
         val failing = rows(50, 3000).withColumn("id", killAt(col("id")))
         // Small batches, so the writer holds a few when the task fails.
         withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "100") {
-          assertNoArrowLeak {
-            val e = intercept[Exception] {
-              failing.write.format("lance").mode("append").option("path", uri).save()
+          val plans = executedPlans {
+            assertNoArrowLeak {
+              val e = intercept[Exception] {
+                failing.write.format("lance").mode("append").option("path", uri).save()
+              }
+              assert(causedBy(e, "task killed"), e)
             }
-            assert(causedBy(e, "task killed"), e)
           }
+          assertOffloaded[VeloxLanceAppendDataExec](plans)
         }
         assert(
           !Thread.getAllStackTraces.keySet.asScala
