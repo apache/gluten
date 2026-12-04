@@ -25,70 +25,28 @@ import org.apache.gluten.udtf.{ConditionalOutputUDTF, CustomerUDTF, NoInputUDTF,
 import org.apache.spark.SparkConf
 import org.apache.spark.internal.config
 import org.apache.spark.internal.config.UI.UI_ENABLED
-import org.apache.spark.sql.{DataFrame, Row, SparkSession}
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode
 import org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation
-import org.apache.spark.sql.classic.ClassicTypes._
 import org.apache.spark.sql.functions.udf
 import org.apache.spark.sql.hive.{HiveTableScanExecTransformer, HiveUtils}
-import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
-import org.apache.spark.sql.test.SQLTestUtils
-
-import org.apache.commons.io.FileUtils
+import org.apache.spark.sql.internal.SQLConf
 
 import java.io.File
-import java.nio.file.Files
 
 import scala.collection.mutable
 import scala.reflect.ClassTag
 
-class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
-  private var baseDir: File = _
-  private var _spark: SparkSession = _
+class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with IsolatedHiveSession {
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
-
-    if (baseDir == null) {
-      baseDir = Files.createTempDirectory(getClass.getSimpleName).toFile
-    }
-    if (_spark == null) {
-      // By default, the classic SparkSession is constructed.
-      _spark = SparkSession.builder().config(sparkConf).enableHiveSupport().getOrCreate()
-    }
-
-    _spark.sparkContext.setLogLevel("warn")
-
     createTestTable()
   }
 
-  override def afterAll(): Unit = {
-    try {
-      if (_spark != null) {
-        _spark.stop()
-        _spark = null
-      }
-      if (baseDir != null) {
-        FileUtils.deleteDirectory(baseDir)
-        baseDir = null
-      }
-    } finally {
-      SparkSession.clearActiveSession()
-      SparkSession.clearDefaultSession()
-      super.afterAll()
-    }
-  }
-
-  override protected def spark: ClassicSparkSession = _spark.asInstanceOf[ClassicSparkSession]
-
   protected def defaultSparkConf: SparkConf = {
-    val warehouseDir = new File(baseDir, "spark-warehouse").getAbsolutePath
-    val metastorePath = new File(baseDir, "metastore_db").getAbsolutePath
-
     new SparkConf()
       .set("spark.master", "local[1]")
-      .set(StaticSQLConf.WAREHOUSE_PATH, warehouseDir)
-      .set("javax.jdo.option.ConnectionURL", s"jdbc:derby:;databaseName=$metastorePath;create=true")
       .set("spark.sql.test", "")
       .set("spark.sql.testkey", "true")
       .set(SQLConf.CODEGEN_FALLBACK.key, "false")
@@ -109,7 +67,7 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
       .set(SQLConf.OPTIMIZER_EXCLUDED_RULES.key, ConvertToLocalRelation.ruleName)
   }
 
-  protected def sparkConf: SparkConf = {
+  override protected def sparkConf: SparkConf = {
     defaultSparkConf
       .set("spark.plugins", "org.apache.gluten.GlutenPlugin")
       .set("spark.default.parallelism", "1")
