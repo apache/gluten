@@ -578,6 +578,8 @@ message WindowGroupLimitRel {
   repeated SortField sorts = 4;
   int32 limit = 5;
   bool partial = 6;
+  // Append the native BIGINT ranking column to the final step's output.
+  bool generate_rank = 7;
   substrait.extensions.AdvancedExtension advanced_extension = 10;
 }
 

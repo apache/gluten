@@ -128,6 +128,7 @@ object VeloxRuleApi {
     injector.injectPostTransform(_ => ScanMapKeyPruning)
     injector.injectPostTransform(_ => PushDownInputFileExpression.PostOffload)
     injector.injectPostTransform(_ => V2WritePostRule())
+    injector.injectPostTransform(_ => ReplaceRankWindowWithTopN)
     injector.injectPostTransform(_ => EnsureLocalSortRequirements)
     injector.injectPostTransform(_ => EliminateLocalSort)
     injector.injectPostTransform(_ => CollapseProjectExecTransformer)

@@ -128,6 +128,7 @@ case class CHAggregateGroupLimitExecTransformer(
         sortFieldList,
         limit,
         false, // partial
+        false, // generateRank
         extensionNode,
         context,
         operatorId)
@@ -146,6 +147,7 @@ case class CHAggregateGroupLimitExecTransformer(
         sortFieldList,
         limit,
         false, // partial
+        false, // generateRank
         extensionNode,
         context,
         operatorId)

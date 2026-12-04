@@ -19,8 +19,8 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.VeloxConfig
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.Row
-import org.apache.spark.sql.execution.window.WindowExec
+import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.execution.window.{GlutenFinal, WindowExec}
 import org.apache.spark.sql.types._
 
 class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
@@ -100,6 +100,7 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
                            |) WHERE rn <= 2
                            |""".stripMargin) {
         df =>
+          assert(!getExecutedPlan(df).exists(_.isInstanceOf[WindowExecTransformer]))
           val topNs = df.queryExecution.executedPlan.collect {
             case stage: WholeStageTransformer => stage.nativePlanString()
           }.flatMap(_.split("\n")).filter(_.contains("TopNRowNumber["))
@@ -107,6 +108,88 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
           assert(topNs.size == 2, topNs.mkString("\n"))
           assert(topNs.head.contains("limit 2]"), topNs.head)
           assert(topNs.last.contains("limit 2 partial]"), topNs.last)
+      }
+    }
+  }
+
+  private def withRankInput(body: => Unit): Unit = {
+    withTable("rank_input") {
+      Seq(
+        (1, Some(10), 1),
+        (1, Some(10), 2),
+        (1, Some(5), 3),
+        (1, None, 4),
+        (2, None, 5),
+        (2, Some(8), 6),
+        (2, Some(4), 7))
+        .toDF("k", "score", "id")
+        .repartition(3)
+        .write
+        .saveAsTable("rank_input")
+      body
+    }
+  }
+
+  private def checkFused(df: DataFrame, limit: Int, rankOutput: Boolean): Unit = {
+    val plan = getExecutedPlan(df)
+    assert(!plan.exists(_.isInstanceOf[WindowExecTransformer]))
+    val finals =
+      plan.collect { case n: WindowGroupLimitExecTransformer if n.mode == GlutenFinal => n }
+    assert(finals.size == 1)
+    assert(finals.head.limit == limit)
+    assert(finals.head.rankOutput.isDefined == rankOutput)
+  }
+
+  private def ranked(function: String, order: String): String =
+    s"(SELECT *, $function() OVER (PARTITION BY k ORDER BY $order) AS rn FROM rank_input)"
+
+  test("fuse grouped ranking bounds without materializing unused ranks") {
+    withRankInput {
+      val rows = ranked("row_number", "score DESC NULLS LAST, id")
+      runQueryAndCompare(s"SELECT id FROM $rows WHERE 3 > rn AND id <> 2") {
+        df => checkFused(df, 2, rankOutput = false)
+      }
+      runQueryAndCompare(s"SELECT id FROM $rows WHERE rn BETWEEN 1 AND 2") {
+        df => checkFused(df, 2, rankOutput = false)
+      }
+      runQueryAndCompare(
+        s"SELECT id FROM $rows WHERE rn <= 2 ORDER BY k, score DESC NULLS LAST, id") {
+        df => assert(df.collect().map(_.getInt(0)).toSeq == Seq(1, 2, 6, 7))
+      }
+      runQueryAndCompare(s"SELECT id FROM $rows WHERE rn >= 2") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+      runQueryAndCompare("""
+                           |SELECT * FROM (
+                           |  SELECT row_number() OVER w AS rn, sum(id) OVER w AS total
+                           |  FROM rank_input WINDOW w AS (PARTITION BY k ORDER BY id)
+                           |) WHERE rn <= 2
+                           |""".stripMargin) {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+    }
+  }
+
+  test("fuse grouped ranking predicates with ties and residual rank filters") {
+    withRankInput {
+      Seq("rank", "dense_rank").foreach {
+        function =>
+          val peers = ranked(function, "score DESC NULLS FIRST")
+          runQueryAndCompare(s"SELECT id FROM $peers WHERE rn = 3") {
+            df => checkFused(df, 3, rankOutput = true)
+          }
+          runQueryAndCompare(
+            s"SELECT id, rn FROM $peers WHERE rn BETWEEN 2 AND 3 ORDER BY id DESC") {
+            df =>
+              checkFused(df, 3, rankOutput = true)
+              assert(df.schema("rn").dataType == IntegerType)
+              val ids = df.collect().map(_.getInt(0)).toSeq
+              assert(ids == ids.sorted.reverse)
+          }
+          // When the order key is also the group key, the whole group ties at rank one.
+          runQueryAndCompare(s"SELECT id, rn FROM ${ranked(function, "k")} WHERE rn = 1") {
+            df => checkFused(df, 1, rankOutput = false)
+          }
       }
     }
   }

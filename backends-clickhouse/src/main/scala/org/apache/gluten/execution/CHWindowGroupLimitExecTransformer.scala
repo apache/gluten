@@ -137,6 +137,7 @@ case class CHWindowGroupLimitExecTransformer(
         sortFieldList,
         limit,
         mode == GlutenPartial,
+        false, // generateRank
         extensionNode,
         context,
         operatorId)
@@ -155,6 +156,7 @@ case class CHWindowGroupLimitExecTransformer(
         sortFieldList,
         limit,
         mode == GlutenPartial,
+        false, // generateRank
         extensionNode,
         context,
         operatorId)

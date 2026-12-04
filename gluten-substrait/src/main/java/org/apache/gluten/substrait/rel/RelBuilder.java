@@ -333,12 +333,13 @@ public class RelBuilder {
       List<SortField> sorts,
       Integer limit,
       boolean partial,
+      boolean generateRank,
       AdvancedExtensionNode extensionNode,
       SubstraitContext context,
       Long operatorId) {
     context.registerRelToOperator(operatorId);
     return new WindowGroupLimitRelNode(
-        input, partitionExpressions, sorts, limit, partial, extensionNode);
+        input, partitionExpressions, sorts, limit, partial, generateRank, extensionNode);
   }
 
   public static RelNode makeGenerateRel(
