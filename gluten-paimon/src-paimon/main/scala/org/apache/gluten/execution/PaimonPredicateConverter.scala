@@ -30,6 +30,12 @@ import scala.collection.JavaConverters._
 
 /** Encode scan predicates using field indices in the SDK read projection. */
 private[execution] object PaimonPredicateConverter {
+  def referencesAny(predicate: Predicate, names: Set[String]): Boolean = predicate match {
+    case group: CompoundPredicate => group.children().asScala.exists(referencesAny(_, names))
+    case leaf: LeafPredicate => leaf.fieldNames().asScala.exists(names.contains)
+    case _ => true
+  }
+
   def addPredicates(
       spec: PaimonSplitReadSpec.Builder,
       rowType: RowType,
