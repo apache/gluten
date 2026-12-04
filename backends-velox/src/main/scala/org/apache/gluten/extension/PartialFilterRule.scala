@@ -27,21 +27,23 @@ import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.{FilterExec, SparkPlan}
 
 /**
- * Offloads a filter whose condition contains UDFs or blacklisted expressions:
+ * Offloads a deterministic filter whose condition contains UDFs or blacklisted expressions:
  * {{{
  *   ProjectExecTransformer(filter.output)
- *   +- FilterExecTransformer(conjuncts with UDFs, rewritten to use the partial project output)
- *      +- ColumnarPartialProjectExec(UDFs)
- *         +- FilterExecTransformer(conjuncts without UDFs)
+ *   +- FilterExecTransformer(conjuncts with UDFs or unsupported built-ins, rewritten)
+ *      +- ColumnarPartialProjectExec(non-offload-able subexpressions)
+ *         +- FilterExecTransformer(natively supported conjuncts)
  *            +- child
  * }}}
  *
- * The conjuncts without UDFs are evaluated first so the UDFs only see rows that pass them, as in
- * vanilla Spark.
+ * Only filters containing at least one UDF or blacklisted expression are candidates. Natively
+ * supported conjuncts run first so the partial project only sees rows that pass them, as in vanilla
+ * Spark. If a candidate filter also has non-UDF conjuncts that fail native validation, those
+ * conjuncts are routed to the partial project as well.
  */
 case class PartialFilterRule() extends Rule[SparkPlan] with PredicateHelper {
   override def apply(plan: SparkPlan): SparkPlan = {
-    if (!GlutenConfig.get.enableColumnarPartialProjectFilter) {
+    if (!GlutenConfig.get.enableColumnarPartialFilter) {
       return plan
     }
 
@@ -77,18 +79,32 @@ case class PartialFilterRule() extends Rule[SparkPlan] with PredicateHelper {
       filter
     }
 
-    val preFilter = if (nativeConditions.isEmpty) {
-      filter.child
+    val (preFilter, partialConditions) = if (nativeConditions.isEmpty) {
+      (filter.child, udfConditions)
     } else {
       val transformer = api.genFilterExecTransformer(nativeConditions.reduce(And), filter.child)
-      val result = transformer.doValidate()
-      if (!result.ok()) {
-        return reject("native conditions", result)
+      if (transformer.doValidate().ok()) {
+        (transformer, udfConditions)
+      } else if (nativeConditions.size == 1) {
+        (filter.child, udfConditions ++ nativeConditions)
+      } else {
+        val (validNative, invalidNative) = nativeConditions.partition(
+          c => api.genFilterExecTransformer(c, filter.child).doValidate().ok())
+        if (validNative.isEmpty) {
+          (filter.child, udfConditions ++ invalidNative)
+        } else {
+          val validTransformer =
+            api.genFilterExecTransformer(validNative.reduce(And), filter.child)
+          val result = validTransformer.doValidate()
+          if (!result.ok()) {
+            return reject("native conditions", result)
+          }
+          (validTransformer, udfConditions ++ invalidNative)
+        }
       }
-      transformer
     }
 
-    ColumnarPartialProjectExec.createForExpressions(udfConditions, preFilter) match {
+    ColumnarPartialProjectExec.createForExpressions(partialConditions, preFilter) match {
       case Right((rewrittenConditions, partialProject)) =>
         val postFilter =
           api.genFilterExecTransformer(rewrittenConditions.reduce(And), partialProject)
@@ -109,6 +125,9 @@ case class PartialFilterRule() extends Rule[SparkPlan] with PredicateHelper {
 }
 
 object PartialFilterRule {
+  // Skip non-deterministic conditions: moving native non-deterministic conjuncts (e.g. rand())
+  // ahead of UDF conjuncts would evaluate them on rows Spark short-circuits, and
+  // ColumnarPartialProjectExec rejects non-deterministic expressions as well.
   def isCandidate(filter: FilterExec): Boolean =
     filter.condition.deterministic &&
       ColumnarPartialProjectExec.containsUDFOrBlacklistExpression(filter.condition)

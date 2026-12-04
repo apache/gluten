@@ -386,9 +386,12 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
 
   def enableColumnarPartialProject: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT)
 
-  def enableColumnarPartialProjectFilter: Boolean =
+  // PartialFallbackRules runs post-transform and instantiates FilterExecTransformer and
+  // ProjectExecTransformer directly, bypassing Validators (FallbackByUserOptions and
+  // FallbackIfScanOnlyWithFilterPushed), so those flags are checked explicitly here.
+  def enableColumnarPartialFilter: Boolean =
     enableColumnarPartialProject && enableColumnarFilter && enableColumnarProject &&
-      !enableScanOnly && getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER)
+      !enableScanOnly && getConf(ENABLE_COLUMNAR_PARTIAL_FILTER)
 
   def enableColumnarPartialGenerate: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_GENERATE)
 
@@ -1617,8 +1620,8 @@ object GlutenConfig extends ConfigRegistry {
       .booleanConf
       .createWithDefault(true)
 
-  val ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER =
-    buildConf("spark.gluten.sql.columnar.partial.project.filter")
+  val ENABLE_COLUMNAR_PARTIAL_FILTER =
+    buildConf("spark.gluten.sql.columnar.partialFilter")
       .doc(
         "When a filter condition contains UDFs or blacklisted expressions, evaluate those " +
           "expressions using vanilla Spark projections in a partial project and run the filter " +

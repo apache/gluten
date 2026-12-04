@@ -438,10 +438,27 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
 
   test("non-deterministic filter condition falls back") {
     val df =
-      spark.sql("SELECT l_partkey FROM lineitem WHERE rand() > 0.5 AND plus_one(l_orderkey) > 3")
+      spark.sql("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3 AND rand() > 0.5")
     df.collect()
     assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
     assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+  }
+
+  test("udf in filter with a non-offloadable built-in conjunct") {
+    runQueryAndCompare(
+      "SELECT l_partkey FROM lineitem WHERE l_orderkey > 5 AND plus_one(l_orderkey) > 3 AND " +
+        "l_comment RLIKE '(?<=a)[a-z]+'") {
+      df =>
+        checkGlutenPlanCount[ColumnarPartialProjectExec](df, 1)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
+        val scanFilters = getExecutedPlan(df).collect {
+          case s: BasicScanExecTransformer => s.filterExprs()
+        }.flatten
+        assert(scanFilters.exists {
+          case GreaterThan(a: AttributeReference, _) => a.name == "l_orderkey"
+          case _ => false
+        })
+    }
   }
 
   test("udf in filter above a project with a udf") {
@@ -494,7 +511,7 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   }
 
   test("partial project for filter can be disabled") {
-    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER.key -> "false") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_FILTER.key -> "false") {
       runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
         df =>
           assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
@@ -516,7 +533,7 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   test("partial project for filter is disabled with partial project") {
     withSQLConf(
       GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false",
-      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT_FILTER.key -> "true") {
+      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_FILTER.key -> "true") {
       runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
         df =>
           assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)

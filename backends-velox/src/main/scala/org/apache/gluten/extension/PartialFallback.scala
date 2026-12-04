@@ -48,7 +48,7 @@ object PartialFallback {
     case _: ProjectExec => GlutenConfig.get.enableColumnarPartialProject
     case _: GenerateExec => GlutenConfig.get.enableColumnarPartialGenerate
     case f: FilterExec =>
-      GlutenConfig.get.enableColumnarPartialProjectFilter && PartialFilterRule.isCandidate(f)
+      GlutenConfig.get.enableColumnarPartialFilter && PartialFilterRule.isCandidate(f)
     case _ => false
   }
 }
