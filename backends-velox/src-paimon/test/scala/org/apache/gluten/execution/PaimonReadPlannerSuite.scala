@@ -74,12 +74,15 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
 
   test("direct PK files require known zero row-kind deletes and supported positional deletes") {
     val table = mock(classOf[FileStoreTable])
-    val options = Map("file.format" -> "parquet").asJava
+    val options = Map(
+      "file.format" -> "parquet",
+      "merge-engine" -> "aggregation",
+      "fields.v.aggregate-function" -> "first_not_null_value").asJava
     when(table.coreOptions()).thenReturn(new CoreOptions(options))
     when(table.schema()).thenReturn(new TableSchema(
       0L,
-      Seq(new DataField(0, "id", new IntType())).asJava,
-      0,
+      Seq(new DataField(0, "id", new IntType()), new DataField(1, "v", new IntType())).asJava,
+      1,
       Seq.empty[String].asJava,
       Seq("id").asJava,
       options,
@@ -90,12 +93,15 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
       .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(file).asJava).rawConvertible(true)
     val planner = new PaimonReadPlanner(
       table,
-      new StructType().add("id", IntegerType),
+      new StructType().add("id", IntegerType).add("v", IntegerType),
       ReadFileFormat.ParquetReadFormat)
     when(file.deleteRowCount()).thenReturn(Optional.empty[java.lang.Long]())
     assert(!planner.canReadRaw(builder.build()))
+    assert(planner.sdkFallbackReason(Iterator(builder.build()), Set("parquet"))
+      .exists(_.contains("first_not_null_value")))
     when(file.deleteRowCount()).thenReturn(Optional.of(Long.box(0)))
     assert(planner.canReadRaw(builder.build()))
+    assert(planner.sdkFallbackReason(Iterator(builder.build()), Set("parquet")).isEmpty)
     val withDv =
       builder.withDataDeletionFiles(Seq(new DeletionFile("/dv", 0, 10, Long.box(1))).asJava).build()
     assert(!planner.canReadRaw(withDv))
