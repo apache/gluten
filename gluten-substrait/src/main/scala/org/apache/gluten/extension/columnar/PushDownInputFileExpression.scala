@@ -21,7 +21,7 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{BatchScanExecTransformerBase, FileSourceScanExecTransformer, ProjectExecTransformer}
 import org.apache.gluten.expression.ConverterUtils
 
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, AttributeReference, Expression, ExprId, InputFileBlockLength, InputFileBlockStart, InputFileName, Literal, NamedExpression}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, AttributeReference, Expression, ExprId, InputFileBlockLength, InputFileBlockStart, InputFileName, NamedExpression}
 import org.apache.spark.sql.catalyst.optimizer.CollapseProjectShim
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
@@ -173,27 +173,39 @@ object PushDownInputFileExpression {
           case u @ UnionExec(children) =>
             // Every child of a union must output the same number of columns. A child that cannot
             // produce an injected attribute, because it reads no file or because a node such as
-            // an aggregate does not pass its child's columns through, gets the no-file value
-            // instead. The first child reuses the aliases the project above the union refers to;
-            // the other children rebuild them with fresh exprIds and keep the order, because a
-            // union matches its children by position.
+            // an aggregate does not pass its child's columns through, gets the function itself
+            // instead (vanilla Spark gives "" / -1 where no file is open). The first child reuses
+            // the aliases the project above the union refers to; the other children rebuild them
+            // with fresh exprIds and keep the order, because a union matches children by position.
+            // After adding the missing columns, each child is normalized so that injected columns
+            // appear last: a node such as a join may inject at an intermediate position, which
+            // misaligns siblings whose injected columns are appended to the tail.
             val ordered = replacedExprs.values.toSeq
             def withMetadata(
                 child: SparkPlan,
                 exprs: mutable.Map[String, Alias],
-                cols: Seq[Alias]): SparkPlan = {
+                cols: Seq[Alias],
+                colExprIds: Set[ExprId]): SparkPlan = {
               val rewritten =
                 if (hasInputFileRelatedSource(child)) addMetadataCol(child, exprs) else child
-              withMissingInputFileColumns(rewritten, cols)
+              val filled = withMissingInputFileColumns(rewritten, cols)
+              normalizeInjectedCols(filled, colExprIds)
             }
-            val newFirstChild = withMetadata(children.head, replacedExprs, ordered)
+            val firstExprIds = ordered.map(_.exprId).toSet
+            val newFirstChild =
+              withMetadata(children.head, replacedExprs, ordered, firstExprIds)
             val newOtherChildren = children.tail.map {
               child =>
                 // Make sure exprId is unique in each child of Union, and keep the column order the
                 // same as the first child's: the columns are matched by position.
                 val newReplacedExprs = mutable.LinkedHashMap.empty[String, Alias]
                 ordered.foreach(a => newReplacedExprs += (a.name -> Alias(a.child, a.name)()))
-                withMetadata(child, newReplacedExprs, newReplacedExprs.values.toSeq)
+                val newExprIds = newReplacedExprs.values.map(_.exprId).toSet
+                withMetadata(
+                  child,
+                  newReplacedExprs,
+                  newReplacedExprs.values.toSeq,
+                  newExprIds)
             }
             u.copy(children = newFirstChild +: newOtherChildren)
           case p => p.withNewChildren(p.children.map(child => addMetadataCol(child, replacedExprs)))
@@ -220,12 +232,30 @@ object PushDownInputFileExpression {
       if (noFile.isEmpty) {
         plan
       } else {
+        // Keep the function itself rather than a literal: the plan runs on vanilla Spark, and a
+        // branch backed by an RDD that sets the input file block (HadoopRDD, NewHadoopRDD) then
+        // reports the real path, as vanilla Spark does. Where no file is open the function returns
+        // "" / -1 on its own.
         addFallbackTag(
           ProjectExec(
             plan.output ++ noFile.map {
-              a => Alias(NoFileValue(a.child), a.name)(exprId = a.exprId)
+              a => Alias(a.child, a.name)(exprId = a.exprId)
             },
             plan))
+      }
+    }
+
+    /**
+     * If injected input-file columns appear in the middle of `plan.output`, wraps `plan` in a
+     * project that moves them to the tail. A union matches its children by position, so every
+     * child must follow the same layout: data columns first, injected columns last.
+     */
+    private def normalizeInjectedCols(plan: SparkPlan, injectedExprIds: Set[ExprId]): SparkPlan = {
+      val (data, injected) = plan.output.partition(a => !injectedExprIds.contains(a.exprId))
+      if (injected.isEmpty || plan.output.endsWith(injected)) {
+        plan
+      } else {
+        addFallbackTag(ProjectExec(data ++ injected, plan))
       }
     }
 
@@ -241,17 +271,6 @@ object PushDownInputFileExpression {
         case p =>
           val children = p.children.filter(subtreeHas)
           children.nonEmpty && children.forall(fileClosedBefore(_, exprId))
-      }
-    }
-
-    /** The value an input file function returns where no file is open, as in vanilla Spark. */
-    private object NoFileValue {
-      def apply(expr: Expression): Expression = expr match {
-        case _: InputFileName => Literal("")
-        case _: InputFileBlockStart | _: InputFileBlockLength => Literal(-1L)
-        // Defensive: only the three functions above are ever rewritten, and their data types are
-        // handled above. Literal.default would give 0 rather than -1 for a new long-valued one.
-        case other => Literal.default(other.dataType)
       }
     }
 
@@ -279,6 +298,9 @@ object PushDownInputFileExpression {
       plan match {
         case _: BatchScanExecTransformerBase => true
         case p: LeafExecNode => shouldAddInputFileExpr(p)
+        // Do not cross exchange boundaries: the function runs in the consuming task, which never
+        // opens the files that were read on the other side of the exchange.
+        case _: Exchange => false
         case _ => plan.children.exists(hasInputFileRelatedSource)
       }
     }

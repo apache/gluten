@@ -17,7 +17,7 @@
 package org.apache.gluten.execution
 
 import org.apache.spark.sql.{DataFrame, Row}
-import org.apache.spark.sql.catalyst.expressions.{Alias, Literal}
+import org.apache.spark.sql.catalyst.expressions.{Alias, InputFileName}
 import org.apache.spark.sql.execution.{LocalTableScanExec, ProjectExec}
 
 /**
@@ -44,12 +44,12 @@ class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
 
   private def sortByA(rows: Array[Row]): Seq[Row] = rows.sortBy(_.getInt(1)).toSeq
 
-  /** Whether a branch that reads no file produces the injected attribute as a literal. */
-  private def hasInjectedLiteral(df: DataFrame): Boolean =
+  /** Whether a branch that reads no file produces the injected attribute as an input file call. */
+  private def hasInjectedInputFileCall(df: DataFrame): Boolean =
     df.queryExecution.executedPlan.collect { case p: ProjectExec => p }.exists {
       p =>
         p.child.isInstanceOf[LocalTableScanExec] && p.projectList.exists {
-          case Alias(_: Literal, _) => true
+          case Alias(_: InputFileName, _) => true
           case _ => false
         }
     }
@@ -83,9 +83,9 @@ class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
             |FROM (SELECT a FROM t UNION ALL SELECT a FROM VALUES (3) v(a))
             |""".stripMargin)
         checkNameRows(df.collect())
-        // The non-file branch must produce the attribute as a literal; that is what keeps the
-        // union's children at one arity.
-        assert(hasInjectedLiteral(df), df.queryExecution.executedPlan.toString)
+        // The non-file branch must produce the attribute as an input file function call; vanilla
+        // Spark returns "" where no file is open, and an RDD-backed branch returns the real path.
+        assert(hasInjectedInputFileCall(df), df.queryExecution.executedPlan.toString)
     }
   }
 
@@ -241,9 +241,10 @@ class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
     }
   }
 
-  // The union is the build side here, so a project added to one of its branches must not end up
-  // as a transformer, which cannot be broadcast. AQE is off so the rule sees the whole plan; the
-  // function then follows the file side instead of returning "" above the join.
+  // The union is the build side of the join: its output crosses a BroadcastExchange before the
+  // probe task runs. The rule does not cross exchange boundaries, so it leaves this plan alone.
+  // The function evaluates in the probe task with no file open and returns "" for every row.
+  // AQE is off so the exchange is visible to the rule.
   test("input_file_name above a union used as a broadcast build side") {
     withParquetTable {
       _ =>
@@ -254,10 +255,47 @@ class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
             |ORDER BY u.a
             |""".stripMargin
         withSQLConf("spark.sql.adaptive.enabled" -> "false") {
-          val rows = spark.sql(sql).collect().sortBy(_.getInt(1))
-          assert(rows.map(_.getInt(1)).toSeq == Seq(1, 2, 3), rows.mkString(", "))
-          assert(rows.take(2).forall(_.getString(0).endsWith(".parquet")), rows.mkString(", "))
-          assert(rows(2).getString(0) == "", rows.mkString(", "))
+          val glutenRows = spark.sql(sql).collect().sortBy(_.getInt(1))
+          var vanillaRows: Array[Row] = Array.empty
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            vanillaRows = spark.sql(sql).collect().sortBy(_.getInt(1))
+          }
+          assert(glutenRows.map(_.getInt(1)).toSeq == Seq(1, 2, 3), glutenRows.mkString(", "))
+          assert(
+            glutenRows.map(r => (r.getString(0), r.getInt(1))).toSeq ==
+              vanillaRows.map(r => (r.getString(0), r.getInt(1))).toSeq,
+            s"gluten: ${glutenRows.mkString(", ")}; vanilla: ${vanillaRows.mkString(", ")}"
+          )
+        }
+    }
+  }
+
+  // A union child that is a join (no project on top) injects the metadata column at an
+  // intermediate position inside the join's output. The other child appends it to the tail.
+  // normalizeInjectedCols moves it to the tail on both sides so the union aligns by position.
+  test("input_file_name above a union where one child is a join") {
+    withParquetTable {
+      _ =>
+        val sql =
+          """SELECT input_file_name() AS f, a, a2
+            |FROM (
+            |  SELECT t.a, v.a2 FROM t JOIN (SELECT * FROM VALUES (1),(2) v(a2)) v ON t.a = v.a2
+            |  UNION ALL
+            |  SELECT 3, 30
+            |)
+            |""".stripMargin
+        withSQLConf("spark.sql.adaptive.enabled" -> "false") {
+          val glutenRows = spark.sql(sql).collect().sortBy(_.getInt(1))
+          var vanillaRows: Array[Row] = Array.empty
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            vanillaRows = spark.sql(sql).collect().sortBy(_.getInt(1))
+          }
+          assert(glutenRows.map(_.getInt(1)).toSeq == Seq(1, 2, 3), glutenRows.mkString(", "))
+          assert(
+            glutenRows.map(r => (r.getString(0), r.getInt(1), r.getInt(2))).toSeq ==
+              vanillaRows.map(r => (r.getString(0), r.getInt(1), r.getInt(2))).toSeq,
+            s"gluten: ${glutenRows.mkString(", ")}; vanilla: ${vanillaRows.mkString(", ")}"
+          )
         }
     }
   }
