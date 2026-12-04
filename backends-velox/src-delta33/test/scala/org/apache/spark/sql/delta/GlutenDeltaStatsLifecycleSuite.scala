@@ -77,20 +77,24 @@ class GlutenDeltaStatsLifecycleSuite extends GlutenQueryTest with SharedSparkSes
       .map(_.getId)
       .toSet
 
+  private def assertStatisticsWorkersStopped(before: Set[Long]): Unit = {
+    val surviving = Thread.getAllStackTraces.asScala.filter {
+      case (thread, _) =>
+        thread.getName.startsWith("Gluten Delta Statistics Writer - ") &&
+        !before.contains(thread.getId)
+    }
+    val stacks = surviving.map {
+      case (thread, stack) =>
+        s"${thread.getName} (id=${thread.getId}, state=${thread.getState}):\n" +
+          stack.mkString("\n")
+    }.mkString("\n")
+    assert(surviving.isEmpty, s"Statistics workers survived task completion:\n$stacks")
+  }
+
   private def awaitStatisticsWorkers(before: Set[Long]): Unit = {
     // Executor termination can be signaled just before its worker thread exits.
     eventually(timeout(15.seconds), interval(100.millis)) {
-      val surviving = Thread.getAllStackTraces.asScala.filter {
-        case (thread, _) =>
-          thread.getName.startsWith("Gluten Delta Statistics Writer - ") &&
-          !before.contains(thread.getId)
-      }
-      val stacks = surviving.map {
-        case (thread, stack) =>
-          s"${thread.getName} (id=${thread.getId}, state=${thread.getState}):\n" +
-            stack.mkString("\n")
-      }.mkString("\n")
-      assert(surviving.isEmpty, s"Statistics workers survived task completion:\n$stacks")
+      assertStatisticsWorkersStopped(before)
     }
   }
 
@@ -121,9 +125,9 @@ class GlutenDeltaStatsLifecycleSuite extends GlutenQueryTest with SharedSparkSes
           s"Expected a native statistics aggregate, but got:\n${plan.treeString}")
     }
     eventually(timeout(15.seconds), interval(100.millis)) {
+      assertStatisticsWorkersStopped(before)
       completionChecks.asScala.foreach(_())
     }
-    awaitStatisticsWorkers(before)
   }
 
   test("aborted Delta writes close native statistics before task runtimes") {
