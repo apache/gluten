@@ -271,10 +271,11 @@ jobs:
         run: |
           source /opt/rh/gcc-toolset-13/enable
           export CMAKE_BUILD_PARALLEL_LEVEL=2
+          # GCC 13 warns about optional<shared_ptr> in the SDK's CompactDeletionFile.
           cmake -S . -B "$RUNNER_TEMP/paimon-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/paimon-sdk" \
             -DCMAKE_INSTALL_LIBDIR=lib -DPAIMON_BUILD_STATIC=OFF -DPAIMON_BUILD_SHARED=ON \
-            -DPAIMON_USE_CCACHE=OFF \
+            -DPAIMON_USE_CCACHE=OFF -DPAIMON_CXXFLAGS=-Wno-error=maybe-uninitialized \
             -DPAIMON_ENABLE_ORC=ON -DPAIMON_ENABLE_AVRO=ON
           cmake --build "$RUNNER_TEMP/paimon-build"
           cmake --install "$RUNNER_TEMP/paimon-build"
