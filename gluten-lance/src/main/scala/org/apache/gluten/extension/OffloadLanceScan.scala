@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.extension
 
-import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.config.{GlutenConfig, GlutenLanceConfig}
 import org.apache.gluten.execution.LanceScanTransformer
 import org.apache.gluten.extension.columnar.heuristic.HeuristicTransform
 import org.apache.gluten.extension.columnar.offload.OffloadSingleNode
@@ -30,12 +30,17 @@ import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
  * Replaces a vanilla Lance [[BatchScanExec]] with a [[LanceScanTransformer]] offloaded to Velox.
  */
 case class OffloadLanceScan() extends OffloadSingleNode {
-  override def offload(plan: SparkPlan): SparkPlan = plan match {
-    case scan: BatchScanExec
-        if LanceScanTransformer.supportsBatchScan(scan.scan)
-          && LanceScanTransformer.isExportable(scan) =>
-      LanceScanTransformer(scan)
-    case other => other
+  override def offload(plan: SparkPlan): SparkPlan = {
+    if (!GlutenLanceConfig.get.enableNativeRead) {
+      return plan
+    }
+    plan match {
+      case scan: BatchScanExec
+          if LanceScanTransformer.supportsBatchScan(scan.scan)
+            && LanceScanTransformer.isExportable(scan) =>
+        LanceScanTransformer(scan)
+      case other => other
+    }
   }
 }
 
