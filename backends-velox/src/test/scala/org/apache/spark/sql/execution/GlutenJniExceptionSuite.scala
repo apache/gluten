@@ -18,7 +18,7 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 import org.apache.gluten.memory.{NativeMemoryManager, NativeMemoryManagerJniWrapper}
 import org.apache.gluten.memory.listener.ReservationListener
 import org.apache.gluten.memory.memtarget.{Spiller, ThrowOnOomMemoryTarget}
@@ -42,6 +42,7 @@ import org.apache.spark.util.SparkTaskUtil
 
 import java.io.PrintWriter
 import java.util.{Collections, Iterator => JIterator}
+import java.util.concurrent.CompletableFuture
 
 import scala.collection.JavaConverters._
 
@@ -336,6 +337,25 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
           out.hasNext()
         }
         assert(actual eq translated)
+    }
+  }
+
+  test("a cast exception delivered by a future survives a second native iterator") {
+    val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. Invalid input"
+    val original = new GlutenNativeException("cast", reason, reason)
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      inner =>
+        val cast = intercept[SparkNumberFormatException](inner.hasNext())
+        assert(cast.getCause eq original)
+        val result = new CompletableFuture[Boolean]()
+        result.completeExceptionally(cast)
+        val input = new JIterator[ColumnarBatch] {
+          override def hasNext: Boolean = result.get()
+          override def next(): ColumnarBatch = throw new NoSuchElementException
+        }
+        withNativeIterator(input) {
+          outer => assert(intercept[SparkNumberFormatException](outer.hasNext()) eq cast)
+        }
     }
   }
 
