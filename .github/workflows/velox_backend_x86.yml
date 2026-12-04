@@ -238,7 +238,7 @@ jobs:
           echo "shims41=$(match  '^(shims/(spark41|common)/|gluten-ut/spark41/)')"                           >> $GITHUB_OUTPUT
           echo "shims42=$(match  '^(shims/(spark42|common)/|gluten-ut/spark42/)')"                           >> $GITHUB_OUTPUT
           echo "tools_it=$(match '^tools/gluten-it/')"                                                       >> $GITHUB_OUTPUT
-          echo "paimon=$(match '^(gluten-paimon/|backends-velox/src-paimon/|cpp/velox/compute/paimon/|cpp/velox/tests/PaimonReaderTest\.cc|cpp/(velox/)?CMakeLists\.txt|gluten-substrait/.*/algebra\.proto|ep/build-velox/src/get-velox\.sh|dev/(builddeps-veloxbe|ci-velox-buildstatic-centos-8)\.sh|\.github/workflows/velox_backend_x86\.yml)')" >> $GITHUB_OUTPUT
+          echo "paimon=$(match '^(gluten-paimon/|backends-velox/src-paimon/|cpp/velox/compute/paimon/|cpp/velox/tests/(PaimonReaderTest\.cc|CMakeLists\.txt)|cpp/(velox/)?CMakeLists\.txt|gluten-substrait/.*/algebra\.proto|ep/build-velox/src/get-velox\.sh|dev/(builddeps-veloxbe|ci-velox-buildstatic-centos-8)\.sh|\.github/workflows/velox_backend_x86\.yml)')" >> $GITHUB_OUTPUT
 
   paimon-cpp-spark35:
     needs: detect-changes
@@ -308,15 +308,16 @@ jobs:
         env:
           CCACHE_MAXSIZE: 1G
         run: |
-          bash dev/ci-velox-buildstatic-centos-8.sh --enable_paimon_cpp=ON \
+          bash dev/ci-velox-buildstatic-centos-8.sh --build_tests=ON --enable_paimon_cpp=ON \
             --paimon_dir="$RUNNER_TEMP/paimon-sdk/lib/cmake/Paimon"
-      - name: Run Spark 3.5 Paimon reader tests
+      - name: Run native and Spark 3.5 Paimon reader tests
         shell: bash
         run: |
           source /opt/rh/gcc-toolset-13/enable
           export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
           export PATH="$JAVA_HOME/bin:$PATH"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/paimon-sdk/lib:$GITHUB_WORKSPACE/cpp/build/releases:${LD_LIBRARY_PATH:-}"
+          ctest --test-dir cpp/build --output-on-failure --no-tests=error -R '^PaimonReaderTest\.'
           profiles=(-Pbackends-velox -Pspark-3.5 -Pscala-2.12 -Pjava-17 -Ppaimon -Pfast-build)
           ./build/mvn -B -ntp "${profiles[@]}" -pl backends-velox -am install -DskipTests
           ./build/mvn -B -ntp "${profiles[@]}" -pl backends-velox test \
