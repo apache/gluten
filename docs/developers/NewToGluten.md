@@ -99,6 +99,15 @@ To format Java/Scala code using the [Spotless](https://github.com/diffplug/spotl
 
 ### Java exceptions crossing native code
 
+Where an error starts determines what Java receives:
+
+- **Java callback:** If a Java input iterator throws an `ArithmeticException`,
+  JNI restores that same object when it returns to Java.
+- **Native cast:** If Velox evaluates `CAST(n AS TINYINT)` in ANSI mode and the
+  `INT` column `n` contains `128`, Gluten raises a `SparkArithmeticException`
+  (`CAST_OVERFLOW`) with the native error as its cause. See
+  [when cast errors stay native](../backends/velox/velox-backend-troubleshooting.md#native-cast-errors).
+
 JNI callbacks must call `checkException(env)` after invoking Java. It throws
 `gluten::JavaException`, which owns a shared global reference to the original Java
 throwable. `JNI_METHOD_END` restores that same object with JNI `Throw`, retaining
@@ -157,8 +166,7 @@ initialization. The ordinary `JNI_METHOD_END` handler follows registered and
 standard nested causes without a runtime, including when lazy loading fails.
 It leaves an already-pending Java exception alone. Native callers still see the
 native exception. The runtime/system wrapper prevents TRY expressions from suppressing
-failed Java callbacks. Other native errors keep their existing handling; this
-mechanism does not classify or translate native cast failures.
+failed Java callbacks.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
 

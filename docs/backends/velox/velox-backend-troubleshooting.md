@@ -5,6 +5,17 @@ nav_order: 10
 ---
 ## Troubleshooting
 
+### Native cast errors
+
+If Gluten cannot identify a Velox cast failure, it keeps the native error rather
+than guessing a Spark error. This also happens when Velox rejects a value that
+Spark would accept. Translating an error does not change how the cast is evaluated.
+
+Velox does not supply the original SQL fragment. If you enable
+`spark.gluten.velox.castFromVarcharAddTrimNode` (off by default), an invalid
+string-to-integer cast can also report the trimmed value: for input `'  bad  '`,
+`CAST_INVALID_INPUT` may quote `'bad'`.
+
 ### Fatal error after native exception is thrown
 
 We depend on checking exceptions thrown from native code to validate whether a spark plan can
