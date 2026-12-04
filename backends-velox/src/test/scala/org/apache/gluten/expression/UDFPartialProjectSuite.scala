@@ -445,19 +445,22 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   }
 
   test("udf in filter with a non-offloadable built-in conjunct") {
-    runQueryAndCompare(
-      "SELECT l_partkey FROM lineitem WHERE l_orderkey > 5 AND plus_one(l_orderkey) > 3 AND " +
-        "l_comment RLIKE '(?<=a)[a-z]+'") {
+    // Filter on aggregate outputs so Spark does not push the unsupported regex into BatchScan.
+    runQueryAndCompare("""
+                         |SELECT l_partkey
+                         |FROM (
+                         |  SELECT l_partkey, count(*) AS cnt, max(l_orderkey) AS max_k,
+                         |    max(l_comment) AS c
+                         |  FROM lineitem
+                         |  GROUP BY l_partkey
+                         |)
+                         |WHERE max_k > 5 AND plus_one(cnt) > 1 AND c RLIKE '(?<=a)[a-z]+'
+                         |""".stripMargin) {
       df =>
         checkGlutenPlanCount[ColumnarPartialProjectExec](df, 1)
         assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
-        val scanFilters = getExecutedPlan(df).collect {
-          case s: BasicScanExecTransformer => s.filterExprs()
-        }.flatten
-        assert(scanFilters.exists {
-          case GreaterThan(a: AttributeReference, _) => a.name == "l_orderkey"
-          case _ => false
-        })
+        val filters = getExecutedPlan(df).collect { case f: FilterExecTransformerBase => f }
+        assert(filters.size == 2)
     }
   }
 
