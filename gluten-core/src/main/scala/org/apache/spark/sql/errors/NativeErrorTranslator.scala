@@ -16,14 +16,22 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.spark.{QueryContext, SparkRuntimeException}
+import org.apache.gluten.exception.GlutenNativeException
+
+import org.apache.spark.{QueryContext, SparkArithmeticException, SparkRuntimeException}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.util.SparkVersionUtil
 
 /**
- * Translates native errors into the matching Spark exceptions. An error is recognized by the first
- * non-null message in its cause chain.
+ * Translates native errors into the matching Spark exceptions.
+ *
+ * The JNI boundary raises a GlutenNativeException for a native error that its backend describes.
+ * Its error condition is the Spark error condition of the error, for example "DIVIDE_BY_ZERO".
+ * Errors whose condition is not supported yet, or that have none, fall back to translation based on
+ * the error message. The message-based translation can be removed for an error once native code
+ * attaches its condition.
  *
  * This is for the Velox backend only: the messages it recognizes are Velox's error messages.
  */
@@ -50,7 +58,45 @@ object NativeErrorTranslator extends Logging {
    * Returns the Spark exception for a native error, with the native error as its cause. Returns
    * null if the error cannot be translated.
    */
-  def translate(error: Throwable): RuntimeException = {
+  def translate(error: Throwable): RuntimeException =
+    Option(error).flatMap(e => translateByErrorCondition(e).orElse(translateByMessage(e))).orNull
+
+  // Only the GlutenNativeException raised at the JNI boundary carries the error condition. Any
+  // other exception, including one with a native error as its cause, is translated by its message.
+  private def translateByErrorCondition(error: Throwable): Option[RuntimeException] =
+    error match {
+      case e: GlutenNativeException if !e.getErrorCondition.isEmpty =>
+        val condition = e.getErrorCondition
+        val translated = toSparkException(condition)
+        translated match {
+          case Some(sparkError) =>
+            sparkError.initCause(e)
+            logInfo(
+              s"Translated native error with error condition $condition to " +
+                s"${sparkError.getClass.getName}.")
+          case None =>
+            logWarning(
+              s"Native error has error condition $condition, which is not supported yet. " +
+                "Translating it by its message.")
+        }
+        translated
+      case _ => None
+    }
+
+  // The native error has no Spark query context. QueryExecutionErrors.divideByZeroError(null)
+  // would report a null context entry, which PySpark fails to read, so the context is left empty.
+  private def toSparkException(condition: String): Option[RuntimeException] = condition match {
+    case SparkErrorCodes.DivideByZero =>
+      Some(
+        new SparkArithmeticException(
+          SparkErrorCodes.DivideByZero,
+          Map("config" -> QueryExecutionErrors.toSQLConf(SQLConf.ANSI_ENABLED.key)),
+          Array.empty[QueryContext],
+          ""))
+    case _ => None
+  }
+
+  private def translateByMessage(error: Throwable): Option[RuntimeException] = {
     val translated = firstNonNullMessage(error).flatMap {
       message =>
         toSchemaException(message, error)
@@ -62,7 +108,7 @@ object NativeErrorTranslator extends Logging {
     translated.foreach {
       e => logInfo(s"Translated native error by its message to ${e.getClass.getName}.")
     }
-    translated.orNull
+    translated
   }
 
   // Translates a Velox type conversion error into a SchemaColumnConvertNotSupportedException.

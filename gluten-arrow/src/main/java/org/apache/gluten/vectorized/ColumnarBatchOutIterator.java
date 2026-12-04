@@ -22,6 +22,7 @@ import org.apache.gluten.iterator.ClosableIterator;
 import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.RuntimeAware;
 
+import org.apache.spark.SparkThrowable;
 import org.apache.spark.sql.errors.NativeErrorTranslator;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 
@@ -134,6 +135,11 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
 
   @Override
   protected RuntimeException translateException(Exception e) {
+    // A Spark exception, for example one translated from a native error by a nested iterator such
+    // as the input of a shuffle, is returned as-is rather than nested in a GlutenException.
+    if (e instanceof SparkThrowable && e instanceof RuntimeException) {
+      return (RuntimeException) e;
+    }
     RuntimeException translated = NativeErrorTranslator.translate(e);
     if (translated != null) {
       return translated;

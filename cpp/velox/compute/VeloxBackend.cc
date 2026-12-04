@@ -52,6 +52,7 @@
 #endif
 #include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
+#include "jni/VeloxErrorMetadata.h"
 #include "jni/VeloxInputIterator.h"
 #include "jni/VeloxJavaException.h"
 #include "memory/GlutenBufferedInputBuilder.h"
@@ -132,6 +133,7 @@ void veloxThreadManagerReleaser(ThreadManager* threadManager) {
 
 void registerVeloxExceptionUnwrapper() {
   static const JniExceptionUnwrapperRegistration registration(unwrapVeloxException);
+  static const JniExceptionMetadataRegistration metadataRegistration(describeVeloxError);
 }
 
 bool hasCudaDevice() {
