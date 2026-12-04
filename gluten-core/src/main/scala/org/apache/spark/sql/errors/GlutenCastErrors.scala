@@ -32,23 +32,28 @@ object GlutenCastErrors {
     ("""Cannot cast (TINYINT|SMALLINT|INTEGER|BIGINT) '(-?[0-9]{1,19})' to """ +
       """(TINYINT|SMALLINT|INTEGER|BIGINT)\. (?:Overflow|Negative overflow) """ +
       """during arithmetic conversion: """).r
+  private val floatingMagnitude = """[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"""
   private val floatingOverflow =
-    ("""Cannot cast (REAL|DOUBLE) '""" +
-      """(-?(?:[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|inf|Infinity)|NaN)' to """ +
+    (s"Cannot cast (REAL|DOUBLE) '(-?(?:$floatingMagnitude|inf|Infinity)|NaN)' to " +
       """(TINYINT|SMALLINT|INTEGER|BIGINT)\. """ +
       """Cannot cast floating-point value to an integral value due to overflow\.""").r
   private val nanToIntegral =
     ("""Cannot cast (REAL|DOUBLE) 'NaN' to (TINYINT|SMALLINT|INTEGER|BIGINT)\. """ +
       """Cannot cast NaN to an integral value\.""").r
+  private val decimalShape = """DECIMAL\(([0-9]{1,2}), ([0-9]{1,2})\)"""
+  private val decimalValue = """(-?[0-9]{1,38}(?:\.[0-9]{1,38})?)"""
   private val decimalOverflow =
-    ("""Cannot cast (TINYINT|SMALLINT|INTEGER|BIGINT|DECIMAL) """ +
-      """'(-?[0-9]{1,38}(?:\.[0-9]{1,38})?)' to DECIMAL\(([0-9]{1,2}), ([0-9]{1,2})\)""").r
+    s"Cannot cast (TINYINT|SMALLINT|INTEGER|BIGINT|DECIMAL) '$decimalValue' to $decimalShape".r
+  private val decimalToIntegralOverflow =
+    (s"Cannot cast $decimalShape '$decimalValue' to " +
+      """(TINYINT|SMALLINT|INTEGER|BIGINT)\. Out of bounds\.""").r
+  private val doubleToDecimal =
+    (s"Cannot cast DOUBLE '(-?$floatingMagnitude)' to $decimalShape" + """\. (.+)""").r
   private val stringToIntegral =
     """(?s)Cannot cast VARCHAR '(.*)' to (TINYINT|SMALLINT|INTEGER|BIGINT)\. (.+)""".r
   private val castTargetDelimiter = """' to [A-Z][A-Z0-9_ ]*(?:\([^'\r\n]*\)|<[^'\r\n]*>)?\. """.r
 
-  private def integralValue(value: String, from: DataType): Option[Any] = {
-    val number = BigInt(value)
+  private def integralValue(number: BigInt, from: DataType): Option[Any] = {
     from match {
       case ByteType if number.isValidByte => Some(number.toByte)
       case ShortType if number.isValidShort => Some(number.toShort)
@@ -56,6 +61,12 @@ object GlutenCastErrors {
       case LongType if number.isValidLong => Some(number.toLong)
       case _ => None
     }
+  }
+
+  private def decimalType(precision: String, scale: String): Option[DecimalType] = {
+    val p = precision.toInt
+    val s = scale.toInt
+    if (p > 0 && p <= DecimalType.MAX_PRECISION && s <= p) Some(DecimalType(p, s)) else None
   }
 
   private def floatingOverflowError(
@@ -104,7 +115,7 @@ object GlutenCastErrors {
 
     val translated: Option[RuntimeException] = reason match {
       case integralOverflow(from, value, to) =>
-        integralValue(value, integralTypes(from)).map {
+        integralValue(BigInt(value), integralTypes(from)).map {
           v =>
             QueryExecutionErrors.castingCauseOverflowError(
               v,
@@ -119,19 +130,45 @@ object GlutenCastErrors {
         Some(floatingOverflowError(from, "NaN", to))
 
       case decimalOverflow(from, value, precision, scale) =>
-        val p = precision.toInt
-        val s = scale.toInt
         val decimal = new java.math.BigDecimal(value)
         val validSource = from == "DECIMAL" ||
-          (!value.contains(".") && integralValue(value, integralTypes(from)).isDefined)
-        if (
-          validSource && decimal.precision <= DecimalType.MAX_PRECISION &&
-          p > 0 && p <= DecimalType.MAX_PRECISION && s <= p
-        ) {
-          Some(QueryExecutionErrors.cannotChangeDecimalPrecisionError(Decimal(decimal), p, s, null))
-        } else {
-          None
-        }
+          (!value.contains(".") && integralValue(BigInt(value), integralTypes(from)).isDefined)
+        for {
+          to <- decimalType(precision, scale)
+          if validSource && decimal.precision <= DecimalType.MAX_PRECISION
+        } yield QueryExecutionErrors.cannotChangeDecimalPrecisionError(
+          Decimal(decimal),
+          to.precision,
+          to.scale,
+          null)
+
+      case decimalToIntegralOverflow(precision, scale, value, target) =>
+        val decimal = new java.math.BigDecimal(value)
+        val to = integralTypes(target)
+        for {
+          from <- decimalType(precision, scale)
+          if decimal.scale == from.scale && decimal.precision <= from.precision
+          if integralValue(BigInt(decimal.toBigInteger), to).isEmpty
+        } yield QueryExecutionErrors.castingCauseOverflowError(
+          Decimal(decimal, from.precision, from.scale),
+          from,
+          to)
+
+      case doubleToDecimal(value, precision, scale, detail)
+          if detail == "Result overflows." ||
+            detail == s"Result cannot fit in the given precision $precision." =>
+        val number = value.toDouble
+        for {
+          to <- decimalType(precision, scale)
+          if java.lang.Double.isFinite(number)
+          decimal = Decimal(number)
+          // Velox and Spark can round differently near a precision boundary.
+          if !decimal.changePrecision(to.precision, to.scale)
+        } yield QueryExecutionErrors.cannotChangeDecimalPrecisionError(
+          decimal,
+          to.precision,
+          to.scale,
+          null)
 
       // Velox doesn't escape the value. Reject a second complete cast header in it or
       // a match inside the value of a different cast (whose closing quote is in details).
