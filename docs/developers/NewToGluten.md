@@ -99,6 +99,15 @@ To format Java/Scala code using the [Spotless](https://github.com/diffplug/spotl
 
 ### Java exceptions crossing native code
 
+Where an error starts determines what Java receives:
+
+- **Java callback:** If a Java input iterator throws an `ArithmeticException`,
+  JNI restores that same object when it returns to Java.
+- **Native cast:** If Velox evaluates `CAST(n AS TINYINT)` in ANSI mode and the
+  `INT` column `n` contains `128`, Gluten raises a `SparkArithmeticException`
+  (`CAST_OVERFLOW`) with the native error as its cause. See
+  [when cast errors stay native](../backends/velox/velox-backend-troubleshooting.md#native-cast-errors).
+
 JNI callbacks must call `checkException(env)` after invoking Java. It throws
 `gluten::JavaException`, which owns a shared global reference to the original Java
 throwable. `JNI_METHOD_END` restores that same object with JNI `Throw`, retaining
@@ -157,8 +166,7 @@ initialization. The ordinary `JNI_METHOD_END` handler follows registered and
 standard nested causes without a runtime, including when lazy loading fails.
 It leaves an already-pending Java exception alone. Native callers still see the
 native exception. The runtime/system wrapper prevents TRY expressions from suppressing
-failed Java callbacks. Unwrapping a Java cause is separate from describing a
-[native cast failure](#native-velox-cast-failures).
+failed Java callbacks.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
 
@@ -180,42 +188,6 @@ replaceWhere invariant-violation cause, then verifies that a rejected write leav
 the Delta version, active files, and rows unchanged.
 Successful writes are checked through Parquet footers so JVM fallback cannot make
 the native-path regression pass unnoticed.
-
-### Native Velox cast failures
-
-Native C++ iterators throw the original Velox error, even when a JVM is loaded.
-Velox registers a `JniExceptionMetadataRegistration` provider (see
-[Java exceptions crossing native code](#java-exceptions-crossing-native-code))
-for `USER` / `INVALID_ARGUMENT` errors whose reason starts with `Cannot cast `
-and that `ExpressionExceptionProperties` attribute to a built-in `cast`. The
-JNI boundary reports these as `GlutenNativeException` with function name `cast`.
-If a field contains a NUL, the diagnostic is built from Velox's length-aware
-fields and original captured stack rather than the NUL-terminated `what()` string.
-
-`NativeErrorTranslator` checks the function name before translating numeric
-overflow, decimal precision, and string-to-integral failures into Spark exceptions.
-The `GlutenNativeException` is kept as the cause. Recognition depends on the
-pinned Velox cast-reason grammar, not diagnostic stack traces. Unrecognized types
-or reasons and ambiguous unescaped string delimiters keep the original exception.
-An out-of-bounds decimal-to-integral cast reports `CAST_OVERFLOW` with the original
-decimal type and value. For finite double-to-decimal failures, Gluten reports a
-precision error only if the value also fails Spark's precision check after rounding.
-For string-to-integral failures, Spark's exact parser checks the reported value
-against the target type. If Spark accepts it, the iterator preserves the native
-failure rather than reporting `CAST_INVALID_INPUT`. When the optional
-`spark.gluten.velox.castFromVarcharAddTrimNode` is enabled (off by default),
-Velox receives the trimmed string. The `expression` parameter of `CAST_INVALID_INPUT`
-can therefore omit whitespace from the original input.
-The translator never applies unrelated message-based rules to a cast diagnostic,
-which can contain user data. Other functions keep their existing handling.
-`ColumnarBatchOutIterator` preserves Spark exceptions from nested iterators, so
-Spark 4 reports the original error instead of "Job aborted". The translator
-checks the typed cause of `ExecutionException` and `CompletionException` before
-matching the wrapper's message. Velox doesn't carry
-the SQL query context, so `CAST_INVALID_INPUT` and `NUMERIC_VALUE_OUT_OF_RANGE`
-errors have none. When updating Velox, run the native cast-attribution and JVM
-exception-metadata tests together. Cast evaluation and ANSI, legacy, and TRY
-behavior are unchanged.
 
 ### C++ code development
 
