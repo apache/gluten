@@ -39,7 +39,7 @@ private[execution] trait IsolatedHiveSession extends SQLTestUtils {
     super.beforeAll()
     if (session == null) {
       baseDir = Files.createTempDirectory(getClass.getSimpleName).toFile
-      // Derby persists the default database location, so isolating only the warehouse is not enough.
+      // Derby retains the default database location after Spark stops.
       val warehouseDir = new File(baseDir, "spark-warehouse").getAbsolutePath
       val metastorePath = new File(baseDir, "metastore_db").getAbsolutePath
       val conf = sparkConf
