@@ -199,6 +199,19 @@ case class PaimonScanTransformer(
   }
 
   private def validateNativeRead(formats: Set[String]): Option[String] = {
+    val descriptors = coreOptions.blobDescriptorField().asScala.toSet
+    if (
+      descriptors.nonEmpty && !coreOptions.blobAsDescriptor() && (
+        scan.readSchema().fieldNames.exists(descriptors.contains) ||
+          pushDownFilters.iterator.flatten.flatMap(_.references.iterator).exists(
+            a => descriptors.contains(a.name)) ||
+          paimonScan.pushedDataFilters.exists(PaimonPredicateConverter.referencesAny(
+            _,
+            descriptors)))
+    ) {
+      return Some(
+        "Reading the contents of inline BLOB descriptors requires the Paimon Java reader.")
+    }
     if (
       !readPlanner.supportsProjection ||
       output.exists(attr => !fileStore.schema().logicalRowType().containsField(attr.name))

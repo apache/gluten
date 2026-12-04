@@ -22,8 +22,16 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 
 import io.substrait.proto.ReadRel
+import org.apache.paimon.catalog.{CatalogContext, CatalogFactory, Identifier}
+import org.apache.paimon.data.{BlobDescriptor, GenericRow, Timestamp}
+import org.apache.paimon.fs.Path
 import org.apache.paimon.io.DataInputDeserializer
+import org.apache.paimon.schema.Schema
 import org.apache.paimon.table.source.DataSplit
+import org.apache.paimon.types.DataTypes
+
+import java.nio.file.Files
+import java.time.LocalDateTime
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -40,6 +48,11 @@ class VeloxPaimonSuite extends PaimonSuite {
   }
 
   private def files(df: DataFrame): Seq[ReadRel.LocalFiles.FileOrFiles] = taskFiles(df).flatten
+
+  private def assertJavaScan(df: DataFrame): Unit = {
+    val plan = df.queryExecution.executedPlan
+    assert(plan.collect { case s: PaimonScanTransformer => s }.isEmpty, plan.toString())
+  }
 
   test("paimon-cpp enabled preserves a raw append scan") {
     withSQLConf(
@@ -443,6 +456,163 @@ class VeloxPaimonSuite extends PaimonSuite {
               assert(files(df).exists(_.getPaimon.hasSplitReadSpec))
             }
         }
+      }
+    }
+  }
+
+  for (format <- Seq("parquet", "orc")) {
+    test(s"$format SDK merge filters nested fields using all ancestor nulls") {
+      assume(PaimonReadJniWrapper.registeredFormats().contains(format), s"requires $format SDK")
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.adaptive.enabled" -> "false") {
+        withTable("paimon_nested_nulls") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql(s"""CREATE TABLE paimon_nested_nulls (id INT, p STRUCT<n: STRUCT<x: INT>>)
+                   |USING paimon TBLPROPERTIES ('primary-key'='id', 'bucket'='1',
+                   |'write-only'='true', 'file.format'='$format')""".stripMargin)
+            sql("""INSERT INTO paimon_nested_nulls VALUES
+                  |(1, NULL), (2, named_struct('n', CAST(NULL AS STRUCT<x: INT>))),
+                  |(3, named_struct('n', named_struct('x', CAST(NULL AS INT)))),
+                  |(4, named_struct('n', named_struct('x', 0))),
+                  |(5, named_struct('n', named_struct('x', 0)))""".stripMargin)
+            sql(
+              "INSERT INTO paimon_nested_nulls VALUES (5, named_struct('n', named_struct('x', 7)))")
+          }
+          Seq(
+            "p.n.x = 0" -> Seq(4),
+            "p.n.x IS NULL" -> Seq(1, 2, 3),
+            "p.n.x IS NOT NULL" -> Seq(4, 5)
+          ).foreach {
+            case (predicate, ids) =>
+              val df = runAndCompare(s"SELECT id FROM paimon_nested_nulls WHERE $predicate")
+              checkAnswer(df, ids.map(id => Row(id)))
+              assert(files(df).exists(_.getPaimon.hasSplitReadSpec))
+          }
+        }
+      }
+    }
+  }
+
+  test("only aggregates required by a merge affect SDK eligibility") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_legacy_agg") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_legacy_agg (id INT, v INT, total INT) USING paimon
+                |TBLPROPERTIES ('primary-key'='id', 'bucket'='1', 'write-only'='true',
+                |'file.format'='parquet', 'merge-engine'='aggregation',
+                |'fields.v.aggregate-function'='first_not_null_value',
+                |'fields.total.aggregate-function'='sum')""".stripMargin)
+          sql("INSERT INTO paimon_legacy_agg VALUES (1, 11, 2), (2, 22, 3)")
+        }
+        val raw = runAndCompare("SELECT id, v FROM paimon_legacy_agg")
+        val rawFiles = files(raw)
+        assert(rawFiles.nonEmpty && rawFiles.forall(_.hasParquet))
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("INSERT INTO paimon_legacy_agg VALUES (1, 33, 5)")
+        }
+        val legacy = runAndCompare("SELECT id, v FROM paimon_legacy_agg")
+        checkAnswer(legacy, Seq(Row(1, 11), Row(2, 22)))
+        assertJavaScan(legacy)
+        val sum = runAndCompare("SELECT id, total FROM paimon_legacy_agg")
+        checkAnswer(sum, Seq(Row(1, 7), Row(2, 3)))
+        assert(files(sum).exists(_.getPaimon.hasSplitReadSpec))
+      }
+    }
+  }
+
+  test("inline BLOB descriptors are materialized for both projections and filters") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false",
+      "spark.paimon.write.use-v2-write" -> "false") {
+      withTempDir {
+        dir =>
+          val path = Files.write(dir.toPath.resolve("payload"), Array[Byte](65, 66, 67))
+          val descriptor = new BlobDescriptor(path.toUri.toString, 0L, 3L)
+            .serialize().map(b => f"$b%02x").mkString
+          withTable("paimon_inline_blob") {
+            withSQLConf("spark.gluten.enabled" -> "false") {
+              sql("""CREATE TABLE paimon_inline_blob (id INT, pic BINARY, extra BINARY) USING paimon
+                    |TBLPROPERTIES ('bucket'='-1', 'row-tracking.enabled'='true',
+                    |'data-evolution.enabled'='true', 'blob-field'='pic,extra',
+                    |'blob-descriptor-field'='pic', 'blob-as-descriptor'='false',
+                    |'file.format'='parquet', 'write-only'='true')""".stripMargin)
+              sql(s"INSERT INTO paimon_inline_blob VALUES (1, X'$descriptor', X'0A0B0C')")
+            }
+            val projected = runAndCompare("SELECT hex(pic), hex(extra) FROM paimon_inline_blob")
+            checkAnswer(projected, Seq(Row("414243", "0A0B0C")))
+            assertJavaScan(projected)
+            val filtered = runAndCompare(
+              "SELECT id, hex(extra) FROM paimon_inline_blob WHERE hex(pic) = '414243'")
+            checkAnswer(filtered, Seq(Row(1, "0A0B0C")))
+            assertJavaScan(filtered)
+            val rawProjection = runAndCompare("SELECT hex(pic) FROM paimon_inline_blob")
+            checkAnswer(rawProjection, Seq(Row("414243")))
+            assertJavaScan(rawProjection)
+            val other = runAndCompare("SELECT id FROM paimon_inline_blob WHERE id = 1")
+            checkAnswer(other, Seq(Row(1)))
+            assert(files(other).nonEmpty)
+            sql("ALTER TABLE paimon_inline_blob SET TBLPROPERTIES ('blob-as-descriptor'='true')")
+            val asDescriptor = runAndCompare("SELECT lower(hex(pic)) FROM paimon_inline_blob")
+            checkAnswer(asDescriptor, Seq(Row(descriptor)))
+            assert(files(asDescriptor).nonEmpty)
+          }
+      }
+    }
+  }
+
+  test("only projected high-precision ORC timestamps require the Java reader") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("orc"), "requires the ORC SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      withTempDir {
+        dir =>
+          val catalog = CatalogFactory.createCatalog(CatalogContext.create(new Path(dir.toURI)))
+          try {
+            catalog.createDatabase("default", true)
+            val id = Identifier.create("default", "wide_orc")
+            val schema = Schema.newBuilder().column("ts9", DataTypes.TIMESTAMP(9))
+              .column("ts6", DataTypes.TIMESTAMP(6)).option("file.format", "orc")
+              .option("write-only", "true").build()
+            catalog.createTable(id, schema, false)
+            val builder = catalog.getTable(id).newBatchWriteBuilder()
+            val writer = builder.newWrite()
+            val commit = builder.newCommit()
+            val dates = Seq("2262-04-11T23:47:16.854775808", "3000-01-02T03:04:05.123456789")
+              .map(LocalDateTime.parse(_))
+            val micros = dates.map(t => t.withNano(t.getNano / 1000 * 1000))
+            try {
+              dates.zip(micros).foreach {
+                case (nanoseconds, microseconds) =>
+                  writer.write(GenericRow.of(
+                    Timestamp.fromLocalDateTime(nanoseconds),
+                    Timestamp.fromLocalDateTime(microseconds)))
+              }
+              commit.commit(writer.prepareCommit())
+            } finally {
+              writer.close()
+              commit.close()
+            }
+            withTempView("orc_nanos") {
+              val path = dir.toPath.resolve("default.db/wide_orc")
+              spark.read.format(
+                "paimon").load(path.toUri.toString).createOrReplaceTempView("orc_nanos")
+              val nanos = runAndCompare("SELECT ts9 FROM orc_nanos")
+              checkAnswer(nanos, micros.map(Row(_)))
+              assertJavaScan(nanos)
+              val safe = runAndCompare("SELECT ts6 FROM orc_nanos")
+              checkAnswer(safe, micros.map(Row(_)))
+              assert(files(safe).exists(_.getPaimon.hasSplitReadSpec))
+            }
+          } finally {
+            catalog.close()
+          }
       }
     }
   }

@@ -183,6 +183,38 @@ VectorPtr projectField(VectorPtr value, const TypePtr& requested, const PaimonSp
   return value;
 }
 
+// Arrow struct validity is independent of each child's validity. ScanSpec applies a nested
+// filter directly to the child vector, so carry ancestor nulls down the filtered field paths.
+void propagateStructFilterNulls(VectorPtr& column, const common::ScanSpec& spec) {
+  if (!column->type()->isRow() || !spec.hasFilterIgnoringDisabled()) {
+    return;
+  }
+  if (column->encoding() != VectorEncoding::Simple::ROW) {
+    BaseVector::flattenVector(column);
+  }
+  auto* row = column->asUnchecked<RowVector>();
+  for (column_index_t i = 0; i < row->childrenSize(); ++i) {
+    auto* childSpec = spec.childByName(row->type()->asRow().nameOf(i));
+    if (!childSpec || !childSpec->hasFilterIgnoringDisabled()) {
+      continue;
+    }
+    auto& child = row->childAt(i);
+    if (row->rawNulls()) {
+      if (child->isConstantEncoding()) {
+        BaseVector::flattenVector(child);
+      }
+      if (child->rawNulls()) {
+        auto nulls = allocateNulls(row->size(), row->pool());
+        bits::andBits(nulls->asMutable<uint64_t>(), row->rawNulls(), child->rawNulls(), 0, row->size());
+        child->setNulls(nulls);
+      } else {
+        child->setNulls(row->nulls());
+      }
+    }
+    propagateStructFilterNulls(child, *childSpec);
+  }
+}
+
 bool mayRejectPredicate(const ::paimon::Status& status) {
   return status.IsInvalid() || status.IsNotImplemented() || status.IsTypeError();
 }
@@ -325,6 +357,7 @@ class PaimonSplitReader final : public FileSplitReader {
       if (auto outputIndex = readerOutputType_->getChildIdxIfExists(name)) {
         column = projectField(column, readerOutputType_->childAt(*outputIndex), spec);
       }
+      propagateStructFilterNulls(column, *child);
       names.push_back(name);
       types.push_back(column->type());
       columns.push_back(std::move(column));
