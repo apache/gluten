@@ -197,9 +197,15 @@ overflow, decimal precision, and string-to-integral failures into Spark exceptio
 The `GlutenNativeException` is kept as the cause. Recognition depends on the
 pinned Velox cast-reason grammar, not diagnostic stack traces. Unrecognized types
 or reasons and ambiguous unescaped string delimiters keep the original exception.
+An out-of-bounds decimal-to-integral cast reports `CAST_OVERFLOW` with the original
+decimal type and value. For finite double-to-decimal failures, Gluten reports a
+precision error only if the value also fails Spark's precision check after rounding.
 For string-to-integral failures, Spark's exact parser checks the reported value
 against the target type. If Spark accepts it, the iterator preserves the native
-failure rather than reporting `CAST_INVALID_INPUT`.
+failure rather than reporting `CAST_INVALID_INPUT`. When the optional
+`spark.gluten.velox.castFromVarcharAddTrimNode` is enabled (off by default),
+Velox receives the trimmed string. The `expression` parameter of `CAST_INVALID_INPUT`
+can therefore omit whitespace from the original input.
 The translator never applies unrelated message-based rules to a cast diagnostic,
 which can contain user data. Other functions keep their existing handling.
 `ColumnarBatchOutIterator` preserves Spark exceptions from nested iterators, so
