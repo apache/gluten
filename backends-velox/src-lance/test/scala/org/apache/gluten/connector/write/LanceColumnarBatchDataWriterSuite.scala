@@ -19,7 +19,7 @@ package org.apache.gluten.connector.write
 import org.apache.arrow.c.{ArrowArray, ArrowArrayStream, Data}
 import org.apache.arrow.memory.{AllocationListener, BufferAllocator, OutOfMemoryException, RootAllocator}
 import org.apache.arrow.vector.{IntVector, ValueVector, VectorSchemaRoot}
-import org.apache.arrow.vector.types.TimeUnit
+import org.apache.arrow.vector.types.{DateUnit, TimeUnit}
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
 import org.lance.FragmentMetadata
 import org.scalatest.funsuite.AnyFunSuite
@@ -255,10 +255,32 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
         "column v has Arrow type Int(32, true) where Lance expects Int(64, true)"))
   }
 
-  test("unsigned integers are refused") {
-    val refusal = LanceColumnarBatchDataWriter.unexportableColumn(
-      schema(field("id", int32), field("u", new ArrowType.Int(32, false))))
-    assert(refusal.exists(_.contains("Int(32, false)")))
+  test("columns Velox can't export are refused") {
+    // The rows of the write fallback table in VeloxLance.md that unexportableColumn decides.
+    val fallbacks = Seq(
+      "Nested columns (structs, arrays, maps), vector columns" -> Seq(
+        ArrowType.Struct.INSTANCE,
+        ArrowType.List.INSTANCE,
+        new ArrowType.Map(false),
+        new ArrowType.FixedSizeList(4)),
+      // Blob v1 is committed as LargeBinary and v2 as a struct.
+      "Blob columns" -> Seq(ArrowType.LargeBinary.INSTANCE, ArrowType.Struct.INSTANCE),
+      "Timestamps not in microseconds, dates in milliseconds" -> Seq(
+        new ArrowType.Timestamp(TimeUnit.SECOND, "UTC"),
+        new ArrowType.Timestamp(TimeUnit.MILLISECOND, "UTC"),
+        new ArrowType.Timestamp(TimeUnit.NANOSECOND, "UTC"),
+        new ArrowType.Date(DateUnit.MILLISECOND)
+      ),
+      "Large strings or binaries, fixed-size binaries, unsigned integers" -> Seq(
+        ArrowType.LargeUtf8.INSTANCE,
+        ArrowType.LargeBinary.INSTANCE,
+        new ArrowType.FixedSizeBinary(16),
+        new ArrowType.Int(32, false))
+    )
+    for ((row, arrowTypes) <- fallbacks; arrowType <- arrowTypes) {
+      val refusal = LanceColumnarBatchDataWriter.unexportableColumn(schema(field("c", arrowType)))
+      assert(refusal.isDefined, s"$row: $arrowType is not refused")
+    }
   }
 
   test("different column count") {
