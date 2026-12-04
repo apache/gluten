@@ -14,15 +14,27 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.gluten.extension
 
-import org.apache.spark.sql.catalyst.expressions.Expression
-import org.apache.spark.sql.catalyst.trees.TreeNodeTag
+#include "jni/VeloxInputIterator.h"
+#include "jni/VeloxJavaException.h"
 
-/** TreeNodeTag for storing original join keys before Spark's transformations. */
-object JoinKeysTag {
+namespace gluten {
+namespace {
 
-  /** Tag to store original join keys on logical plan nodes. */
-  val ORIGINAL_JOIN_KEYS: TreeNodeTag[Seq[Expression]] =
-    TreeNodeTag[Seq[Expression]]("gluten.originalJoinKeys")
+class VeloxJniColumnarBatchIterator final : public JniColumnarBatchIterator {
+ public:
+  using JniColumnarBatchIterator::JniColumnarBatchIterator;
+
+  std::shared_ptr<ColumnarBatch> next() override {
+    return wrapJavaException([this] { return JniColumnarBatchIterator::next(); });
+  }
+};
+
+} // namespace
+
+std::unique_ptr<ColumnarBatchIterator>
+createVeloxJniInputIterator(JNIEnv* env, jobject iterator, Runtime* runtime, int32_t iteratorIndex) {
+  return std::make_unique<VeloxJniColumnarBatchIterator>(env, iterator, runtime, iteratorIndex);
 }
+
+} // namespace gluten

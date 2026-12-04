@@ -61,8 +61,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataSourceV2FunctionSuite]
   enableSuite[GlutenDataSourceV2SQLSessionCatalogSuite]
   enableSuite[GlutenDataSourceV2SQLSuiteV1Filter]
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
-    .exclude("CreateTableAsSelect: nullable schema")
   enableSuite[GlutenDataSourceV2SQLSuiteV2Filter]
   enableSuite[GlutenDataSourceV2Suite]
     // Rewrite the following tests in GlutenDataSourceV2Suite.
@@ -269,7 +267,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataSourceV2OptionSuite]
   enableSuite[GlutenDataSourceV2UtilsSuite]
   enableSuite[GlutenGroupBasedUpdateTableSuite]
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
+    // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
   enableSuite[GlutenMergeIntoDataFrameSuite]
   enableSuite[GlutenProcedureSuite]
@@ -491,14 +489,14 @@ class VeloxTestSettings extends BackendTestSettings {
     // Expected exception org.apache.spark.sql.AnalysisException to be thrown
     // , but no exception was thrown
     .exclude("SPARK-20728 Make ORCFileFormat configurable between sql/hive and sql/core")
-    // not supported ignoreCorruptFiles
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // Schema mismatch, From Kind: BIGINT, To Kind: VARCHAR
     .exclude("SPARK-39830: Reading ORC table that requires type promotion may throw AIOOBE")
     // Unsupported.
     .exclude("SPARK-37463: read/write Timestamp ntz to Orc with different time zone")
   enableSuite[GlutenOrcV2QuerySuite]
-    // feature not supported
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // Schema mismatch, From Kind: BIGINT, To Kind: VARCHAR
     .exclude("SPARK-39830: Reading ORC table that requires type promotion may throw AIOOBE")
@@ -588,7 +586,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenParquetV2PartitionDiscoverySuite]
   enableSuite[GlutenParquetProtobufCompatibilitySuite]
   enableSuite[GlutenParquetV1QuerySuite]
-    // Unsupport spark.sql.files.ignoreCorruptFiles.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // No fix needed: narrowing the scale should not be allowed.
     .exclude("SPARK-34212 Parquet should read decimals correctly")
@@ -599,7 +597,7 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-26677: negated null-safe equality comparison should not filter matched row groups")
   enableSuite[GlutenParquetV2QuerySuite]
-    // Unsupport spark.sql.files.ignoreCorruptFiles.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // No fix needed: narrowing the scale should not be allowed.
     .exclude("SPARK-34212 Parquet should read decimals correctly")
@@ -846,21 +844,11 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenFilteredScanSuite]
   enableSuite[GlutenFiltersSuite]
   enableSuite[GlutenInsertSuite]
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
-    .exclude("SPARK-24583 Wrong schema type in InsertIntoDataSourceCommand")
     // the native write staing dir is differnt with vanilla Spark for coustom partition paths
     .exclude("SPARK-35106: Throw exception when rename custom partition paths returns false")
     // The case expects a SparkException; Gluten surfaces the raw
     // FileAlreadyExistsException instead.
     .exclude("Stop task set if FileAlreadyExistsException was thrown")
-    // Rewrite: Additional support for file scan with default values has been added in Spark-3.4.
-    // It appends the default value in record if it is not present while scanning.
-    // Velox supports default values for new records but it does not backfill the
-    // existing records and provides null for the existing ones.
-    .exclude("INSERT rows, ALTER TABLE ADD COLUMNS with DEFAULTs, then SELECT them")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with array defaults")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with struct defaults")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with map defaults")
   enableSuite[GlutenPartitionedWriteSuite]
   enableSuite[GlutenPathOptionSuite]
   enableSuite[GlutenPrunedScanSuite]
@@ -971,9 +959,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataFrameFunctionsSuite]
     // Rewrite this test because Velox sorts rows by key for primitive data types, which disrupts the original row sequence.
     .exclude("map_zip_with function - map of primitive types")
-    // Vanilla spark throw SparkRuntimeException, gluten throw SparkException.
-    .exclude("map_concat function")
-    .exclude("transform keys function - primitive data types")
     // Overridden.
     .exclude("map with arrays")
   enableSuite[GlutenDataFrameHintSuite]
@@ -1211,51 +1196,22 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenBitmapExpressionsQuerySuite]
   enableSuite[GlutenEmptyInSuite]
   enableSuite[GlutenRuntimeNullChecksV2Writes]
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
-    .exclude("NOT NULL checks for atomic top-level fields (byName)")
-    .exclude("NOT NULL checks for atomic top-level fields (byPosition)")
-    .exclude("NOT NULL checks for nested struct fields (byName)")
-    .exclude("NOT NULL checks for nested struct fields (byPosition)")
-    .exclude("NOT NULL checks for nested structs, arrays, maps (byName)")
-    .exclude("NOT NULL checks for nested structs, arrays, maps (byPosition)")
-    // Overridden.
-    .exclude("NOT NULL checks for nullable array with required element (byName)")
-    // Overridden.
-    .exclude("NOT NULL checks for nullable array with required element (byPosition)")
-    // Overridden.
-    .exclude("NOT NULL checks for fields inside nullable array (byName)")
-    // Overridden.
-    .exclude("not null checks for fields inside nullable array (byPosition)")
-    // Overridden.
-    .exclude("NOT NULL checks for nullable map with required values (byName)")
-    // Overridden.
-    .exclude("NOT NULL checks for nullable map with required values (byPosition)")
-    // Overridden.
-    .exclude("NOT NULL checks for fields inside nullable maps (byName)")
-    // Overridden.
-    .exclude("NOT NULL checks for fields inside nullable maps (byPosition)")
   enableSuite[GlutenTableOptionsConstantFoldingSuite]
   enableSuite[GlutenDeltaBasedMergeIntoTableSuite]
     // Replaced by Gluten versions that handle wrapped exceptions
     .excludeByPrefix("merge cardinality check with")
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
-    .exclude("merge with NOT NULL checks")
   enableSuite[GlutenDeltaBasedMergeIntoTableUpdateAsDeleteAndInsertSuite]
     // Replaced by Gluten versions that handle wrapped exceptions
     .excludeByPrefix("merge cardinality check with")
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
-    .exclude("merge with NOT NULL checks")
   enableSuite[GlutenDeltaBasedUpdateAsDeleteAndInsertTableSuite]
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
+    // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
   enableSuite[GlutenDeltaBasedUpdateTableSuite]
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
+    // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
   enableSuite[GlutenGroupBasedMergeIntoTableSuite]
     // Replaced by Gluten versions that handle wrapped exceptions
     .excludeByPrefix("merge cardinality check with")
-    // Velox assert_not_null throws VeloxUserError instead of SparkRuntimeException
-    .exclude("merge with NOT NULL checks")
   enableSuite[GlutenFileSourceCustomMetadataStructSuite]
   enableSuite[GlutenParquetFileMetadataStructRowIndexSuite]
   enableSuite[GlutenTableLocationSuite]
