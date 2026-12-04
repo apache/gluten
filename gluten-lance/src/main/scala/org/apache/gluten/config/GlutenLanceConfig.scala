@@ -14,15 +14,26 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.gluten.extension
+package org.apache.gluten.config
 
-import org.apache.spark.sql.catalyst.expressions.Expression
-import org.apache.spark.sql.catalyst.trees.TreeNodeTag
+import org.apache.spark.sql.internal.SQLConf
 
-/** TreeNodeTag for storing original join keys before Spark's transformations. */
-object JoinKeysTag {
+class GlutenLanceConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
+  import GlutenLanceConfig._
 
-  /** Tag to store original join keys on logical plan nodes. */
-  val ORIGINAL_JOIN_KEYS: TreeNodeTag[Seq[Expression]] =
-    TreeNodeTag[Seq[Expression]]("gluten.originalJoinKeys")
+  def enableNativeRead: Boolean = getConf(ENABLE_NATIVE_READ)
+}
+
+object GlutenLanceConfig extends ConfigRegistry {
+
+  def get: GlutenLanceConfig = {
+    new GlutenLanceConfig(SQLConf.get)
+  }
+
+  val ENABLE_NATIVE_READ: ConfigEntry[Boolean] =
+    buildConf("spark.gluten.sql.columnar.lance.enableNativeRead")
+      .doc("Enable offloading Lance scans to the native backend. When disabled, Lance scans" +
+        " fall back to vanilla Spark while scans of other formats stay offloaded.")
+      .booleanConf
+      .createWithDefault(true)
 }

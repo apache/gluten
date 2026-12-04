@@ -16,10 +16,13 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.config.GlutenLanceConfig
+
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.{ColumnarShuffleExchangeExec, ColumnarToRowExec, InputAdapter, SparkPlan}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
 import scala.collection.JavaConverters._
@@ -234,6 +237,27 @@ class VeloxLanceSuite extends VeloxWholeStageTransformerSuite {
       // the task-completion listener rather than on exhaustion.
       val limited = spark.sql("select id from lance_multi limit 5")
       assert(limited.collect().length == 5)
+    }
+  }
+
+  test("lance scan falls back when native read is disabled") {
+    withLanceView("lance_read_off", 100) {
+      withSQLConf(GlutenLanceConfig.ENABLE_NATIVE_READ.key -> "false") {
+        val df = spark.sql("select id, v from lance_read_off where id < 50")
+        checkSparkPlan[BatchScanExec](df)
+        assert(
+          !getExecutedPlan(df).exists(_.isInstanceOf[LanceScanTransformer]),
+          "Lance scan must not be offloaded when native read is disabled")
+        checkAnswer(df, (0 until 50).map(i => Row(i, i * 2)))
+        // The switch only covers Lance. A V2 Parquet scan is still offloaded.
+        withTempPath {
+          path =>
+            spark.range(5).write.parquet(path.getCanonicalPath)
+            withSQLConf(SQLConf.USE_V1_SOURCE_LIST.key -> "") {
+              checkGlutenPlan[BatchScanExecTransformer](spark.read.parquet(path.getCanonicalPath))
+            }
+        }
+      }
     }
   }
 

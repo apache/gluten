@@ -70,17 +70,11 @@ case class ImplementJoinAggregate(spark: SparkSession) extends SparkStrategy {
   }
 
   private def planJoinAggregate(agg: Aggregate): Option[SparkPlan] = agg match {
-    case PhysicalAggregation(groupingExpressions, aes, resultExpressions, child) =>
+    case PhysicalAggregation(grouping, aes, resultExpressions, child) =>
       // KEEP: For compatibility with Spark version before 3.5, which widens
       // the aggregate expressions
       // to `Seq[NamedExpression]` instead of `Seq[AggregateExpression]`.
       val aggExpressions = aes.map(_.asInstanceOf[AggregateExpression])
-      // A single logical aggregate must lower either entirely as pushed-phase wrappers or entirely
-      // as final-phase wrappers. Mixed-phase aggregates are rejected here.
-      val grouping = groupingExpressions.collect { case ne: NamedExpression => ne }
-      if (grouping.size != groupingExpressions.size) {
-        return None
-      }
 
       val wrappers = aggExpressions.flatMap {
         case ae @ AggregateExpression(wrapper: JoinAggregateFunctionWrapper, _, _, _, _) =>
@@ -92,6 +86,8 @@ case class ImplementJoinAggregate(spark: SparkSession) extends SparkStrategy {
         return None
       }
 
+      // A single logical aggregate must lower either entirely as pushed-phase wrappers or entirely
+      // as final-phase wrappers. Mixed-phase aggregates are rejected here.
       val phases = wrappers.map(_._2.targetPhase).distinct
       if (phases.size != 1) {
         return None

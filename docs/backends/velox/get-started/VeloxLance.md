@@ -73,8 +73,13 @@ non-offloadable scan is detected before execution rather than failing inside Vel
 
 ## Configuration
 
-Catalog and read options are transparent to Gluten; configure lance-spark as usual. The offload
-engages automatically whenever lance-spark is present on the classpath.
+Catalog and read options are transparent to Gluten; configure lance-spark as usual.
+
+### Gluten Options
+
+| Gluten option | Default | Description |
+| --- | --- | --- |
+| spark.gluten.sql.columnar.lance.enableNativeRead | true | Enable offloading Lance scans to the native backend. When disabled, Lance scans fall back to vanilla Spark while scans of other formats stay offloaded. |
 
 ## Limitations
 
