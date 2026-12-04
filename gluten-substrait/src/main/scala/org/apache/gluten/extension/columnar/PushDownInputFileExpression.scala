@@ -25,8 +25,11 @@ import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, AttributeRef
 import org.apache.spark.sql.catalyst.optimizer.CollapseProjectShim
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
-import org.apache.spark.sql.execution.{DeserializeToObjectExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SerializeFromObjectExec, SparkPlan, UnionExec}
+import org.apache.spark.sql.execution.{DeserializeToObjectExec, FileSourceScanExec, FilterExec, LeafExecNode, ProjectExec, SerializeFromObjectExec, SortExec, SparkPlan, UnionExec}
+import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.execution.exchange.Exchange
+import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer
 
 import scala.collection.mutable
@@ -109,13 +112,19 @@ object PushDownInputFileExpression {
           expr => rewriteExpr(expr, replacedExprs).asInstanceOf[NamedExpression]
         }
         val newChild = addMetadataCol(child, replacedExprs)
-        ProjectExec(newProjectList, newChild)
+        ProjectExec(
+          newProjectList,
+          withMissingInputFileColumns(newChild, replacedExprs.values.toSeq))
       case f @ FilterExec(condition, child)
           if containsInputFileFunctionExpr(condition) && hasInputFileRelatedSource(child) =>
         val replacedExprs = mutable.Map[String, Alias]()
         val newCondition = rewriteExpr(condition, replacedExprs)
         val newChild = addMetadataCol(child, replacedExprs)
-        ProjectExec(f.output, FilterExec(newCondition, newChild))
+        ProjectExec(
+          f.output,
+          FilterExec(
+            newCondition,
+            withMissingInputFileColumns(newChild, replacedExprs.values.toSeq)))
     }
 
     private def addMetadataCol(
@@ -123,9 +132,9 @@ object PushDownInputFileExpression {
         replacedExprs: mutable.Map[String, Alias]): SparkPlan = {
       if (!hasInputFileRelatedSource(plan)) {
         // Nothing below this node reads a file, so the functions would return what vanilla Spark
-        // returns with no file open. Leave the node as it is: adding a column here would change
-        // the branch's shape for no gain, and a project over a non-columnar leaf cannot be the
-        // build side of a broadcast join once it becomes a transformer.
+        // returns with no file open. Leave the node alone: adding a column here changes the
+        // branch's shape for no gain, and a project over a non-columnar leaf can be offloaded as
+        // a transformer, which cannot be the build side of a broadcast join.
         plan
       } else {
         plan match {
@@ -140,8 +149,9 @@ object PushDownInputFileExpression {
           // a single-field row.
           case p @ (_: SerializeFromObjectExec | _: DeserializeToObjectExec) =>
             addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
-          // The project this rule added over the scan for a call below, recognized by its input file
-          // aliases: the new aliases go into it too, and PostOffload folds it into the scan.
+          // The project this rule added over the scan for a call below, recognized by its
+          // input file aliases: the new aliases go into it too, and PostOffload folds it into
+          // the scan.
           case p @ ProjectExec(projectList, scan: LeafExecNode)
               if isInputFileSource(scan) && isColumnsAndInputFileCalls(projectList) &&
                 projectList.exists(_.isInstanceOf[Alias]) =>
@@ -150,36 +160,87 @@ object PushDownInputFileExpression {
             }
             addFallbackTag(p.copy(projectList = projectList ++ replacedExprs.values))
           case p: ProjectExec =>
+            val newChild = addMetadataCol(p.child, replacedExprs)
+            // A node below, an aggregate for example, does not pass the injected columns through,
+            // so list only the attributes the rewritten child really outputs.
+            val produced = newChild.output.map(_.exprId).toSet
             p.copy(
-              projectList = p.projectList ++ replacedExprs.values.toSeq.map(_.toAttribute),
-              child = addMetadataCol(p.child, replacedExprs))
+              projectList = p.projectList ++ replacedExprs.values
+                .filter(a => produced.contains(a.exprId))
+                .toSeq
+                .map(_.toAttribute),
+              child = newChild)
           case u @ UnionExec(children) =>
-            // Every child of a union must output the same number of columns. A child that reads
-            // no file cannot produce the attribute from a scan, so produce the no-file values
-            // here as literals under the same names and exprIds.
-            def withMetadata(child: SparkPlan, exprs: mutable.Map[String, Alias]): SparkPlan = {
-              if (hasInputFileRelatedSource(child)) {
-                addMetadataCol(child, exprs)
-              } else {
-                ProjectExec(
-                  child.output ++ exprs.values.map {
-                    a => Alias(NoFileValue(a.child), a.name)(exprId = a.exprId)
-                  },
-                  child)
-              }
+            // Every child of a union must output the same number of columns. A child that cannot
+            // produce an injected attribute, because it reads no file or because a node such as
+            // an aggregate does not pass its child's columns through, gets the no-file value
+            // instead. The first child reuses the aliases the project above the union refers to;
+            // the other children rebuild them with fresh exprIds and keep the order, because a
+            // union matches its children by position.
+            val ordered = replacedExprs.values.toSeq
+            def withMetadata(
+                child: SparkPlan,
+                exprs: mutable.Map[String, Alias],
+                cols: Seq[Alias]): SparkPlan = {
+              val rewritten =
+                if (hasInputFileRelatedSource(child)) addMetadataCol(child, exprs) else child
+              withMissingInputFileColumns(rewritten, cols)
             }
-            val newFirstChild = withMetadata(children.head, replacedExprs)
+            val newFirstChild = withMetadata(children.head, replacedExprs, ordered)
             val newOtherChildren = children.tail.map {
               child =>
-                // Make sure exprId is unique in each child of Union.
-                val newReplacedExprs = replacedExprs.map {
-                  expr => (expr._1, Alias(expr._2.child, expr._2.name)())
-                }
-                withMetadata(child, newReplacedExprs)
+                // Make sure exprId is unique in each child of Union, and keep the column order the
+                // same as the first child's: the columns are matched by position.
+                val newReplacedExprs = mutable.LinkedHashMap.empty[String, Alias]
+                ordered.foreach(a => newReplacedExprs += (a.name -> Alias(a.child, a.name)()))
+                withMetadata(child, newReplacedExprs, newReplacedExprs.values.toSeq)
             }
             u.copy(children = newFirstChild +: newOtherChildren)
           case p => p.withNewChildren(p.children.map(child => addMetadataCol(child, replacedExprs)))
         }
+      }
+    }
+
+    /**
+     * Wraps `plan` in a project that adds the input file attributes it does not output, so the
+     * project or filter above can bind them. A node such as an aggregate does not pass its child's
+     * extra columns through, so the attribute injected below it never reaches the output.
+     *
+     * Only an attribute that no file is open for is added: either nothing in the plan produces it,
+     * or every path from `plan` to a producer passes a node that consumes its input first. Spark
+     * has closed the file block by the time those rows reach the project above. A node that streams
+     * its input while dropping the column (GenerateExec, ExpandExec) with no such node above it
+     * still sees the file block in vanilla Spark, so adding the no-file value there would report a
+     * value the query never had.
+     */
+    private def withMissingInputFileColumns(plan: SparkPlan, exprs: Seq[Alias]): SparkPlan = {
+      val produced = plan.output.map(_.exprId).toSet
+      val missing = exprs.filterNot(a => produced.contains(a.exprId))
+      val noFile = missing.filter(a => fileClosedBefore(plan, a.exprId))
+      if (noFile.isEmpty) {
+        plan
+      } else {
+        addFallbackTag(
+          ProjectExec(
+            plan.output ++ noFile.map {
+              a => Alias(NoFileValue(a.child), a.name)(exprId = a.exprId)
+            },
+            plan))
+      }
+    }
+
+    /**
+     * Whether every path from `plan` down to a node that produces `exprId` passes a node that
+     * consumes its input before producing rows. True when nothing in the plan produces it.
+     */
+    private def fileClosedBefore(plan: SparkPlan, exprId: ExprId): Boolean = {
+      def subtreeHas(p: SparkPlan): Boolean = p.exists(_.output.exists(_.exprId == exprId))
+      plan match {
+        case p if !subtreeHas(p) => true
+        case _: BaseAggregateExec | _: SortExec | _: WindowExec | _: Exchange => true
+        case p =>
+          val children = p.children.filter(subtreeHas)
+          children.nonEmpty && children.forall(fileClosedBefore(_, exprId))
       }
     }
 
@@ -188,6 +249,8 @@ object PushDownInputFileExpression {
       def apply(expr: Expression): Expression = expr match {
         case _: InputFileName => Literal("")
         case _: InputFileBlockStart | _: InputFileBlockLength => Literal(-1L)
+        // Defensive: only the three functions above are ever rewritten, and their data types are
+        // handled above. Literal.default would give 0 rather than -1 for a new long-valued one.
         case other => Literal.default(other.dataType)
       }
     }
