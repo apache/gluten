@@ -10,37 +10,41 @@ parent: Getting-Started
 Gluten can offload reads of [Lance](https://lancedb.github.io/lance/) datasets (via
 [lance-spark](https://github.com/lance-format/lance-spark)) to the Velox backend. The scan is
 handed to Velox through the Arrow C Data Interface: lance-spark exports each fragment as an Arrow C
-stream and Gluten imports it, so only the Arrow C-struct address crosses the boundary and Gluten's
-Arrow version stays decoupled from lance-spark's.
+stream and Gluten imports it, so only the Arrow C-struct address crosses the boundary.
 
-Only reads are supported. Writes fall back to vanilla Spark.
+Appends can be offloaded too. This is experimental and off by default, see [Writing](#writing).
 
 ## Requirements
 
 - **lance-spark** 0.8.0 or later on the classpath (the first release with the Arrow C stream
   export, `LanceArrowStreamScanner`), e.g. `org.lance:lance-spark-bundle-3.5_2.12:0.8.0`. The
-  pinned version is the `lance.version` property in the root `pom.xml`.
+  pinned version is the `lance.version` property in the root `pom.xml`. Native writes need 0.9.0-beta.2
+  or later, the first release with `LanceBatchWrite.getFragmentWriteSpec()`. With an older
+  release, writes stay on lance-spark's writer.
+- **Arrow:** the native write passes Arrow Java objects from Gluten to lance-spark, so both must
+  use the same Arrow version. They do from Spark 3.5 on. On Spark 3.4 lance-spark uses Arrow 14 and
+  Gluten Arrow 15, so don't turn on the native write there.
 - **Platform:** lance-core ships its native library for `linux-x86-64`, `linux-aarch64` and
   `darwin-aarch64`.
-- **Spark:** tested with Spark 3.5 and 4.0. lance-spark also publishes Spark 3.4, 4.1 and 4.2
-  artifacts.
+- **Spark:** CI runs the Lance tests on Spark 3.5, 4.0, 4.1 and 4.2.
 
 ## Building
 
 Enable the `lance` profile alongside the Velox backend:
 
 ```
-mvn clean package -Pbackends-velox -Pspark-3.5 -Plance -DskipTests
+./build/mvn clean package -Pbackends-velox -Pspark-3.5 -Plance -DskipTests
 ```
 
-The code is split in two. The `gluten-lance` module holds the parts that do not depend on
-Velox, such as the scan and its offload rule. `backends-velox/src-lance` registers them
-with the Velox backend and holds the tests that run them on Velox. Add `-Plance-test` to also
+The code is split in two. `gluten-lance` holds the parts that don't depend on Velox, such as the
+scan, its offload rule and the fragment writer. `backends-velox/src-lance` holds the Velox write
+node and batch export, and registers everything with the Velox backend. Add `-Plance-test` to also
 compile and run the Lance tests:
 
 ```
 ./build/mvn test -pl gluten-lance,backends-velox -am -Pbackends-velox -Pspark-3.5 -Plance -Plance-test \
-  -Dtest=none -DwildcardSuites=org.apache.gluten.execution.VeloxLanceSuite
+  -Dtest=none \
+  -DwildcardSuites=org.apache.gluten.execution.VeloxLance,org.apache.gluten.connector.write.LanceColumnarBatchDataWriterSuite
 ```
 
 ## Reading
@@ -71,20 +75,80 @@ also applies to vectors nested in a struct or a list.
 The offload decision is made at plan time (`LanceScanTransformer.isExportable`), so a
 non-offloadable scan is detected before execution rather than failing inside Velox.
 
+## Writing
+
+Set `spark.gluten.sql.columnar.lance.enableNativeWrite=true` to offload appends to Lance tables:
+
+```scala
+df.write.format("lance").option("path", "/data/table.lance").save()
+df.write.format("lance").mode("append").option("path", "/data/table.lance").save()
+```
+
+Each task exports its Velox batches as an Arrow C stream and Lance writes them into fragments,
+with the settings lance-spark picks for the table, such as the file format version and file size
+limits. lance-spark's `LanceBatchWrite` then commits them on the driver, so the commit and its
+metrics are the same as with lance-spark's writer.
+
+Writes Velox can't handle fall back to lance-spark's writer:
+
+| Write                                                      | Behavior |
+|------------------------------------------------------------|----------|
+| Append (`INSERT INTO`)                                     | Offload  |
+| Saving to a new path                                       | Offload  |
+| Append with the `write_mode=overwrite` option (lance-spark replaces the table at commit) | Offload |
+| `CREATE TABLE AS SELECT`                                   | Offload  |
+| Overwrite (`INSERT OVERWRITE`)                             | Fallback |
+| `REPLACE TABLE AS SELECT`                                  | Offload on Spark 3.5, fallback on Spark 4.x |
+| Nested columns (structs, arrays, maps), vector columns     | Fallback |
+| Table with a sharding key                                  | Fallback |
+| Blob columns                                               | Fallback |
+| `TimestampNTZ` columns                                     | Fallback |
+| Timestamps not in microseconds, dates in milliseconds      | Fallback |
+| Large strings or binaries, fixed-size binaries, unsigned integers | Fallback |
+| Row-level operations (`UPDATE`, `DELETE`, `MERGE`) and column backfills | Fallback |
+
+The fallback is decided at planning time. Each exported batch is also checked against the table's
+Arrow schema, so if Velox exports a type differently, the task fails and names the column instead
+of writing bad data.
+
+If a task fails, the table is unchanged and Lance deletes the files that task wrote. A task killed
+after Lance got its last batch, such as a losing speculative attempt, can leave files behind, but
+they are never committed.
+
 ## Configuration
 
-Catalog and read options are transparent to Gluten; configure lance-spark as usual.
+Catalog, read and write options go to lance-spark as usual. The native write ignores `batch_size`,
+`max_batch_bytes`, `queue_depth` and `use_queued_write_buffer` and writes Velox's batches as they
+are (see `spark.gluten.sql.columnar.maxBatchSize`).
 
 ### Gluten Options
 
 | Gluten option | Default | Description |
 | --- | --- | --- |
 | spark.gluten.sql.columnar.lance.enableNativeRead | true | Enable offloading Lance scans to the native backend. When disabled, Lance scans fall back to vanilla Spark while scans of other formats stay offloaded. |
+| spark.gluten.sql.columnar.lance.enableNativeWrite | false | Experimental. Enable offloading Lance writes to the native backend. When disabled, Lance writes fall back to lance-spark's writer. Note the Velox backend additionally requires `spark.gluten.sql.enable.enhancedFeatures` and `spark.gluten.sql.columnar.appendData` to be enabled. |
 
 ## Limitations
 
-- Read-only; writes and DDL fall back to vanilla Spark.
+- lance-spark's commands, such as index creation and compaction, are not offloaded.
+- No streaming writes, since lance-spark has none.
+- The native write passes lance-spark's storage options and credentials to Lance, but has only
+  been tested on the local filesystem.
 - No native Velox scan pushdown for Lance — filters and projection are applied by lance-spark
   (in the Lance reader) before the Arrow stream is exported, not inside Velox.
 - Rare schemas that require JVM post-processing (for example `_rowid` / `_rowaddr` / blob columns)
   are not offloaded.
+- Velox can export at most 2 GiB of string or binary data per column in a batch, so very large
+  values need smaller batches.
+- The batches Gluten hands to Lance count as task memory, but Lance's own encode and upload buffers
+  don't, so leave room in `spark.executor.memoryOverhead` (lance-spark's writer has the same gap).
+  By default Lance buffers up to 8 MiB per column per file, plus about 55 MiB per file on an object
+  store: the part being filled and up to 10 in flight (`LANCE_UPLOAD_CONCURRENCY`), 5 MiB each. So
+  8 tasks writing 20 columns to S3 can use about 8 × (20 × 8 + 55) MiB, or 1.7 GiB.
+- If a task is stopped while Lance is blocked, for example retrying an object store request, it
+  waits up to 5 minutes for Lance to stop. If Lance is still running after that, the task logs an
+  error and ends without freeing the batches Lance holds, because Lance may still be reading them.
+  That can abort the executor.
+- When a write fails inside Lance, for example on an upload error, Lance can still be encoding the
+  task's last batch on its own threads for a moment. The task waits up to 5 minutes for Lance to
+  let go of it, and if Lance doesn't, logs an error and ends the same way.
