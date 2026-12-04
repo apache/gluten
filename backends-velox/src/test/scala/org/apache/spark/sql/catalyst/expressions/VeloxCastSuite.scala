@@ -238,6 +238,13 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
       (Long.MinValue, LongType, ShortType),
       (1000, IntegerType, DecimalType(3, 2)),
       (new java.math.BigDecimal("-12.3"), DecimalType(3, 1), DecimalType(3, 2)),
+      (new java.math.BigDecimal("1234567.89"), DecimalType(10, 2), ByteType),
+      (
+        new java.math.BigDecimal("99999999999999999999.999999999999999999"),
+        DecimalType(38, 18),
+        IntegerType),
+      (12345.678, DoubleType, DecimalType(5, 2)),
+      (1e20, DoubleType, DecimalType(5, 2)),
       ("bad' to sleep", StringType, ByteType),
       ("99999", StringType, ShortType),
       ("", StringType, LongType)

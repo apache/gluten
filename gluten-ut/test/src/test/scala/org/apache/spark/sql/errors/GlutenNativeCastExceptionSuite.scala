@@ -115,6 +115,29 @@ class GlutenNativeCastExceptionSuite extends SparkFunSuite {
       QueryExecutionErrors.cannotChangeDecimalPrecisionError(Decimal("12.3"), 3, 2, null))
   }
 
+  test("native DECIMAL to integral overflow preserves source precision and scale") {
+    val value = new java.math.BigDecimal("1234567.89")
+    checkError(
+      "Cannot cast DECIMAL(10, 2) '1234567.89' to TINYINT. Out of bounds.",
+      QueryExecutionErrors.castingCauseOverflowError(
+        Decimal(value, 10, 2),
+        DecimalType(10, 2),
+        ByteType)
+    )
+  }
+
+  test("finite DOUBLE to DECIMAL overflow uses Spark's decimal value") {
+    for (
+      (value, detail) <- Seq(
+        12345.678 -> "Result cannot fit in the given precision 5.",
+        1e20 -> "Result overflows.")
+    ) {
+      checkError(
+        s"Cannot cast DOUBLE '$value' to DECIMAL(5, 2). $detail",
+        QueryExecutionErrors.cannotChangeDecimalPrecisionError(Decimal(value), 5, 2, null))
+    }
+  }
+
   test("native STRING to INT overflow is a number-format error, not an arithmetic error") {
     val reason =
       """Cannot cast VARCHAR '9223372036854775807' to INTEGER. Overflow during conversion: """""
@@ -180,6 +203,18 @@ class GlutenNativeCastExceptionSuite extends SparkFunSuite {
       "Cannot cast DECIMAL '12.3' to DECIMAL(0, 0)",
       "Cannot cast DECIMAL '12.3' to DECIMAL(3, 4)",
       "Cannot cast BIGINT '12.3' to DECIMAL(3, 2)",
+      "Cannot cast DECIMAL(5, 2) '127.99' to TINYINT. Out of bounds.",
+      "Cannot cast DECIMAL(2, 1) '128.0' to TINYINT. Out of bounds.",
+      "Cannot cast DECIMAL(5, 2) '128.0' to TINYINT. Out of bounds.",
+      "Cannot cast DECIMAL(5, 2) '128.00' to TINYINT. Unknown error",
+      "Cannot cast DOUBLE '99.99499999999998' to DECIMAL(4, 2). " +
+        "Result cannot fit in the given precision 4.",
+      "Cannot cast DOUBLE '12345.678' to DECIMAL(5, 2). " +
+        "Result cannot fit in the given precision 3.",
+      "Cannot cast DOUBLE '12345.678' to DECIMAL(5, 2). Unknown error",
+      "Cannot cast DOUBLE 'NaN' to DECIMAL(5, 2). The input value should be finite.",
+      "Cannot cast DOUBLE 'Infinity' to DECIMAL(5, 2). The input value should be finite.",
+      "Cannot cast DOUBLE '1e309' to DECIMAL(5, 2). Result overflows.",
       "Cannot cast VARCHAR 'prefix' to INTEGER. suffix' to INTEGER. Invalid leading character",
       "Cannot cast VARCHAR 'prefix' to TINYINT. suffix' to BIGINT. Invalid leading character",
       "Cannot cast VARCHAR 'prefix' to INTEGER. suffix' to DATE. Invalid date",
