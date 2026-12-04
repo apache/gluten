@@ -722,6 +722,8 @@ jobs:
         hadoop: [ "2.10.2" ]
     runs-on: ubuntu-24.04
     container: apache/gluten:centos-8-jdk8
+    env:
+      JAVA_HOME: /usr/lib/jvm/java-1.8.0-openjdk
     steps:
       - uses: actions/checkout@v7
         with:
@@ -734,7 +736,6 @@ jobs:
       - name: Install Uniffle ${{ matrix.uniffle }}
         # Both services share the 16 GB runner with Spark; Uniffle sets Xms equal to Xmx.
         run: |
-          export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk
           if [ ! -e "/opt/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz" ]; then
             ${WGET_CMD} https://www.apache.org/dyn/closer.lua/uniffle/${{ matrix.uniffle }}/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz?action=download -O /opt/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz
           fi
@@ -747,36 +748,63 @@ jobs:
           cd /opt/uniffle && mkdir shuffle_data && \
           bash -c "echo -e 'COORDINATOR_XMX_SIZE=512m\nSHUFFLE_SERVER_XMX_SIZE=1g\nMAX_DIRECT_MEMORY_SIZE=512m\nHADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh" && \
           bash -c "echo -e 'rss.coordinator.shuffle.nodes.max 1\nrss.rpc.server.port 19999' > ./conf/coordinator.conf" && \
-          bash -c "echo -e 'rss.server.app.expired.withoutHeartbeat 7200000\nrss.server.heartbeat.delay 3000\nrss.rpc.server.port 19997\nrss.rpc.server.type GRPC_NETTY\nrss.jetty.http.port 19996\nrss.server.netty.port 19995\nrss.storage.basePath /opt/uniffle/shuffle_data\nrss.storage.type MEMORY_LOCALFILE\nrss.coordinator.quorum localhost:19999\nrss.server.flush.thread.alive 10\nrss.server.single.buffer.flush.threshold 64m' > ./conf/server.conf" && \
-          bash ./bin/start-coordinator.sh && bash ./bin/start-shuffle-server.sh
-      - name: Wait for Uniffle registration
-        shell: bash
+          bash -c "echo -e 'rss.server.app.expired.withoutHeartbeat 7200000\nrss.server.heartbeat.delay 3000\nrss.rpc.server.port 19997\nrss.rpc.server.type GRPC_NETTY\nrss.jetty.http.port 19996\nrss.server.netty.port 19995\nrss.storage.basePath /opt/uniffle/shuffle_data\nrss.storage.type MEMORY_LOCALFILE\nrss.coordinator.quorum localhost:19999\nrss.server.flush.thread.alive 10\nrss.server.single.buffer.flush.threshold 64m' > ./conf/server.conf"
+      - name: Build for Spark ${{ matrix.spark }}
         run: |
-          for attempt in $(seq 1 60); do
-            if ! kill -0 "$(cat /opt/uniffle/coordinator.pid)" 2>/dev/null || \
-              ! kill -0 "$(cat /opt/uniffle/shuffle-server.pid)" 2>/dev/null; then
-              break
-            fi
-            if curl --max-time 2 -fsS 'http://localhost:19998/api/server/nodes?status=ACTIVE' | grep -F '"status":"ACTIVE"' > /dev/null && \
-              (echo > /dev/tcp/localhost/19995) 2>/dev/null; then
+          $MVN_CMD clean install -P${{ matrix.spark }} -Pbackends-velox -Puniffle -DskipTests
+          cd tools/gluten-it
+          $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle
+      - name: Start Uniffle and wait for shuffle server registration
+        id: uniffle
+        shell: bash
+        working-directory: /opt/uniffle
+        run: |
+          bash bin/start-coordinator.sh
+          bash bin/start-shuffle-server.sh
+          coordinator_pid=$(cat coordinator.pid)
+          server_pid=$(cat shuffle-server.pid)
+          deadline=$((SECONDS + 60))
+          while (( SECONDS < deadline )); do
+            kill -0 "$coordinator_pid"
+            kill -0 "$server_pid"
+            if [[ $(curl -fs --max-time 2 http://localhost:19998/api/server/nodes/summary |
+                jq -r 'select(.code == 0) | .data.ACTIVE') == 1 ]] &&
+                timeout 2 bash -c ': </dev/tcp/localhost/19995' 2>/dev/null; then
+              echo "Uniffle coordinator has an active shuffle server"
               exit 0
             fi
             sleep 1
           done
-          echo 'Uniffle failed to register a healthy shuffle server.' >&2
-          tail -n 100 /opt/uniffle/logs/coordinator.out /opt/uniffle/logs/shuffle_server.out || true
+          echo "::error::Timed out waiting for the shuffle server to register with the Uniffle coordinator"
           exit 1
-      - name: Build for Spark ${{ matrix.spark }}
+      - name: TPC-H SF1.0 Parquet local spark3.5 with uniffle-${{ matrix.uniffle }}
+        working-directory: tools/gluten-it
         run: |
-          cd $GITHUB_WORKSPACE/ && \
-          $MVN_CMD clean install -P${{ matrix.spark }} -Pbackends-velox -Puniffle -DskipTests
-      - name: TPC-H SF1.0 && TPC-DS SF1.0 Parquet local spark3.5 with uniffle-${{ matrix.uniffle }}
-        run: |
-          export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk && \
-          cd $GITHUB_WORKSPACE/tools/gluten-it && \
-          $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle  && \
           GLUTEN_IT_JVM_ARGS=-Xmx5G sbin/gluten-it.sh queries-compare \
             --local --preset=velox-with-uniffle --benchmark-type=h --error-on-memleak --off-heap-size=4g -s=1.0 --threads=16 --iterations=1
+      - name: Diagnose Uniffle failure
+        if: failure() && steps.uniffle.outcome != 'skipped'
+        shell: bash
+        working-directory: /opt/uniffle
+        run: |
+          for role in coordinator shuffle-server; do
+            if [[ -s $role.pid ]]; then
+              pid=$(cat "$role.pid")
+              echo "$role PID: $pid"
+              ps -p "$pid" -o pid,stat,rss,etime,comm || echo "PID $pid is not running"
+            else
+              echo "No $role.pid"
+            fi
+          done
+          ss -ltnp || true
+          curl -fsS --max-time 2 -w '\n' http://localhost:19998/api/server/nodes/summary || true
+          for file in /sys/fs/cgroup/memory.{events,current,peak,max} /sys/fs/cgroup/memory/memory.{oom_control,failcnt}; do
+            if [[ -r $file ]]; then
+              echo "$file"
+              cat "$file"
+            fi
+          done
+          tail -v -n 100 logs/{coordinator,shuffle_server}.{out,log} || true
       - name: Upload Uniffle failure logs
         if: failure()
         uses: actions/upload-artifact@v7
