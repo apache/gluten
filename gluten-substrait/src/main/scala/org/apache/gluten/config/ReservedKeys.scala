@@ -30,6 +30,10 @@ object ReservedKeys {
   // Principal of current user
   val GLUTEN_UGI_USERNAME = "spark.gluten.ugi.username"
 
+  // Whether ceil and floor of a double return the BIGINT limit on overflow even in ANSI mode.
+  // Spark does this before 4.3 (SPARK-58052).
+  val GLUTEN_LEGACY_CEIL_FLOOR_SATURATION = "spark.gluten.legacyCeilFloorSaturation"
+
   // Shuffle writer type.
   val GLUTEN_HASH_SHUFFLE_WRITER = "hash"
   val GLUTEN_SORT_SHUFFLE_WRITER = "sort"

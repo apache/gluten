@@ -67,6 +67,21 @@ class MathFunctionsValidateSuiteAnsiOn extends FunctionsValidateSuite {
       checkGlutenPlan[ProjectExecTransformer]
     }
   }
+
+  test("ceil / floor of a double return the BIGINT limit on overflow") {
+    import testImplicits._
+    withTempPath {
+      path =>
+        Seq(1e20, -1e20, Double.PositiveInfinity, Double.NegativeInfinity, Double.NaN, 1.5)
+          .toDF("c")
+          .write
+          .parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("double_tab")
+        runQueryAndCompare("SELECT ceil(c), floor(c) FROM double_tab") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+    }
+  }
 }
 
 class MathFunctionsValidateSuite extends FunctionsValidateSuite {
