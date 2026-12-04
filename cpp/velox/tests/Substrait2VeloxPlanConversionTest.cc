@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <limits>
 #include "compute/VeloxPlanConverter.h"
+#include "compute/paimon/PaimonPlanConverter.h"
 #include "operators/functions/RegistrationAllFunctions.h"
 #include "substrait/SubstraitToVeloxPlan.h"
 #include "substrait/VeloxToSubstraitType.h"
@@ -186,6 +187,76 @@ class Substrait2VeloxPlanConversionTest : public exec::test::HiveConnectorTestBa
       std::vector<std::shared_ptr<ResultIterator>>{},
       VeloxConnectorIds{.hive = facebook::velox::exec::test::kHiveConnectorId});
 };
+
+namespace {
+NativePaimonTable nativePaimonTestTable() {
+  NativePaimonTable table;
+  table.set_version(1);
+  table.set_table_name("file:///paimon");
+  table.set_schema_id(4);
+  table.mutable_schema()->add_names("id");
+  table.mutable_schema()->mutable_struct_()->add_types()->mutable_i64()->set_nullability(
+      ::substrait::Type_Nullability_NULLABILITY_REQUIRED);
+  table.add_field_ids(0);
+  return table;
+}
+} // namespace
+
+TEST_F(Substrait2VeloxPlanConversionTest, paimonLogicalSplitAndNullPartition) {
+  auto table = nativePaimonTestTable();
+  NativePaimonRead read;
+  *read.mutable_table() = table;
+  read.set_snapshot_id(9);
+  read.set_raw_convertible(true);
+  read.add_null_partition_keys("dt");
+  for (int i = 0; i < 2; ++i) {
+    auto* file = read.add_data_files();
+    file->set_path(fmt::format("file:///paimon/{}.parquet", i));
+    file->set_format("parquet");
+    file->set_row_count(10);
+    file->set_schema_id(4);
+    file->set_source("APPEND");
+  }
+  auto* dv = read.mutable_data_files(0)->mutable_deletion_file();
+  dv->set_path("file:///paimon/index");
+  dv->set_offset(1);
+  dv->set_length(20);
+  ::substrait::ReadRel_LocalFiles files;
+  *files.add_items()->mutable_paimon()->mutable_native_read() = read;
+  auto info = parsePaimonSplitInfo(files);
+  ASSERT_EQ(info->reads.size(), 1);
+  EXPECT_FALSE(info->reads[0].data_files(0).has_delete_row_count());
+  auto split = makePaimonConnectorSplit("paimon-test", info->reads[0]);
+  ASSERT_EQ(split->dataFiles().size(), 2);
+  EXPECT_TRUE(split->dataFiles()[0].deletionFile.has_value());
+  EXPECT_FALSE(split->dataFiles()[1].deletionFile.has_value());
+  EXPECT_FALSE(split->partitionKeys().at("dt").has_value());
+  *files.add_items()->mutable_paimon()->mutable_native_read() = read;
+  files.mutable_items(1)->mutable_paimon()->mutable_native_read()->set_snapshot_id(10);
+  EXPECT_THROW(parsePaimonSplitInfo(files), VeloxException);
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, paimonNativePlanUsesPaimonHandle) {
+  auto table = nativePaimonTestTable();
+  ::substrait::ReadRel read;
+  *read.mutable_base_schema() = table.schema();
+  read.mutable_extension_table()->mutable_detail()->PackFrom(table);
+  ::substrait::Plan plan;
+  *plan.add_relations()->mutable_rel()->mutable_read() = read;
+  VeloxPlanConverter converter(
+      pool(), veloxCfg_.get(), {}, VeloxConnectorIds{.paimon = "paimon-test"}, std::nullopt, std::nullopt, true);
+  auto node = std::dynamic_pointer_cast<const core::TableScanNode>(converter.toVeloxPlan(plan, {}));
+  ASSERT_NE(node, nullptr);
+  EXPECT_NE(std::dynamic_pointer_cast<const connector::paimon::PaimonTableHandle>(node->tableHandle()), nullptr);
+  auto invalid = table;
+  invalid.add_primary_keys("id");
+  (*invalid.mutable_options())["sequence.field"] = "id";
+  EXPECT_THROW(validatePaimonTable(invalid), VeloxException);
+  // Even a scan with no input partitions retains its table identity.
+  ::substrait::ReadRel_LocalFiles empty;
+  empty.mutable_advanced_extension()->mutable_enhancement()->PackFrom(table);
+  EXPECT_TRUE(parsePaimonSplitInfo(empty)->reads.empty());
+}
 
 // This test will firstly generate mock TPC-H lineitem ORC file. Then, Velox's
 // computing will be tested based on the generated ORC file.

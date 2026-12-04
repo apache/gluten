@@ -27,6 +27,7 @@
 #include "delta/DeltaSplitInfo.h"
 #include "iceberg/IcebergPlanConverter.h"
 #include "operators/plannodes/IteratorSplit.h"
+#include "paimon/PaimonPlanConverter.h"
 #ifdef ENABLE_KAFKA
 #include "operators/reader/KafkaSplitInfo.h"
 #endif
@@ -160,6 +161,10 @@ std::shared_ptr<SplitInfo> VeloxPlanConverter::parseScanSplitInfo(
   using SubstraitFileFormatCase = ::substrait::ReadRel_LocalFiles_FileOrFiles::FileFormatCase;
 
   const auto& fileList = localFiles.items();
+  if ((localFiles.has_advanced_extension() && localFiles.advanced_extension().enhancement().Is<NativePaimonTable>()) ||
+      (!fileList.empty() && fileList.Get(0).has_paimon() && fileList.Get(0).paimon().has_native_read())) {
+    return parsePaimonSplitInfo(localFiles);
+  }
   auto splitInfo = std::make_shared<SplitInfo>();
   splitInfo->leafType = SplitInfo::LeafType::TABLE_SCAN;
   splitInfo->paths.reserve(fileList.size());
@@ -169,6 +174,8 @@ std::shared_ptr<SplitInfo> VeloxPlanConverter::parseScanSplitInfo(
   splitInfo->properties.reserve(fileList.size());
   splitInfo->metadataColumns.reserve(fileList.size());
   for (const auto& file : fileList) {
+    VELOX_USER_CHECK(
+        !file.has_paimon() || !file.paimon().has_native_read(), "Cannot mix ordinary files and Paimon logical splits");
     // Expect all Partitions share the same index.
     splitInfo->partitionIndex = file.partition_index();
 

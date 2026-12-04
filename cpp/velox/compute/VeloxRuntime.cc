@@ -235,7 +235,8 @@ VeloxConnectorIds makeScopedConnectorIds(uint64_t runtimeId) {
       .delta = makeScopedConnectorId(delta::DeltaConnectorFactory::kDeltaConnectorName, runtimeId),
       .iterator = makeScopedConnectorId(kIteratorConnectorId, runtimeId),
       .kafka = makeScopedConnectorId(kKafkaConnectorId, runtimeId),
-      .cudfHive = makeScopedConnectorId(kCudfHiveConnectorId, runtimeId)};
+      .cudfHive = makeScopedConnectorId(kCudfHiveConnectorId, runtimeId),
+      .paimon = makeScopedConnectorId("paimon", runtimeId)};
 }
 
 } // namespace
@@ -304,6 +305,10 @@ void VeloxRuntime::registerConnectors() {
       velox::connector::hasConnector(connectorIds_.iceberg),
       "Scoped Iceberg connector not found after registration: " + connectorIds_.iceberg);
 
+  connectorIds_.paimonRegistered =
+      velox::connector::registerConnector(backend->createPaimonConnector(connectorIds_.paimon, ioExecutor_.get()));
+  GLUTEN_CHECK(connectorIds_.paimonRegistered, "Failed to register scoped Paimon connector: " + connectorIds_.paimon);
+
   connectorIds_.deltaRegistered =
       velox::connector::registerConnector(backend->createDeltaConnector(connectorIds_.delta, ioExecutor_.get()));
   GLUTEN_CHECK(connectorIds_.deltaRegistered, "Failed to register scoped delta connector: " + connectorIds_.delta);
@@ -360,6 +365,10 @@ void VeloxRuntime::unregisterConnectors() {
   if (connectorIds_.iteratorRegistered) {
     velox::connector::unregisterConnector(connectorIds_.iterator);
     connectorIds_.iteratorRegistered = false;
+  }
+  if (connectorIds_.paimonRegistered) {
+    velox::connector::unregisterConnector(connectorIds_.paimon);
+    connectorIds_.paimonRegistered = false;
   }
   if (connectorIds_.deltaRegistered) {
     velox::connector::unregisterConnector(connectorIds_.delta);

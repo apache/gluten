@@ -26,6 +26,7 @@
 #include "compute/delta/DeltaConnector.h"
 #include "compute/delta/DeltaSplit.h"
 #include "compute/delta/DeltaSplitInfo.h"
+#include "compute/paimon/PaimonPlanConverter.h"
 #include "config/VeloxConfig.h"
 #include "operators/functions/IncrementMetricFunction.h"
 #include "utils/ConfigExtractor.h"
@@ -157,6 +158,14 @@ WholeStageResultIterator::WholeStageResultIterator(
       continue;
     }
 #endif
+    if (auto paimon = std::dynamic_pointer_cast<PaimonSplitInfo>(scanInfo)) {
+      std::vector<velox::exec::Split> logicalSplits;
+      for (const auto& read : paimon->reads) {
+        logicalSplits.emplace_back(makePaimonConnectorSplit(connectorIds_.paimon, read));
+      }
+      splits_.emplace_back(std::move(logicalSplits));
+      continue;
+    }
     // Get the information for TableScan.
     // Partition index in scan info is not used.
     const auto& paths = scanInfo->paths;
@@ -280,6 +289,7 @@ std::shared_ptr<velox::core::QueryCtx> WholeStageResultIterator::createNewVeloxQ
   connectorConfigs[connectorIds_.hive] = hiveSessionConfig;
   connectorConfigs[connectorIds_.iceberg] = hiveSessionConfig;
   connectorConfigs[connectorIds_.delta] = hiveSessionConfig;
+  connectorConfigs[connectorIds_.paimon] = hiveSessionConfig;
   connectorConfigs[connectorIds_.iterator] = hiveSessionConfig;
 #ifdef ENABLE_KAFKA
   connectorConfigs[connectorIds_.kafka] = hiveSessionConfig;

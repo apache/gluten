@@ -167,6 +167,8 @@ set(VELOX_SRCS
     compute/delta/DeltaSplitReader.cpp
     compute/delta/RoaringBitmapArray.cpp
     compute/iceberg/IcebergPlanConverter.cc
+    compute/paimon/PaimonPlanConverter.cc
+    compute/paimon/PaimonPlanConverter.cc
     jni/JniFileSystem.cc
     jni/JniUdf.cc
     jni/JniHashTable.cc

@@ -22,10 +22,12 @@
 #include "compute/delta/DeltaConnector.h"
 #include "compute/delta/DeltaSplitInfo.h"
 #include "compute/iceberg/IcebergPlanConverter.h"
+#include "compute/paimon/PaimonPlanConverter.h"
 #include "jni/JniHashTable.h"
 #include "operators/functions/IncrementMetricFunction.h"
 #include "operators/hashjoin/BroadcastHashTable.h"
 #include "operators/plannodes/RowVectorStream.h"
+#include "velox/connectors/paimon/PaimonColumnHandle.h"
 #ifdef ENABLE_KAFKA
 #include "kafka.pb.h"
 #include "operators/reader/KafkaConnector.h"
@@ -1590,7 +1592,54 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::constructValuesNode(
   return node;
 }
 
+core::PlanNodePtr SubstraitToVeloxPlanConverter::constructPaimonScanNode(const ::substrait::ReadRel& readRel) {
+  NativePaimonTable table;
+  VELOX_USER_CHECK(readRel.extension_table().detail().UnpackTo(&table), "Invalid Paimon table extension");
+  validatePaimonTable(table);
+  auto info = std::make_shared<PaimonSplitInfo>();
+  info->table = table;
+  info->leafType = SplitInfo::LeafType::TABLE_SCAN;
+  if (!validationMode_) {
+    VELOX_CHECK_LT(splitInfoIdx_, splitInfos_.size(), "Missing Paimon logical splits");
+    auto actual = std::dynamic_pointer_cast<PaimonSplitInfo>(splitInfos_[splitInfoIdx_++]);
+    VELOX_USER_CHECK_NOT_NULL(actual, "Expected Paimon split metadata");
+    VELOX_USER_CHECK(samePaimonTable(actual->table, table), "Paimon plan/split metadata mismatch");
+    info = std::move(actual);
+  }
+  const auto& schema = readRel.base_schema();
+  auto types = SubstraitParser::parseNamedStruct(schema, false);
+  std::vector<std::string> names(schema.names().begin(), schema.names().end());
+  auto filterSchema = ROW(names, types);
+  auto filter = readRel.has_filter() ? exprConverter_->toVeloxExpr(readRel.filter(), filterSchema) : nullptr;
+  auto handle = makePaimonTableHandle(connectorIds_.paimon, table, filter);
+  connector::ColumnHandleMap assignments;
+  std::vector<std::string> outputNames;
+  for (size_t i = 0; i < names.size(); ++i) {
+    int fieldIndex = -1;
+    for (int j = 0; j < table.schema().names_size(); ++j) {
+      if (table.schema().names(j) == names[i]) {
+        fieldIndex = j;
+        break;
+      }
+    }
+    VELOX_USER_CHECK_GE(fieldIndex, 0, "Unknown Paimon output column: {}", names[i]);
+    auto output = SubstraitParser::makeNodeName(planNodeId_, i);
+    const bool partition = std::find(table.partition_keys().begin(), table.partition_keys().end(), names[i]) !=
+        table.partition_keys().end();
+    assignments[output] = std::make_shared<connector::paimon::PaimonColumnHandle>(
+        names[i], table.field_ids(fieldIndex), partition ? ColumnType::kPartitionKey : ColumnType::kRegular, types[i]);
+    outputNames.push_back(output);
+  }
+  auto node = std::make_shared<core::TableScanNode>(
+      nextPlanNodeId(), ROW(std::move(outputNames), std::move(types)), handle, assignments);
+  splitInfoMap_[node->id()] = info;
+  return node;
+}
+
 core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::ReadRel& readRel) {
+  if (readRel.has_extension_table() && readRel.extension_table().detail().Is<NativePaimonTable>()) {
+    return constructPaimonScanNode(readRel);
+  }
   // emit is not allowed in TableScanNode and ValuesNode related
   // outputs
   if (readRel.has_common()) {

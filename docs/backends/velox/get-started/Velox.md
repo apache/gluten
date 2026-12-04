@@ -641,3 +641,17 @@ To enable this feature, you can set the following Spark configuration:
 This feature has been tested through a series of tests, and we are collecting more feedback from users. If you have memory problem on broadcast build relations, please try this feature and give more feedbacks.
 
 **Note**: This feature will become the default behavior once stabilized. Stay tuned for updates!
+
+### Experimental Paimon reader
+
+`spark.gluten.sql.columnar.backend.velox.paimon.reader.enabled` defaults to `false`.
+When enabled with the existing Paimon source offload setting, qualified batch scans use
+structured table and logical-split metadata with the Velox Paimon connector. The default
+raw-file route is unchanged. The connector preserves all files and deletion vectors of
+one Java-planned split and does not select a new snapshot in native code.
+
+PK scans initially require integer/string keys, deduplicate, no sequence-field override,
+and a Velox baseline with merge-on-read, unknown delete-count handling and lookup merge.
+Unsupported native capabilities fail plan validation. Mixed-schema files and unsupported
+file formats fail explicitly; the reader does not switch implementations after output.
+This experimental path does not add native writes or change the ClickHouse SDK protocol.

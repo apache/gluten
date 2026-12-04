@@ -1828,6 +1828,13 @@ object GlutenConfig extends ConfigRegistry {
       .booleanConf
       .createWithDefault(true)
 
+  val VELOX_PAIMON_READER_ENABLED =
+    buildConf("spark.gluten.sql.columnar.backend.velox.paimon.reader.enabled")
+      .experimental()
+      .doc("Use the Velox Paimon connector for qualified batch scans. Disabled by default.")
+      .booleanConf
+      .createWithDefault(false)
+
   val SMALL_FILE_THRESHOLD =
     buildConf("spark.gluten.sql.columnar.smallFileThreshold")
       .doc(

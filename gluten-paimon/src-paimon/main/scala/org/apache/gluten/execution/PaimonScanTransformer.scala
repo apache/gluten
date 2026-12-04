@@ -16,9 +16,13 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.backendsapi.BackendsApiManager
+import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.sql.shims.SparkShimLoader
+import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.rel.{PaimonLocalFilesBuilder, SplitInfo}
+import org.apache.gluten.substrait.rel.{PaimonLocalFilesNode, ReadRelNode, RelNode}
 import org.apache.gluten.substrait.rel.LocalFilesNode.ColumnMappingMode
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
@@ -28,6 +32,7 @@ import org.apache.spark.softaffinity.SoftAffinity
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, DynamicPruningExpression, Expression, Literal}
+import org.apache.spark.sql.catalyst.expressions.Attribute
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.Scan
@@ -35,6 +40,7 @@ import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
+import com.google.protobuf.Any
 import org.apache.paimon.CoreOptions
 import org.apache.paimon.spark.{PaimonInputPartition, PaimonScan}
 import org.apache.paimon.table.{DataTable, FileStoreTable}
@@ -63,6 +69,23 @@ case class PaimonScanTransformer(
     keyGroupedPartitioning = keyGroupedPartitioning,
     commonPartitionValues = commonPartitionValues
   ) {
+
+  private def nativeReaderEnabled: Boolean =
+    BackendsApiManager.getBackendName == "velox" &&
+      GlutenConfig.get.getConf(GlutenConfig.VELOX_PAIMON_READER_ENABLED)
+
+  override protected def makeReadRel(
+      context: SubstraitContext,
+      attributes: Seq[Attribute],
+      operatorId: java.lang.Long): RelNode = {
+    val node = super.makeReadRel(context, attributes, operatorId)
+    if (nativeReaderEnabled) {
+      node.asInstanceOf[ReadRelNode].setExtensionTableDetail(
+        Any.pack(PaimonNativeScan.tableSpec(
+          scan.asInstanceOf[PaimonScan].table.asInstanceOf[FileStoreTable])))
+    }
+    node
+  }
 
   private lazy val coreOptions: CoreOptions = scan match {
     case scan: PaimonScan =>
@@ -119,7 +142,10 @@ case class PaimonScanTransformer(
             if (fileFormat == ReadFileFormat.UnknownFormat) {
               return ValidationResult.failed("Only support parquet/orc Paimon table.")
             }
-            if (!table.primaryKeys().isEmpty || coreOptions.deletionVectorsEnabled()) {
+            if (nativeReaderEnabled) {
+              PaimonNativeScan.validate(table).foreach(
+                reason => return ValidationResult.failed(reason))
+            } else if (!table.primaryKeys().isEmpty || coreOptions.deletionVectorsEnabled()) {
               return ValidationResult.failed("Not support Paimon PK/DV table.")
             }
           case table =>
@@ -136,6 +162,32 @@ case class PaimonScanTransformer(
 
   override def getSplitInfosFromPartitions(
       partitions: Seq[(Partition, ReadFileFormat)]): Seq[SplitInfo] = {
+    if (nativeReaderEnabled) {
+      val table = scan.asInstanceOf[PaimonScan].table.asInstanceOf[FileStoreTable]
+      val metadata = PaimonNativeScan.tableSpec(table)
+      val computer = PaimonScanTransformer.getRowDataPartitionComputer(scan)
+      return partitions.map {
+        case (partition, _) =>
+          val p = partition.asInstanceOf[SparkDataSourceRDDPartition]
+          val reads = p.inputPartitions.toSeq.flatMap {
+            case input: PaimonInputPartition => input.splits.map {
+                case split: DataSplit =>
+                  PaimonNativeScan.readSpec(
+                    metadata,
+                    split,
+                    computer.generatePartValues(split.partition()))
+                case _ => throw new GlutenNotSupportException("Native Paimon requires DataSplit")
+              }
+            case _ =>
+              throw new GlutenNotSupportException("Native Paimon requires PaimonInputPartition")
+          }
+          new PaimonLocalFilesNode(
+            p.index,
+            metadata,
+            reads.asJava,
+            p.preferredLocations().toList.asJava)
+      }
+    }
     val partitionComputer = PaimonScanTransformer.getRowDataPartitionComputer(scan)
     partitions.map { case (partition, _) => partitionToSplitInfo(partition, partitionComputer) }
   }
