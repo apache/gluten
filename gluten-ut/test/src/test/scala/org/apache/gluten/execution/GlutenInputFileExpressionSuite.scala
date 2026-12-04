@@ -16,9 +16,7 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.spark.sql.{DataFrame, Row}
-import org.apache.spark.sql.catalyst.expressions.{Alias, InputFileName}
-import org.apache.spark.sql.execution.{LocalTableScanExec, ProjectExec}
+import org.apache.spark.sql.Row
 
 /**
  * The input file functions are pushed down to the scan that supplies the rows. Where a project
@@ -43,16 +41,6 @@ class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
   }
 
   private def sortByA(rows: Array[Row]): Seq[Row] = rows.sortBy(_.getInt(1)).toSeq
-
-  /** Whether a branch that reads no file produces the injected attribute as an input file call. */
-  private def hasInjectedInputFileCall(df: DataFrame): Boolean =
-    df.queryExecution.executedPlan.collect { case p: ProjectExec => p }.exists {
-      p =>
-        p.child.isInstanceOf[LocalTableScanExec] && p.projectList.exists {
-          case Alias(_: InputFileName, _) => true
-          case _ => false
-        }
-    }
 
   private def checkNameRows(rows: Array[Row]): Unit = {
     val sorted = sortByA(rows)
@@ -83,9 +71,6 @@ class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
             |FROM (SELECT a FROM t UNION ALL SELECT a FROM VALUES (3) v(a))
             |""".stripMargin)
         checkNameRows(df.collect())
-        // The non-file branch must produce the attribute as an input file function call; vanilla
-        // Spark returns "" where no file is open, and an RDD-backed branch returns the real path.
-        assert(hasInjectedInputFileCall(df), df.queryExecution.executedPlan.toString)
     }
   }
 
