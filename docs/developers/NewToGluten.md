@@ -203,7 +203,9 @@ failure rather than reporting `CAST_INVALID_INPUT`.
 The translator never applies unrelated message-based rules to a cast diagnostic,
 which can contain user data. Other functions keep their existing handling.
 `ColumnarBatchOutIterator` preserves Spark exceptions from nested iterators, so
-Spark 4 reports the original error instead of "Job aborted". Velox doesn't carry
+Spark 4 reports the original error instead of "Job aborted". The translator
+checks the typed cause of `ExecutionException` and `CompletionException` before
+matching the wrapper's message. Velox doesn't carry
 the SQL query context, so `CAST_INVALID_INPUT` and `NUMERIC_VALUE_OUT_OF_RANGE`
 errors have none. When updating Velox, run the native cast-attribution and JVM
 exception-metadata tests together. Cast evaluation and ANSI, legacy, and TRY
