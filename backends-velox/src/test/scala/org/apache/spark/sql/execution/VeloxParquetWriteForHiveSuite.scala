@@ -21,14 +21,12 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.spark.SparkConf
 import org.apache.spark.internal.config
 import org.apache.spark.internal.config.UI.UI_ENABLED
-import org.apache.spark.sql.{GlutenQueryTest, Row, SparkSession}
+import org.apache.spark.sql.{GlutenQueryTest, Row}
 import org.apache.spark.sql.SaveMode
 import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode
 import org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation
-import org.apache.spark.sql.classic.ClassicTypes._
 import org.apache.spark.sql.hive.HiveUtils
 import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
-import org.apache.spark.sql.test.SQLTestUtils
 import org.apache.spark.util.Utils
 
 import org.apache.hadoop.fs.Path
@@ -37,25 +35,12 @@ import org.apache.parquet.hadoop.util.HadoopInputFile
 
 import java.io.File
 
-class VeloxParquetWriteForHiveSuite extends GlutenQueryTest with SQLTestUtils with WriteUtils {
-  private var _spark: SparkSession = _
+class VeloxParquetWriteForHiveSuite extends GlutenQueryTest with WriteUtils
+  with IsolatedHiveSession {
   import testImplicits._
 
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-
-    if (_spark == null) {
-      // By default, the classic SparkSession is constructed.
-      _spark = SparkSession.builder().config(sparkConf).enableHiveSupport().getOrCreate()
-    }
-
-    _spark.sparkContext.setLogLevel("warn")
-  }
-
-  override protected def spark: ClassicSparkSession = _spark.asInstanceOf[ClassicSparkSession]
-
   protected def defaultSparkConf: SparkConf = {
-    val conf = new SparkConf()
+    new SparkConf()
       .set("spark.master", "local[1]")
       .set("spark.sql.test", "")
       .set("spark.sql.testkey", "true")
@@ -75,13 +60,9 @@ class VeloxParquetWriteForHiveSuite extends GlutenQueryTest with SQLTestUtils wi
       // this rule may potentially block testing of other optimization rules such as
       // ConstantPropagation etc.
       .set(SQLConf.OPTIMIZER_EXCLUDED_RULES.key, ConvertToLocalRelation.ruleName)
-
-    conf.set(
-      StaticSQLConf.WAREHOUSE_PATH,
-      conf.get(StaticSQLConf.WAREHOUSE_PATH) + "/" + getClass.getCanonicalName)
   }
 
-  protected def sparkConf: SparkConf = {
+  override protected def sparkConf: SparkConf = {
     defaultSparkConf
       .set("spark.plugins", "org.apache.gluten.GlutenPlugin")
       .set("spark.default.parallelism", "1")
