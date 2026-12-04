@@ -23,12 +23,8 @@ import org.apache.gluten.util.LogicalTypeConverter;
 import org.apache.gluten.util.PlanNodeIdGenerator;
 
 import io.github.zhztheplayer.velox4j.connector.ExternalStreamTableHandle;
-import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
-import io.github.zhztheplayer.velox4j.expression.TypedExpr;
 import io.github.zhztheplayer.velox4j.plan.EmptyNode;
-import io.github.zhztheplayer.velox4j.plan.HashPartitionFunctionSpec;
 import io.github.zhztheplayer.velox4j.plan.NestedLoopJoinNode;
-import io.github.zhztheplayer.velox4j.plan.PartitionFunctionSpec;
 import io.github.zhztheplayer.velox4j.plan.PlanNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
 import io.github.zhztheplayer.velox4j.plan.StreamWindowJoinNode;
@@ -43,6 +39,7 @@ import org.apache.flink.streaming.api.transformations.TwoInputTransformation;
 import org.apache.flink.table.api.TableException;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.planner.delegation.PlannerBase;
+import org.apache.flink.table.planner.plan.logical.TumblingWindowSpec;
 import org.apache.flink.table.planner.plan.logical.WindowAttachedWindowingStrategy;
 import org.apache.flink.table.planner.plan.logical.WindowingStrategy;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;
@@ -57,17 +54,18 @@ import org.apache.flink.table.planner.plan.nodes.exec.utils.ExecNodeUtil;
 import org.apache.flink.table.planner.plan.utils.JoinUtil;
 import org.apache.flink.table.planner.plan.utils.KeySelectorUtil;
 import org.apache.flink.table.runtime.keyselector.RowDataKeySelector;
+import org.apache.flink.table.runtime.operators.join.FlinkJoinType;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.RowType;
 
 import org.apache.flink.shaded.guava31.com.google.common.collect.Lists;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
@@ -150,6 +148,32 @@ public class StreamExecWindowJoin extends ExecNodeBase<RowData>
     }
   }
 
+  // The velox window join covers the TUMBLE + INNER shape only. Other
+  // join semantics, the HOP/SESSION window kinds, TIMESTAMP_LTZ time
+  // attributes and residual join conditions fail loudly here instead of
+  // silently falling back to the JVM translation.
+  private void validateSupportedShape() {
+    if (joinSpec.getJoinType() != FlinkJoinType.INNER) {
+      throw new TableException(
+          "Velox window join supports only INNER joins: "
+              + joinSpec.getJoinType());
+    }
+    if (!(leftWindowing.getWindow() instanceof TumblingWindowSpec)
+        || !(rightWindowing.getWindow() instanceof TumblingWindowSpec)) {
+      throw new TableException(
+          "Velox window join supports only TUMBLE windows");
+    }
+    if (leftWindowing.getTimeAttributeType() instanceof LocalZonedTimestampType
+        || rightWindowing.getTimeAttributeType() instanceof LocalZonedTimestampType) {
+      throw new TableException(
+          "Velox window join does not support TIMESTAMP_LTZ time attributes yet");
+    }
+    if (joinSpec.getNonEquiCondition().isPresent()) {
+      throw new TableException(
+          "Velox window join does not support residual join conditions yet");
+    }
+  }
+
   @Override
   @SuppressWarnings("unchecked")
   protected Transformation<RowData> translateToPlanInternal(
@@ -175,6 +199,11 @@ public class StreamExecWindowJoin extends ExecNodeBase<RowData>
     final InternalTypeInfo<RowData> rightTypeInfo = InternalTypeInfo.of(rightType);
 
     // --- Begin Gluten-specific code changes ---
+    // TUMBLE + INNER only (validateSupportedShape gates): the stock JVM
+    // fallback is deliberately absent so an unsupported shape fails loudly
+    // instead of silently diverging.
+    validateSupportedShape();
+    TwoInputStreamOperator operator;
     io.github.zhztheplayer.velox4j.type.RowType leftInputType =
         (io.github.zhztheplayer.velox4j.type.RowType) LogicalTypeConverter.toVLType(leftType);
     io.github.zhztheplayer.velox4j.type.RowType rightInputType =
@@ -183,11 +212,6 @@ public class StreamExecWindowJoin extends ExecNodeBase<RowData>
         (io.github.zhztheplayer.velox4j.type.RowType)
             LogicalTypeConverter.toVLType(getOutputType());
     rightInputType = Utils.substituteSameName(leftInputType, rightInputType, outputType);
-    List<FieldAccessTypedExpr> leftKeys =
-        Utils.analyzeJoinKeys(leftInputType, leftJoinKey, List.of());
-    List<FieldAccessTypedExpr> rightKeys =
-        Utils.analyzeJoinKeys(rightInputType, rightJoinKey, List.of());
-    TypedExpr joinCondition = Utils.generateJoinEqualCondition(leftKeys, rightKeys);
 
     PlanNode leftInput =
         new TableScanNode(
@@ -201,34 +225,50 @@ public class StreamExecWindowJoin extends ExecNodeBase<RowData>
             rightInputType,
             new ExternalStreamTableHandle("connector-external-stream"),
             List.of());
-    List<Integer> leftKeyIndexes = Arrays.stream(leftJoinKey).boxed().collect(Collectors.toList());
-    List<Integer> rightKeyIndexes =
-        Arrays.stream(rightJoinKey).boxed().collect(Collectors.toList());
-    PartitionFunctionSpec leftPartFuncSpec =
-        new HashPartitionFunctionSpec(leftInputType, leftKeyIndexes);
-    PartitionFunctionSpec rightPartFuncSpec =
-        new HashPartitionFunctionSpec(rightInputType, rightKeyIndexes);
+    // The state key is the composite (equi key..., window end): the
+    // window end rides the key row, so the exchange, the state bucketing
+    // and the timer key all agree on one key.
+    List<Integer> leftKeyIndexes = new ArrayList<>();
+    for (int channel : leftJoinKey) {
+      leftKeyIndexes.add(channel);
+    }
+    if (!leftKeyIndexes.contains(leftWindowEndIndex)) {
+      leftKeyIndexes.add(leftWindowEndIndex);
+    }
+    List<Integer> rightKeyIndexes = new ArrayList<>();
+    for (int channel : rightJoinKey) {
+      rightKeyIndexes.add(channel);
+    }
+    if (!rightKeyIndexes.contains(rightWindowEndIndex)) {
+      rightKeyIndexes.add(rightWindowEndIndex);
+    }
+    // INNER with no residual condition: the state buckets already enforce
+    // every key-equality conjunct, so the probe condition drops and the
+    // native fast path (zero-copy dictionary cross product) takes over.
+    // The probe mirrors the join type; the window join operator itself
+    // implements the semantics.
     NestedLoopJoinNode probeNode =
         new NestedLoopJoinNode(
             PlanNodeIdGenerator.newId(),
             Utils.toVLJoinType(joinSpec.getJoinType()),
-            joinCondition,
-            new EmptyNode(rightInputType),
+            null,
             new EmptyNode(leftInputType),
+            new EmptyNode(rightInputType),
             outputType);
     PlanNode join =
         new StreamWindowJoinNode(
             PlanNodeIdGenerator.newId(),
             leftInput,
             rightInput,
-            leftPartFuncSpec,
-            rightPartFuncSpec,
             probeNode,
             outputType,
-            1024,
             leftWindowEndIndex,
-            rightWindowEndIndex);
-    final TwoInputStreamOperator operator =
+            rightWindowEndIndex,
+            leftKeyIndexes,
+            rightKeyIndexes,
+            /* shiftTimeZone = */ 0,
+            /* joinType = */ Utils.toVLJoinType(joinSpec.getJoinType()));
+    operator =
         new GlutenTwoInputOperator(
             new StatefulPlanNode(join.getId(), join),
             leftInput.getId(),
@@ -239,7 +279,6 @@ public class StreamExecWindowJoin extends ExecNodeBase<RowData>
             RowData.class,
             RowData.class,
             "StreamExecWindowJoin");
-    // --- End Gluten-specific code changes ---
 
     final RowType returnType = (RowType) getOutputType();
     final TwoInputTransformation<RowData, RowData, RowData> transform =
@@ -253,6 +292,7 @@ public class StreamExecWindowJoin extends ExecNodeBase<RowData>
             leftTransform.getParallelism(),
             0L,
             false);
+    // --- End Gluten-specific code changes ---
 
     // set KeyType and Selector for state
     RowDataKeySelector leftSelect =
