@@ -20,6 +20,7 @@ import org.apache.gluten.execution.datasource.GlutenFormatFactory
 
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.execution.datasources.{OutputWriter, OutputWriterFactory}
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFileFormat, ParquetOptions}
 import org.apache.spark.sql.sources.DataSourceRegister
@@ -56,6 +57,7 @@ class GlutenParquetFileFormat
       job: Job,
       options: Map[String, String],
       dataSchema: StructType): OutputWriterFactory = {
+    val emptyWriterFactory = super.prepareWrite(sparkSession, job, options, dataSchema)
     // Pass compression to job conf so that the file extension can be aware of it.
     val conf = ContextUtil.getConfiguration(job)
     val parquetOptions = new ParquetOptions(options, sparkSession.sessionState.conf)
@@ -70,12 +72,34 @@ class GlutenParquetFileFormat
       }
 
       override def newInstance(
-          path: String,
+          filePath: String,
           dataSchema: StructType,
           context: TaskAttemptContext): OutputWriter = {
-        GlutenFormatFactory("parquet")
-          .createOutputWriter(path, dataSchema, context, nativeConf)
+        new OutputWriter {
+          private var nativeWriter: OutputWriter = _
+          private var hasInput = false
 
+          override def write(row: InternalRow): Unit = {
+            // Do not create an empty file during abort if native initialization fails.
+            hasInput = true
+            if (nativeWriter == null) {
+              nativeWriter = GlutenFormatFactory("parquet")
+                .createOutputWriter(filePath, dataSchema, context, nativeConf)
+            }
+            nativeWriter.write(row)
+          }
+
+          override def close(): Unit = {
+            if (nativeWriter != null) {
+              nativeWriter.close()
+            } else if (!hasInput) {
+              // Velox leaves a zero-byte file when no rows arrive. Spark writes the empty footer.
+              emptyWriterFactory.newInstance(filePath, dataSchema, context).close()
+            }
+          }
+
+          override def path(): String = filePath
+        }
       }
     }
   }
