@@ -23,7 +23,7 @@ import org.apache.spark.sql.{AnalysisException, Dataset}
 import org.apache.spark.sql.catalyst.types.DataTypeUtils
 import org.apache.spark.sql.delta.actions.{AddFile, FileAction}
 import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
-import org.apache.spark.sql.delta.files.{GlutenDeltaFileFormatWriter, TransactionalWrite}
+import org.apache.spark.sql.delta.files.{DeltaFileFormatWriter, GlutenDeltaFileFormatWriter, TransactionalWrite}
 import org.apache.spark.sql.delta.hooks.AutoCompact
 import org.apache.spark.sql.delta.perf.{DeltaOptimizedWriterExec, GlutenDeltaOptimizedWriterExec}
 import org.apache.spark.sql.delta.schema.{InnerInvariantViolationException, SchemaUtils}
@@ -33,7 +33,7 @@ import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetUtils
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{DateType, StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{BinaryType, DateType, StructType, TimestampNTZType, TimestampType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
@@ -112,18 +112,12 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
           case _ => false
         }
     }
-    if (changesNestedFieldNames) {
-      logInfo("Writing with vanilla Delta to preserve nested field names.")
-      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
-    }
     val hasTimestampNtzData = SchemaUtils.typeExistsRecursively(fileSchema)(_ == TimestampNTZType)
     // Velox writes NTZ timestamps with isAdjustedToUTC=true and drops explicit Parquet field IDs,
     // even when Delta column mapping is disabled. Neither is compatible with Spark's file readers.
-    if (hasTimestampNtzData || ParquetUtils.hasFieldIds(fileSchema)) {
-      logInfo(
-        "Writing with vanilla Delta to preserve TIMESTAMP_NTZ annotations and Parquet field IDs.")
-      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
-    }
+    val hasFieldIds = ParquetUtils.hasFieldIds(fileSchema)
+    // Readers can enable binaryAsString later; BINARY fields need Spark's schema footer entry.
+    val hasBinaryData = SchemaUtils.typeExistsRecursively(fileSchema)(_ == BinaryType)
     val hasDateData = dataOutput.exists {
       field => SchemaUtils.typeExistsRecursively(field.dataType)(_ == DateType)
     }
@@ -136,10 +130,20 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     // write INT96 (using its separate int96RebaseModeInWrite policy) and TIMESTAMP_MILLIS.
     val unsupportedTimestampEncoding = hasTimestampData &&
       conf.parquetOutputTimestampType != SQLConf.ParquetOutputTimestampType.TIMESTAMP_MICROS
-    if (needsRebase || unsupportedTimestampEncoding) {
-      logInfo("Writing with vanilla Delta to preserve datetime encoding and rebase policies.")
-      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    val nativeUnsupportedReason = if (changesNestedFieldNames) {
+      Some("preserve nested field names")
+    } else if (hasTimestampNtzData || hasFieldIds) {
+      Some("preserve TIMESTAMP_NTZ annotations and Parquet field IDs")
+    } else if (hasBinaryData) {
+      Some("preserve Spark schema metadata for BINARY data")
+    } else if (needsRebase || unsupportedTimestampEncoding) {
+      Some("preserve datetime encoding and rebase policies")
+    } else {
+      None
     }
+    val useNativeWriter = nativeUnsupportedReason.isEmpty
+    // Select the writer here so fallback reuses the normalized plan.
+    nativeUnsupportedReason.foreach(reason => logInfo(s"Writing with vanilla Delta to $reason."))
 
     val committer = getCommitter(outputPath)
 
@@ -184,19 +188,26 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
         case _ => Transitions.toBatchPlan(plan, VeloxBatchType)
       }
       // When every constraint is a top-level NOT NULL, check them on the Velox batches.
-      val nativeInvariantChecker =
-        GlutenDeltaInvariantChecker.create(empty2NullPlan.output, constraints)
-      val veloxPlan = nativeInvariantChecker match {
-        case Some(checker) => GlutenDeltaInvariantCheckerExec(toVeloxPlan(empty2NullPlan), checker)
-        case None => toVeloxPlan(maybeCheckInvariants)
+      lazy val veloxPlan = {
+        val nativeInvariantChecker =
+          GlutenDeltaInvariantChecker.create(empty2NullPlan.output, constraints)
+        nativeInvariantChecker match {
+          case Some(checker) =>
+            GlutenDeltaInvariantCheckerExec(toVeloxPlan(empty2NullPlan), checker)
+          case None => toVeloxPlan(maybeCheckInvariants)
+        }
       }
       // No need to plan optimized write if the write command is OPTIMIZE, which aims to produce
       // evenly-balanced data files already.
+      val optimizeWrite = !isOptimize && shouldOptimizeWrite(writeOptions, spark.sessionState.conf)
       val physicalPlan =
-        if (
-          !isOptimize &&
-          shouldOptimizeWrite(writeOptions, spark.sessionState.conf)
-        ) {
+        if (!useNativeWriter) {
+          if (optimizeWrite) {
+            DeltaOptimizedWriterExec(maybeCheckInvariants, metadata.partitionColumns, deltaLog)
+          } else {
+            maybeCheckInvariants
+          }
+        } else if (optimizeWrite) {
           // We uniformly convert the query plan to a columnar plan. If
           // the further write operation turns out to be non-offload-able, the
           // columnar plan will be converted back to a row-based plan.
@@ -249,30 +260,46 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
         }) + (DeltaOptions.WRITE_PARTITION_COLUMNS -> writePartitionColumns.toString)
 
       try {
-        GlutenDeltaFileFormatWriter.write(
-          sparkSession = spark,
-          plan = physicalPlan,
-          fileFormat = new GlutenDeltaParquetFileFormat(
-            protocol,
-            metadata
-          ), // This is changed to Gluten's Delta format.
-          committer = committer,
-          outputSpec = outputSpec,
-          hadoopConf = jobHadoopConf,
-          partitionColumns = partitioningColumns,
-          bucketSpec = None,
-          statsTrackers =
-            optionalStatsTracker.toSeq
-              ++ statsTrackers
-              ++ identityTrackerOpt.toSeq,
-          options = options
-        )
+        if (useNativeWriter) {
+          GlutenDeltaFileFormatWriter.write(
+            sparkSession = spark,
+            plan = physicalPlan,
+            fileFormat = new GlutenDeltaParquetFileFormat(
+              protocol,
+              metadata
+            ), // This is changed to Gluten's Delta format.
+            committer = committer,
+            outputSpec = outputSpec,
+            hadoopConf = jobHadoopConf,
+            partitionColumns = partitioningColumns,
+            bucketSpec = None,
+            statsTrackers =
+              optionalStatsTracker.toSeq
+                ++ statsTrackers
+                ++ identityTrackerOpt.toSeq,
+            options = options
+          )
+        } else {
+          DeltaFileFormatWriter.write(
+            sparkSession = spark,
+            plan = physicalPlan,
+            fileFormat = deltaLog.fileFormat(protocol, metadata),
+            committer = committer,
+            outputSpec = outputSpec,
+            hadoopConf = jobHadoopConf,
+            partitionColumns = partitioningColumns,
+            bucketSpec = None,
+            statsTrackers =
+              optionalStatsTracker.toSeq ++ statsTrackers ++ identityTrackerOpt.toSeq,
+            options = options
+          )
+        }
       } catch {
         case InnerInvariantViolationException(violationException) =>
           // Pull an InvariantViolationException up to the top level if it was the root cause.
           throw violationException
         // Native code that pulls the checked batches keeps only a violation's text.
-        case NonFatal(e) =>
+        case NonFatal(e) if useNativeWriter =>
           throw GlutenDeltaInvariantChecker.findViolation(e).getOrElse(e)
       }
       statsTrackers.foreach {
