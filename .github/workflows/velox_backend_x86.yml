@@ -754,28 +754,27 @@ jobs:
           $MVN_CMD clean install -P${{ matrix.spark }} -Pbackends-velox -Puniffle -DskipTests
           cd tools/gluten-it
           $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle
-      - name: Start Uniffle and wait for shuffle server registration
+      - name: Start Uniffle and wait for readiness
         id: uniffle
         shell: bash
         working-directory: /opt/uniffle
         run: |
           bash bin/start-coordinator.sh
           bash bin/start-shuffle-server.sh
-          coordinator_pid=$(cat coordinator.pid)
-          server_pid=$(cat shuffle-server.pid)
           deadline=$((SECONDS + 60))
           while (( SECONDS < deadline )); do
-            kill -0 "$coordinator_pid"
-            kill -0 "$server_pid"
+            kill -0 "$(<coordinator.pid)"
+            kill -0 "$(<shuffle-server.pid)"
+            # A dead shuffle server can remain ACTIVE until its last heartbeat expires.
             if [[ $(curl -fs --max-time 2 http://localhost:19998/api/server/nodes/summary |
                 jq -r 'select(.code == 0) | .data.ACTIVE') == 1 ]] &&
-                timeout 2 bash -c ': </dev/tcp/localhost/19995' 2>/dev/null; then
-              echo "Uniffle coordinator has an active shuffle server"
+                timeout 2 bash -ec 'for port in 19999 19997 19995; do : <"/dev/tcp/localhost/$port"; done' 2>/dev/null; then
+              echo "Uniffle RPC and Netty ports are accepting connections and the shuffle server is registered"
               exit 0
             fi
             sleep 1
           done
-          echo "::error::Timed out waiting for the shuffle server to register with the Uniffle coordinator"
+          echo "::error::Timed out waiting for Uniffle ports and shuffle server registration"
           exit 1
       - name: TPC-H SF1.0 Parquet local spark3.5 with uniffle-${{ matrix.uniffle }}
         working-directory: tools/gluten-it
@@ -787,23 +786,10 @@ jobs:
         shell: bash
         working-directory: /opt/uniffle
         run: |
-          for role in coordinator shuffle-server; do
-            if [[ -s $role.pid ]]; then
-              pid=$(cat "$role.pid")
-              echo "$role PID: $pid"
-              ps -p "$pid" -o pid,stat,rss,etime,comm || echo "PID $pid is not running"
-            else
-              echo "No $role.pid"
-            fi
-          done
+          grep -H . coordinator.pid shuffle-server.pid || true
+          ps -C java -o pid,stat,rss,comm || true
           ss -ltnp || true
-          curl -fsS --max-time 2 -w '\n' http://localhost:19998/api/server/nodes/summary || true
-          for file in /sys/fs/cgroup/memory.{events,current,peak,max} /sys/fs/cgroup/memory/memory.{oom_control,failcnt}; do
-            if [[ -r $file ]]; then
-              echo "$file"
-              cat "$file"
-            fi
-          done
+          cat /sys/fs/cgroup/memory.events || cat /sys/fs/cgroup/memory/memory.oom_control || true
           tail -v -n 100 logs/{coordinator,shuffle_server}.{out,log} || true
       - name: Upload Uniffle failure logs
         if: failure()
