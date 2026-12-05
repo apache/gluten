@@ -30,7 +30,8 @@ import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeSet, Expre
 import org.apache.spark.sql.execution.{SparkPlan, UnaryExecNode}
 import org.apache.spark.sql.execution.arrow.ArrowWriter
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
-import org.apache.spark.sql.types.{DataType, StringType, StructField, StructType, UserDefinedType}
+import org.apache.spark.sql.types.{DataType, NullType, StringType, StructField, StructType, UserDefinedType}
+import org.apache.spark.sql.utils.SparkArrowUtil
 import org.apache.spark.sql.vectorized.{ArrowColumnVector, ColumnarBatch, ColumnVector}
 import org.apache.spark.util.Utils
 
@@ -94,14 +95,31 @@ case class ColumnarArrowEvalPythonUDTFExec(
   )
 
   override protected def doValidateInternal(): ValidationResult = {
+    // Read by key, as SQLConf.arrowUseLargeVarTypes doesn't exist in Spark 3.4. Its default is
+    // false in all supported Spark versions.
     if (conf.getConfString(ColumnarArrowEvalPythonUDTFExec.LargeVarTypesKey, "false").toBoolean) {
-      // The Python output would have large var types, which can't be appended to the regular
-      // var-width vectors of the output batches.
+      // Large var types are not verified yet for the whole path: the Python output, the child
+      // columns written with Gluten's Arrow schema, and the import into Velox.
       return ValidationResult.failed(
         s"${ColumnarArrowEvalPythonUDTFExec.LargeVarTypesKey} is not supported")
     }
     if (output.exists(_.dataType.existsRecursively(_.isInstanceOf[UserDefinedType[_]]))) {
       return ValidationResult.failed("User-defined types are not supported")
+    }
+    // Arrow's NullVector doesn't support copyFromSafe, which repeats the child columns and splits
+    // results across batches.
+    if (output.exists(_.dataType.existsRecursively(_.isInstanceOf[NullType]))) {
+      return ValidationResult.failed("Void (NullType) columns are not supported")
+    }
+    // The output batches are allocated with Gluten's Arrow schema, which doesn't support all
+    // Spark types (for example, day-time intervals).
+    if (
+      !SparkArrowUtil.checkSchema(
+        StructType(output.map(a => StructField(a.name, a.dataType, a.nullable))))
+    ) {
+      return ValidationResult.failed(
+        s"Output types not supported by Gluten's Arrow conversion: " +
+          output.map(_.dataType.catalogString).mkString(", "))
     }
     ValidationResult.succeeded
   }
@@ -160,7 +178,6 @@ case class ColumnarArrowEvalPythonUDTFExec(
           private var left: InternalRow = _
           // Index of `left` in the batch being built, or -1 if it isn't written there yet.
           private var leftIndex = -1
-          private var typesChecked = false
           // The Python result being appended, joined with `left`, and its rows not appended yet.
           // It is owned by the runner and only valid until the next one is requested, so the next
           // one is only requested once all of its rows are appended.
@@ -236,14 +253,13 @@ case class ColumnarArrowEvalPythonUDTFExec(
                 // UDTF returns a StructType column in ColumnarBatch.
                 val result = raw.column(0).asInstanceOf[ArrowColumnVector]
                 val struct = result.getValueVector.asInstanceOf[StructVector]
-                if (!typesChecked) {
-                  val actualTypes = (0 until struct.size()).map(i => result.getChild(i).dataType())
-                  if (!ColumnarArrowEvalPythonUDTFExec.sameTypes(resultTypes, actualTypes)) {
-                    throw new IllegalStateException(
-                      "Invalid schema from arrow-enabled Python UDTF: expected " +
-                        s"${resultTypes.mkString(", ")}, got ${actualTypes.mkString(", ")}")
-                  }
-                  typesChecked = true
+                // Checked for every result, as Spark does, since the vectors of later results are
+                // appended to ones created from the first.
+                val actualTypes = (0 until struct.size()).map(i => result.getChild(i).dataType())
+                if (!ColumnarArrowEvalPythonUDTFExec.sameTypes(resultTypes, actualTypes)) {
+                  throw new IllegalStateException(
+                    "Invalid schema from arrow-enabled Python UDTF: expected " +
+                      s"${resultTypes.mkString(", ")}, got ${actualTypes.mkString(", ")}")
                 }
                 if (left == null) {
                   // Results of `terminate` for a partition without input rows have no input row to

@@ -23,7 +23,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, IntegratedUDFTestUtils, Row}
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.python.ColumnarArrowEvalPythonUDTFExec
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{IntegerType, NullType, StructField, StructType}
 
 import scala.reflect.ClassTag
 
@@ -522,6 +522,55 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
         val df = spark.sql("SELECT r.a, u.* FROM r, LATERAL rangeUDTF(r.a) u")
         checkAnswer(df, rangeOf4Rows)
         assert(getExecutedPlan(df).forall(!_.isInstanceOf[ColumnarArrowEvalPythonUDTFExec]))
+      }
+    }
+  }
+
+  /** Checks that `query` is not offloaded, and returns the same result as vanilla Spark. */
+  private def checkFallback(query: => DataFrame): Unit = {
+    var expected: Seq[Row] = Seq.empty
+    withSQLConf(GlutenConfig.COLUMNAR_ARROW_UDF_ENABLED.key -> "false") {
+      expected = query.collect().toSeq
+    }
+    assert(expected.nonEmpty)
+    val df = query
+    checkAnswer(df, expected)
+    assert(getExecutedPlan(df).forall(!_.isInstanceOf[ColumnarArrowEvalPythonUDTFExec]))
+  }
+
+  testWithMinSparkVersion("arrow udtf: fall back with child columns of unsupported types", "3.5") {
+    registerArrowUDTF("rangeUDTF", rangeUDTF)
+    withRangeTable(4, 1) {
+      // Not supported by Gluten's Arrow schema.
+      checkFallback(
+        spark.sql(
+          "SELECT q.a, q.i, u.* FROM (SELECT a, make_dt_interval(a) i FROM r) q, " +
+            "LATERAL rangeUDTF(q.a) u"))
+    }
+    // Arrow's NullVector can't be copied row by row. Read from a local relation so that the
+    // optimizer doesn't replace the void column with a literal above the UDTF.
+    withTempView("v") {
+      spark
+        .createDataFrame(
+          java.util.Arrays.asList(Row(1, null), Row(2, null), Row(3, null)),
+          StructType(Seq(StructField("a", IntegerType), StructField("n", NullType))))
+        .createOrReplaceTempView("v")
+      checkFallback(spark.sql("SELECT v.a, v.n, u.* FROM v, LATERAL rangeUDTF(v.a) u"))
+    }
+  }
+
+  testWithMinSparkVersion("arrow udtf: timestamps with a non-UTC session time zone", "3.5") {
+    registerUDTF("primitiveTypesUDTF", primitiveTypesUDTF, primitiveTypes)
+    withRangeTable(30, 2) {
+      withSQLConf("spark.sql.session.timeZone" -> "America/Los_Angeles") {
+        // Timestamps in both the child and the result columns of the same batches, consumed by
+        // Velox.
+        val df = checkUDTF(
+          spark.sql(
+            "SELECT q.a, q.t, u.* FROM " +
+              "(SELECT a, timestamp'2020-03-08 01:30:00' + make_interval(0, 0, 0, 0, a) t " +
+              "FROM r) q, LATERAL primitiveTypesUDTF(q.a) u WHERE u.l IS NULL OR u.l > 0"))
+        checkOffloadedToVelox(df)
       }
     }
   }
