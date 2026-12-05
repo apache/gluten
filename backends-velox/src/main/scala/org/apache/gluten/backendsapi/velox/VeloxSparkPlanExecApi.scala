@@ -431,7 +431,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     val child = shuffle.child
 
     val newShuffle = shuffle.outputPartitioning match {
-      case HashPartitioning(exprs, _) =>
+      case hp @ HashPartitioning(exprs, _) =>
         val hashExpr = if (exprs.isEmpty) {
           // In Spark, a hash expression with empty input is not resolvable and an
           // `WRONG_NUM_ARGS.WITHOUT_SUGGESTION` error will be reported when validating the project
@@ -439,20 +439,22 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
           // for empty input given Spark's murmur3 hash logic.
           Literal(new Murmur3Hash(Nil).seed, IntegerType)
         } else {
-          new Murmur3Hash(exprs)
+          hp.partitionIdExpression
         }
         val projectList = Seq(Alias(hashExpr, "hash_partition_key")()) ++ child.output
         val projectTransformer = ProjectExecTransformer(projectList, child)
         val validationResult = projectTransformer.doValidate()
-        if (validationResult.ok()) {
-          ColumnarShuffleExchangeExec(
-            shuffle,
-            projectTransformer,
-            projectTransformer.output.drop(1))
+        val partitionKeyProject = if (validationResult.ok()) {
+          projectTransformer
         } else {
-          FallbackTags.add(shuffle, validationResult)
-          shuffle.withNewChildren(child :: Nil)
+          val project = ProjectExec(projectList, child)
+          FallbackTags.add(project, validationResult)
+          project
         }
+        ColumnarShuffleExchangeExec(
+          shuffle,
+          partitionKeyProject,
+          partitionKeyProject.output.drop(1))
       case RoundRobinPartitioning(num) if SQLConf.get.sortBeforeRepartition && num > 1 =>
         // scalastyle:off line.size.limit
         // Temporarily allow hash on map if it's disabled, otherwise HashExpression will fail to get
