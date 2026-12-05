@@ -22,21 +22,25 @@ import org.apache.gluten.execution.SortExecTransformer
 
 import org.apache.spark.sql.{Column, DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
-import org.apache.spark.sql.catalyst.expressions.Empty2Null
+import org.apache.spark.sql.catalyst.expressions.{AttributeReference, Empty2Null}
 import org.apache.spark.sql.delta.actions.AddFile
 import org.apache.spark.sql.delta.commands.optimize.OptimizeMetrics
-import org.apache.spark.sql.delta.constraints.{DeltaInvariantCheckerExec, GlutenDeltaInvariantCheckerExec}
+import org.apache.spark.sql.delta.constraints.{DeltaInvariantCheckerExec, GlutenDeltaInvariantCheckerExec, GlutenDeltaReferencedColumnsChecker}
+import org.apache.spark.sql.delta.constraints.Constraints.Check
 import org.apache.spark.sql.delta.files.GlutenDeltaFileFormatWriter
 import org.apache.spark.sql.delta.perf.GlutenDeltaOptimizedWriterExec
-import org.apache.spark.sql.delta.schema.InvariantViolationException
+import org.apache.spark.sql.delta.schema.{DeltaInvariantViolationException, InvariantViolationException}
 import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.delta.test.DeltaSQLCommandTest
 import org.apache.spark.sql.delta.util.DeltaFileOperations
 import org.apache.spark.sql.execution.{ProjectExec, SparkPlan}
 import org.apache.spark.sql.execution.command.ExecutedCommandExec
 import org.apache.spark.sql.execution.datasources.v2.{GlutenDeltaLeafRunnableCommand, GlutenDeltaLeafV2CommandExec, GlutenDeltaRunnableCommand}
+import org.apache.spark.sql.execution.vectorized.OnHeapColumnVector
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{IntegerType, LongType, MetadataBuilder, StringType, StructType}
+import org.apache.spark.sql.types.{ArrayType, Decimal, IntegerType, LongType, MetadataBuilder, StringType, StructType}
+import org.apache.spark.sql.vectorized.{ColumnarArray, ColumnarBatch, ColumnarMap, ColumnVector}
+import org.apache.spark.unsafe.types.UTF8String
 
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.ParquetMetadata
@@ -565,6 +569,72 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
           assert(spark.read.format("delta").load(path).count() == 1)
       }
     }
+  }
+
+  test("checker raises a violation from an unsafe copy, and other errors as they are") {
+    val arr = AttributeReference("arr", ArrayType(IntegerType))()
+    val check = Check("c_arr", spark.sessionState.sqlParser.parseExpression("size(arr) > 0"))
+    val checker = GlutenOptimisticTransaction
+      .referencedColumnsChecker(spark, Seq(arr), Seq(check))
+      .get
+      .asInstanceOf[GlutenDeltaReferencedColumnsChecker]
+    val elements = new OnHeapColumnVector(1, IntegerType)
+    elements.putInt(0, 1)
+    val valid = new ColumnarArray(elements, 0, 1)
+    val empty = new ColumnarArray(elements, 0, 0)
+    try {
+      // An error that is not a violation is raised as it is, although the copy would pass.
+      val error = intercept[IllegalStateException] {
+        checker.assertRows(arrayRow(throw new IllegalStateException("read error"), valid))
+      }
+      assert(error.getMessage == "read error")
+      // A violation that the copy does not repeat is raised as it is.
+      val violation = intercept[DeltaInvariantViolationException] {
+        checker.assertRows(arrayRow(empty, valid))
+      }
+      assert(violation.getMessage.contains("CHECK constraint c_arr (size(arr) > 0) violated"))
+      assert(!violation.getMessage.contains("UnsafeArrayData"), violation.getMessage)
+      // Otherwise the violation is raised from the copy, so the array prints as in Delta.
+      val copied = intercept[DeltaInvariantViolationException] {
+        checker.assertRows(arrayRow(empty, empty))
+      }
+      assert(copied.getMessage.contains("UnsafeArrayData"), copied.getMessage)
+      checker.assertRows(arrayRow(valid, valid))
+    } finally {
+      elements.close()
+    }
+  }
+
+  /**
+   * A batch of one row whose array column reads as `first` the first time, and as `later` after
+   * that. The checker reads it to check the row, and again to build a violation or to copy the row.
+   */
+  private def arrayRow(first: => ColumnarArray, later: ColumnarArray): ColumnarBatch = {
+    val column = new ColumnVector(ArrayType(IntegerType)) {
+      private var reads = 0
+      override def getArray(rowId: Int): ColumnarArray = {
+        reads += 1
+        if (reads == 1) first else later
+      }
+      override def isNullAt(rowId: Int): Boolean = false
+      override def hasNull: Boolean = false
+      override def numNulls: Int = 0
+      override def close(): Unit = {}
+      private def unsupported = throw new UnsupportedOperationException
+      override def getBoolean(rowId: Int): Boolean = unsupported
+      override def getByte(rowId: Int): Byte = unsupported
+      override def getShort(rowId: Int): Short = unsupported
+      override def getInt(rowId: Int): Int = unsupported
+      override def getLong(rowId: Int): Long = unsupported
+      override def getFloat(rowId: Int): Float = unsupported
+      override def getDouble(rowId: Int): Double = unsupported
+      override def getMap(rowId: Int): ColumnarMap = unsupported
+      override def getDecimal(rowId: Int, precision: Int, scale: Int): Decimal = unsupported
+      override def getUTF8String(rowId: Int): UTF8String = unsupported
+      override def getBinary(rowId: Int): Array[Byte] = unsupported
+      override def getChild(ordinal: Int): ColumnVector = unsupported
+    }
+    new ColumnarBatch(Array(column), 1)
   }
 
   private def appendRows(path: String, rows: (java.lang.Long, String)*): Unit = {

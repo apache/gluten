@@ -123,7 +123,8 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       val nativeInvariantChecker =
         GlutenDeltaInvariantChecker
           .create(empty2NullPlan.output, constraints)
-          .orElse(referencedColumnsChecker(spark, empty2NullPlan.output, constraints))
+          .orElse(GlutenOptimisticTransaction
+            .referencedColumnsChecker(spark, empty2NullPlan.output, constraints))
       val veloxPlan = nativeInvariantChecker match {
         case Some(checker) =>
           // Delta's Empty2Null projection on the string partition columns also runs natively.
@@ -275,13 +276,16 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       .flatMap(_.optimizeWrite)
       .getOrElse(TransactionalWrite.shouldOptimizeWrite(metadata, sessionConf))
   }
+}
+
+private[delta] object GlutenOptimisticTransaction {
 
   /**
    * A checker that runs Delta's checks of `constraints` on the columns of `output` they reference,
    * as DeltaInvariantCheckerExec runs them on whole rows, or None if Delta cannot build the checks.
    * DeltaInvariantCheckerExec then raises the same error when it runs.
    */
-  private def referencedColumnsChecker(
+  private[delta] def referencedColumnsChecker(
       spark: SparkSession,
       output: Seq[Attribute],
       constraints: Seq[Constraint]): Option[GlutenDeltaInvariantChecker] = {

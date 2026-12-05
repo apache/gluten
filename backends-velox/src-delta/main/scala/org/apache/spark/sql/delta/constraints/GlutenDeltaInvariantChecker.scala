@@ -30,7 +30,6 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.commons.lang3.exception.ExceptionUtils
 
 import scala.collection.JavaConverters._
-import scala.util.control.NonFatal
 
 /**
  * Checks Delta constraints on Velox batches, for [[GlutenDeltaInvariantCheckerExec]]. A violation
@@ -124,15 +123,19 @@ private[delta] class GlutenDeltaReferencedColumnsChecker(
     }
   }
 
-  private def assertRows(batch: ColumnarBatch): Unit = {
+  /** Checks the rows of `batch`, a batch on the JVM. Visible for testing. */
+  private[delta] def assertRows(batch: ColumnarBatch): Unit = {
     var rowId = 0
     while (rowId < batch.numRows()) {
       val row = batch.getRow(rowId)
       try {
         assertions(row)
       } catch {
-        // The checks are deterministic, so the copy fails the same check, with Delta's message.
-        case NonFatal(_) if printsComplexValues => assertions(unsafeCopy(batch)(row))
+        case violation: DeltaInvariantViolationException if printsComplexValues =>
+          // The checks are deterministic, so the copy fails the same check, with Delta's message.
+          // Should it pass, the row's violation is raised as it is.
+          assertions(unsafeCopy(batch)(row))
+          throw violation
       }
       rowId += 1
     }

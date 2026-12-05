@@ -311,7 +311,8 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     val nativeInvariantChecker =
       GlutenDeltaInvariantChecker
         .create(empty2NullPlan.output, constraints)
-        .orElse(referencedColumnsChecker(empty2NullPlan.output, checkInvariants.constraints))
+        .orElse(GlutenOptimisticTransaction
+          .referencedColumnsChecker(empty2NullPlan.output, checkInvariants.constraints))
     val veloxPlan = nativeInvariantChecker match {
       case Some(checker) =>
         // Delta's Empty2Null projection on the string partition columns also runs natively.
@@ -357,12 +358,15 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       .flatMap(_.optimizeWrite)
       .getOrElse(TransactionalWrite.shouldOptimizeWrite(metadata, sessionConf))
   }
+}
+
+private[delta] object GlutenOptimisticTransaction {
 
   /**
    * A checker that runs Delta's `invariantChecks` on the columns of `output` they reference, as
    * DeltaInvariantCheckerExec runs them on whole rows, or None if there are no checks.
    */
-  private def referencedColumnsChecker(
+  private[delta] def referencedColumnsChecker(
       output: Seq[Attribute],
       invariantChecks: Seq[CheckDeltaInvariant]): Option[GlutenDeltaInvariantChecker] = {
     if (invariantChecks.isEmpty) {
