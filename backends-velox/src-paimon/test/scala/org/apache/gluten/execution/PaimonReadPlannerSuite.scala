@@ -1,0 +1,179 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.gluten.execution
+
+import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
+
+import org.apache.spark.sql.catalyst.expressions.{AttributeReference, EqualNullSafe, EqualTo, Literal, Not, Or}
+import org.apache.spark.sql.types.{BinaryType, IntegerType, StructType}
+
+import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec
+import org.apache.paimon.CoreOptions
+import org.apache.paimon.data.BinaryRow
+import org.apache.paimon.io.DataFileMeta
+import org.apache.paimon.predicate.PredicateBuilder
+import org.apache.paimon.schema.TableSchema
+import org.apache.paimon.table.FileStoreTable
+import org.apache.paimon.table.source.{DataSplit, DeletionFile}
+import org.apache.paimon.types.{CharType, DataField, DataTypes, IntType, MapType}
+import org.mockito.Mockito.{mock, when}
+import org.scalatest.funsuite.AnyFunSuite
+
+import java.util.Optional
+
+import scala.collection.JavaConverters._
+
+class PaimonReadPlannerSuite extends AnyFunSuite {
+  test("binary comparison hints preserve null-safe negation and complete disjunctions") {
+    val b = AttributeReference("b", BinaryType)()
+    val i = AttributeReference("i", IntegerType)()
+    val literal = Literal(Array[Byte](0, -1))
+    val indices = Map("b" -> 2)
+    val eq = PaimonPredicateConverter.binaryFilter(EqualTo(b, literal), indices).get
+    assert(eq.getFunction == "EQUAL" && eq.getFieldIndex == 2)
+    assert(eq.getLiterals(0).getBytesValue.toByteArray.toSeq == Seq[Byte](0, -1))
+    val negated =
+      PaimonPredicateConverter.binaryFilter(Not(EqualNullSafe(b, literal)), indices).get
+    assert(negated.getFunction == "OR")
+    assert(negated.getChildrenList.asScala.map(_.getFunction) == Seq("NOT_EQUAL", "IS_NULL"))
+    val mixed = Or(EqualTo(b, literal), EqualTo(i, Literal(42)))
+    assert(PaimonPredicateConverter.binaryFilter(mixed, indices).isEmpty)
+  }
+
+  test("SDK predicate field indices follow Spark's read projection") {
+    val schema = DataTypes.ROW(
+      DataTypes.FIELD(0, "id", DataTypes.INT()),
+      DataTypes.FIELD(1, "skip", DataTypes.STRING()),
+      DataTypes.FIELD(2, "amount", DataTypes.DECIMAL(22, 2)))
+    val filters = new PredicateBuilder(schema)
+    val spec = PaimonSplitReadSpec.newBuilder().addReadFields("amount").addReadFields("id")
+    PaimonPredicateConverter.addPredicates(
+      spec,
+      schema,
+      Seq(filters.equal(0, Int.box(7)), filters.isNull(1)),
+      Nil)
+    assert(spec.getPredicateFieldsList.asScala.map(_.getTypeRoot) == Seq("DECIMAL", "INTEGER"))
+    assert(
+      spec.getPredicateFields(0).getPrecision == 22 && spec.getPredicateFields(0).getScale == 2)
+    assert(spec.getPredicatesCount == 1 && spec.getPredicates(0).getFieldIndex == 1)
+  }
+
+  test("direct PK files require known zero row-kind deletes and supported positional deletes") {
+    val table = mock(classOf[FileStoreTable])
+    val options = Map(
+      "file.format" -> "parquet",
+      "merge-engine" -> "aggregation",
+      "fields.v.aggregate-function" -> "first_not_null_value").asJava
+    when(table.coreOptions()).thenReturn(new CoreOptions(options))
+    when(table.schema()).thenReturn(new TableSchema(
+      0L,
+      Seq(new DataField(0, "id", new IntType()), new DataField(1, "v", new IntType())).asJava,
+      1,
+      Seq.empty[String].asJava,
+      Seq("id").asJava,
+      options,
+      null))
+    val file = mock(classOf[DataFileMeta])
+    when(file.fileFormat()).thenReturn("parquet")
+    val builder = DataSplit.builder().withBucket(0).withBucketPath("/bucket-0")
+      .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(file).asJava).rawConvertible(true)
+    val planner = new PaimonReadPlanner(
+      table,
+      new StructType().add("id", IntegerType).add("v", IntegerType),
+      ReadFileFormat.ParquetReadFormat)
+    when(file.deleteRowCount()).thenReturn(Optional.empty[java.lang.Long]())
+    assert(!planner.canReadRaw(builder.build()))
+    assert(planner.sdkFallbackReason(Iterator(builder.build()), Set("parquet"))
+      .exists(_.contains("first_not_null_value")))
+    when(file.deleteRowCount()).thenReturn(Optional.of(Long.box(0)))
+    assert(planner.canReadRaw(builder.build()))
+    assert(planner.sdkFallbackReason(Iterator(builder.build()), Set("parquet")).isEmpty)
+    val withDv =
+      builder.withDataDeletionFiles(Seq(new DeletionFile("/dv", 0, 10, Long.box(1))).asJava).build()
+    assert(!planner.canReadRaw(withDv))
+    assert(planner.canReadRaw(withDv, supportsDeletionVectors = true))
+    Seq(null, Long.box(0), Long.box(10000000001L)).foreach {
+      cardinality =>
+        val split = builder.withDataDeletionFiles(Seq(new DeletionFile(
+          "/dv",
+          0,
+          10,
+          cardinality)).asJava).build()
+        assert(planner.canReadRaw(split, supportsDeletionVectors = true) == (cardinality == null))
+    }
+    when(file.deleteRowCount()).thenReturn(Optional.of(Long.box(1)))
+    assert(!planner.canReadRaw(withDv, supportsDeletionVectors = true))
+    when(file.deleteRowCount()).thenReturn(Optional.empty[java.lang.Long]())
+    assert(!planner.canReadRaw(withDv, supportsDeletionVectors = true))
+  }
+
+  test("scheme validation includes external data and deletion files") {
+    val file = mock(classOf[DataFileMeta])
+    when(file.externalPath()).thenReturn(Optional.of("ext://data/one.parquet"))
+    val split = DataSplit.builder().withBucket(0).withBucketPath("file:///table/bucket-0")
+      .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(file).asJava)
+      .withDataDeletionFiles(Seq(new DeletionFile("dv://index/part", 0, 10, Long.box(1))).asJava)
+      .build()
+    assert(PaimonReadPlanner.fileSystemPaths("file:///table", Seq(split, split)) ==
+      Seq("file:///table", "ext://data/one.parquet", "dv://index/part"))
+  }
+
+  test("a pushdown that rewrites a map to a struct requires the Paimon Java reader") {
+    val table = mock(classOf[FileStoreTable])
+    val options = Map("file.format" -> "parquet").asJava
+    when(table.coreOptions()).thenReturn(new CoreOptions(options))
+    val fields = Seq(new DataField(0, "m", new MapType(new IntType(), new IntType())))
+    when(table.schema()).thenReturn(new TableSchema(
+      0L,
+      fields.asJava,
+      0,
+      Seq.empty[String].asJava,
+      Seq.empty[String].asJava,
+      options,
+      null))
+    val projection = new StructType().add("m", new StructType().add("0", IntegerType))
+    val planner = new PaimonReadPlanner(table, projection, ReadFileFormat.ParquetReadFormat)
+    assert(!planner.supportsProjection)
+  }
+
+  test("a pruned CHAR field still makes the ORC footer unreadable by the direct reader") {
+    val table = mock(classOf[FileStoreTable])
+    val options = Map("file.format" -> "orc").asJava
+    when(table.coreOptions()).thenReturn(new CoreOptions(options))
+    val fields =
+      Seq(new DataField(0, "id", new IntType()), new DataField(1, "padded", new CharType(3)))
+    when(table.schema()).thenReturn(new TableSchema(
+      0L,
+      fields.asJava,
+      1,
+      Seq.empty[String].asJava,
+      Seq.empty[String].asJava,
+      options,
+      null))
+    val file = mock(classOf[DataFileMeta])
+    when(file.fileFormat()).thenReturn("orc")
+    val split = DataSplit.builder().withBucket(0).withBucketPath("/bucket-0")
+      .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(
+        file).asJava).rawConvertible(true).build()
+    val planner = new PaimonReadPlanner(
+      table,
+      new StructType().add("id", IntegerType),
+      ReadFileFormat.OrcReadFormat)
+    assert(!planner.canReadRaw(split))
+  }
+
+}

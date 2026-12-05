@@ -165,6 +165,7 @@ jobs:
       java:     ${{ steps.filter.outputs.java }}
       udf:      ${{ steps.filter.outputs.udf }}
       jni_test: ${{ steps.filter.outputs.jni_test }}
+      paimon:   ${{ steps.filter.outputs.paimon }}
       shims34:  ${{ steps.filter.outputs.shims34 }}
       shims35:  ${{ steps.filter.outputs.shims35 }}
       shims40:  ${{ steps.filter.outputs.shims40 }}
@@ -194,7 +195,7 @@ jobs:
               recent=$(git log --oneline --after="24 hours ago" HEAD | wc -l)
               if [ "$recent" -eq 0 ]; then
                 echo "No commits in the last 24 hours -- skipping nightly run."
-                for flag in cpp java udf jni_test shims34 shims35 shims40 shims41 shims42 tools_it; do
+                for flag in cpp java udf jni_test paimon shims34 shims35 shims40 shims41 shims42 tools_it; do
                   echo "$flag=false" >> $GITHUB_OUTPUT
                 done
                 echo "full_run=false" >> $GITHUB_OUTPUT
@@ -202,7 +203,7 @@ jobs:
               fi
             fi
             # Run everything, including the extended matrices PR runs skip.
-            for flag in cpp java udf jni_test shims34 shims35 shims40 shims41 shims42 tools_it; do
+            for flag in cpp java udf jni_test paimon shims34 shims35 shims40 shims41 shims42 tools_it; do
               echo "$flag=true" >> $GITHUB_OUTPUT
             done
             echo "full_run=true" >> $GITHUB_OUTPUT
@@ -210,7 +211,7 @@ jobs:
           fi
           echo "full_run=false" >> $GITHUB_OUTPUT
           if [ "${{ needs.merge-upstream.outputs.relevant }}" = "false" ]; then
-            for flag in cpp java udf shims34 shims35 shims40 shims41 shims42 tools_it; do
+            for flag in cpp java udf paimon shims34 shims35 shims40 shims41 shims42 tools_it; do
               echo "$flag=false" >> $GITHUB_OUTPUT
             done
             exit 0
@@ -237,6 +238,96 @@ jobs:
           echo "shims41=$(match  '^(shims/(spark41|common)/|gluten-ut/spark41/)')"                           >> $GITHUB_OUTPUT
           echo "shims42=$(match  '^(shims/(spark42|common)/|gluten-ut/spark42/)')"                           >> $GITHUB_OUTPUT
           echo "tools_it=$(match '^tools/gluten-it/')"                                                       >> $GITHUB_OUTPUT
+          echo "paimon=$(match '^(gluten-paimon/|backends-velox/src-paimon/|cpp/velox/compute/paimon/|cpp/velox/tests/(PaimonReaderTest\.cc|CMakeLists\.txt)|cpp/(velox/)?CMakeLists\.txt|gluten-substrait/.*/algebra\.proto|ep/build-velox/src/get-velox\.sh|dev/(builddeps-veloxbe|ci-velox-buildstatic-centos-8)\.sh|\.github/workflows/velox_backend_x86\.yml)')" >> $GITHUB_OUTPUT
+
+  paimon-cpp-spark35:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.paimon == 'true'
+    runs-on: ubuntu-24.04
+    container: apache/gluten:vcpkg-almalinux-8-gcc13
+    env:
+      PAIMON_REVISION: 174c53e7a12b83bfa0bb476350399568c32c0132 # v0.4.0
+      SPARK_LOCAL_IP: 127.0.0.1
+    steps:
+      - name: Install build tools
+        run: dnf install -y java-17-openjdk-devel openssl-devel libcurl-devel bison
+      - uses: actions/cache/restore@v4
+        id: sdk
+        with:
+          path: ${{ runner.temp }}/paimon-sdk
+          key: paimon-sdk-almalinux8-gcc13-${{ env.PAIMON_REVISION }}
+      - uses: actions/checkout@v7
+        if: steps.sdk.outputs.cache-hit != 'true'
+        with:
+          repository: apache/paimon-cpp
+          ref: ${{ env.PAIMON_REVISION }}
+          persist-credentials: false
+      - name: Fetch verified SDK dependencies
+        if: steps.sdk.outputs.cache-hit != 'true'
+        uses: apache/paimon-cpp/.github/actions/setup-release-assets@174c53e7a12b83bfa0bb476350399568c32c0132
+      - name: Build the Paimon shared SDK and format plugins
+        if: steps.sdk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          source /opt/rh/gcc-toolset-13/enable
+          export CMAKE_BUILD_PARALLEL_LEVEL=2
+          # GCC 13 warns about optional<shared_ptr> in the SDK's CompactDeletionFile.
+          cmake -S . -B "$RUNNER_TEMP/paimon-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/paimon-sdk" \
+            -DCMAKE_INSTALL_LIBDIR=lib -DPAIMON_BUILD_STATIC=OFF -DPAIMON_BUILD_SHARED=ON \
+            -DPAIMON_USE_CCACHE=OFF -DPAIMON_CXXFLAGS=-Wno-error=maybe-uninitialized \
+            -DPAIMON_ENABLE_ORC=ON -DPAIMON_ENABLE_AVRO=ON
+          cmake --build "$RUNNER_TEMP/paimon-build"
+          cmake --install "$RUNNER_TEMP/paimon-build"
+          rm -rf "$RUNNER_TEMP/paimon-build"
+      - uses: actions/cache/save@v4
+        if: steps.sdk.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/paimon-sdk
+          key: ${{ steps.sdk.outputs.cache-primary-key }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-changes.outputs.revision }}
+      - name: Install cache tools on older build images
+        shell: bash
+        run: |
+          if ! command -v gh || ! command -v jq; then bash dev/docker/install-ci-tools.sh; fi
+      - name: Restore the Velox compiler cache
+        id: ccache-stash
+        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        with:
+          path: '${{ env.CCACHE_DIR }}'
+          key: ccache-almalinux8-release-default-${{ hashFiles('ep/build-velox/src/**') }}
+      - name: Restore the upstream compiler cache on a fork miss
+        if: github.repository_owner != 'apache' && steps.ccache-stash.outputs.stash-hit != 'true'
+        uses: ./.github/actions/restore-upstream-ccache
+        with:
+          path: '${{ env.CCACHE_DIR }}'
+          key: ccache-almalinux8-release-default-${{ hashFiles('ep/build-velox/src/**') }}
+      - name: Build Gluten with the SDK
+        env:
+          CCACHE_MAXSIZE: 1G
+        run: |
+          bash dev/ci-velox-buildstatic-centos-8.sh --build_tests=ON --enable_paimon_cpp=ON \
+            --paimon_dir="$RUNNER_TEMP/paimon-sdk/lib/cmake/Paimon"
+      - name: Run native and Spark 3.5 Paimon reader tests
+        shell: bash
+        run: |
+          source /opt/rh/gcc-toolset-13/enable
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/paimon-sdk/lib:$GITHUB_WORKSPACE/cpp/build/releases:${LD_LIBRARY_PATH:-}"
+          ctest --test-dir cpp/build --output-on-failure --no-tests=error -R '^PaimonReaderTest\.'
+          profiles=(-Pbackends-velox -Pspark-3.5 -Pscala-2.12 -Pjava-17 -Ppaimon -Pfast-build)
+          ./build/mvn -B -ntp "${profiles[@]}" -pl backends-velox -am install -DskipTests
+          ./build/mvn -B -ntp "${profiles[@]}" -pl backends-velox test \
+            -Dsuites=org.apache.gluten.execution.PaimonReadPlannerSuite,org.apache.gluten.execution.VeloxPaimonSuite
+          report=backends-velox/target/surefire-reports/TEST-org.apache.gluten.execution.VeloxPaimonSuite.xml
+          grep -q '<testcase ' "$report"
+          if grep -q '<skipped' "$report"; then
+            echo "SDK-dependent Paimon tests were skipped"
+            exit 1
+          fi
 
   build-native-lib-centos-8:
     needs: detect-changes

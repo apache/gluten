@@ -26,6 +26,9 @@
 #include "compute/delta/DeltaConnector.h"
 #include "compute/delta/DeltaSplit.h"
 #include "compute/delta/DeltaSplitInfo.h"
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonSplit.h"
+#endif
 #include "config/VeloxConfig.h"
 #include "operators/functions/IncrementMetricFunction.h"
 #include "utils/ConfigExtractor.h"
@@ -167,6 +170,9 @@ WholeStageResultIterator::WholeStageResultIterator(
     const auto& partitionColumns = scanInfo->partitionColumns;
     const auto& metadataColumns = scanInfo->metadataColumns;
     const auto scanNodeConnectorId = connectorIdForScanNode(veloxPlan_, scanNodeIds_[scanInfoIdx]);
+#ifdef ENABLE_PAIMON_CPP
+    const auto paimonSplitInfo = std::dynamic_pointer_cast<PaimonSplitInfo>(scanInfo);
+#endif
     const auto deltaSplitInfo = std::dynamic_pointer_cast<DeltaSplitInfo>(scanInfo);
     const bool isDeltaScan = scanNodeConnectorId == connectorIds_.delta || deltaSplitInfo != nullptr;
 #ifdef GLUTEN_ENABLE_GPU
@@ -176,6 +182,15 @@ WholeStageResultIterator::WholeStageResultIterator(
     std::vector<std::shared_ptr<velox::connector::ConnectorSplit>> connectorSplits;
     connectorSplits.reserve(paths.size());
     for (int idx = 0; idx < paths.size(); idx++) {
+#ifdef ENABLE_PAIMON_CPP
+      if (paimonSplitInfo) {
+        const auto it = paimonSplitInfo->sdkSplits.find(idx);
+        if (it != paimonSplitInfo->sdkSplits.end()) {
+          connectorSplits.emplace_back(std::make_shared<PaimonConnectorSplit>(connectorIds_.paimon, it->second));
+          continue;
+        }
+      }
+#endif
       auto metadataColumn = metadataColumns[idx];
       std::unordered_map<std::string, std::optional<std::string>> partitionKeys;
       if (!partitionColumns.empty()) {
@@ -235,6 +250,16 @@ WholeStageResultIterator::WholeStageResultIterator(
             scanInfo->columnMappingMode);
       } else {
         auto connectorId = connectorIds_.hive;
+        std::unordered_map<std::string, std::string> customSplitInfo;
+#ifdef ENABLE_PAIMON_CPP
+        if (paimonSplitInfo) {
+          connectorId = connectorIds_.paimon;
+          const auto deletion = paimonSplitInfo->deletionFiles.find(idx);
+          if (deletion != paimonSplitInfo->deletionFiles.end()) {
+            customSplitInfo.emplace(kPaimonDeletionFile, folly::toJson(deletion->second.serialize()));
+          }
+        }
+#endif
 #ifdef GLUTEN_ENABLE_GPU
         if (connectorId == connectorIds_.hive && canUseCudfConnector && enableCudf_ &&
             veloxCfg_->get<bool>(kCudfEnableTableScan, kCudfEnableTableScanDefault)) {
@@ -249,7 +274,7 @@ WholeStageResultIterator::WholeStageResultIterator(
             lengths[idx],
             partitionKeys,
             std::nullopt /*tableBucketName*/,
-            std::unordered_map<std::string, std::string>(),
+            customSplitInfo,
             nullptr,
             std::unordered_map<std::string, std::string>(),
             0,
@@ -280,6 +305,11 @@ std::shared_ptr<velox::core::QueryCtx> WholeStageResultIterator::createNewVeloxQ
   connectorConfigs[connectorIds_.hive] = hiveSessionConfig;
   connectorConfigs[connectorIds_.iceberg] = hiveSessionConfig;
   connectorConfigs[connectorIds_.delta] = hiveSessionConfig;
+#ifdef ENABLE_PAIMON_CPP
+  if (connectorIds_.paimonRegistered) {
+    connectorConfigs[connectorIds_.paimon] = hiveSessionConfig;
+  }
+#endif
   connectorConfigs[connectorIds_.iterator] = hiveSessionConfig;
 #ifdef ENABLE_KAFKA
   connectorConfigs[connectorIds_.kafka] = hiveSessionConfig;

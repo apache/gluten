@@ -17,8 +17,8 @@
 package org.apache.gluten.component
 
 import org.apache.gluten.backendsapi.velox.VeloxBackend
-import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.OffloadPaimonScan
+import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.execution.{OffloadPaimonScan, PaimonReadJniWrapper}
 import org.apache.gluten.extension.columnar.heuristic.HeuristicTransform
 import org.apache.gluten.extension.columnar.validator.Validators
 import org.apache.gluten.extension.injector.Injector
@@ -38,11 +38,20 @@ class VeloxPaimonComponent extends Component {
   override def injectRules(injector: Injector): Unit = {
     injector.gluten.legacy.injectTransform {
       c =>
-        val offload = Seq(OffloadPaimonScan())
-        HeuristicTransform.Simple(
-          Validators.newValidator(new GlutenConfig(c.sqlConf), offload),
-          offload
-        )
+        val conf = new VeloxConfig(c.sqlConf)
+        val offload = Seq(OffloadPaimonScan(Some(() => VeloxPaimonComponent.sdkFormats(conf))))
+        HeuristicTransform.Simple(Validators.newValidator(conf, offload), offload)
     }
+  }
+}
+
+private object VeloxPaimonComponent {
+  // Linked format plugins register when the backend loads. Query them once, on the first SDK scan.
+  private lazy val registeredFormats = PaimonReadJniWrapper.registeredFormats().toSet
+
+  def sdkFormats(conf: VeloxConfig): Set[String] = {
+    if (!conf.getConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED)) Set.empty
+    else if (conf.veloxOrcScanEnabled) registeredFormats
+    else registeredFormats - "orc"
   }
 }

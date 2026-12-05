@@ -21,16 +21,20 @@
 
 namespace gluten {
 
+inline constexpr char kPaimonConnectorId[] = "paimon-cpp";
+
 struct VeloxConnectorIds {
   std::string hive;
   std::string iceberg;
   std::string delta;
+  std::string paimon;
   std::string iterator;
   std::string kafka;
   std::string cudfHive;
   bool hiveRegistered{false};
   bool icebergRegistered{false};
   bool deltaRegistered{false};
+  bool paimonRegistered{false};
   bool iteratorRegistered{false};
   bool kafkaRegistered{false};
   bool cudfHiveRegistered{false};
