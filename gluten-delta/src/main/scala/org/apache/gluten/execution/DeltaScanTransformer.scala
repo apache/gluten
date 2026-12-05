@@ -24,7 +24,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
 import org.apache.spark.Partition
 import org.apache.spark.sql.catalyst.TableIdentifier
-import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression, FileSourceConstantMetadataAttribute}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.connector.read.streaming.SparkDataStream
 import org.apache.spark.sql.delta.{DeltaParquetFileFormat, IdMapping, NameMapping, NoMapping}
@@ -134,13 +134,20 @@ case class DeltaScanTransformer(
   // fields stay logical vs. become physical, and the longer-term cleanup direction (do all
   // physical translation at substrait emission time so this override and the alias-back
   // ProjectExec both go away).
-  override lazy val scanFilters: Seq[Expression] = relation.fileFormat match {
-    case d: DeltaParquetFileFormat if d.columnMappingMode != NoMapping =>
-      val physicalByExprId = output.collect { case ar: AttributeReference => ar.exprId -> ar }.toMap
-      dataFilters.map(_.transformDown {
-        case ar: AttributeReference => physicalByExprId.getOrElse(ar.exprId, ar)
-      })
-    case _ => dataFilters
+  //
+  // Filters on constant `_metadata` fields, such as `base_row_id` or `file_name`, are not pushed
+  // into the native scan (see `isNativeScanFilter`).
+  override lazy val scanFilters: Seq[Expression] = {
+    val filters = relation.fileFormat match {
+      case d: DeltaParquetFileFormat if d.columnMappingMode != NoMapping =>
+        val physicalByExprId =
+          output.collect { case ar: AttributeReference => ar.exprId -> ar }.toMap
+        dataFilters.map(_.transformDown {
+          case ar: AttributeReference => physicalByExprId.getOrElse(ar.exprId, ar)
+        })
+      case _ => dataFilters
+    }
+    filters.filter(DeltaScanTransformer.isNativeScanFilter)
   }
 
   /**
@@ -271,7 +278,7 @@ case class DeltaScanTransformer(
   }
 
   override def withNewPushdownFilters(filters: Seq[Expression]): BasicScanExecTransformer =
-    copy(pushDownFilters = Some(filters))
+    copy(pushDownFilters = Some(filters.filter(DeltaScanTransformer.isNativeScanFilter)))
 
   // Under name or id column mapping the scan reads physical `col-<uuid>` names, which the rule
   // renders from the logical schema; the paths would not match the file. Only a Delta Parquet
@@ -290,6 +297,19 @@ object DeltaScanTransformer {
 
   val DELETION_VECTOR_UNSUPPORTED = "Deletion vector is not supported in native."
   val ID_MAPPING_UNSUPPORTED = "Delta column mapping mode 'id' is not supported in native scans."
+
+  /**
+   * Whether a filter can be pushed into the native Delta scan. Velox reads constant `_metadata`
+   * fields as synthesized split columns and fails the scan when a pushed filter on one of them
+   * rejects a split, since it expects the planner to have pruned such splits already. Delta's file
+   * index does not prune files by these fields, so the filter must stay in the Filter above the
+   * scan, which evaluates it natively.
+   */
+  private def isNativeScanFilter(filter: Expression): Boolean =
+    !filter.references.exists {
+      case FileSourceConstantMetadataAttribute(_) => true
+      case _ => false
+    }
 
   def apply(scanExec: FileSourceScanExec): DeltaScanTransformer = {
     new DeltaScanTransformer(
