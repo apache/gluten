@@ -24,7 +24,7 @@ import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeSet, BindR
 import org.apache.spark.sql.catalyst.optimizer.ComputeCurrentTime
 import org.apache.spark.sql.catalyst.types.DataTypeUtils
 import org.apache.spark.sql.delta.actions.{AddFile, FileAction}
-import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
+import org.apache.spark.sql.delta.constraints.{CheckDeltaInvariant, Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
 import org.apache.spark.sql.delta.files.{DeltaFileFormatWriter, GlutenDeltaFileFormatWriter, TransactionalWrite}
 import org.apache.spark.sql.delta.hooks.AutoCompact
 import org.apache.spark.sql.delta.perf.{DeltaOptimizedWriterExec, GlutenDeltaOptimizedWriterExec}
@@ -182,7 +182,7 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
             GlutenDeltaFileFormatWriter.write(
               sparkSession = spark,
               plan =
-                glutenPhysicalPlan(spark, empty2NullPlan, constraints, isOptimize, writeOptions),
+                glutenPhysicalPlan(spark, checkInvariants, constraints, isOptimize, writeOptions),
               fileFormat = new GlutenDeltaParquetFileFormat(protocol, metadata),
               committer = committer,
               outputSpec = outputSpec,
@@ -284,17 +284,21 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
    * The plan the Velox writer consumes: Delta's plan made columnar. The invariant checker is left
    * out when there are no constraints, to avoid the transitions around it. Otherwise
    * [[GlutenDeltaInvariantCheckerExec]] checks them on the Velox batches.
+   *
+   * @param checkInvariants
+   *   Delta's checker of `constraints` on its Empty2Null plan, whose checks are reused
    */
   private def glutenPhysicalPlan(
       spark: SparkSession,
-      empty2NullPlan: SparkPlan,
+      checkInvariants: DeltaInvariantCheckerExec,
       constraints: Seq[Constraint],
       isOptimize: Boolean,
       writeOptions: Option[DeltaOptions]): SparkPlan = {
+    val empty2NullPlan = checkInvariants.child
     val maybeCheckInvariants = if (constraints.isEmpty) {
       empty2NullPlan
     } else {
-      DeltaInvariantCheckerExec(spark, empty2NullPlan, constraints)
+      checkInvariants
     }
     def toVeloxPlan(plan: SparkPlan): SparkPlan = plan match {
       case aqe: AdaptiveSparkPlanExec =>
@@ -307,7 +311,7 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     val nativeInvariantChecker =
       GlutenDeltaInvariantChecker
         .create(empty2NullPlan.output, constraints)
-        .orElse(referencedColumnsChecker(spark, empty2NullPlan.output, constraints))
+        .orElse(referencedColumnsChecker(empty2NullPlan.output, checkInvariants.constraints))
     val veloxPlan = nativeInvariantChecker match {
       case Some(checker) =>
         // Delta's Empty2Null projection on the string partition columns also runs natively.
@@ -355,23 +359,15 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
   }
 
   /**
-   * A checker that runs Delta's checks of `constraints` on the columns of `output` they reference,
-   * as DeltaInvariantCheckerExec runs them on whole rows, or None if Delta cannot build the checks.
-   * DeltaInvariantCheckerExec then raises the same error when it runs.
+   * A checker that runs Delta's `invariantChecks` on the columns of `output` they reference, as
+   * DeltaInvariantCheckerExec runs them on whole rows, or None if there are no checks.
    */
   private def referencedColumnsChecker(
-      spark: SparkSession,
       output: Seq[Attribute],
-      constraints: Seq[Constraint]): Option[GlutenDeltaInvariantChecker] = {
-    if (constraints.isEmpty) {
+      invariantChecks: Seq[CheckDeltaInvariant]): Option[GlutenDeltaInvariantChecker] = {
+    if (invariantChecks.isEmpty) {
       return None
     }
-    val invariantChecks =
-      try {
-        DeltaInvariantCheckerExec.buildInvariantChecks(output, constraints, spark)
-      } catch {
-        case NonFatal(_) => return None
-      }
     // Resolve current_date()/current_time() for all checks together, as DeltaInvariantCheckerExec
     // does.
     val checks = ComputeCurrentTime(AnalysisHelper.FakeLogicalPlan(invariantChecks, Nil))

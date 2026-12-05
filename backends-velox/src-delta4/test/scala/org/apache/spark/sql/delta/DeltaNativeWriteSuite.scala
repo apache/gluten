@@ -672,42 +672,67 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
       withTempDir {
         dir =>
           val path = dir.getCanonicalPath
+          // A TIMESTAMP_NTZ column makes the write fall back, see the next test.
           sql(
-            s"CREATE TABLE delta.`$path` (id BIGINT, dec DECIMAL(10, 2), ntz TIMESTAMP_NTZ, " +
-              "d DATE, arr ARRAY<INT>, m MAP<STRING, INT>) USING delta TBLPROPERTIES (" +
+            s"CREATE TABLE delta.`$path` (id BIGINT, dec DECIMAL(10, 2), d DATE, " +
+              "arr ARRAY<INT>, m MAP<STRING, INT>) USING delta TBLPROPERTIES (" +
               "'delta.constraints.c_dec' = 'dec > 0', " +
-              "'delta.constraints.c_ntz' = \"ntz > TIMESTAMP_NTZ'2000-01-01 00:00:00'\", " +
               "'delta.constraints.c_d' = 'd <= current_date()', " +
               "'delta.constraints.c_arr' = 'size(arr) > 0', " +
               "'delta.constraints.c_m' = 'cardinality(m) > 0')")
-          def write(dec: String, ntz: String, d: String, arr: String, m: String): Unit = spark
+          def write(dec: String, d: String, arr: String, m: String): Unit = spark
             .sql(
-              s"SELECT 1L AS id, CAST($dec AS DECIMAL(10, 2)) AS dec, TIMESTAMP_NTZ'$ntz' AS ntz, " +
-                s"DATE'$d' AS d, CAST($arr AS ARRAY<INT>) AS arr, CAST($m AS MAP<STRING, INT>) AS m")
+              s"SELECT 1L AS id, CAST($dec AS DECIMAL(10, 2)) AS dec, DATE'$d' AS d, " +
+                s"CAST($arr AS ARRAY<INT>) AS arr, CAST($m AS MAP<STRING, INT>) AS m")
             .write
             .format("delta")
             .mode("append")
             .save(path)
-          val good = Seq("1.5", "2026-01-01 00:00:00", "2026-01-01", "array(1)", "map('k', 1)")
+          val good = Seq("1.5", "2026-01-01", "array(1)", "map('k', 1)")
           GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
-          write(good(0), good(1), good(2), good(3), good(4))
+          write(good(0), good(1), good(2), good(3))
           assertConstraintsCheckedOnVeloxBatches()
           // An array or map value prints as its object. A map's hash code differs per run.
           def withoutHashCodes(message: String): String = message.replaceAll("@[0-9a-f]+", "@")
           Seq(
             0 -> "-1.5" -> "c_dec",
-            1 -> "1990-01-01 00:00:00" -> "c_ntz",
-            2 -> "2999-01-01" -> "c_d",
-            3 -> "array()" -> "c_arr",
-            4 -> "map()" -> "c_m").foreach {
+            1 -> "2999-01-01" -> "c_d",
+            2 -> "array()" -> "c_arr",
+            3 -> "map()" -> "c_m").foreach {
             case ((column, value), constraint) =>
               val values = good.updated(column, value)
-              def violate(): Unit = write(values(0), values(1), values(2), values(3), values(4))
+              def violate(): Unit = write(values(0), values(1), values(2), values(3))
               val nativeMessage = withoutHashCodes(violationMessage(nativeWrite = true)(violate()))
               assert(
                 nativeMessage == withoutHashCodes(violationMessage(nativeWrite = false)(violate())))
               assert(nativeMessage.contains(s"CHECK constraint $constraint "), nativeMessage)
           }
+          assert(spark.read.format("delta").load(path).count() == 1)
+      }
+    }
+  }
+
+  test("delta write of a TIMESTAMP_NTZ column falls back and still checks CHECK constraints") {
+    withNativeWriteOffloadConf {
+      withTempDir {
+        dir =>
+          val path = dir.getCanonicalPath
+          sql(
+            s"CREATE TABLE delta.`$path` (id BIGINT, ntz TIMESTAMP_NTZ) USING delta " +
+              "TBLPROPERTIES (" +
+              "'delta.constraints.c_ntz' = \"ntz > TIMESTAMP_NTZ'2000-01-01 00:00:00'\")")
+          def write(ntz: String): Unit = spark
+            .sql(s"SELECT 1L AS id, TIMESTAMP_NTZ'$ntz' AS ntz")
+            .write
+            .format("delta")
+            .mode("append")
+            .save(path)
+          GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
+          write("2026-01-01 00:00:00")
+          // The Velox writer does not write TIMESTAMP_NTZ, so Delta writes the rows.
+          assert(GlutenDeltaFileFormatWriter.getExecutedPlanForTesting.isEmpty)
+          val e = intercept[InvariantViolationException](write("1990-01-01 00:00:00"))
+          assert(e.getMessage.contains("CHECK constraint c_ntz "), e.getMessage)
           assert(spark.read.format("delta").load(path).count() == 1)
       }
     }
@@ -769,6 +794,13 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
     }
     message
   }
+
+  /**
+   * Runs `f` with timestamps written as INT64 microseconds, as the Velox writer writes them. A
+   * write of timestamps as INT96, Spark's default, falls back.
+   */
+  private def withMicrosTimestamps[T](f: => T): T =
+    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS")(f)
 
   /** Creates a table with a NOT NULL field in a nullable struct and a generated date partition. */
   private def createGeneratedColumnTable(path: String, changeDataFeed: Boolean = false): Unit = {
@@ -877,90 +909,95 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
 
   test("native delta write checks nested NOT NULL and generated column constraints natively") {
     withNativeWriteOffloadConf {
-      withTempDir {
-        dir =>
-          val path = dir.getCanonicalPath
-          createGeneratedColumnTable(path)
-          // Writing the generated column adds a CHECK that it matches its expression.
-          def append(id: Long, tracking: String, ts: String, d: String): Unit = {
-            Seq((id, tracking, ts, d))
-              .toDF("id", "tracking", "ts", "d")
+      withMicrosTimestamps {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            createGeneratedColumnTable(path)
+            // Writing the generated column adds a CHECK that it matches its expression.
+            def append(id: Long, tracking: String, ts: String, d: String): Unit = {
+              Seq((id, tracking, ts, d))
+                .toDF("id", "tracking", "ts", "d")
+                .selectExpr(
+                  "id",
+                  "named_struct('tracking', tracking) AS meta",
+                  "CAST(ts AS TIMESTAMP) AS ts",
+                  "d")
+                .write
+                .format("delta")
+                .mode("append")
+                .save(path)
+            }
+            GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
+            append(1L, "t1", "2026-04-01 10:00:00", "2026-04-01")
+            assertConstraintsCheckedOnVeloxBatches()
+
+            def nullTracking(): Unit = append(2L, null, "2026-04-01 11:00:00", "2026-04-01")
+            val notNullMessage = violationMessage(nativeWrite = true)(nullTracking())
+            assert(notNullMessage == violationMessage(nativeWrite = false)(nullTracking()))
+            assert(
+              notNullMessage.contains("NOT NULL constraint violated for column: meta.tracking"))
+
+            // A NULL struct breaks the NOT NULL constraint of its field too, as in Delta.
+            def nullMeta(): Unit = Seq((4L, "2026-04-01 13:00:00", "2026-04-01"))
+              .toDF("id", "ts", "d")
               .selectExpr(
                 "id",
-                "named_struct('tracking', tracking) AS meta",
+                "CAST(NULL AS STRUCT<tracking: STRING>) AS meta",
                 "CAST(ts AS TIMESTAMP) AS ts",
                 "d")
               .write
               .format("delta")
               .mode("append")
               .save(path)
-          }
-          GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
-          append(1L, "t1", "2026-04-01 10:00:00", "2026-04-01")
-          assertConstraintsCheckedOnVeloxBatches()
+            val nullMetaMessage = violationMessage(nativeWrite = true)(nullMeta())
+            assert(nullMetaMessage == violationMessage(nativeWrite = false)(nullMeta()))
+            assert(
+              nullMetaMessage.contains("NOT NULL constraint violated for column: meta.tracking"))
 
-          def nullTracking(): Unit = append(2L, null, "2026-04-01 11:00:00", "2026-04-01")
-          val notNullMessage = violationMessage(nativeWrite = true)(nullTracking())
-          assert(notNullMessage == violationMessage(nativeWrite = false)(nullTracking()))
-          assert(notNullMessage.contains("NOT NULL constraint violated for column: meta.tracking"))
+            def wrongDate(): Unit = append(3L, "t3", "2026-04-01 12:00:00", "2026-04-02")
+            val generatedMessage = violationMessage(nativeWrite = true)(wrongDate())
+            assert(generatedMessage == violationMessage(nativeWrite = false)(wrongDate()))
+            assert(generatedMessage.contains("CHECK constraint Generated Column"))
+            assert(generatedMessage.contains(" - d : 2026-04-02"))
 
-          // A NULL struct breaks the NOT NULL constraint of its field too, as in Delta.
-          def nullMeta(): Unit = Seq((4L, "2026-04-01 13:00:00", "2026-04-01"))
-            .toDF("id", "ts", "d")
-            .selectExpr(
-              "id",
-              "CAST(NULL AS STRUCT<tracking: STRING>) AS meta",
-              "CAST(ts AS TIMESTAMP) AS ts",
-              "d")
-            .write
-            .format("delta")
-            .mode("append")
-            .save(path)
-          val nullMetaMessage = violationMessage(nativeWrite = true)(nullMeta())
-          assert(nullMetaMessage == violationMessage(nativeWrite = false)(nullMeta()))
-          assert(
-            nullMetaMessage.contains("NOT NULL constraint violated for column: meta.tracking"))
-
-          def wrongDate(): Unit = append(3L, "t3", "2026-04-01 12:00:00", "2026-04-02")
-          val generatedMessage = violationMessage(nativeWrite = true)(wrongDate())
-          assert(generatedMessage == violationMessage(nativeWrite = false)(wrongDate()))
-          assert(generatedMessage.contains("CHECK constraint Generated Column"))
-          assert(generatedMessage.contains(" - d : 2026-04-02"))
-
-          val rows = spark.read.format("delta").load(path).selectExpr("id", "meta.tracking", "d")
-          assert(rows.collect().toSeq == Seq(Row(1L, "t1", "2026-04-01")))
+            val rows = spark.read.format("delta").load(path).selectExpr("id", "meta.tracking", "d")
+            assert(rows.collect().toSeq == Seq(Row(1L, "t1", "2026-04-01")))
+        }
       }
     }
   }
 
   test("native delta DELETE with change data feed checks generated columns natively") {
     withNativeWriteOffloadConf {
-      withTempDir {
-        dir =>
-          val path = dir.getCanonicalPath
-          createGeneratedColumnTable(path, changeDataFeed = true)
-          spark
-            .range(0, 100, 1, 1)
-            .selectExpr(
-              "id",
-              "named_struct('tracking', CAST(id AS STRING)) AS meta",
-              "CAST('2026-04-01 10:00:00' AS TIMESTAMP) AS ts")
-            .write
-            .format("delta")
-            .mode("append")
-            .save(path)
-          // The DELETE rewrites the file with the generated column, so Delta adds its CHECK.
-          GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
-          sql(s"DELETE FROM delta.`$path` WHERE id % 10 = 0")
-          assertConstraintsCheckedOnVeloxBatches()
-          assert(spark.read.format("delta").load(path).count() == 90)
-          val deleted = spark.read
-            .format("delta")
-            .option("readChangeFeed", "true")
-            .option("startingVersion", "2")
-            .load(path)
-            .where("_change_type = 'delete'")
-          assert(deleted.count() == 10)
+      withMicrosTimestamps {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            createGeneratedColumnTable(path, changeDataFeed = true)
+            spark
+              .range(0, 100, 1, 1)
+              .selectExpr(
+                "id",
+                "named_struct('tracking', CAST(id AS STRING)) AS meta",
+                "CAST('2026-04-01 10:00:00' AS TIMESTAMP) AS ts")
+              .write
+              .format("delta")
+              .mode("append")
+              .save(path)
+            // The DELETE rewrites the file with the generated column, so Delta adds its CHECK.
+            GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
+            sql(s"DELETE FROM delta.`$path` WHERE id % 10 = 0")
+            assertConstraintsCheckedOnVeloxBatches()
+            assert(spark.read.format("delta").load(path).count() == 90)
+            val deleted = spark.read
+              .format("delta")
+              .option("readChangeFeed", "true")
+              .option("startingVersion", "2")
+              .load(path)
+              .where("_change_type = 'delete'")
+            assert(deleted.count() == 10)
+        }
       }
     }
   }

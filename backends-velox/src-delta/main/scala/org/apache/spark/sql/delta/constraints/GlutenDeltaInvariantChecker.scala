@@ -30,6 +30,7 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.commons.lang3.exception.ExceptionUtils
 
 import scala.collection.JavaConverters._
+import scala.util.control.NonFatal
 
 /**
  * Checks Delta constraints on Velox batches, for [[GlutenDeltaInvariantCheckerExec]]. A violation
@@ -86,7 +87,8 @@ private[delta] class GlutenDeltaReferencedColumnsChecker(
 
   // The message of a CHECK violation prints the values of the columns the CHECK reads. A struct,
   // array or map value prints as its object, which DeltaInvariantCheckerExec reads from an
-  // UnsafeRow. Such checks run on unsafe copies of the rows, so that the message is the same.
+  // UnsafeRow. A row that fails such checks is checked again on an unsafe copy, so that the
+  // message is the same.
   private val printsComplexValues: Boolean = boundChecks.exists {
     case check: CheckDeltaInvariant =>
       check.constraint.isInstanceOf[Check] &&
@@ -94,7 +96,7 @@ private[delta] class GlutenDeltaReferencedColumnsChecker(
     case _ => false
   }
 
-  @transient private var unsafeCopy: UnsafeProjection = _
+  @transient private var unsafeCopyProjection: UnsafeProjection = _
 
   override def check(batch: ColumnarBatch): Unit = {
     val numRows = batch.numRows()
@@ -109,12 +111,12 @@ private[delta] class GlutenDeltaReferencedColumnsChecker(
     val selected =
       ColumnarBatches.select(BackendsApiManager.getBackendName, batch, columnOrdinals)
     if (ColumnarBatches.isLightBatch(selected)) {
-      // `load` closes the selected batch, and the loaded one is closed here.
-      val loaded = ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), selected)
       try {
-        assertRows(loaded)
+        assertRows(ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), selected))
       } finally {
-        loaded.close()
+        // `load` moves the Arrow vectors it loads into the selected batch, so this closes them, or
+        // the selected native batch if `load` fails.
+        selected.close()
       }
     } else {
       // A batch on the JVM: the selected batch shares its column vectors.
@@ -123,16 +125,25 @@ private[delta] class GlutenDeltaReferencedColumnsChecker(
   }
 
   private def assertRows(batch: ColumnarBatch): Unit = {
-    if (printsComplexValues && unsafeCopy == null) {
-      unsafeCopy =
-        UnsafeProjection.create((0 until batch.numCols()).map(batch.column(_).dataType).toArray)
-    }
     var rowId = 0
     while (rowId < batch.numRows()) {
       val row = batch.getRow(rowId)
-      assertions(if (printsComplexValues) unsafeCopy(row) else row)
+      try {
+        assertions(row)
+      } catch {
+        // The checks are deterministic, so the copy fails the same check, with Delta's message.
+        case NonFatal(_) if printsComplexValues => assertions(unsafeCopy(batch)(row))
+      }
       rowId += 1
     }
+  }
+
+  private def unsafeCopy(batch: ColumnarBatch): UnsafeProjection = {
+    if (unsafeCopyProjection == null) {
+      unsafeCopyProjection =
+        UnsafeProjection.create((0 until batch.numCols()).map(batch.column(_).dataType).toArray)
+    }
+    unsafeCopyProjection
   }
 
   private def isComplex(dataType: DataType): Boolean = dataType match {
