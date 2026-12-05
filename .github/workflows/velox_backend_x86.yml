@@ -722,6 +722,8 @@ jobs:
         hadoop: [ "2.10.2" ]
     runs-on: ubuntu-24.04
     container: apache/gluten:centos-8-jdk8
+    env:
+      JAVA_HOME: /usr/lib/jvm/java-1.8.0-openjdk
     steps:
       - uses: actions/checkout@v7
         with:
@@ -733,7 +735,6 @@ jobs:
           path: ./cpp/build/releases/
       - name: Install Uniffle ${{ matrix.uniffle }}
         run: |
-          export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk
           if [ ! -e "/opt/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz" ]; then
             ${WGET_CMD} https://www.apache.org/dyn/closer.lua/uniffle/${{ matrix.uniffle }}/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz?action=download -O /opt/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz
           fi
@@ -744,21 +745,49 @@ jobs:
           mkdir /opt/uniffle && tar xzf apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz -C /opt/uniffle --strip-components=1 && \
           tar xzf hadoop-${{ matrix.hadoop }}.tar.gz -C /opt/ && \
           cd /opt/uniffle && mkdir shuffle_data && \
-          bash -c "echo -e 'XMX_SIZE=16g\nHADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh" && \
+          printf '%s\n' 'COORDINATOR_XMX_SIZE=1g' 'SHUFFLE_SERVER_XMX_SIZE=2g' 'HADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh && \
           bash -c "echo -e 'rss.coordinator.shuffle.nodes.max 1\nrss.rpc.server.port 19999' > ./conf/coordinator.conf" && \
-          bash -c "echo -e 'rss.server.app.expired.withoutHeartbeat 7200000\nrss.server.heartbeat.delay 3000\nrss.rpc.server.port 19997\nrss.rpc.server.type GRPC_NETTY\nrss.jetty.http.port 19996\nrss.server.netty.port 19995\nrss.storage.basePath /opt/uniffle/shuffle_data\nrss.storage.type MEMORY_LOCALFILE\nrss.coordinator.quorum localhost:19999\nrss.server.flush.thread.alive 10\nrss.server.single.buffer.flush.threshold 64m' > ./conf/server.conf" && \
-          bash ./bin/start-coordinator.sh && bash ./bin/start-shuffle-server.sh
+          bash -c "echo -e 'rss.server.app.expired.withoutHeartbeat 7200000\nrss.server.heartbeat.delay 3000\nrss.rpc.server.port 19997\nrss.rpc.server.type GRPC_NETTY\nrss.jetty.http.port 19996\nrss.server.netty.port 19995\nrss.storage.basePath /opt/uniffle/shuffle_data\nrss.storage.type MEMORY_LOCALFILE\nrss.coordinator.quorum localhost:19999\nrss.server.flush.thread.alive 10\nrss.server.single.buffer.flush.threshold 64m' > ./conf/server.conf"
       - name: Build for Spark ${{ matrix.spark }}
         run: |
-          cd $GITHUB_WORKSPACE/ && \
           $MVN_CMD clean install -P${{ matrix.spark }} -Pbackends-velox -Puniffle -DskipTests
-      - name: TPC-H SF1.0 && TPC-DS SF1.0 Parquet local spark3.5 with uniffle-${{ matrix.uniffle }}
+          cd tools/gluten-it
+          $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle
+      - name: Start Uniffle and wait for readiness
+        id: uniffle
+        shell: bash
+        working-directory: /opt/uniffle
         run: |
-          export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk && \
-          cd $GITHUB_WORKSPACE/tools/gluten-it && \
-          $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle  && \
+          bash bin/start-coordinator.sh
+          bash bin/start-shuffle-server.sh
+          deadline=$((SECONDS + 60))
+          while (( SECONDS < deadline )); do
+            # A dead shuffle server can remain ACTIVE until its last heartbeat expires.
+            if [[ $(curl -fs --max-time 2 http://localhost:19998/api/server/nodes/summary |
+                jq -r 'select(.code == 0) | .data.ACTIVE') == 1 ]] &&
+                timeout 2 bash -c ': </dev/tcp/localhost/19999 && : </dev/tcp/localhost/19997' 2>/dev/null; then
+              echo "Uniffle RPC ports are accepting connections and the shuffle server is registered"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Timed out waiting for Uniffle RPC ports and shuffle server registration"
+          exit 1
+      - name: TPC-H SF1.0 Parquet local spark3.5 with uniffle-${{ matrix.uniffle }}
+        working-directory: tools/gluten-it
+        run: |
           GLUTEN_IT_JVM_ARGS=-Xmx5G sbin/gluten-it.sh queries-compare \
             --local --preset=velox-with-uniffle --benchmark-type=h --error-on-memleak --off-heap-size=10g -s=1.0 --threads=16 --iterations=1
+      - name: Diagnose Uniffle failure
+        if: failure() && steps.uniffle.outcome != 'skipped'
+        shell: bash
+        working-directory: /opt/uniffle
+        run: |
+          grep -H . coordinator.pid shuffle-server.pid || true
+          ps -C java -o pid,stat,rss,comm || true
+          ss -ltnp || true
+          cat /sys/fs/cgroup/memory.events || cat /sys/fs/cgroup/memory/memory.oom_control || true
+          tail -v -n 80 logs/{coordinator,shuffle_server}.{out,log} || true
 
   tpc-test-ubuntu-2204-celeborn:
     needs: [detect-changes, build-native-lib-centos-8]
