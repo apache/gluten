@@ -242,6 +242,19 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
       .map { case (name, metric) => name -> metric.value }
   }
 
+  /** Runs the ColumnarArrowEvalPythonUDTFExec of `query` and returns the sizes of its batches. */
+  private def udtfBatchSizes(query: => DataFrame): Seq[Int] = {
+    val df = query
+    df.collect()
+    getExecutedPlan(df)
+      .collectFirst { case p: ColumnarArrowEvalPythonUDTFExec => p }
+      .get
+      .executeColumnar()
+      .map(_.numRows())
+      .collect()
+      .toSeq
+  }
+
   /** The plan node that consumes the output of ColumnarArrowEvalPythonUDTFExec. */
   private def udtfParent(df: DataFrame): SparkPlan =
     getExecutedPlan(df)
@@ -337,7 +350,13 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
       Seq("1", "3", "7").foreach {
         batchSize =>
           withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> batchSize) {
-            checkUDTF(spark.sql("SELECT r.a, u.* FROM r, LATERAL rangeUDTF(r.a) u"))
+            val query = "SELECT r.a, u.* FROM r, LATERAL rangeUDTF(r.a) u"
+            checkUDTF(spark.sql(query))
+            // 66 rows, split into full batches of `batchSize` rows and one with the rest, even
+            // where an input row yields more rows than fit in a batch.
+            val size = batchSize.toInt
+            val expectedSizes = Seq.fill(66 / size)(size) ++ Seq(66 % size).filter(_ > 0)
+            assert(udtfBatchSizes(spark.sql(query)) == expectedSizes)
             // `terminate` rows are joined with the last input row, which may have been written
             // to an earlier batch.
             checkUDTF(spark.sql("SELECT r.a, u.* FROM r, LATERAL terminateUDTF(r.a, r.a) u"))

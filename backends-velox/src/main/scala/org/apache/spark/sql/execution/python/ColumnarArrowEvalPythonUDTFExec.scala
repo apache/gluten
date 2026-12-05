@@ -53,8 +53,8 @@ import scala.collection.mutable
  * As in Spark, the Python worker returns one batch per input row (plus the batches of the
  * `terminate` call), and each batch is joined with its input row. Here, the results of many input
  * rows are coalesced into batches of up to `spark.gluten.sql.columnar.maxBatchSize` rows in
- * Gluten's Arrow memory. Each input row's `requiredChildOutput` values are written once and
- * repeated for each of its output rows.
+ * Gluten's Arrow memory, and larger results are split across batches. Each input row's
+ * `requiredChildOutput` values are written once and repeated for each of its output rows.
  *
  * @param udtf
  *   the Python UDTF, typed as [[Expression]] since PythonUDTF only exists since Spark 3.5.
@@ -161,6 +161,12 @@ case class ColumnarArrowEvalPythonUDTFExec(
           // Index of `left` in the batch being built, or -1 if it isn't written there yet.
           private var leftIndex = -1
           private var typesChecked = false
+          // The Python result being appended, joined with `left`, and its rows not appended yet.
+          // It is owned by the runner and only valid until the next one is requested, so the next
+          // one is only requested once all of its rows are appended.
+          private var pending: StructVector = _
+          private var pendingOffset = 0
+          private var pendingRows = 0
           // A batch built by hasNext() and not returned by next() yet.
           private var unclaimed: ColumnarBatch = _
 
@@ -191,9 +197,34 @@ case class ColumnarArrowEvalPythonUDTFExec(
           }
 
           private def fill(): ColumnarBatch = {
-            while (builder.numRows < maxBatchRows && results.hasNext) {
-              // Owned by the runner and only valid until the next one is requested, so its data
-              // is copied into the builder right away.
+            // A result with more rows than fit in this batch is split across batches.
+            while (builder.numRows < maxBatchRows && (pendingRows > 0 || nextResult())) {
+              if (leftIndex < 0) {
+                leftIndex = builder.addParent(left)
+              }
+              val numRows = math.min(pendingRows, maxBatchRows - builder.numRows)
+              builder.append(leftIndex, pending, pendingOffset, numRows)
+              pendingOffset += numRows
+              pendingRows -= numRows
+              if (pendingRows == 0) {
+                pending = null
+              }
+            }
+            if (builder.numRows == 0) {
+              null
+            } else {
+              // The next batch writes `left` again if more of its results follow.
+              leftIndex = -1
+              builder.build()
+            }
+          }
+
+          /**
+           * Makes the next non-empty Python result `pending`, and its input row `left`. Returns
+           * false if there are no more results.
+           */
+          private def nextResult(): Boolean = {
+            while (results.hasNext) {
               val raw = results.next()
               if (queuedRows.get() > 0) {
                 left = pruneChildForResult(queue.remove()).copy()
@@ -221,19 +252,13 @@ case class ColumnarArrowEvalPythonUDTFExec(
                     "Arrow-enabled Python UDTF returned `terminate` results for a partition " +
                       "without input rows")
                 }
-                if (leftIndex < 0) {
-                  leftIndex = builder.addParent(left)
-                }
-                builder.append(leftIndex, struct, numRows)
+                pending = struct
+                pendingOffset = 0
+                pendingRows = numRows
+                return true
               }
             }
-            if (builder.numRows == 0) {
-              null
-            } else {
-              // The next batch writes `left` again if more of its results follow.
-              leftIndex = -1
-              builder.build()
-            }
+            false
           }
         }
 
@@ -289,19 +314,38 @@ private class UDTFOutputBuilder(parentSchema: StructType, allocator: BufferAlloc
     numParents - 1
   }
 
-  /** Appends the `numRows` rows of `result`, all joined with the parent row `parent`. */
-  def append(parent: Int, result: StructVector, numRows: Int): Unit = {
+  /**
+   * Appends rows `offset` to `offset + numRows - 1` of `result`, all joined with the parent row
+   * `parent`.
+   */
+  def append(parent: Int, result: StructVector, offset: Int, numRows: Int): Unit = {
     val sources = result.getChildrenFromFields.asScala
     if (resultVectors == null) {
-      resultVectors = sources.map {
-        source =>
-          val target = source.getField.createVector(allocator)
-          target.allocateNew()
-          target
-      }.toArray
+      // Each vector is tracked as soon as it is created, so that close() releases it even if a
+      // later one can't be allocated.
+      resultVectors = new Array[FieldVector](sources.size)
+      sources.indices.foreach {
+        i =>
+          resultVectors(i) = sources(i).getField.createVector(allocator)
+          resultVectors(i).allocateNew()
+      }
     }
-    sources.zip(resultVectors).foreach {
-      case (source, target) => source.accept(new VectorAppender(target), null)
+    if (offset == 0 && numRows == result.getValueCount) {
+      sources.zip(resultVectors).foreach {
+        case (source, target) => source.accept(new VectorAppender(target), null)
+      }
+    } else {
+      // Only part of the result fits in the batch.
+      sources.zip(resultVectors).foreach {
+        case (source, target) =>
+          val start = target.getValueCount
+          var i = 0
+          while (i < numRows) {
+            target.copyFromSafe(offset + i, start + i, source)
+            i += 1
+          }
+          target.setValueCount(start + numRows)
+      }
     }
     var i = 0
     while (i < numRows) {
@@ -315,10 +359,18 @@ private class UDTFOutputBuilder(parentSchema: StructType, allocator: BufferAlloc
   def build(): ColumnarBatch = {
     parentWriter.finish()
     val indices = parentIndices.result()
-    val parents = parentRoot.getFieldVectors.asScala.map(repeat(_, indices))
-    val vectors = (parents ++ resultVectors).asJava
+    // Not tracked by the builder, so they are released here if the batch can't be built.
+    val parents = mutable.ArrayBuffer[FieldVector]()
     val batch =
-      new ColumnarBatch(ArrowColumnVectors.wrap(vectors).toArray[ColumnVector], numRows)
+      try {
+        parentRoot.getFieldVectors.asScala.foreach(v => parents += repeat(v, indices))
+        val vectors = (parents ++ resultVectors).asJava
+        new ColumnarBatch(ArrowColumnVectors.wrap(vectors).toArray[ColumnVector], numRows)
+      } catch {
+        case t: Throwable =>
+          parents.foreach(_.close())
+          throw t
+      }
     resultVectors = null
     parentWriter.reset()
     numParents = 0
@@ -332,7 +384,8 @@ private class UDTFOutputBuilder(parentSchema: StructType, allocator: BufferAlloc
       closed = true
       parentRoot.close()
       if (resultVectors != null) {
-        resultVectors.foreach(_.close())
+        // May be partly allocated.
+        resultVectors.filter(_ != null).foreach(_.close())
         resultVectors = null
       }
     }
@@ -340,14 +393,20 @@ private class UDTFOutputBuilder(parentSchema: StructType, allocator: BufferAlloc
 
   private def repeat(source: FieldVector, indices: Array[Int]): FieldVector = {
     val target = source.getField.createVector(allocator)
-    target.setInitialCapacity(indices.length)
-    target.allocateNew()
-    var i = 0
-    while (i < indices.length) {
-      target.copyFromSafe(indices(i), i, source)
-      i += 1
+    try {
+      target.setInitialCapacity(indices.length)
+      target.allocateNew()
+      var i = 0
+      while (i < indices.length) {
+        target.copyFromSafe(indices(i), i, source)
+        i += 1
+      }
+      target.setValueCount(indices.length)
+      target
+    } catch {
+      case t: Throwable =>
+        target.close()
+        throw t
     }
-    target.setValueCount(indices.length)
-    target
   }
 }
