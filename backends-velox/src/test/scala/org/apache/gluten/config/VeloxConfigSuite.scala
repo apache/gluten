@@ -91,4 +91,12 @@ class VeloxConfigSuite extends AnyFunSuite {
     // Not passed when unset, so the native default applies.
     assert(!GlutenConfig.getNativeBackendConf("velox", Map.empty).containsKey(key))
   }
+
+  test("memory reservation block size is passed to the native backend in bytes") {
+    val key = GlutenCoreConfig.COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE.key
+    val conf = GlutenConfig.getNativeBackendConf("velox", Map(key -> "16MB"))
+    assert(conf.get(key) == (16L << 20).toString)
+    // Not passed when unset, so the native default applies.
+    assert(!GlutenConfig.getNativeBackendConf("velox", Map.empty).containsKey(key))
+  }
 }
