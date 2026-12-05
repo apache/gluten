@@ -24,7 +24,7 @@ import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.extensions.ExtensionBuilder
 import org.apache.gluten.substrait.rel.{RelBuilder, RelNode}
 
-import org.apache.spark.sql.catalyst.expressions.{Ascending, Attribute, DenseRank, Expression, Rank, RowNumber, SortOrder}
+import org.apache.spark.sql.catalyst.expressions.{Ascending, Attribute, AttributeSet, DenseRank, Expression, Rank, RowNumber, SortOrder}
 import org.apache.spark.sql.catalyst.plans.physical.{AllTuples, ClusteredDistribution, Distribution, Partitioning}
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.window.{GlutenFinal, GlutenPartial, GlutenWindowGroupLimitMode}
@@ -40,7 +40,8 @@ case class WindowGroupLimitExecTransformer(
     rankLikeFunction: Expression,
     limit: Int,
     mode: GlutenWindowGroupLimitMode,
-    child: SparkPlan)
+    child: SparkPlan,
+    rankOutput: Option[Attribute] = None)
   extends UnaryTransformSupport {
 
   @transient override lazy val metrics =
@@ -52,7 +53,9 @@ case class WindowGroupLimitExecTransformer(
   override def metricsUpdater(): MetricsUpdater =
     BackendsApiManager.getMetricsApiInstance.genWindowTransformerMetricsUpdater(metrics)
 
-  override def output: Seq[Attribute] = child.output
+  override def output: Seq[Attribute] = child.output ++ rankOutput
+
+  override def producedAttributes: AttributeSet = AttributeSet(rankOutput.toSeq)
 
   override def requiredChildDistribution: Seq[Distribution] = mode match {
     case GlutenPartial => super.requiredChildDistribution
@@ -134,6 +137,8 @@ case class WindowGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        mode == GlutenPartial,
+        rankOutput.isDefined,
         extensionNode,
         context,
         operatorId)
@@ -143,9 +148,12 @@ case class WindowGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        mode == GlutenPartial,
+        rankOutput.isDefined,
         RelBuilder.createExtensionNode(originalInputAttributes.asJava),
         context,
-        operatorId)
+        operatorId
+      )
     }
   }
 
