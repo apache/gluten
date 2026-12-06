@@ -78,4 +78,21 @@ runs:
       run: |
         workflow=${GITHUB_WORKFLOW_REF%%@*}
         workflow=${workflow##*/}
-        git push --force origin "HEAD:refs/gluten-ci/${workflow%.*}/${GITHUB_REF_NAME//\//-}"
+        ref="HEAD:refs/gluten-ci/${workflow%.*}/${GITHUB_REF_NAME//\//-}"
+        # GitHub can time out checking workflow permissions even when no workflow
+        # changed. Retry that server-side error, but fail immediately on other errors.
+        for attempt in 1 2 3; do
+          if output=$(git push --force origin "$ref" 2>&1); then
+            printf '%s\n' "$output"
+            exit 0
+          else
+            status=$?
+          fi
+          printf '%s\n' "$output" >&2
+          if [ "$attempt" -eq 3 ] ||
+             [[ "$output" != *"Unable to determine if workflow can be created or updated due to timeout"* ]]; then
+            exit "$status"
+          fi
+          echo "::warning::GitHub timed out checking workflow permissions; retrying push (attempt $((attempt + 1))/3)."
+          sleep $((attempt * 10))
+        done
