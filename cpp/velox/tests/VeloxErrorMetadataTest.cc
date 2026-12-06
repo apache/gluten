@@ -19,6 +19,7 @@
 
 #include "jni/VeloxErrorMetadata.h"
 #include "velox/common/base/VeloxException.h"
+#include "velox/expression/ExpressionExceptionProperties.h"
 
 namespace gluten {
 namespace {
@@ -45,6 +46,19 @@ TEST(VeloxErrorMetadataTest, sparkErrorCondition) {
   EXPECT_EQ(metadata->reason, "division by zero");
   EXPECT_EQ(metadata->diagnostic, error.what());
   EXPECT_EQ(metadata->functionName, "");
+}
+
+TEST(VeloxErrorMetadataTest, functionNameFromExpressionContext) {
+  const auto properties = [](VeloxException::Type /*exceptionType*/,
+                             void* /*arg*/) -> std::shared_ptr<const ExceptionContextProperties> {
+    auto expressionProperties = std::make_shared<ExpressionExceptionProperties>();
+    expressionProperties->functionName = "checked_divide";
+    return expressionProperties;
+  };
+  ExceptionContextSetter context({.arg = nullptr, .propertiesFunc = properties});
+  const auto metadata = describeVeloxError(userError("SPARK:DIVIDE_BY_ZERO"));
+  ASSERT_TRUE(metadata.has_value());
+  EXPECT_EQ(metadata->functionName, "checked_divide");
 }
 
 TEST(VeloxErrorMetadataTest, otherErrorsAreNotDescribed) {

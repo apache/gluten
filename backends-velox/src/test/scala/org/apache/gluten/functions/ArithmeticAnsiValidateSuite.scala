@@ -16,8 +16,9 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.ProjectExecTransformer
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
+import org.apache.gluten.exception.GlutenNativeException
+import org.apache.gluten.execution.{ProjectExecTransformer, VeloxResizeBatchesExec}
 
 import org.apache.spark.{SparkConf, SparkException, SparkThrowable}
 import org.apache.spark.sql.internal.SQLConf
@@ -123,13 +124,24 @@ class ArithmeticAnsiValidateSuite extends FunctionsValidateSuite {
         sql("SELECT 1 AS a, 0 AS b").write.parquet(path.getCanonicalPath)
         withTempView("div_tab") {
           spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("div_tab")
-          // The shuffle reads the translated error from a nested native iterator.
-          val e =
-            intercept[Exception](sql("SELECT a / b AS c FROM div_tab DISTRIBUTE BY c").collect())
-          if (SparkVersionUtil.gteSpark40) {
-            assert(e.isInstanceOf[ArithmeticException with SparkThrowable], e)
+          withSQLConf(
+            SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+            VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "true") {
+            val df = sql("SELECT a / b AS c FROM div_tab DISTRIBUTE BY c")
+            // The batch resizer before the shuffle reads the divide's output through a nested
+            // native iterator, which translates the error before it reaches the resizer.
+            val resizers = df.queryExecution.executedPlan.collect {
+              case r: VeloxResizeBatchesExec => r
+            }
+            assert(resizers.size == 1, df.queryExecution.executedPlan)
+            assert(resizers.head.child.find(_.isInstanceOf[ProjectExecTransformer]).isDefined)
+            val e = intercept[Exception](df.collect())
+            if (SparkVersionUtil.gteSpark40) {
+              assert(e.isInstanceOf[ArithmeticException with SparkThrowable], e)
+            }
+            val sparkError = divideByZeroError(e)
+            assert(sparkError.getCause.isInstanceOf[GlutenNativeException], sparkError.getCause)
           }
-          divideByZeroError(e)
         }
     }
   }

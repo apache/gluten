@@ -20,8 +20,20 @@
 #include <string_view>
 
 #include "velox/common/base/VeloxException.h"
+#include "velox/expression/ExpressionExceptionProperties.h"
 
 namespace gluten {
+
+namespace {
+
+// Velox records the failing function when an error is thrown while evaluating an expression.
+std::string functionNameOf(const facebook::velox::VeloxException& error) {
+  const auto properties =
+      std::dynamic_pointer_cast<const facebook::velox::ExpressionExceptionProperties>(error.properties());
+  return properties == nullptr ? "" : properties->functionName;
+}
+
+} // namespace
 
 std::optional<JniExceptionMetadata> describeVeloxError(const std::exception& error) {
   constexpr std::string_view kSparkErrorCodePrefix = "SPARK:";
@@ -37,7 +49,8 @@ std::optional<JniExceptionMetadata> describeVeloxError(const std::exception& err
   if (condition.empty()) {
     return std::nullopt;
   }
-  return JniExceptionMetadata{"", veloxError->message(), veloxError->what(), std::string(condition)};
+  return JniExceptionMetadata{
+      functionNameOf(*veloxError), veloxError->message(), veloxError->what(), std::string(condition)};
 }
 
 } // namespace gluten

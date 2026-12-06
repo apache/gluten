@@ -175,6 +175,41 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
     }
   }
 
+  test("a Spark exception from a Java input is wrapped unless it was translated by Gluten") {
+    val parameters = Map(
+      "expression" -> "'invalid'",
+      "sourceType" -> "\"STRING\"",
+      "targetType" -> "\"INT\"",
+      "ansiConfig" -> "\"spark.sql.ansi.enabled\"")
+    val original =
+      new SparkNumberFormatException(
+        "CAST_INVALID_INPUT",
+        parameters,
+        Array.empty[QueryContext],
+        "")
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      out =>
+        val actual = intercept[GlutenException] {
+          out.hasNext()
+        }
+        assert(actual.getCause eq original)
+    }
+
+    val translated = new SparkArithmeticException(
+      "DIVIDE_BY_ZERO",
+      Map("config" -> "\"spark.sql.ansi.enabled\""),
+      Array.empty[QueryContext],
+      "")
+    translated.initCause(new GlutenException("native division by zero"))
+    withNativeIterator(failingInput(translated, failInHasNext = true)) {
+      out =>
+        val actual = intercept[SparkArithmeticException] {
+          out.hasNext()
+        }
+        assert(actual eq translated)
+    }
+  }
+
   test("JNI restores Errors as well as Exceptions") {
     val original = new AssertionError("original error")
     withNativeIterator(failingInput(original, failInHasNext = false)) {

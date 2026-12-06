@@ -89,4 +89,11 @@ trait IteratorApi {
       enableCudf: Boolean = false,
       supportsValueStreamDynamicFilter: Boolean = true): Iterator[ColumnarBatch]
   // scalastyle:on argcount
+
+  /**
+   * Translates a native error that NativeErrorTranslator does not translate by its error condition
+   * into the matching Spark exception, with the native error as its cause. Returns null if the
+   * backend does not recognize the error.
+   */
+  def translateNativeError(error: Throwable): RuntimeException = null
 }
