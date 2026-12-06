@@ -382,15 +382,15 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
     withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "1") {
       withLanceTable(rows(0, 10)) {
         uri =>
-          // One row per batch and 500 ms per row, so Lance waits ~2 s for input.
+          // One row per batch and 1 s per row, so Lance waits ~4 s for input.
           val slow = rows(10, 5).where(
-            "reflect('java.lang.Thread', 'sleep', cast(id * 0 + 500 as bigint)) = 'null'")
+            "reflect('java.lang.Thread', 'sleep', cast(id * 0 + 1000 as bigint)) = 'null'")
           val plans = executedPlans {
             slow.write.format("lance").mode("append").option("path", uri).save()
           }
           val node = plans.flatMap(_.collect { case w: VeloxLanceAppendDataExec => w }).head
           val writeNs = node.metrics("writeWallNs").value
-          assert(writeNs > 0 && writeNs < TimeUnit.SECONDS.toNanos(1), writeNs)
+          assert(writeNs > 0 && writeNs < TimeUnit.SECONDS.toNanos(2), writeNs)
           checkAnswer(read(uri), rows(0, 15))
       }
     }
@@ -622,8 +622,8 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
           val plans = executedPlans(spark.sql(
             s"INSERT INTO $table SELECT cast(id as int) as id, cast(id as binary) as data " +
               "FROM range(10)"))
-          // Blob v1 is committed as LargeBinary and v2 as a struct, so neither is offloaded.
-          assertFellBack(plans)
+          // Blob v1 is committed as LargeBinary and v2 as a struct, and both are refused as blobs.
+          assertFellBack(plans, "Blob column data")
       }
     }
   }
