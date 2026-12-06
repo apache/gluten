@@ -73,7 +73,10 @@ object LanceWriteExec {
   /**
    * Builds the batch write once per vanilla node and caches it in a tag. SparkWrite.toBatch opens
    * the table on every call, and the planner offloads a node twice (validate, then replace). The
-   * offloaded node takes the batch write as a constructor argument, so its copies keep it too.
+   * offloaded node takes the batch write as a constructor argument, so its copies keep it too. That
+   * builds it before validation, though only the column check needs it (for the commit schema). So
+   * if the offloaded node fails validation, the table is opened again when AppendDataExec calls
+   * SparkWrite.toBatch to run the write.
    */
   def batchWriteOf(original: V2ExistingTableWriteExec): BatchWrite =
     original.getTagValue(BATCH_WRITE_TAG).getOrElse {
