@@ -58,7 +58,7 @@ Location: InMemoryFileIndex [*]
 ReadSchema: struct<c_custkey:bigint>
 
 (2) ProjectExecTransformer
-Output [2]: [hash(c_custkey#X, 42) AS hash_partition_key#X, c_custkey#X]
+Output [2]: [pmod(hash(c_custkey#X, 42), 1) AS hash_partition_key#X, c_custkey#X]
 Input [1]: [c_custkey#X]
 
 (3) WholeStageCodegenTransformer (X)
@@ -94,7 +94,7 @@ Input [3]: [o_orderkey#X, o_custkey#X, o_comment#X]
 Arguments: ((isnotnull(o_comment#X) AND NOT o_comment#X LIKE %special%requests%) AND isnotnull(o_custkey#X))
 
 (11) ProjectExecTransformer
-Output [3]: [hash(o_custkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_custkey#X]
+Output [3]: [pmod(hash(o_custkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_custkey#X]
 Input [3]: [o_orderkey#X, o_custkey#X, o_comment#X]
 
 (12) WholeStageCodegenTransformer (X)
@@ -147,7 +147,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [c_count#X, count#X]
 
 (23) ProjectExecTransformer
-Output [3]: [hash(c_count#X, 42) AS hash_partition_key#X, c_count#X, count#X]
+Output [3]: [pmod(hash(c_count#X, 42), 1) AS hash_partition_key#X, c_count#X, count#X]
 Input [2]: [c_count#X, count#X]
 
 (24) WholeStageCodegenTransformer (X)

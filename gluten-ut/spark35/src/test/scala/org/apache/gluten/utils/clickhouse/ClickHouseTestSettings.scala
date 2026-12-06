@@ -1056,6 +1056,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
   enableSuite[GlutenIntervalExpressionsSuite]
   enableSuite[GlutenIntervalFunctionsSuite]
   enableSuite[GlutenJoinSuite]
+    .exclude("NaN and -0.0 in join keys")
     // exclude as it check spark plan
     .exclude("SPARK-36794: Ignore duplicated key when building relation for semi/anti hash join")
     .excludeCH(

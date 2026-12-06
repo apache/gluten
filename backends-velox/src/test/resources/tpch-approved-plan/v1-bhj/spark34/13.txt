@@ -106,7 +106,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [c_custkey#X, count#X]
 
 (13) ProjectExecTransformer
-Output [3]: [hash(c_custkey#X, 42) AS hash_partition_key#X, c_custkey#X, count#X]
+Output [3]: [pmod(hash(c_custkey#X, 42), 1) AS hash_partition_key#X, c_custkey#X, count#X]
 Input [2]: [c_custkey#X, count#X]
 
 (14) WholeStageCodegenTransformer (X)
@@ -149,7 +149,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [c_count#X, count#X]
 
 (23) ProjectExecTransformer
-Output [3]: [hash(c_count#X, 42) AS hash_partition_key#X, c_count#X, count#X]
+Output [3]: [pmod(hash(c_count#X, 42), 1) AS hash_partition_key#X, c_count#X, count#X]
 Input [2]: [c_count#X, count#X]
 
 (24) WholeStageCodegenTransformer (X)

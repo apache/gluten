@@ -265,6 +265,7 @@ object ExpressionNames {
 
   // Hash functions
   final val MURMUR3HASH = "murmur3hash"
+  final val COLLATION_AWARE_HASH = "collation_aware_hash"
   final val XXHASH64 = "xxhash64"
   final val MD5 = "md5"
   final val SHA1 = "sha1"

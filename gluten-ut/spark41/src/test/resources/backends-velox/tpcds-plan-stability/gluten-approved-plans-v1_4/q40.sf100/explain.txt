@@ -53,7 +53,7 @@ Input [5]: [cs_warehouse_sk#1, cs_item_sk#2, cs_order_number#3, cs_sales_price#4
 Arguments: ((isnotnull(cs_warehouse_sk#1) AND isnotnull(cs_item_sk#2)) AND velox_might_contain(Subquery scalar-subquery#7, [id=#1], xxhash64(cs_item_sk#2, 42)))
 
 (3) ProjectExecTransformer
-Output [6]: [hash(cs_order_number#3, cs_item_sk#2, 42) AS hash_partition_key#8, cs_warehouse_sk#1, cs_item_sk#2, cs_order_number#3, cs_sales_price#4, cs_sold_date_sk#5]
+Output [6]: [pmod(collation_aware_hash(cs_order_number#3, cs_item_sk#2, 42), 1) AS hash_partition_key#8, cs_warehouse_sk#1, cs_item_sk#2, cs_order_number#3, cs_sales_price#4, cs_sold_date_sk#5]
 Input [5]: [cs_warehouse_sk#1, cs_item_sk#2, cs_order_number#3, cs_sales_price#4, cs_sold_date_sk#5]
 
 (4) WholeStageCodegenTransformer (4)
@@ -85,7 +85,7 @@ Input [4]: [cr_item_sk#9, cr_order_number#10, cr_refunded_cash#11, cr_returned_d
 Arguments: (isnotnull(cr_order_number#10) AND isnotnull(cr_item_sk#9))
 
 (11) ProjectExecTransformer
-Output [4]: [hash(cr_order_number#10, cr_item_sk#9, 42) AS hash_partition_key#13, cr_item_sk#9, cr_order_number#10, cr_refunded_cash#11]
+Output [4]: [pmod(collation_aware_hash(cr_order_number#10, cr_item_sk#9, 42), 1) AS hash_partition_key#13, cr_item_sk#9, cr_order_number#10, cr_refunded_cash#11]
 Input [4]: [cr_item_sk#9, cr_order_number#10, cr_refunded_cash#11, cr_returned_date_sk#12]
 
 (12) WholeStageCodegenTransformer (5)
@@ -216,7 +216,7 @@ Aggregate Attributes [4]: [sum#23, isEmpty#24, sum#25, isEmpty#26]
 Results [6]: [w_state#20, i_item_id#15, sum#27, isEmpty#28, sum#29, isEmpty#30]
 
 (42) ProjectExecTransformer
-Output [7]: [hash(w_state#20, i_item_id#15, 42) AS hash_partition_key#31, w_state#20, i_item_id#15, sum#27, isEmpty#28, sum#29, isEmpty#30]
+Output [7]: [pmod(collation_aware_hash(w_state#20, i_item_id#15, 42), 1) AS hash_partition_key#31, w_state#20, i_item_id#15, sum#27, isEmpty#28, sum#29, isEmpty#30]
 Input [6]: [w_state#20, i_item_id#15, sum#27, isEmpty#28, sum#29, isEmpty#30]
 
 (43) WholeStageCodegenTransformer (9)

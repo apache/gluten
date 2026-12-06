@@ -133,7 +133,7 @@ Join type: Inner
 Join condition: None
 
 (15) ProjectExecTransformer
-Output [7]: [hash(ss_item_sk#1, 42) AS hash_partition_key#12, ss_item_sk#1, ss_sales_price#3, d_year#7, d_moy#8, s_store_name#10, s_company_name#11]
+Output [7]: [pmod(collation_aware_hash(ss_item_sk#1, 42), 1) AS hash_partition_key#12, ss_item_sk#1, ss_sales_price#3, d_year#7, d_moy#8, s_store_name#10, s_company_name#11]
 Input [8]: [ss_item_sk#1, ss_store_sk#2, ss_sales_price#3, d_year#7, d_moy#8, s_store_sk#9, s_store_name#10, s_company_name#11]
 
 (16) WholeStageCodegenTransformer (4)
@@ -165,7 +165,7 @@ Input [3]: [i_item_sk#13, i_brand#14, i_category#15]
 Arguments: ((isnotnull(i_item_sk#13) AND isnotnull(i_category#15)) AND isnotnull(i_brand#14))
 
 (23) ProjectExecTransformer
-Output [4]: [hash(i_item_sk#13, 42) AS hash_partition_key#16, i_item_sk#13, i_brand#14, i_category#15]
+Output [4]: [pmod(collation_aware_hash(i_item_sk#13, 42), 1) AS hash_partition_key#16, i_item_sk#13, i_brand#14, i_category#15]
 Input [3]: [i_item_sk#13, i_brand#14, i_category#15]
 
 (24) WholeStageCodegenTransformer (5)
@@ -203,7 +203,7 @@ Aggregate Attributes [1]: [sum#18]
 Results [7]: [i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum#19]
 
 (32) ProjectExecTransformer
-Output [8]: [hash(i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, 42) AS hash_partition_key#20, i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum#19]
+Output [8]: [pmod(collation_aware_hash(i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, 42), 1) AS hash_partition_key#20, i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum#19]
 Input [7]: [i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum#19]
 
 (33) WholeStageCodegenTransformer (6)
@@ -231,7 +231,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_sales_price#3))#21]
 Results [7]: [i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum(UnscaledValue(ss_sales_price#3))#21]
 
 (39) ProjectExecTransformer
-Output [9]: [hash(i_category#15, i_brand#14, s_store_name#10, s_company_name#11, 42) AS hash_partition_key#22, i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, MakeDecimal(sum(UnscaledValue(ss_sales_price#3))#21,17,2) AS sum_sales#23, MakeDecimal(sum(UnscaledValue(ss_sales_price#3))#21,17,2) AS _w0#24]
+Output [9]: [pmod(collation_aware_hash(i_category#15, i_brand#14, s_store_name#10, s_company_name#11, 42), 1) AS hash_partition_key#22, i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, MakeDecimal(sum(UnscaledValue(ss_sales_price#3))#21,17,2) AS sum_sales#23, MakeDecimal(sum(UnscaledValue(ss_sales_price#3))#21,17,2) AS _w0#24]
 Input [7]: [i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum(UnscaledValue(ss_sales_price#3))#21]
 
 (40) WholeStageCodegenTransformer (7)
@@ -272,7 +272,7 @@ Input [10]: [i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_ye
 Arguments: ((isnotnull(avg_monthly_sales#26) AND (avg_monthly_sales#26 > 0.000000)) AND CASE WHEN (avg_monthly_sales#26 > 0.000000) THEN ((abs((sum_sales#23 - avg_monthly_sales#26)) / avg_monthly_sales#26) > 0.1000000000000000) END)
 
 (50) ProjectExecTransformer
-Output [10]: [hash(i_category#15, i_brand#14, s_store_name#10, s_company_name#11, rn#25, 42) AS hash_partition_key#27, i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum_sales#23, avg_monthly_sales#26, rn#25]
+Output [10]: [pmod(collation_aware_hash(i_category#15, i_brand#14, s_store_name#10, s_company_name#11, rn#25, 42), 1) AS hash_partition_key#27, i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum_sales#23, avg_monthly_sales#26, rn#25]
 Input [10]: [i_category#15, i_brand#14, s_store_name#10, s_company_name#11, d_year#7, d_moy#8, sum_sales#23, _w0#24, rn#25, avg_monthly_sales#26]
 
 (51) WholeStageCodegenTransformer (8)
@@ -309,7 +309,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_sales_price#35))#21]
 Results [7]: [i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_year#32, d_moy#33, sum(UnscaledValue(ss_sales_price#35))#21]
 
 (60) ProjectExecTransformer
-Output [8]: [hash(i_category#28, i_brand#29, s_store_name#30, s_company_name#31, 42) AS hash_partition_key#36, i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_year#32, d_moy#33, MakeDecimal(sum(UnscaledValue(ss_sales_price#35))#21,17,2) AS sum_sales#37]
+Output [8]: [pmod(collation_aware_hash(i_category#28, i_brand#29, s_store_name#30, s_company_name#31, 42), 1) AS hash_partition_key#36, i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_year#32, d_moy#33, MakeDecimal(sum(UnscaledValue(ss_sales_price#35))#21,17,2) AS sum_sales#37]
 Input [7]: [i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_year#32, d_moy#33, sum(UnscaledValue(ss_sales_price#35))#21]
 
 (61) WholeStageCodegenTransformer (15)
@@ -338,7 +338,7 @@ Input [7]: [i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_yea
 Arguments: [rank(d_year#32, d_moy#33) windowspecdefinition(i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_year#32 ASC NULLS FIRST, d_moy#33 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rn#38], [i_category#28, i_brand#29, s_store_name#30, s_company_name#31], [d_year#32 ASC NULLS FIRST, d_moy#33 ASC NULLS FIRST]
 
 (68) ProjectExecTransformer
-Output [7]: [hash(i_category#28, i_brand#29, s_store_name#30, s_company_name#31, (rn#38 + 1), 42) AS hash_partition_key#39, i_category#28, i_brand#29, s_store_name#30, s_company_name#31, sum_sales#37, rn#38]
+Output [7]: [pmod(collation_aware_hash(i_category#28, i_brand#29, s_store_name#30, s_company_name#31, (rn#38 + 1), 42), 1) AS hash_partition_key#39, i_category#28, i_brand#29, s_store_name#30, s_company_name#31, sum_sales#37, rn#38]
 Input [8]: [i_category#28, i_brand#29, s_store_name#30, s_company_name#31, d_year#32, d_moy#33, sum_sales#37, rn#38]
 
 (69) WholeStageCodegenTransformer (16)
@@ -386,7 +386,7 @@ Input [7]: [i_category#40, i_brand#41, s_store_name#42, s_company_name#43, d_yea
 Arguments: [rank(d_year#44, d_moy#45) windowspecdefinition(i_category#40, i_brand#41, s_store_name#42, s_company_name#43, d_year#44 ASC NULLS FIRST, d_moy#45 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rn#47], [i_category#40, i_brand#41, s_store_name#42, s_company_name#43], [d_year#44 ASC NULLS FIRST, d_moy#45 ASC NULLS FIRST]
 
 (81) ProjectExecTransformer
-Output [7]: [hash(i_category#40, i_brand#41, s_store_name#42, s_company_name#43, (rn#47 - 1), 42) AS hash_partition_key#48, i_category#40, i_brand#41, s_store_name#42, s_company_name#43, sum_sales#46, rn#47]
+Output [7]: [pmod(collation_aware_hash(i_category#40, i_brand#41, s_store_name#42, s_company_name#43, (rn#47 - 1), 42), 1) AS hash_partition_key#48, i_category#40, i_brand#41, s_store_name#42, s_company_name#43, sum_sales#46, rn#47]
 Input [8]: [i_category#40, i_brand#41, s_store_name#42, s_company_name#43, d_year#44, d_moy#45, sum_sales#46, rn#47]
 
 (82) WholeStageCodegenTransformer (24)

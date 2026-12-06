@@ -101,7 +101,7 @@ Aggregate Attributes [1]: [sum#12]
 Results [4]: [d_year#10, i_category_id#6, i_category#7, sum#13]
 
 (18) ProjectExecTransformer
-Output [5]: [hash(d_year#10, i_category_id#6, i_category#7, 42) AS hash_partition_key#14, d_year#10, i_category_id#6, i_category#7, sum#13]
+Output [5]: [pmod(collation_aware_hash(d_year#10, i_category_id#6, i_category#7, 42), 1) AS hash_partition_key#14, d_year#10, i_category_id#6, i_category#7, sum#13]
 Input [4]: [d_year#10, i_category_id#6, i_category#7, sum#13]
 
 (19) WholeStageCodegenTransformer (4)

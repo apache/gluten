@@ -220,7 +220,7 @@ Aggregate Attributes [2]: [sum#20, isEmpty#21]
 Results [5]: [supp_nation#16, cust_nation#17, l_year#18, sum#22, isEmpty#23]
 
 (41) ProjectExecTransformer
-Output [6]: [hash(supp_nation#16, cust_nation#17, l_year#18, 42) AS hash_partition_key#24, supp_nation#16, cust_nation#17, l_year#18, sum#22, isEmpty#23]
+Output [6]: [pmod(collation_aware_hash(supp_nation#16, cust_nation#17, l_year#18, 42), 1) AS hash_partition_key#24, supp_nation#16, cust_nation#17, l_year#18, sum#22, isEmpty#23]
 Input [5]: [supp_nation#16, cust_nation#17, l_year#18, sum#22, isEmpty#23]
 
 (42) WholeStageCodegenTransformer (6)

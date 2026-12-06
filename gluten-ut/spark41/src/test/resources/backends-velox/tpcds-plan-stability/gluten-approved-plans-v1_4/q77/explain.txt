@@ -194,7 +194,7 @@ Aggregate Attributes [2]: [sum#10, sum#11]
 Results [3]: [s_store_sk#7, sum#12, sum#13]
 
 (17) ProjectExecTransformer
-Output [4]: [hash(s_store_sk#7, 42) AS hash_partition_key#14, s_store_sk#7, sum#12, sum#13]
+Output [4]: [pmod(collation_aware_hash(s_store_sk#7, 42), 1) AS hash_partition_key#14, s_store_sk#7, sum#12, sum#13]
 Input [3]: [s_store_sk#7, sum#12, sum#13]
 
 (18) WholeStageCodegenTransformer (4)
@@ -283,7 +283,7 @@ Aggregate Attributes [2]: [sum#27, sum#28]
 Results [3]: [s_store_sk#24, sum#29, sum#30]
 
 (38) ProjectExecTransformer
-Output [4]: [hash(s_store_sk#24, 42) AS hash_partition_key#31, s_store_sk#24, sum#29, sum#30]
+Output [4]: [pmod(collation_aware_hash(s_store_sk#24, 42), 1) AS hash_partition_key#31, s_store_sk#24, sum#29, sum#30]
 Input [3]: [s_store_sk#24, sum#29, sum#30]
 
 (39) WholeStageCodegenTransformer (8)
@@ -376,7 +376,7 @@ Aggregate Attributes [2]: [sum#47, sum#48]
 Results [3]: [cs_call_center_sk#40, sum#49, sum#50]
 
 (60) ProjectExecTransformer
-Output [4]: [hash(cs_call_center_sk#40, 42) AS hash_partition_key#51, cs_call_center_sk#40, sum#49, sum#50]
+Output [4]: [pmod(collation_aware_hash(cs_call_center_sk#40, 42), 1) AS hash_partition_key#51, cs_call_center_sk#40, sum#49, sum#50]
 Input [3]: [cs_call_center_sk#40, sum#49, sum#50]
 
 (61) WholeStageCodegenTransformer (13)
@@ -568,7 +568,7 @@ Aggregate Attributes [2]: [sum#81, sum#82]
 Results [3]: [wp_web_page_sk#78, sum#83, sum#84]
 
 (105) ProjectExecTransformer
-Output [4]: [hash(wp_web_page_sk#78, 42) AS hash_partition_key#85, wp_web_page_sk#78, sum#83, sum#84]
+Output [4]: [pmod(collation_aware_hash(wp_web_page_sk#78, 42), 1) AS hash_partition_key#85, wp_web_page_sk#78, sum#83, sum#84]
 Input [3]: [wp_web_page_sk#78, sum#83, sum#84]
 
 (106) WholeStageCodegenTransformer (22)
@@ -657,7 +657,7 @@ Aggregate Attributes [2]: [sum#98, sum#99]
 Results [3]: [wp_web_page_sk#95, sum#100, sum#101]
 
 (126) ProjectExecTransformer
-Output [4]: [hash(wp_web_page_sk#95, 42) AS hash_partition_key#102, wp_web_page_sk#95, sum#100, sum#101]
+Output [4]: [pmod(collation_aware_hash(wp_web_page_sk#95, 42), 1) AS hash_partition_key#102, wp_web_page_sk#95, sum#100, sum#101]
 Input [3]: [wp_web_page_sk#95, sum#100, sum#101]
 
 (127) WholeStageCodegenTransformer (26)
@@ -737,7 +737,7 @@ Aggregate Attributes [6]: [sum#114, isEmpty#115, sum#116, isEmpty#117, sum#118, 
 Results [9]: [channel#111, id#112, spark_grouping_id#113, sum#120, isEmpty#121, sum#122, isEmpty#123, sum#124, isEmpty#125]
 
 (146) ProjectExecTransformer
-Output [10]: [hash(channel#111, id#112, spark_grouping_id#113, 42) AS hash_partition_key#126, channel#111, id#112, spark_grouping_id#113, sum#120, isEmpty#121, sum#122, isEmpty#123, sum#124, isEmpty#125]
+Output [10]: [pmod(collation_aware_hash(channel#111, id#112, spark_grouping_id#113, 42), 1) AS hash_partition_key#126, channel#111, id#112, spark_grouping_id#113, sum#120, isEmpty#121, sum#122, isEmpty#123, sum#124, isEmpty#125]
 Input [9]: [channel#111, id#112, spark_grouping_id#113, sum#120, isEmpty#121, sum#122, isEmpty#123, sum#124, isEmpty#125]
 
 (147) WholeStageCodegenTransformer (29)

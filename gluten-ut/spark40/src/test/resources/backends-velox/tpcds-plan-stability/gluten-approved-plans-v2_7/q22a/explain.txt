@@ -177,7 +177,7 @@ Aggregate Attributes [2]: [sum#13, count#14]
 Results [6]: [i_product_name#11, i_brand#8, i_class#9, i_category#10, sum#15, count#16]
 
 (25) ProjectExecTransformer
-Output [7]: [hash(i_product_name#11, i_brand#8, i_class#9, i_category#10, 42) AS hash_partition_key#17, i_product_name#11, i_brand#8, i_class#9, i_category#10, sum#15, count#16]
+Output [7]: [pmod(collation_aware_hash(i_product_name#11, i_brand#8, i_class#9, i_category#10, 42), 1) AS hash_partition_key#17, i_product_name#11, i_brand#8, i_class#9, i_category#10, sum#15, count#16]
 Input [6]: [i_product_name#11, i_brand#8, i_class#9, i_category#10, sum#15, count#16]
 
 (26) WholeStageCodegenTransformer (5)
@@ -243,7 +243,7 @@ Aggregate Attributes [2]: [sum#34, count#35]
 Results [5]: [i_product_name#26, i_brand#27, i_class#28, sum#36, count#37]
 
 (40) ProjectExecTransformer
-Output [6]: [hash(i_product_name#26, i_brand#27, i_class#28, 42) AS hash_partition_key#38, i_product_name#26, i_brand#27, i_class#28, sum#36, count#37]
+Output [6]: [pmod(collation_aware_hash(i_product_name#26, i_brand#27, i_class#28, 42), 1) AS hash_partition_key#38, i_product_name#26, i_brand#27, i_class#28, sum#36, count#37]
 Input [5]: [i_product_name#26, i_brand#27, i_class#28, sum#36, count#37]
 
 (41) WholeStageCodegenTransformer (12)
@@ -306,7 +306,7 @@ Aggregate Attributes [2]: [sum#50, count#51]
 Results [4]: [i_product_name#42, i_brand#43, sum#52, count#53]
 
 (55) ProjectExecTransformer
-Output [5]: [hash(i_product_name#42, i_brand#43, 42) AS hash_partition_key#54, i_product_name#42, i_brand#43, sum#52, count#53]
+Output [5]: [pmod(collation_aware_hash(i_product_name#42, i_brand#43, 42), 1) AS hash_partition_key#54, i_product_name#42, i_brand#43, sum#52, count#53]
 Input [4]: [i_product_name#42, i_brand#43, sum#52, count#53]
 
 (56) WholeStageCodegenTransformer (19)
@@ -369,7 +369,7 @@ Aggregate Attributes [2]: [sum#67, count#68]
 Results [3]: [i_product_name#59, sum#69, count#70]
 
 (70) ProjectExecTransformer
-Output [4]: [hash(i_product_name#59, 42) AS hash_partition_key#71, i_product_name#59, sum#69, count#70]
+Output [4]: [pmod(collation_aware_hash(i_product_name#59, 42), 1) AS hash_partition_key#71, i_product_name#59, sum#69, count#70]
 Input [3]: [i_product_name#59, sum#69, count#70]
 
 (71) WholeStageCodegenTransformer (26)

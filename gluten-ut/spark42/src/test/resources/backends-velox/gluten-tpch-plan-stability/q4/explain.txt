@@ -84,7 +84,7 @@ Aggregate Attributes [1]: [count#7]
 Results [2]: [o_orderpriority#3, count#8]
 
 (14) ProjectExecTransformer
-Output [3]: [hash(o_orderpriority#3, 42) AS hash_partition_key#9, o_orderpriority#3, count#8]
+Output [3]: [pmod(collation_aware_hash(o_orderpriority#3, 42), 1) AS hash_partition_key#9, o_orderpriority#3, count#8]
 Input [2]: [o_orderpriority#3, count#8]
 
 (15) WholeStageCodegenTransformer (2)

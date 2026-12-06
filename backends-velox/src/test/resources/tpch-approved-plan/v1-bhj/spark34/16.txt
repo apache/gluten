@@ -111,7 +111,7 @@ Aggregate Attributes: []
 Results [4]: [p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
 
 (13) ProjectExecTransformer
-Output [5]: [hash(p_brand#X, p_type#X, p_size#X, ps_suppkey#X, 42) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
+Output [5]: [pmod(hash(p_brand#X, p_type#X, p_size#X, ps_suppkey#X, 42), 1) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
 Input [4]: [p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
 
 (14) WholeStageCodegenTransformer (X)
@@ -150,7 +150,7 @@ Aggregate Attributes [1]: [count(ps_suppkey#X)#X]
 Results [4]: [p_brand#X, p_type#X, p_size#X, count#X]
 
 (22) ProjectExecTransformer
-Output [5]: [hash(p_brand#X, p_type#X, p_size#X, 42) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, count#X]
+Output [5]: [pmod(hash(p_brand#X, p_type#X, p_size#X, 42), 1) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, count#X]
 Input [4]: [p_brand#X, p_type#X, p_size#X, count#X]
 
 (23) WholeStageCodegenTransformer (X)

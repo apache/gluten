@@ -48,7 +48,7 @@ Input [4]: [l_partkey#X, l_extendedprice#X, l_discount#X, l_shipdate#X]
 Arguments: (((isnotnull(l_shipdate#X) AND (l_shipdate#X >= 1995-09-01)) AND (l_shipdate#X < 1995-10-01)) AND isnotnull(l_partkey#X))
 
 (3) ProjectExecTransformer
-Output [4]: [hash(l_partkey#X, 42) AS hash_partition_key#X, l_partkey#X, l_extendedprice#X, l_discount#X]
+Output [4]: [pmod(hash(l_partkey#X, 42), 1) AS hash_partition_key#X, l_partkey#X, l_extendedprice#X, l_discount#X]
 Input [4]: [l_partkey#X, l_extendedprice#X, l_discount#X, l_shipdate#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -84,7 +84,7 @@ Input [2]: [p_partkey#X, p_type#X]
 Arguments: isnotnull(p_partkey#X)
 
 (12) ProjectExecTransformer
-Output [3]: [hash(p_partkey#X, 42) AS hash_partition_key#X, p_partkey#X, p_type#X]
+Output [3]: [pmod(hash(p_partkey#X, 42), 1) AS hash_partition_key#X, p_partkey#X, p_type#X]
 Input [2]: [p_partkey#X, p_type#X]
 
 (13) WholeStageCodegenTransformer (X)

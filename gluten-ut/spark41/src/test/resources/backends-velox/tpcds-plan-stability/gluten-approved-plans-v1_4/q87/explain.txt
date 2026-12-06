@@ -134,7 +134,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#8, c_first_name#7, d_date#5]
 
 (17) ProjectExecTransformer
-Output [4]: [hash(c_last_name#8, c_first_name#7, d_date#5, 42) AS hash_partition_key#9, c_last_name#8, c_first_name#7, d_date#5]
+Output [4]: [pmod(collation_aware_hash(c_last_name#8, c_first_name#7, d_date#5, 42), 1) AS hash_partition_key#9, c_last_name#8, c_first_name#7, d_date#5]
 Input [3]: [c_last_name#8, c_first_name#7, d_date#5]
 
 (18) WholeStageCodegenTransformer (4)
@@ -219,7 +219,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#16, c_first_name#15, d_date#13]
 
 (37) ProjectExecTransformer
-Output [4]: [hash(c_last_name#16, c_first_name#15, d_date#13, 42) AS hash_partition_key#17, c_last_name#16, c_first_name#15, d_date#13]
+Output [4]: [pmod(collation_aware_hash(c_last_name#16, c_first_name#15, d_date#13, 42), 1) AS hash_partition_key#17, c_last_name#16, c_first_name#15, d_date#13]
 Input [3]: [c_last_name#16, c_first_name#15, d_date#13]
 
 (38) WholeStageCodegenTransformer (8)
@@ -324,7 +324,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#24, c_first_name#23, d_date#21]
 
 (62) ProjectExecTransformer
-Output [4]: [hash(c_last_name#24, c_first_name#23, d_date#21, 42) AS hash_partition_key#25, c_last_name#24, c_first_name#23, d_date#21]
+Output [4]: [pmod(collation_aware_hash(c_last_name#24, c_first_name#23, d_date#21, 42), 1) AS hash_partition_key#25, c_last_name#24, c_first_name#23, d_date#21]
 Input [3]: [c_last_name#24, c_first_name#23, d_date#21]
 
 (63) WholeStageCodegenTransformer (13)

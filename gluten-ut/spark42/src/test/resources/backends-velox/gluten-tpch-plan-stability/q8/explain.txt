@@ -331,7 +331,7 @@ Aggregate Attributes [4]: [sum#24, isEmpty#25, sum#26, isEmpty#27]
 Results [5]: [o_year#21, sum#28, isEmpty#29, sum#30, isEmpty#31]
 
 (62) ProjectExecTransformer
-Output [6]: [hash(o_year#21, 42) AS hash_partition_key#32, o_year#21, sum#28, isEmpty#29, sum#30, isEmpty#31]
+Output [6]: [pmod(collation_aware_hash(o_year#21, 42), 1) AS hash_partition_key#32, o_year#21, sum#28, isEmpty#29, sum#30, isEmpty#31]
 Input [5]: [o_year#21, sum#28, isEmpty#29, sum#30, isEmpty#31]
 
 (63) WholeStageCodegenTransformer (8)

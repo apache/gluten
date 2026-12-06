@@ -311,7 +311,7 @@ Aggregate Attributes [6]: [sum#33, count#34, sum#35, count#36, sum#37, count#38]
 Results [7]: [r_reason_desc#30, sum#39, count#40, sum#41, count#42, sum#43, count#44]
 
 (59) ProjectExecTransformer
-Output [8]: [hash(r_reason_desc#30, 42) AS hash_partition_key#45, r_reason_desc#30, sum#39, count#40, sum#41, count#42, sum#43, count#44]
+Output [8]: [pmod(collation_aware_hash(r_reason_desc#30, 42), 1) AS hash_partition_key#45, r_reason_desc#30, sum#39, count#40, sum#41, count#42, sum#43, count#44]
 Input [7]: [r_reason_desc#30, sum#39, count#40, sum#41, count#42, sum#43, count#44]
 
 (60) WholeStageCodegenTransformer (9)

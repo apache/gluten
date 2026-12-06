@@ -944,7 +944,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // Test for vanilla spark codegen, not apply for Gluten
     .exclude("SPARK-43876: Enable fast hashmap for distinct queries")
     .exclude(
-      "SPARK-26021: NaN and -0.0 in grouping expressions", // NaN case
       // Replaced with another test.
       "SPARK-19471: AggregationIterator does not initialize the generated result projection" +
         " before using it",

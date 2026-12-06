@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
+import org.apache.spark.sql.execution.{ColumnarShuffleExchangeExec, ProjectExec}
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.SortMergeJoinExec
 import org.apache.spark.sql.internal.SQLConf
@@ -35,6 +35,22 @@ class GlutenCollationShuffleSuite extends VeloxWholeStageTransformerSuite {
     .set(SQLConf.AUTO_BROADCASTJOIN_THRESHOLD.key, "-1")
     .set(SQLConf.SHUFFLE_PARTITIONS.key, "17")
     .set(GlutenConfig.COLUMNAR_FORCE_SHUFFLED_HASH_JOIN_ENABLED.key, "false")
+
+  test("integral and binary-collation string keys use native Spark partition IDs") {
+    val query =
+      """SELECT id, k, spark_partition_id() FROM (
+        |  SELECT /*+ REPARTITION(17, id, k) */ id, CAST(id AS STRING) AS k
+        |  FROM range(-20, 20, 1, 2)
+        |)""".stripMargin
+    runQueryAndCompare(query) {
+      df =>
+        val plan = df.queryExecution.executedPlan
+        val exchange = plan.collectFirst { case e: ColumnarShuffleExchangeExec => e }
+          .getOrElse(fail(plan.treeString))
+        assert(exchange.child.output.head.name == "hash_partition_key", plan.treeString)
+        assert(!exchange.child.exists(_.isInstanceOf[ProjectExec]), plan.treeString)
+    }
+  }
 
   testWithMinSparkVersion("mixed shuffle joins strings with an explicit collation", "4.0") {
     withTable("binary_keys", "lcase_keys") {

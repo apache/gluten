@@ -271,7 +271,7 @@ Input [12]: [ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_ad
 Arguments: ((((((((isnotnull(ss_item_sk#1) AND isnotnull(ss_ticket_number#8)) AND isnotnull(ss_store_sk#6)) AND isnotnull(ss_customer_sk#2)) AND isnotnull(ss_cdemo_sk#3)) AND isnotnull(ss_promo_sk#7)) AND isnotnull(ss_hdemo_sk#4)) AND isnotnull(ss_addr_sk#5)) AND velox_might_contain(Subquery scalar-subquery#14, [id=#1], xxhash64(ss_item_sk#1, 42)))
 
 (3) ProjectExecTransformer
-Output [13]: [hash(ss_item_sk#1, ss_ticket_number#8, 42) AS hash_partition_key#15, ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_store_sk#6, ss_promo_sk#7, ss_ticket_number#8, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, ss_sold_date_sk#12]
+Output [13]: [pmod(collation_aware_hash(ss_item_sk#1, ss_ticket_number#8, 42), 1) AS hash_partition_key#15, ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_store_sk#6, ss_promo_sk#7, ss_ticket_number#8, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, ss_sold_date_sk#12]
 Input [12]: [ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_store_sk#6, ss_promo_sk#7, ss_ticket_number#8, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, ss_sold_date_sk#12]
 
 (4) WholeStageCodegenTransformer (4)
@@ -303,7 +303,7 @@ Input [3]: [sr_item_sk#16, sr_ticket_number#17, sr_returned_date_sk#18]
 Arguments: (isnotnull(sr_item_sk#16) AND isnotnull(sr_ticket_number#17))
 
 (11) ProjectExecTransformer
-Output [3]: [hash(sr_item_sk#16, sr_ticket_number#17, 42) AS hash_partition_key#19, sr_item_sk#16, sr_ticket_number#17]
+Output [3]: [pmod(collation_aware_hash(sr_item_sk#16, sr_ticket_number#17, 42), 1) AS hash_partition_key#19, sr_item_sk#16, sr_ticket_number#17]
 Input [3]: [sr_item_sk#16, sr_ticket_number#17, sr_returned_date_sk#18]
 
 (12) WholeStageCodegenTransformer (5)
@@ -345,7 +345,7 @@ Input [4]: [cs_item_sk#20, cs_order_number#21, cs_ext_list_price#22, cs_sold_dat
 Arguments: (isnotnull(cs_item_sk#20) AND isnotnull(cs_order_number#21))
 
 (21) ProjectExecTransformer
-Output [4]: [hash(cs_item_sk#20, cs_order_number#21, 42) AS hash_partition_key#24, cs_item_sk#20, cs_order_number#21, cs_ext_list_price#22]
+Output [4]: [pmod(collation_aware_hash(cs_item_sk#20, cs_order_number#21, 42), 1) AS hash_partition_key#24, cs_item_sk#20, cs_order_number#21, cs_ext_list_price#22]
 Input [4]: [cs_item_sk#20, cs_order_number#21, cs_ext_list_price#22, cs_sold_date_sk#23]
 
 (22) WholeStageCodegenTransformer (6)
@@ -377,7 +377,7 @@ Input [6]: [cr_item_sk#25, cr_order_number#26, cr_refunded_cash#27, cr_reversed_
 Arguments: (isnotnull(cr_item_sk#25) AND isnotnull(cr_order_number#26))
 
 (29) ProjectExecTransformer
-Output [6]: [hash(cr_item_sk#25, cr_order_number#26, 42) AS hash_partition_key#31, cr_item_sk#25, cr_order_number#26, cr_refunded_cash#27, cr_reversed_charge#28, cr_store_credit#29]
+Output [6]: [pmod(collation_aware_hash(cr_item_sk#25, cr_order_number#26, 42), 1) AS hash_partition_key#31, cr_item_sk#25, cr_order_number#26, cr_refunded_cash#27, cr_reversed_charge#28, cr_store_credit#29]
 Input [6]: [cr_item_sk#25, cr_order_number#26, cr_refunded_cash#27, cr_reversed_charge#28, cr_store_credit#29, cr_returned_date_sk#30]
 
 (30) WholeStageCodegenTransformer (7)
@@ -415,7 +415,7 @@ Aggregate Attributes [3]: [sum#34, sum#35, isEmpty#36]
 Results [4]: [cs_item_sk#20, sum#37, sum#38, isEmpty#39]
 
 (38) ProjectExecTransformer
-Output [5]: [hash(cs_item_sk#20, 42) AS hash_partition_key#40, cs_item_sk#20, sum#37, sum#38, isEmpty#39]
+Output [5]: [pmod(collation_aware_hash(cs_item_sk#20, 42), 1) AS hash_partition_key#40, cs_item_sk#20, sum#37, sum#38, isEmpty#39]
 Input [4]: [cs_item_sk#20, sum#37, sum#38, isEmpty#39]
 
 (39) WholeStageCodegenTransformer (8)
@@ -529,7 +529,7 @@ Join type: Inner
 Join condition: None
 
 (66) ProjectExecTransformer
-Output [13]: [hash(ss_customer_sk#2, 42) AS hash_partition_key#50, ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49]
+Output [13]: [pmod(collation_aware_hash(ss_customer_sk#2, 42), 1) AS hash_partition_key#50, ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49]
 Input [14]: [ss_item_sk#1, ss_customer_sk#2, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_store_sk#6, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_sk#47, s_store_name#48, s_zip#49]
 
 (67) WholeStageCodegenTransformer (12)
@@ -561,7 +561,7 @@ Input [6]: [c_customer_sk#51, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_cu
 Arguments: (((((isnotnull(c_customer_sk#51) AND isnotnull(c_first_sales_date_sk#56)) AND isnotnull(c_first_shipto_date_sk#55)) AND isnotnull(c_current_cdemo_sk#52)) AND isnotnull(c_current_hdemo_sk#53)) AND isnotnull(c_current_addr_sk#54))
 
 (74) ProjectExecTransformer
-Output [7]: [hash(c_customer_sk#51, 42) AS hash_partition_key#57, c_customer_sk#51, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, c_first_shipto_date_sk#55, c_first_sales_date_sk#56]
+Output [7]: [pmod(collation_aware_hash(c_customer_sk#51, 42), 1) AS hash_partition_key#57, c_customer_sk#51, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, c_first_shipto_date_sk#55, c_first_sales_date_sk#56]
 Input [6]: [c_customer_sk#51, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, c_first_shipto_date_sk#55, c_first_sales_date_sk#56]
 
 (75) WholeStageCodegenTransformer (13)
@@ -642,7 +642,7 @@ Join type: Inner
 Join condition: None
 
 (94) ProjectExecTransformer
-Output [17]: [hash(ss_cdemo_sk#3, 42) AS hash_partition_key#62, ss_item_sk#1, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, d_year#59, d_year#61]
+Output [17]: [pmod(collation_aware_hash(ss_cdemo_sk#3, 42), 1) AS hash_partition_key#62, ss_item_sk#1, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, d_year#59, d_year#61]
 Input [18]: [ss_item_sk#1, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, c_first_shipto_date_sk#55, d_year#59, d_date_sk#60, d_year#61]
 
 (95) WholeStageCodegenTransformer (16)
@@ -674,7 +674,7 @@ Input [2]: [cd_demo_sk#63, cd_marital_status#64]
 Arguments: (isnotnull(cd_demo_sk#63) AND isnotnull(cd_marital_status#64))
 
 (102) ProjectExecTransformer
-Output [3]: [hash(cd_demo_sk#63, 42) AS hash_partition_key#65, cd_demo_sk#63, cd_marital_status#64]
+Output [3]: [pmod(collation_aware_hash(cd_demo_sk#63, 42), 1) AS hash_partition_key#65, cd_demo_sk#63, cd_marital_status#64]
 Input [2]: [cd_demo_sk#63, cd_marital_status#64]
 
 (103) WholeStageCodegenTransformer (17)
@@ -701,7 +701,7 @@ Join type: Inner
 Join condition: None
 
 (109) ProjectExecTransformer
-Output [17]: [hash(c_current_cdemo_sk#52, 42) AS hash_partition_key#66, ss_item_sk#1, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, d_year#59, d_year#61, cd_marital_status#64]
+Output [17]: [pmod(collation_aware_hash(c_current_cdemo_sk#52, 42), 1) AS hash_partition_key#66, ss_item_sk#1, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, d_year#59, d_year#61, cd_marital_status#64]
 Input [18]: [ss_item_sk#1, ss_cdemo_sk#3, ss_hdemo_sk#4, ss_addr_sk#5, ss_promo_sk#7, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_cdemo_sk#52, c_current_hdemo_sk#53, c_current_addr_sk#54, d_year#59, d_year#61, cd_demo_sk#63, cd_marital_status#64]
 
 (110) WholeStageCodegenTransformer (18)
@@ -826,7 +826,7 @@ Join type: Inner
 Join condition: None
 
 (140) ProjectExecTransformer
-Output [14]: [hash(ss_addr_sk#5, 42) AS hash_partition_key#74, ss_item_sk#1, ss_addr_sk#5, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_addr_sk#54, d_year#59, d_year#61, hd_income_band_sk#71, hd_income_band_sk#73]
+Output [14]: [pmod(collation_aware_hash(ss_addr_sk#5, 42), 1) AS hash_partition_key#74, ss_item_sk#1, ss_addr_sk#5, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_addr_sk#54, d_year#59, d_year#61, hd_income_band_sk#71, hd_income_band_sk#73]
 Input [15]: [ss_item_sk#1, ss_addr_sk#5, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_hdemo_sk#53, c_current_addr_sk#54, d_year#59, d_year#61, hd_income_band_sk#71, hd_demo_sk#72, hd_income_band_sk#73]
 
 (141) WholeStageCodegenTransformer (23)
@@ -858,7 +858,7 @@ Input [5]: [ca_address_sk#75, ca_street_number#76, ca_street_name#77, ca_city#78
 Arguments: isnotnull(ca_address_sk#75)
 
 (148) ProjectExecTransformer
-Output [6]: [hash(ca_address_sk#75, 42) AS hash_partition_key#80, ca_address_sk#75, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79]
+Output [6]: [pmod(collation_aware_hash(ca_address_sk#75, 42), 1) AS hash_partition_key#80, ca_address_sk#75, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79]
 Input [5]: [ca_address_sk#75, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79]
 
 (149) WholeStageCodegenTransformer (24)
@@ -885,7 +885,7 @@ Join type: Inner
 Join condition: None
 
 (155) ProjectExecTransformer
-Output [17]: [hash(c_current_addr_sk#54, 42) AS hash_partition_key#81, ss_item_sk#1, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_addr_sk#54, d_year#59, d_year#61, hd_income_band_sk#71, hd_income_band_sk#73, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79]
+Output [17]: [pmod(collation_aware_hash(c_current_addr_sk#54, 42), 1) AS hash_partition_key#81, ss_item_sk#1, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_addr_sk#54, d_year#59, d_year#61, hd_income_band_sk#71, hd_income_band_sk#73, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79]
 Input [18]: [ss_item_sk#1, ss_addr_sk#5, ss_wholesale_cost#9, ss_list_price#10, ss_coupon_amt#11, d_year#46, s_store_name#48, s_zip#49, c_current_addr_sk#54, d_year#59, d_year#61, hd_income_band_sk#71, hd_income_band_sk#73, ca_address_sk#75, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79]
 
 (156) WholeStageCodegenTransformer (25)
@@ -1025,7 +1025,7 @@ Aggregate Attributes [4]: [count#96, sum#97, sum#98, sum#99]
 Results [19]: [i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count#100, sum#101, sum#102, sum#103]
 
 (189) ProjectExecTransformer
-Output [20]: [hash(i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, 42) AS hash_partition_key#104, i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count#100, sum#101, sum#102, sum#103]
+Output [20]: [pmod(collation_aware_hash(i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, 42), 1) AS hash_partition_key#104, i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count#100, sum#101, sum#102, sum#103]
 Input [19]: [i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count#100, sum#101, sum#102, sum#103]
 
 (190) WholeStageCodegenTransformer (30)
@@ -1053,7 +1053,7 @@ Aggregate Attributes [4]: [count(1)#105, sum(UnscaledValue(ss_wholesale_cost#9))
 Results [19]: [i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#9))#106, sum(UnscaledValue(ss_list_price#10))#107, sum(UnscaledValue(ss_coupon_amt#11))#108]
 
 (196) ProjectExecTransformer
-Output [18]: [hash(i_item_sk#89, s_store_name#48, s_zip#49, 42) AS hash_partition_key#109, i_product_name#92 AS product_name#110, i_item_sk#89 AS item_sk#111, s_store_name#48 AS store_name#112, s_zip#49 AS store_zip#113, ca_street_number#76 AS b_street_number#114, ca_street_name#77 AS b_streen_name#115, ca_city#78 AS b_city#116, ca_zip#79 AS b_zip#117, ca_street_number#83 AS c_street_number#118, ca_street_name#84 AS c_street_name#119, ca_city#85 AS c_city#120, ca_zip#86 AS c_zip#121, d_year#46 AS syear#122, count(1)#105 AS cnt#123, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#9))#106,17,2) AS s1#124, MakeDecimal(sum(UnscaledValue(ss_list_price#10))#107,17,2) AS s2#125, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#11))#108,17,2) AS s3#126]
+Output [18]: [pmod(collation_aware_hash(i_item_sk#89, s_store_name#48, s_zip#49, 42), 1) AS hash_partition_key#109, i_product_name#92 AS product_name#110, i_item_sk#89 AS item_sk#111, s_store_name#48 AS store_name#112, s_zip#49 AS store_zip#113, ca_street_number#76 AS b_street_number#114, ca_street_name#77 AS b_streen_name#115, ca_city#78 AS b_city#116, ca_zip#79 AS b_zip#117, ca_street_number#83 AS c_street_number#118, ca_street_name#84 AS c_street_name#119, ca_city#85 AS c_city#120, ca_zip#86 AS c_zip#121, d_year#46 AS syear#122, count(1)#105 AS cnt#123, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#9))#106,17,2) AS s1#124, MakeDecimal(sum(UnscaledValue(ss_list_price#10))#107,17,2) AS s2#125, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#11))#108,17,2) AS s3#126]
 Input [19]: [i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#9))#106, sum(UnscaledValue(ss_list_price#10))#107, sum(UnscaledValue(ss_coupon_amt#11))#108]
 
 (197) WholeStageCodegenTransformer (31)
@@ -1086,7 +1086,7 @@ Input [12]: [ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#13
 Arguments: ((((((((isnotnull(ss_item_sk#127) AND isnotnull(ss_ticket_number#134)) AND isnotnull(ss_store_sk#132)) AND isnotnull(ss_customer_sk#128)) AND isnotnull(ss_cdemo_sk#129)) AND isnotnull(ss_promo_sk#133)) AND isnotnull(ss_hdemo_sk#130)) AND isnotnull(ss_addr_sk#131)) AND velox_might_contain(ReusedSubquery Subquery scalar-subquery#14, [id=#1], xxhash64(ss_item_sk#127, 42)))
 
 (204) ProjectExecTransformer
-Output [13]: [hash(ss_item_sk#127, ss_ticket_number#134, 42) AS hash_partition_key#140, ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_store_sk#132, ss_promo_sk#133, ss_ticket_number#134, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, ss_sold_date_sk#138]
+Output [13]: [pmod(collation_aware_hash(ss_item_sk#127, ss_ticket_number#134, 42), 1) AS hash_partition_key#140, ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_store_sk#132, ss_promo_sk#133, ss_ticket_number#134, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, ss_sold_date_sk#138]
 Input [12]: [ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_store_sk#132, ss_promo_sk#133, ss_ticket_number#134, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, ss_sold_date_sk#138]
 
 (205) WholeStageCodegenTransformer (35)
@@ -1179,7 +1179,7 @@ Join type: Inner
 Join condition: None
 
 (229) ProjectExecTransformer
-Output [13]: [hash(ss_customer_sk#128, 42) AS hash_partition_key#149, ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148]
+Output [13]: [pmod(collation_aware_hash(ss_customer_sk#128, 42), 1) AS hash_partition_key#149, ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148]
 Input [14]: [ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_store_sk#132, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_sk#146, s_store_name#147, s_zip#148]
 
 (230) WholeStageCodegenTransformer (43)
@@ -1253,7 +1253,7 @@ Join type: Inner
 Join condition: None
 
 (249) ProjectExecTransformer
-Output [17]: [hash(ss_cdemo_sk#129, 42) AS hash_partition_key#160, ss_item_sk#127, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_cdemo_sk#151, c_current_hdemo_sk#152, c_current_addr_sk#153, d_year#157, d_year#159]
+Output [17]: [pmod(collation_aware_hash(ss_cdemo_sk#129, 42), 1) AS hash_partition_key#160, ss_item_sk#127, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_cdemo_sk#151, c_current_hdemo_sk#152, c_current_addr_sk#153, d_year#157, d_year#159]
 Input [18]: [ss_item_sk#127, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_cdemo_sk#151, c_current_hdemo_sk#152, c_current_addr_sk#153, c_first_shipto_date_sk#154, d_year#157, d_date_sk#158, d_year#159]
 
 (250) WholeStageCodegenTransformer (47)
@@ -1289,7 +1289,7 @@ Join type: Inner
 Join condition: None
 
 (259) ProjectExecTransformer
-Output [17]: [hash(c_current_cdemo_sk#151, 42) AS hash_partition_key#163, ss_item_sk#127, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_cdemo_sk#151, c_current_hdemo_sk#152, c_current_addr_sk#153, d_year#157, d_year#159, cd_marital_status#162]
+Output [17]: [pmod(collation_aware_hash(c_current_cdemo_sk#151, 42), 1) AS hash_partition_key#163, ss_item_sk#127, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_cdemo_sk#151, c_current_hdemo_sk#152, c_current_addr_sk#153, d_year#157, d_year#159, cd_marital_status#162]
 Input [18]: [ss_item_sk#127, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_promo_sk#133, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_cdemo_sk#151, c_current_hdemo_sk#152, c_current_addr_sk#153, d_year#157, d_year#159, cd_demo_sk#161, cd_marital_status#162]
 
 (260) WholeStageCodegenTransformer (49)
@@ -1382,7 +1382,7 @@ Join type: Inner
 Join condition: None
 
 (284) ProjectExecTransformer
-Output [14]: [hash(ss_addr_sk#131, 42) AS hash_partition_key#171, ss_item_sk#127, ss_addr_sk#131, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_addr_sk#153, d_year#157, d_year#159, hd_income_band_sk#168, hd_income_band_sk#170]
+Output [14]: [pmod(collation_aware_hash(ss_addr_sk#131, 42), 1) AS hash_partition_key#171, ss_item_sk#127, ss_addr_sk#131, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_addr_sk#153, d_year#157, d_year#159, hd_income_band_sk#168, hd_income_band_sk#170]
 Input [15]: [ss_item_sk#127, ss_addr_sk#131, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_hdemo_sk#152, c_current_addr_sk#153, d_year#157, d_year#159, hd_income_band_sk#168, hd_demo_sk#169, hd_income_band_sk#170]
 
 (285) WholeStageCodegenTransformer (54)
@@ -1418,7 +1418,7 @@ Join type: Inner
 Join condition: None
 
 (294) ProjectExecTransformer
-Output [17]: [hash(c_current_addr_sk#153, 42) AS hash_partition_key#177, ss_item_sk#127, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_addr_sk#153, d_year#157, d_year#159, hd_income_band_sk#168, hd_income_band_sk#170, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176]
+Output [17]: [pmod(collation_aware_hash(c_current_addr_sk#153, 42), 1) AS hash_partition_key#177, ss_item_sk#127, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_addr_sk#153, d_year#157, d_year#159, hd_income_band_sk#168, hd_income_band_sk#170, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176]
 Input [18]: [ss_item_sk#127, ss_addr_sk#131, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, d_year#145, s_store_name#147, s_zip#148, c_current_addr_sk#153, d_year#157, d_year#159, hd_income_band_sk#168, hd_income_band_sk#170, ca_address_sk#172, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176]
 
 (295) WholeStageCodegenTransformer (56)
@@ -1522,7 +1522,7 @@ Aggregate Attributes [4]: [count#96, sum#190, sum#191, sum#192]
 Results [19]: [i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count#100, sum#193, sum#194, sum#195]
 
 (321) ProjectExecTransformer
-Output [20]: [hash(i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, 42) AS hash_partition_key#196, i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count#100, sum#193, sum#194, sum#195]
+Output [20]: [pmod(collation_aware_hash(i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, 42), 1) AS hash_partition_key#196, i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count#100, sum#193, sum#194, sum#195]
 Input [19]: [i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count#100, sum#193, sum#194, sum#195]
 
 (322) WholeStageCodegenTransformer (61)
@@ -1550,7 +1550,7 @@ Aggregate Attributes [4]: [count(1)#105, sum(UnscaledValue(ss_wholesale_cost#135
 Results [19]: [i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#135))#106, sum(UnscaledValue(ss_list_price#136))#107, sum(UnscaledValue(ss_coupon_amt#137))#108]
 
 (328) ProjectExecTransformer
-Output [9]: [hash(i_item_sk#185, s_store_name#147, s_zip#148, 42) AS hash_partition_key#197, i_item_sk#185 AS item_sk#198, s_store_name#147 AS store_name#199, s_zip#148 AS store_zip#200, d_year#145 AS syear#201, count(1)#105 AS cnt#202, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#135))#106,17,2) AS s1#203, MakeDecimal(sum(UnscaledValue(ss_list_price#136))#107,17,2) AS s2#204, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#137))#108,17,2) AS s3#205]
+Output [9]: [pmod(collation_aware_hash(i_item_sk#185, s_store_name#147, s_zip#148, 42), 1) AS hash_partition_key#197, i_item_sk#185 AS item_sk#198, s_store_name#147 AS store_name#199, s_zip#148 AS store_zip#200, d_year#145 AS syear#201, count(1)#105 AS cnt#202, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#135))#106,17,2) AS s1#203, MakeDecimal(sum(UnscaledValue(ss_list_price#136))#107,17,2) AS s2#204, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#137))#108,17,2) AS s3#205]
 Input [19]: [i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#135))#106, sum(UnscaledValue(ss_list_price#136))#107, sum(UnscaledValue(ss_coupon_amt#137))#108]
 
 (329) WholeStageCodegenTransformer (62)

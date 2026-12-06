@@ -115,7 +115,7 @@ Join type: Inner
 Join condition: None
 
 (15) ProjectExecTransformer
-Output [4]: [hash(ws_bill_customer_sk#3, 42) AS hash_partition_key#10, ws_bill_customer_sk#3, ws_sales_price#4, i_item_id#9]
+Output [4]: [pmod(collation_aware_hash(ws_bill_customer_sk#3, 42), 1) AS hash_partition_key#10, ws_bill_customer_sk#3, ws_sales_price#4, i_item_id#9]
 Input [5]: [ws_item_sk#2, ws_bill_customer_sk#3, ws_sales_price#4, i_item_sk#8, i_item_id#9]
 
 (16) WholeStageCodegenTransformer (4)
@@ -147,7 +147,7 @@ Input [2]: [c_customer_sk#11, c_current_addr_sk#12]
 Arguments: (isnotnull(c_customer_sk#11) AND isnotnull(c_current_addr_sk#12))
 
 (23) ProjectExecTransformer
-Output [3]: [hash(c_current_addr_sk#12, 42) AS hash_partition_key#13, c_customer_sk#11, c_current_addr_sk#12]
+Output [3]: [pmod(collation_aware_hash(c_current_addr_sk#12, 42), 1) AS hash_partition_key#13, c_customer_sk#11, c_current_addr_sk#12]
 Input [2]: [c_customer_sk#11, c_current_addr_sk#12]
 
 (24) WholeStageCodegenTransformer (5)
@@ -179,7 +179,7 @@ Input [3]: [ca_address_sk#14, ca_city#15, ca_zip#16]
 Arguments: isnotnull(ca_address_sk#14)
 
 (31) ProjectExecTransformer
-Output [4]: [hash(ca_address_sk#14, 42) AS hash_partition_key#17, ca_address_sk#14, ca_city#15, ca_zip#16]
+Output [4]: [pmod(collation_aware_hash(ca_address_sk#14, 42), 1) AS hash_partition_key#17, ca_address_sk#14, ca_city#15, ca_zip#16]
 Input [3]: [ca_address_sk#14, ca_city#15, ca_zip#16]
 
 (32) WholeStageCodegenTransformer (6)
@@ -206,7 +206,7 @@ Join type: Inner
 Join condition: None
 
 (38) ProjectExecTransformer
-Output [4]: [hash(c_customer_sk#11, 42) AS hash_partition_key#18, c_customer_sk#11, ca_city#15, ca_zip#16]
+Output [4]: [pmod(collation_aware_hash(c_customer_sk#11, 42), 1) AS hash_partition_key#18, c_customer_sk#11, ca_city#15, ca_zip#16]
 Input [5]: [c_customer_sk#11, c_current_addr_sk#12, ca_address_sk#14, ca_city#15, ca_zip#16]
 
 (39) WholeStageCodegenTransformer (7)
@@ -287,7 +287,7 @@ Aggregate Attributes [1]: [sum#22]
 Results [3]: [ca_zip#16, ca_city#15, sum#23]
 
 (57) ProjectExecTransformer
-Output [4]: [hash(ca_zip#16, ca_city#15, 42) AS hash_partition_key#24, ca_zip#16, ca_city#15, sum#23]
+Output [4]: [pmod(collation_aware_hash(ca_zip#16, ca_city#15, 42), 1) AS hash_partition_key#24, ca_zip#16, ca_city#15, sum#23]
 Input [3]: [ca_zip#16, ca_city#15, sum#23]
 
 (58) WholeStageCodegenTransformer (9)

@@ -75,7 +75,7 @@ Input [2]: [ps_partkey#X, ps_suppkey#X]
 Arguments: isnotnull(ps_partkey#X)
 
 (3) ProjectExecTransformer
-Output [3]: [hash(ps_partkey#X, 42) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X]
+Output [3]: [pmod(hash(ps_partkey#X, 42), 1) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X]
 Input [2]: [ps_partkey#X, ps_suppkey#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -111,7 +111,7 @@ Input [4]: [p_partkey#X, p_brand#X, p_type#X, p_size#X]
 Arguments: (((((isnotnull(p_brand#X) AND isnotnull(p_type#X)) AND NOT (p_brand#X = Brand#X)) AND NOT StartsWith(p_type#X, MEDIUM POLISHED)) AND p_size#X IN (49,14,23,45,19,3,36,9)) AND isnotnull(p_partkey#X))
 
 (12) ProjectExecTransformer
-Output [5]: [hash(p_partkey#X, 42) AS hash_partition_key#X, p_partkey#X, p_brand#X, p_type#X, p_size#X]
+Output [5]: [pmod(hash(p_partkey#X, 42), 1) AS hash_partition_key#X, p_partkey#X, p_brand#X, p_type#X, p_size#X]
 Input [4]: [p_partkey#X, p_brand#X, p_type#X, p_size#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -153,7 +153,7 @@ Aggregate Attributes: []
 Results [4]: [p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
 
 (22) ProjectExecTransformer
-Output [5]: [hash(p_brand#X, p_type#X, p_size#X, ps_suppkey#X, 42) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
+Output [5]: [pmod(hash(p_brand#X, p_type#X, p_size#X, ps_suppkey#X, 42), 1) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
 Input [4]: [p_brand#X, p_type#X, p_size#X, ps_suppkey#X]
 
 (23) WholeStageCodegenTransformer (X)
@@ -192,7 +192,7 @@ Aggregate Attributes [1]: [count(ps_suppkey#X)#X]
 Results [4]: [p_brand#X, p_type#X, p_size#X, count#X]
 
 (31) ProjectExecTransformer
-Output [5]: [hash(p_brand#X, p_type#X, p_size#X, 42) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, count#X]
+Output [5]: [pmod(hash(p_brand#X, p_type#X, p_size#X, 42), 1) AS hash_partition_key#X, p_brand#X, p_type#X, p_size#X, count#X]
 Input [4]: [p_brand#X, p_type#X, p_size#X, count#X]
 
 (32) WholeStageCodegenTransformer (X)

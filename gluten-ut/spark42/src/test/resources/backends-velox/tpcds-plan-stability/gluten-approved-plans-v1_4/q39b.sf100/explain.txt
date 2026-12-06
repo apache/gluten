@@ -172,7 +172,7 @@ Aggregate Attributes [5]: [n#12, avg#13, m2#14, sum#15, count#16]
 Results [9]: [w_warehouse_name#10, w_warehouse_sk#9, i_item_sk#8, d_moy#7, n#17, avg#18, m2#19, sum#20, count#21]
 
 (25) ProjectExecTransformer
-Output [10]: [hash(w_warehouse_name#10, w_warehouse_sk#9, i_item_sk#8, d_moy#7, 42) AS hash_partition_key#22, w_warehouse_name#10, w_warehouse_sk#9, i_item_sk#8, d_moy#7, n#17, avg#18, m2#19, sum#20, count#21]
+Output [10]: [pmod(collation_aware_hash(w_warehouse_name#10, w_warehouse_sk#9, i_item_sk#8, d_moy#7, 42), 1) AS hash_partition_key#22, w_warehouse_name#10, w_warehouse_sk#9, i_item_sk#8, d_moy#7, n#17, avg#18, m2#19, sum#20, count#21]
 Input [9]: [w_warehouse_name#10, w_warehouse_sk#9, i_item_sk#8, d_moy#7, n#17, avg#18, m2#19, sum#20, count#21]
 
 (26) WholeStageCodegenTransformer (5)
@@ -208,7 +208,7 @@ Input [5]: [w_warehouse_sk#9, i_item_sk#8, d_moy#7, stdev#25, mean#26]
 Arguments: (CASE WHEN (mean#26 = 0.0) THEN false ELSE ((stdev#25 / mean#26) > 1.0) END AND CASE WHEN (mean#26 = 0.0) THEN false ELSE ((stdev#25 / mean#26) > 1.5) END)
 
 (34) ProjectExecTransformer
-Output [6]: [hash(i_item_sk#8, w_warehouse_sk#9, 42) AS hash_partition_key#27, w_warehouse_sk#9, i_item_sk#8, d_moy#7, mean#26, CASE WHEN (mean#26 = 0.0) THEN null ELSE (stdev#25 / mean#26) END AS cov#28]
+Output [6]: [pmod(collation_aware_hash(i_item_sk#8, w_warehouse_sk#9, 42), 1) AS hash_partition_key#27, w_warehouse_sk#9, i_item_sk#8, d_moy#7, mean#26, CASE WHEN (mean#26 = 0.0) THEN null ELSE (stdev#25 / mean#26) END AS cov#28]
 Input [5]: [w_warehouse_sk#9, i_item_sk#8, d_moy#7, stdev#25, mean#26]
 
 (35) WholeStageCodegenTransformer (6)
@@ -305,7 +305,7 @@ Aggregate Attributes [5]: [n#40, avg#41, m2#42, sum#43, count#44]
 Results [9]: [w_warehouse_name#38, w_warehouse_sk#37, i_item_sk#36, d_moy#35, n#45, avg#46, m2#47, sum#48, count#49]
 
 (58) ProjectExecTransformer
-Output [10]: [hash(w_warehouse_name#38, w_warehouse_sk#37, i_item_sk#36, d_moy#35, 42) AS hash_partition_key#50, w_warehouse_name#38, w_warehouse_sk#37, i_item_sk#36, d_moy#35, n#45, avg#46, m2#47, sum#48, count#49]
+Output [10]: [pmod(collation_aware_hash(w_warehouse_name#38, w_warehouse_sk#37, i_item_sk#36, d_moy#35, 42), 1) AS hash_partition_key#50, w_warehouse_name#38, w_warehouse_sk#37, i_item_sk#36, d_moy#35, n#45, avg#46, m2#47, sum#48, count#49]
 Input [9]: [w_warehouse_name#38, w_warehouse_sk#37, i_item_sk#36, d_moy#35, n#45, avg#46, m2#47, sum#48, count#49]
 
 (59) WholeStageCodegenTransformer (11)
@@ -341,7 +341,7 @@ Input [5]: [w_warehouse_sk#37, i_item_sk#36, d_moy#35, stdev#51, mean#52]
 Arguments: CASE WHEN (mean#52 = 0.0) THEN false ELSE ((stdev#51 / mean#52) > 1.0) END
 
 (67) ProjectExecTransformer
-Output [6]: [hash(i_item_sk#36, w_warehouse_sk#37, 42) AS hash_partition_key#53, w_warehouse_sk#37, i_item_sk#36, d_moy#35, mean#52, CASE WHEN (mean#52 = 0.0) THEN null ELSE (stdev#51 / mean#52) END AS cov#54]
+Output [6]: [pmod(collation_aware_hash(i_item_sk#36, w_warehouse_sk#37, 42), 1) AS hash_partition_key#53, w_warehouse_sk#37, i_item_sk#36, d_moy#35, mean#52, CASE WHEN (mean#52 = 0.0) THEN null ELSE (stdev#51 / mean#52) END AS cov#54]
 Input [5]: [w_warehouse_sk#37, i_item_sk#36, d_moy#35, stdev#51, mean#52]
 
 (68) WholeStageCodegenTransformer (12)

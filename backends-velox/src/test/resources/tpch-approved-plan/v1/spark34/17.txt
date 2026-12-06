@@ -70,7 +70,7 @@ Input [3]: [l_partkey#X, l_quantity#X, l_extendedprice#X]
 Arguments: (isnotnull(l_partkey#X) AND isnotnull(l_quantity#X))
 
 (3) ProjectExecTransformer
-Output [4]: [hash(l_partkey#X, 42) AS hash_partition_key#X, l_partkey#X, l_quantity#X, l_extendedprice#X]
+Output [4]: [pmod(hash(l_partkey#X, 42), 1) AS hash_partition_key#X, l_partkey#X, l_quantity#X, l_extendedprice#X]
 Input [3]: [l_partkey#X, l_quantity#X, l_extendedprice#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -106,7 +106,7 @@ Input [3]: [p_partkey#X, p_brand#X, p_container#X]
 Arguments: ((((isnotnull(p_brand#X) AND isnotnull(p_container#X)) AND (p_brand#X = Brand#X)) AND (p_container#X = MED BOX)) AND isnotnull(p_partkey#X))
 
 (12) ProjectExecTransformer
-Output [2]: [hash(p_partkey#X, 42) AS hash_partition_key#X, p_partkey#X]
+Output [2]: [pmod(hash(p_partkey#X, 42), 1) AS hash_partition_key#X, p_partkey#X]
 Input [3]: [p_partkey#X, p_brand#X, p_container#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -159,7 +159,7 @@ Aggregate Attributes [2]: [sum#X, count#X]
 Results [3]: [l_partkey#X, sum#X, count#X]
 
 (24) ProjectExecTransformer
-Output [4]: [hash(l_partkey#X, 42) AS hash_partition_key#X, l_partkey#X, sum#X, count#X]
+Output [4]: [pmod(hash(l_partkey#X, 42), 1) AS hash_partition_key#X, l_partkey#X, sum#X, count#X]
 Input [3]: [l_partkey#X, sum#X, count#X]
 
 (25) WholeStageCodegenTransformer (X)

@@ -44,7 +44,7 @@ import org.apache.spark.sql.catalyst.catalog.CatalogTypes.TablePartitionSpec
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, CollectList, CollectSet}
 import org.apache.spark.sql.catalyst.expressions.objects.{AssertNotNull, StaticInvoke}
-import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, BuildSide}
+import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, BuildSide, NormalizeNaNAndZero}
 import org.apache.spark.sql.catalyst.plans.{ExistenceJoin, FullOuter, InnerLike, JoinType, LeftAnti, LeftOuter, LeftSemi, RightOuter}
 import org.apache.spark.sql.catalyst.plans.logical.Join
 import org.apache.spark.sql.catalyst.plans.physical._
@@ -431,30 +431,19 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     val child = shuffle.child
 
     val newShuffle = shuffle.outputPartitioning match {
-      case hp @ HashPartitioning(exprs, _) =>
-        val hashExpr = if (exprs.isEmpty) {
-          // In Spark, a hash expression with empty input is not resolvable and an
-          // `WRONG_NUM_ARGS.WITHOUT_SUGGESTION` error will be reported when validating the project
-          // transformer. So we directly return the seed here, which is the intended hashed value
-          // for empty input given Spark's murmur3 hash logic.
-          Literal(new Murmur3Hash(Nil).seed, IntegerType)
-        } else {
-          hp.partitionIdExpression
+      case hp: HashPartitioning =>
+        val hashExpr = hp.partitionIdExpression.transform {
+          // An empty hash evaluates to its seed but fails type validation.
+          case hash: HashExpression[_] if hash.children.isEmpty => Literal(hash.seed, hash.dataType)
         }
-        val projectList = Seq(Alias(hashExpr, "hash_partition_key")()) ++ child.output
-        val projectTransformer = ProjectExecTransformer(projectList, child)
-        val validationResult = projectTransformer.doValidate()
-        val partitionKeyProject = if (validationResult.ok()) {
-          projectTransformer
+        val project =
+          ProjectExecTransformer(Alias(hashExpr, "hash_partition_key")() +: child.output, child)
+        if (hashExpr.resolved && project.doValidate().ok()) {
+          ColumnarShuffleExchangeExec(shuffle, project, child.output)
         } else {
-          val project = ProjectExec(projectList, child)
-          FallbackTags.add(project, validationResult)
-          project
+          // Evaluate the partition ID in the shuffle, as Spark does for physical keys such as maps.
+          ColumnarShuffleExchangeExec(shuffle, child, null)
         }
-        ColumnarShuffleExchangeExec(
-          shuffle,
-          partitionKeyProject,
-          partitionKeyProject.output.drop(1))
       case RoundRobinPartitioning(num) if SQLConf.get.sortBeforeRepartition && num > 1 =>
         // scalastyle:off line.size.limit
         // Temporarily allow hash on map if it's disabled, otherwise HashExpression will fail to get
@@ -649,6 +638,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     ExecUtil.genShuffleDependency(
       rdd,
       childOutputAttributes,
+      projectOutputAttributes,
       newPartitioning,
       serializer,
       writeMetrics,
@@ -1445,6 +1435,12 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       expr: Expression,
       attributeSeq: Seq[Attribute]): Option[ExpressionTransformer] = {
     expr match {
+      case n: NormalizeNaNAndZero =>
+        Some(
+          GenericExpressionTransformer(
+            "normalize_nan_and_zero",
+            ExpressionConverter.replaceWithExpressionTransformer(n.child, attributeSeq),
+            n))
       case rc: RoundCeil if rc.child.dataType.isInstanceOf[DecimalType] =>
         Some(
           DecimalCeilFloorTransformer(

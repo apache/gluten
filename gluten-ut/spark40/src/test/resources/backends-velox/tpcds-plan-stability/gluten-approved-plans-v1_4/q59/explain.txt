@@ -107,7 +107,7 @@ Aggregate Attributes [7]: [sum#14, sum#15, sum#16, sum#17, sum#18, sum#19, sum#2
 Results [9]: [d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
 
 (12) ProjectExecTransformer
-Output [10]: [hash(d_week_seq#5, ss_store_sk#1, 42) AS hash_partition_key#28, d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
+Output [10]: [pmod(collation_aware_hash(d_week_seq#5, ss_store_sk#1, 42), 1) AS hash_partition_key#28, d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
 Input [9]: [d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
 
 (13) WholeStageCodegenTransformer (2)

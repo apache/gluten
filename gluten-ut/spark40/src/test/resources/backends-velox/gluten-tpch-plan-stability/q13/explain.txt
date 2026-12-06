@@ -80,7 +80,7 @@ Aggregate Attributes [1]: [count#5]
 Results [2]: [c_custkey#1, count#6]
 
 (12) ProjectExecTransformer
-Output [3]: [hash(c_custkey#1, 42) AS hash_partition_key#7, c_custkey#1, count#6]
+Output [3]: [pmod(collation_aware_hash(c_custkey#1, 42), 1) AS hash_partition_key#7, c_custkey#1, count#6]
 Input [2]: [c_custkey#1, count#6]
 
 (13) WholeStageCodegenTransformer (2)
@@ -119,7 +119,7 @@ Aggregate Attributes [1]: [count#10]
 Results [2]: [c_count#9, count#11]
 
 (21) ProjectExecTransformer
-Output [3]: [hash(c_count#9, 42) AS hash_partition_key#12, c_count#9, count#11]
+Output [3]: [pmod(collation_aware_hash(c_count#9, 42), 1) AS hash_partition_key#12, c_count#9, count#11]
 Input [2]: [c_count#9, count#11]
 
 (22) WholeStageCodegenTransformer (3)

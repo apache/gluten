@@ -61,7 +61,7 @@ Join type: Inner
 Join condition: None
 
 (7) ProjectExecTransformer
-Output [3]: [hash(inv_item_sk#1, 42) AS hash_partition_key#6, inv_item_sk#1, inv_quantity_on_hand#2]
+Output [3]: [pmod(collation_aware_hash(inv_item_sk#1, 42), 1) AS hash_partition_key#6, inv_item_sk#1, inv_quantity_on_hand#2]
 Input [4]: [inv_item_sk#1, inv_quantity_on_hand#2, inv_date_sk#3, d_date_sk#5]
 
 (8) WholeStageCodegenTransformer (3)
@@ -93,7 +93,7 @@ Input [5]: [i_item_sk#7, i_brand#8, i_class#9, i_category#10, i_product_name#11]
 Arguments: isnotnull(i_item_sk#7)
 
 (15) ProjectExecTransformer
-Output [6]: [hash(i_item_sk#7, 42) AS hash_partition_key#12, i_item_sk#7, i_brand#8, i_class#9, i_category#10, i_product_name#11]
+Output [6]: [pmod(collation_aware_hash(i_item_sk#7, 42), 1) AS hash_partition_key#12, i_item_sk#7, i_brand#8, i_class#9, i_category#10, i_product_name#11]
 Input [5]: [i_item_sk#7, i_brand#8, i_class#9, i_category#10, i_product_name#11]
 
 (16) WholeStageCodegenTransformer (4)
@@ -163,7 +163,7 @@ Aggregate Attributes [2]: [sum#18, count#19]
 Results [7]: [i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
 
 (32) ProjectExecTransformer
-Output [8]: [hash(i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, 42) AS hash_partition_key#22, i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
+Output [8]: [pmod(collation_aware_hash(i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, 42), 1) AS hash_partition_key#22, i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
 Input [7]: [i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
 
 (33) WholeStageCodegenTransformer (6)

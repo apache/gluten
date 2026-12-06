@@ -199,7 +199,7 @@ Aggregate Attributes [5]: [sum#20, sum#21, sum#22, sum#23, sum#24]
 Results [8]: [_groupingexpression#14, sm_type#11, web_name#9, sum#25, sum#26, sum#27, sum#28, sum#29]
 
 (37) ProjectExecTransformer
-Output [9]: [hash(_groupingexpression#14, sm_type#11, web_name#9, 42) AS hash_partition_key#30, _groupingexpression#14, sm_type#11, web_name#9, sum#25, sum#26, sum#27, sum#28, sum#29]
+Output [9]: [pmod(collation_aware_hash(_groupingexpression#14, sm_type#11, web_name#9, 42), 1) AS hash_partition_key#30, _groupingexpression#14, sm_type#11, web_name#9, sum#25, sum#26, sum#27, sum#28, sum#29]
 Input [8]: [_groupingexpression#14, sm_type#11, web_name#9, sum#25, sum#26, sum#27, sum#28, sum#29]
 
 (38) WholeStageCodegenTransformer (5)

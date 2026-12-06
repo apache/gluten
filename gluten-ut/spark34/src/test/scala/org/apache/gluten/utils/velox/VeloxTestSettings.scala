@@ -667,9 +667,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataFrameAggregateSuite]
     .exclude(
       "zero moments", // [velox does not return NaN]
-      "SPARK-26021: NaN and -0.0 in grouping expressions", // NaN case
-      // incorrect result, distinct NaN case
-      "SPARK-32038: NormalizeFloatingNumbers should work on distinct aggregate",
       // Replaced with another test.
       "SPARK-19471: AggregationIterator does not initialize the generated result projection" +
         " before using it",
@@ -695,11 +692,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataFrameImplicitsSuite]
   enableSuite[GlutenDataFrameJoinSuite]
   enableSuite[GlutenDataFrameNaFunctionsSuite]
-    .exclude(
-      // NaN case
-      "replace nan with float",
-      "replace nan with double"
-    )
   enableSuite[GlutenDataFramePivotSuite]
     // substring issue
     .exclude("pivot with column definition in groupby")

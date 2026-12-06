@@ -220,7 +220,7 @@ Aggregate Attributes: []
 Results [2]: [c_customer_sk#18, c_current_addr_sk#19]
 
 (35) ProjectExecTransformer
-Output [3]: [hash(c_customer_sk#18, c_current_addr_sk#19, 42) AS hash_partition_key#20, c_customer_sk#18, c_current_addr_sk#19]
+Output [3]: [pmod(collation_aware_hash(c_customer_sk#18, c_current_addr_sk#19, 42), 1) AS hash_partition_key#20, c_customer_sk#18, c_current_addr_sk#19]
 Input [2]: [c_customer_sk#18, c_current_addr_sk#19]
 
 (36) WholeStageCodegenTransformer (8)
@@ -380,7 +380,7 @@ Aggregate Attributes [1]: [sum#32]
 Results [2]: [c_customer_sk#18, sum#33]
 
 (72) ProjectExecTransformer
-Output [3]: [hash(c_customer_sk#18, 42) AS hash_partition_key#34, c_customer_sk#18, sum#33]
+Output [3]: [pmod(collation_aware_hash(c_customer_sk#18, 42), 1) AS hash_partition_key#34, c_customer_sk#18, sum#33]
 Input [2]: [c_customer_sk#18, sum#33]
 
 (73) WholeStageCodegenTransformer (30)
@@ -419,7 +419,7 @@ Aggregate Attributes [1]: [count#37]
 Results [2]: [segment#36, count#38]
 
 (81) ProjectExecTransformer
-Output [3]: [hash(segment#36, 42) AS hash_partition_key#39, segment#36, count#38]
+Output [3]: [pmod(collation_aware_hash(segment#36, 42), 1) AS hash_partition_key#39, segment#36, count#38]
 Input [2]: [segment#36, count#38]
 
 (82) WholeStageCodegenTransformer (31)
@@ -565,7 +565,7 @@ Aggregate Attributes: []
 Results [1]: [(d_month_seq + 1)#51]
 
 (106) ProjectExecTransformer
-Output [2]: [hash((d_month_seq + 1)#51, 42) AS hash_partition_key#52, (d_month_seq + 1)#51]
+Output [2]: [pmod(collation_aware_hash((d_month_seq + 1)#51, 42), 1) AS hash_partition_key#52, (d_month_seq + 1)#51]
 Input [1]: [(d_month_seq + 1)#51]
 
 (107) WholeStageCodegenTransformer (13)
@@ -635,7 +635,7 @@ Aggregate Attributes: []
 Results [1]: [(d_month_seq + 3)#56]
 
 (119) ProjectExecTransformer
-Output [2]: [hash((d_month_seq + 3)#56, 42) AS hash_partition_key#57, (d_month_seq + 3)#56]
+Output [2]: [pmod(collation_aware_hash((d_month_seq + 3)#56, 42), 1) AS hash_partition_key#57, (d_month_seq + 3)#56]
 Input [1]: [(d_month_seq + 3)#56]
 
 (120) WholeStageCodegenTransformer (15)

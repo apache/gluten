@@ -198,7 +198,7 @@ Aggregate Attributes [2]: [sum#20, sum#21]
 Results [6]: [ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#17, sum#22, sum#23]
 
 (35) ProjectExecTransformer
-Output [7]: [hash(ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#17, 42) AS hash_partition_key#24, ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#17, sum#22, sum#23]
+Output [7]: [pmod(collation_aware_hash(ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#17, 42), 1) AS hash_partition_key#24, ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#17, sum#22, sum#23]
 Input [6]: [ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#17, sum#22, sum#23]
 
 (36) WholeStageCodegenTransformer (6)
