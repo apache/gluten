@@ -25,7 +25,8 @@ import org.apache.spark.util.SparkVersionUtil
  * Translates native errors into the matching Spark exceptions. An error is recognized by the first
  * non-null message in its cause chain.
  *
- * This is for the Velox backend only: the messages it recognizes are Velox's error messages.
+ * Bolt shares these Velox message formats and compiles this source into its own backend. Keep
+ * backend-specific translations in the respective IteratorApi.
  */
 object NativeErrorTranslator extends Logging {
 

@@ -30,6 +30,9 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 
 trait IteratorApi {
 
+  /** Return the matching exception, or null to keep the iterator's default exception handling. */
+  def translateNativeError(error: Throwable): RuntimeException = null
+
   def genSplitInfo(
       partitionIndex: Int,
       partition: Seq[Partition],

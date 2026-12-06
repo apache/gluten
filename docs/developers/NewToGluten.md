@@ -143,8 +143,10 @@ references, for example through a `std::exception_ptr`, remains responsible for
 that reference. After releasing the registry lock, the boundary raises a
 `GlutenNativeException` carrying these fields. They pass through as UTF-8 bytes,
 so NULs are kept. Backends don't name Java classes: Java code that catches the
-`GlutenNativeException`, such as an iterator's `translateException`, chooses the
-exception users see. A Java exception raised while creating the
+`GlutenNativeException` chooses the exception users see. `ColumnarBatchOutIterator`
+first calls the active backend's `IteratorApi.translateNativeError`. Returning
+`null` keeps the existing fallback: pass through a `GlutenException` unchanged
+and wrap any other exception once. A Java exception raised while creating the
 `GlutenNativeException`, such as `OutOfMemoryError`, stays pending. Any other
 failure, such as a provider exception of any type, keeps the `GlutenException`
 fallback with the original diagnostic.

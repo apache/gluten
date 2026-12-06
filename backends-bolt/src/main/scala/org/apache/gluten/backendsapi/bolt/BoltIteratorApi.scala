@@ -35,6 +35,7 @@ import org.apache.spark.shuffle.ShuffleReaderIteratorWrapper
 import org.apache.spark.softaffinity.SoftAffinity
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.util.{DateFormatter, TimestampFormatter}
+import org.apache.spark.sql.errors.NativeErrorTranslator
 import org.apache.spark.sql.execution.ShuffleReaderWithMetricsIterator
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -76,6 +77,10 @@ class WholeStageIteratorWrapper[+T](val delegate: Iterator[T], val inner: Column
 }
 
 class BoltIteratorApi extends IteratorApi with Logging {
+
+  override def translateNativeError(error: Throwable): RuntimeException =
+    NativeErrorTranslator.translate(error)
+
   private def setFileSchemaForLocalFiles(
       localFilesNode: LocalFilesNode,
       fileSchema: StructType,

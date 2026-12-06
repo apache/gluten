@@ -16,13 +16,12 @@
  */
 package org.apache.gluten.vectorized;
 
+import org.apache.gluten.backendsapi.BackendsApiManager;
 import org.apache.gluten.columnarbatch.ColumnarBatches;
-import org.apache.gluten.exception.GlutenException;
 import org.apache.gluten.iterator.ClosableIterator;
 import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.RuntimeAware;
 
-import org.apache.spark.sql.errors.NativeErrorTranslator;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 
 import java.io.IOException;
@@ -134,18 +133,9 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
 
   @Override
   protected RuntimeException translateException(Exception e) {
-    RuntimeException translated = NativeErrorTranslator.translate(e);
-    if (translated != null) {
-      return translated;
-    }
-    // A GlutenException raised by native/nested code is already translated; return it
-    // as-is rather than nesting it in another GlutenException. Keep this after every more
-    // specific translation: a GlutenException subclass that needs its own translation must
-    // be matched above, or this check returns it untranslated.
-    if (e instanceof GlutenException) {
-      return (GlutenException) e;
-    }
-    return new GlutenException(e);
+    RuntimeException translated =
+        BackendsApiManager.getIteratorApiInstance().translateNativeError(e);
+    return translated != null ? translated : super.translateException(e);
   }
 
   @Override

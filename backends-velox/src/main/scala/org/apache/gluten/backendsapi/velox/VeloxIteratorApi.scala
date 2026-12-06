@@ -35,6 +35,7 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.softaffinity.SoftAffinity
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.util.{DateFormatter, TimestampFormatter}
+import org.apache.spark.sql.errors.NativeErrorTranslator
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.internal.SQLConf
@@ -52,6 +53,9 @@ import scala.collection.JavaConverters._
 import scala.collection.mutable
 
 class VeloxIteratorApi extends IteratorApi with Logging {
+
+  override def translateNativeError(error: Throwable): RuntimeException =
+    NativeErrorTranslator.translate(error)
 
   private def setFileSchemaForLocalFiles(
       localFilesNode: LocalFilesNode,
