@@ -449,6 +449,41 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
   }
 
   @Test
+  void testCastLtzAsDate() {
+    // The harness renders DATE as days since epoch (2024-03-15 = 19797).
+    // Flink takes the session-zone date of a TIMESTAMP_LTZ instant
+    // (DateTimeUtils.timestampWithLocalZoneToDate). The planner erases the LTZ
+    // type to TIMESTAMP carrying the UTC instant, so the cast is routed to the
+    // flinksql date_from_instant entry — with the adjust flag off, velox's own
+    // CAST(... AS DATE) would take the UTC date instead.
+    // 2024-03-15T06:15:30Z: 03-15 in Asia/Shanghai, still 03-14 in America/Los_Angeles.
+    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    List<Row> rows =
+        Arrays.asList(
+            Row.of(
+                1,
+                LocalDateTime.parse("2024-03-15 06:15:30", formatter).toInstant(ZoneOffset.UTC)));
+    createSimpleBoundedValuesTable("tblLtzToDate", "a int, c Timestamp_LTZ(3)", rows);
+    String query = "select CAST(c AS DATE) from tblLtzToDate";
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(query, Arrays.asList("+I[19797]")); // 2024-03-15
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(query, Arrays.asList("+I[19796]")); // 2024-03-14
+
+    // A no-timezone TIMESTAMP keeps the wall-clock date regardless of the session zone.
+    rows =
+        Arrays.asList(
+            Row.of(1, LocalDateTime.parse("2024-03-15 06:15:30", formatter)), Row.of(2, null));
+    createSimpleBoundedValuesTable("tblTsToDate", "a int, b Timestamp(3) NULL", rows);
+    String noTzQuery = "select CAST(b AS DATE) from tblTsToDate";
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(noTzQuery, Arrays.asList("+I[19797]", "+I[null]")); // 2024-03-15 in both zones
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(noTzQuery, Arrays.asList("+I[19797]", "+I[null]"));
+  }
+
+  @Test
   void testTimestampAddSubDayOnDate() {
     // Flink: TIMESTAMPADD with sub-day units on a DATE returns a TIMESTAMP;
     // the converter casts DATE -> TIMESTAMP before the plus call. DATE_FORMAT
