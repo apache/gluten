@@ -31,6 +31,7 @@ import org.apache.arrow.c.{ArrowArray, ArrowSchema}
 import org.apache.arrow.vector.types.{DateUnit, FloatingPointPrecision, TimeUnit}
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, Schema}
 import org.lance.FragmentMetadata
+import org.lance.spark.utils.BlobUtils
 import org.lance.spark.write.{FragmentWriteSpec, LanceBatchWrite}
 import org.lance.spark.write.metric.LanceWriteMetrics
 
@@ -145,19 +146,25 @@ object LanceColumnarBatchDataWriter {
   private def unexportable(field: Field): Option[String] = {
     val name = field.getName
     field.getType match {
+      case _ if isBlob(field) => Some(s"Blob column $name is not written natively yet")
       case i: ArrowType.Int if i.getIsSigned => None
       case f: ArrowType.FloatingPoint if f.getPrecision != FloatingPointPrecision.HALF => None
       case _: ArrowType.Bool | _: ArrowType.Utf8 | _: ArrowType.Binary => None
       case d: ArrowType.Decimal if d.getBitWidth == 128 => None
       case d: ArrowType.Date if d.getUnit == DateUnit.DAY => None
       case t: ArrowType.Timestamp if t.getUnit == TimeUnit.MICROSECOND => None
-      case _: ArrowType.List | _: ArrowType.FixedSizeList | _: ArrowType.Struct |
-          _: ArrowType.Map =>
+      case _: ArrowType.List | _: ArrowType.LargeList | _: ArrowType.FixedSizeList |
+          _: ArrowType.Struct | _: ArrowType.Map =>
         Some(s"Nested column $name is not written natively yet")
       case other =>
         Some(s"Column $name has Arrow type $other, which Velox cannot export for Lance")
     }
   }
+
+  // Blob v1 columns are LargeBinary and blob v2 columns are structs, each marked in its metadata.
+  private def isBlob(field: Field): Boolean =
+    BlobUtils.isBlobArrowField(field) || Option(field.getMetadata).exists(
+      m => BlobUtils.ARROW_EXTENSION_BLOB_V2 == m.get(BlobUtils.ARROW_EXTENSION_NAME_KEY))
 
   /**
    * First difference between the commit schema and an exported batch. Batches are imported by

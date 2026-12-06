@@ -261,6 +261,7 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
       "Nested columns (structs, arrays, maps), vector columns" -> Seq(
         ArrowType.Struct.INSTANCE,
         ArrowType.List.INSTANCE,
+        ArrowType.LargeList.INSTANCE,
         new ArrowType.Map(false),
         new ArrowType.FixedSizeList(4)),
       // Blob v1 is committed as LargeBinary and v2 as a struct.
@@ -275,7 +276,8 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
         ArrowType.LargeUtf8.INSTANCE,
         ArrowType.LargeBinary.INSTANCE,
         new ArrowType.FixedSizeBinary(16),
-        new ArrowType.Int(32, false))
+        new ArrowType.Int(32, false)),
+      "`void` (`NullType`) columns" -> Seq(ArrowType.Null.INSTANCE)
     )
     for ((row, arrowTypes) <- fallbacks; arrowType <- arrowTypes) {
       val refusal = LanceColumnarBatchDataWriter.unexportableColumn(schema(field("c", arrowType)))
