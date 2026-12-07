@@ -1489,7 +1489,10 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             ExpressionNames.SUBSTRING,
             ExpressionNames.LITERAL
           )
-        if (usedFunctions.exists(blacklist.contains)) {
+        val hasBlacklistedKnownNotNull =
+          blacklist.contains(ExpressionNames.KNOWN_NOT_NULL) &&
+            original.exists(_.isInstanceOf[KnownNotNull])
+        if (usedFunctions.exists(blacklist.contains) || hasBlacklistedKnownNotNull) {
           None
         } else {
           val strTransformer =

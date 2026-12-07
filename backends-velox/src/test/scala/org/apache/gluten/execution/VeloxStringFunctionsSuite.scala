@@ -16,17 +16,19 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.expression.ExpressionNames
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
-import org.apache.spark.sql.catalyst.expressions.{Alias, Literal}
+import org.apache.spark.sql.catalyst.expressions.{Alias, AttributeReference, Expression, If, IsNull, KnownNotNull, LessThanOrEqual, Literal, Substring, UnaryMinus}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
 import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.col
-import org.apache.spark.sql.types.StringType
+import org.apache.spark.sql.types.{IntegerType, StringType}
 
 class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
 
@@ -774,6 +776,43 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
             checkNativeRight(expected = false)(df)
         }
       }
+    }
+  }
+
+  test("right respects blacklisting of stripped KnownNotNull wrappers") {
+    val str = AttributeReference("s", StringType, nullable = true)()
+    val len = AttributeReference("n", IntegerType, nullable = true)()
+    val api = BackendsApiManager.getSparkPlanExecApiInstance
+    def convert(substringStr: Expression) = {
+      val replacement = If(
+        IsNull(str),
+        Literal.create(null, StringType),
+        If(
+          LessThanOrEqual(len, Literal(0)),
+          Literal(""),
+          Substring(substringStr, UnaryMinus(len, failOnError = false), Literal(Int.MaxValue)))
+      )
+      api.extraExpressionConverter(ExpressionNames.IF, replacement, Seq(str, len))
+    }
+
+    Seq(
+      (str, true),
+      (KnownNotNull(str), false),
+      (KnownNotNull(KnownNotNull(str)), false)
+    ).foreach {
+      case (substringStr, expectedWhenBlacklisted) =>
+        withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "") {
+          val converted = convert(substringStr)
+          assert(converted.exists(_.children.last.substraitExprName == ExpressionNames.RIGHT))
+        }
+        withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> ExpressionNames.KNOWN_NOT_NULL) {
+          val converted = convert(substringStr)
+          if (expectedWhenBlacklisted) {
+            assert(converted.exists(_.children.last.substraitExprName == ExpressionNames.RIGHT))
+          } else {
+            assert(converted.isEmpty)
+          }
+        }
     }
   }
 
