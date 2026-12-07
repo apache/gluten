@@ -22,6 +22,7 @@
 #include <limits>
 #include "compute/VeloxPlanConverter.h"
 #include "operators/functions/RegistrationAllFunctions.h"
+#include "operators/functions/SparkExprToSubfieldFilterParser.h"
 #include "substrait/SubstraitToVeloxPlan.h"
 #include "substrait/VeloxToSubstraitType.h"
 #include "velox/common/base/tests/GTestUtils.h"
@@ -53,6 +54,9 @@ class Substrait2VeloxPlanConversionTest : public exec::test::HiveConnectorTestBa
   void SetUp() override {
     HiveConnectorTestBase::SetUp();
     registerAllFunctions();
+    // Same order as VeloxBackend::init: Gluten's parser replaces the one registerAllFunctions() registers.
+    ExprToSubfieldFilterParser::registerParser(
+        std::make_shared<SparkExprToSubfieldFilterParser>(/*scanBloomFilterPushdownEnabled=*/false));
     parquet::registerParquetReaderFactory();
   }
 
@@ -487,8 +491,9 @@ TEST_F(Substrait2VeloxPlanConversionTest, parquetMetadataAndRegularFilters) {
       makeRowVector({"file_name", "keep"}, {makeFlatVector<int64_t>({10, 20}), makeFlatVector<bool>({true, false})});
   writeParquet("/first.parquet", rows);
   writeParquet("/second.parquet", rows);
-  const auto files = makeParquetFiles({"/first.parquet", "/second.parquet"});
-  for (const std::string filename : {"first.parquet", "missing.parquet"}) {
+
+  // file_name = 'first.parquet' AND keep.
+  const auto makeFilteredRead = [this] {
     auto read = makeRead(
         ROW({"file_name", "keep"}, {VARCHAR(), BOOLEAN()}),
         {::substrait::NamedStruct::METADATA_COL, ::substrait::NamedStruct::NORMAL_COL});
@@ -505,22 +510,32 @@ TEST_F(Substrait2VeloxPlanConversionTest, parquetMetadataAndRegularFilters) {
         ->mutable_direct_reference()
         ->mutable_struct_field()
         ->set_field(0);
-    equal->add_arguments()->mutable_value()->mutable_literal()->set_string(filename);
+    equal->add_arguments()->mutable_value()->mutable_literal()->set_string("first.parquet");
     conjunction->add_arguments()
         ->mutable_value()
         ->mutable_selection()
         ->mutable_direct_reference()
         ->mutable_struct_field()
         ->set_field(1);
-    auto scan = convertRead(read, files, {"equal:opt_str_str", "and:opt_bool_bool"});
-    EXPECT_EQ(planConverter_->splitInfos().at(scan->id())->columnMappingMode, dwio::common::ColumnMappingMode::kName);
-    const int size = filename == "first.parquet" ? 1 : 0;
-    auto expected = makeRowVector({
-        makeFlatVector<std::string>(size, [&](auto /*row*/) { return filename; }),
-        makeFlatVector<bool>(size, [](auto /*row*/) { return true; }),
-    });
-    exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected);
-  }
+    return read;
+  };
+  const std::vector<std::string> functions{"equal:opt_str_str", "and:opt_bool_bool"};
+
+  // Spark prunes files by constant metadata filters when listing them, so only first.parquet reaches the scan.
+  auto scan = convertRead(makeFilteredRead(), makeParquetFiles({"/first.parquet"}), functions);
+  EXPECT_EQ(planConverter_->splitInfos().at(scan->id())->columnMappingMode, dwio::common::ColumnMappingMode::kName);
+  auto expected = makeRowVector({
+      makeFlatVector<std::string>({"first.parquet"}),
+      makeFlatVector<bool>({true}),
+  });
+  exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected);
+
+  // The metadata predicate is a subfield filter on a synthesized column, which Velox requires every split to
+  // satisfy. A file Spark would have pruned is rejected rather than silently filtered.
+  scan = convertRead(makeFilteredRead(), makeParquetFiles({"/first.parquet", "/second.parquet"}), functions);
+  VELOX_ASSERT_THROW(
+      exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected),
+      "Synthesized column 'file_name' failed filter validation");
 }
 
 TEST_F(Substrait2VeloxPlanConversionTest, parquetMetadataWithExplicitPositionalSchema) {
