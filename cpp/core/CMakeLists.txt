@@ -120,7 +120,6 @@ set(SPARK_COLUMNAR_PLUGIN_SRCS
     compute/ProtobufUtils.cc
     compute/ResultIterator.cc
     config/GlutenConfig.cc
-    jni/JniWrapper.cc
     memory/AllocationListener.cc
     memory/MemoryAllocator.cc
     memory/MemoryManager.cc
@@ -147,13 +146,18 @@ set(SPARK_COLUMNAR_PLUGIN_SRCS
     utils/tac/TypeAwareCompressCodec.cc
     utils/StringUtil.cc
     utils/ObjectStore.cc
+    jni/JavaException.cc
     jni/JniError.cc
     jni/JniCommon.cc
+    jni/JniThreadExit.cc
     jni/TaskContextJniWrapper.cc)
 
 file(MAKE_DIRECTORY ${root_directory}/releases)
-add_library(gluten SHARED ${SPARK_COLUMNAR_PLUGIN_SRCS})
-add_dependencies(gluten jni_proto)
+add_library(gluten_core_impl OBJECT ${SPARK_COLUMNAR_PLUGIN_SRCS})
+set_target_properties(gluten_core_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_dependencies(gluten_core_impl jni_proto)
+add_library(gluten SHARED jni/JniWrapper.cc)
+target_link_libraries(gluten PRIVATE gluten_core_impl)
 
 # Hide symbols of some static dependencies. Otherwise, if such dependencies are
 # already statically linked to libvelox.so, a runtime error will be reported:
@@ -182,6 +186,11 @@ if(NOT CMAKE_SYSTEM_NAME MATCHES "Darwin")
   target_link_options(
     gluten PRIVATE -Wl,--exclude-libs,libstdc++.a -Wl,--exclude-libs,libgcc.a
     -Wl,--exclude-libs,libgcc_eh.a)
+  # Bind intra-library function references locally so hot internal calls of the
+  # statically linked deps (snappy::MemCopy64 / DeferMemCopy, ...) and of gluten
+  # itself do not go through PLT stubs. Functions only; data symbols keep their
+  # usual (unique/interposable) binding.
+  target_link_options(gluten PRIVATE -Wl,-Bsymbolic-functions)
 endif()
 
 if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
@@ -192,10 +201,10 @@ if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
     OUTPUT_STRIP_TRAILING_WHITESPACE)
   if(LIBSTDCXXFS_STATIC_RESULT EQUAL 0 AND EXISTS "${LIBSTDCXXFS_STATIC_PATH}")
     message(STATUS "libstdc++fs.a found at: ${LIBSTDCXXFS_STATIC_PATH}")
-    target_link_libraries(gluten PRIVATE ${LIBSTDCXXFS_STATIC_PATH})
+    target_link_libraries(gluten_core_impl PRIVATE ${LIBSTDCXXFS_STATIC_PATH})
   else()
     find_library(LIBSTDCXXFS stdc++fs REQUIRED)
-    target_link_libraries(gluten PUBLIC ${LIBSTDCXXFS})
+    target_link_libraries(gluten_core_impl PUBLIC ${LIBSTDCXXFS})
   endif()
 endif()
 
@@ -207,15 +216,15 @@ endif()
 if(ENABLE_QAT)
   include(BuildQATzip)
   include(BuildQATZstd)
-  target_sources(gluten PRIVATE utils/qat/QatCodec.cc)
-  target_include_directories(gluten PUBLIC ${QATZIP_INCLUDE_DIR}
-                                           ${QATZSTD_INCLUDE_DIR})
-  target_link_libraries(gluten PUBLIC qatzip::qatzip qatzstd::qatzstd)
+  target_sources(gluten_core_impl PRIVATE utils/qat/QatCodec.cc)
+  target_include_directories(gluten_core_impl PUBLIC ${QATZIP_INCLUDE_DIR}
+                                                     ${QATZSTD_INCLUDE_DIR})
+  target_link_libraries(gluten_core_impl PUBLIC qatzip::qatzip qatzstd::qatzstd)
 endif()
 
 find_protobuf()
 message(STATUS "Found Protobuf: ${PROTOBUF_LIBRARY}")
-target_link_libraries(gluten LINK_PUBLIC ${PROTOBUF_LIBRARY})
+target_link_libraries(gluten_core_impl LINK_PUBLIC ${PROTOBUF_LIBRARY})
 
 add_custom_command(
   OUTPUT ${SUBSTRAIT_PROTO_OUTPUT_FILES}
@@ -238,11 +247,12 @@ add_custom_target(jni_proto ALL DEPENDS ${SUBSTRAIT_PROTO_OUTPUT_FILES}
 add_dependencies(jni_proto protobuf::libprotobuf)
 
 target_include_directories(
-  gluten
+  gluten_core_impl
   PUBLIC ${CMAKE_SYSTEM_INCLUDE_PATH} ${JNI_INCLUDE_DIRS}
          ${CMAKE_CURRENT_SOURCE_DIR} ${PROTO_OUTPUT_DIR} ${PROTOBUF_INCLUDE})
 if(GLUTEN_PREFIX_INCLUDE_DIRS)
-  target_include_directories(gluten BEFORE PUBLIC ${GLUTEN_PREFIX_INCLUDE_DIRS})
+  target_include_directories(gluten_core_impl BEFORE
+                             PUBLIC ${GLUTEN_PREFIX_INCLUDE_DIRS})
 endif()
 set_target_properties(gluten PROPERTIES LIBRARY_OUTPUT_DIRECTORY
                                         ${root_directory}/releases)
@@ -251,11 +261,22 @@ if(BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-target_link_libraries(gluten PUBLIC Arrow::arrow)
+target_link_libraries(gluten_core_impl PUBLIC Arrow::arrow)
 if(NOT ENABLE_GLUTEN_VCPKG)
-  target_link_libraries(gluten PUBLIC Arrow::arrow_bundled_dependencies)
+  target_link_libraries(gluten_core_impl
+                        PUBLIC Arrow::arrow_bundled_dependencies)
 endif()
-target_link_libraries(gluten PRIVATE glog::glog)
+target_link_libraries(gluten_core_impl PRIVATE glog::glog)
+
+# Java CI builds this explicitly and transfers it separately from production
+# libraries.
+add_library(java_exception_jni_test SHARED EXCLUDE_FROM_ALL
+            tests/JavaExceptionJniTest.cc)
+target_link_libraries(java_exception_jni_test
+                      PRIVATE gluten_core_impl glog::glog Threads::Threads)
+set_target_properties(
+  java_exception_jni_test PROPERTIES LIBRARY_OUTPUT_DIRECTORY
+                                     ${root_directory}/test-libs)
 
 install(TARGETS gluten DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

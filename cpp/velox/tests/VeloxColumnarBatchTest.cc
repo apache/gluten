@@ -62,4 +62,88 @@ TEST_F(VeloxColumnarBatchTest, flattenTruncatedVector) {
   ASSERT_NO_THROW(batchOfMap->getFlattenedRowVector());
 }
 
+TEST_F(VeloxColumnarBatchTest, firstNullColumnIndex) {
+  auto noNulls = makeFlatVector<int64_t>({1, 2, 3});
+  auto withNull = makeNullableFlatVector<int64_t>({1, std::nullopt, 3});
+  auto batch = std::make_shared<VeloxColumnarBatch>(makeRowVector({noNulls, withNull, noNulls}));
+
+  ASSERT_EQ(batch->firstNullColumnIndex({}), -1);
+  ASSERT_EQ(batch->firstNullColumnIndex({0, 2}), -1);
+  ASSERT_EQ(batch->firstNullColumnIndex({1}), 0);
+  ASSERT_EQ(batch->firstNullColumnIndex({0, 2, 1}), 2);
+  ASSERT_ANY_THROW(batch->firstNullColumnIndex({3}));
+  ASSERT_ANY_THROW(batch->firstNullColumnIndex({-1}));
+}
+
+TEST_F(VeloxColumnarBatchTest, firstNullColumnIndexIgnoresCachedNullCount) {
+  // A stale cached null count of 0 must not hide a null in the nulls buffer.
+  auto staleCount = makeNullableFlatVector<int64_t>({1, std::nullopt, 3});
+  staleCount->setNullCount(0);
+  ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(makeRowVector({staleCount}))->firstNullColumnIndex({0}), 0);
+
+  // A dictionary without nulls of its own, and with a null count of 0, over base values with a null.
+  auto base = makeNullableFlatVector<int64_t>({std::nullopt, 1, 2});
+  auto dictionary = wrapInDictionary(makeIndices({1, 0, 2}), 3, base);
+  dictionary->setNullCount(0);
+  ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(makeRowVector({dictionary}))->firstNullColumnIndex({0}), 0);
+
+  // The same base values, with indices that skip the null.
+  auto dictionaryWithoutNull = wrapInDictionary(makeIndices({1, 2, 1}), 3, base);
+  ASSERT_EQ(
+      std::make_shared<VeloxColumnarBatch>(makeRowVector({dictionaryWithoutNull}))->firstNullColumnIndex({0}), -1);
+
+  auto nullConstant = makeNullConstant(TypeKind::BIGINT, 3);
+  ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(makeRowVector({nullConstant}))->firstNullColumnIndex({0}), 0);
+}
+
+TEST_F(VeloxColumnarBatchTest, firstNullColumnIndexRowNullsAndTruncatedChildren) {
+  // A null row is a null in every column.
+  auto rowVector = makeRowVector({makeFlatVector<int64_t>({1, 2, 3})});
+  rowVector->setNull(1, true);
+  ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(rowVector)->firstNullColumnIndex({0}), 0);
+
+  // A null past the end of the batch, in a child longer than the batch, is not in the batch.
+  auto child = makeNullableFlatVector<int64_t>({1, 2, std::nullopt});
+  auto truncated = std::make_shared<RowVector>(pool(), ROW({BIGINT()}), nullptr, 2, std::vector<VectorPtr>{child});
+  ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(truncated)->firstNullColumnIndex({0}), -1);
+}
+
+TEST_F(VeloxColumnarBatchTest, compose) {
+  auto left = std::make_shared<VeloxColumnarBatch>(makeRowVector({makeFlatVector<int64_t>({1, 2, 3})}));
+  auto right = std::make_shared<VeloxColumnarBatch>(
+      makeRowVector({"c1", "c2"}, {makeFlatVector<int32_t>({4, 5, 6}), makeFlatVector<std::string>({"a", "b", "c"})}));
+
+  auto composed = VeloxColumnarBatch::compose(pool(), {left, right});
+  ASSERT_EQ(composed->numColumns(), 3);
+  ASSERT_EQ(composed->numRows(), 3);
+  test::assertEqualVectors(
+      makeRowVector(
+          {makeFlatVector<int64_t>({1, 2, 3}),
+           makeFlatVector<int32_t>({4, 5, 6}),
+           makeFlatVector<std::string>({"a", "b", "c"})}),
+      composed->getRowVector());
+
+  auto shorter = std::make_shared<VeloxColumnarBatch>(makeRowVector({makeFlatVector<int64_t>({1, 2})}));
+  ASSERT_ANY_THROW(VeloxColumnarBatch::compose(pool(), {left, shorter}));
+}
+
+TEST_F(VeloxColumnarBatchTest, composeRejectsRowNullsInAnyBatch) {
+  auto plain = std::make_shared<VeloxColumnarBatch>(makeRowVector({makeFlatVector<int64_t>({1, 2, 3})}));
+  auto rowVectorWithNull = makeRowVector({makeFlatVector<int64_t>({4, 5, 6})});
+  rowVectorWithNull->setNull(1, true);
+  auto withRowNull = std::make_shared<VeloxColumnarBatch>(rowVectorWithNull);
+
+  auto expectNullBitsError = [&](const std::vector<std::shared_ptr<ColumnarBatch>>& batches) {
+    try {
+      VeloxColumnarBatch::compose(pool(), batches);
+      FAIL() << "Expected compose to reject row nulls";
+    } catch (const std::exception& e) {
+      ASSERT_NE(std::string(e.what()).find("null bits"), std::string::npos) << e.what();
+    }
+  };
+  // The first batch used to skip the check, so its row nulls were silently dropped.
+  expectNullBitsError({withRowNull, plain});
+  expectNullBitsError({plain, withRowNull});
+}
+
 } // namespace gluten

@@ -62,6 +62,13 @@ trait BackendSettingsApi {
 
   def supportNativeRowIndexColumn(): Boolean = true
 
+  /**
+   * Whether the backend evaluates Delta's `IncrementMetric` natively through
+   * [[org.apache.gluten.expression.IncrementMetricCall]] and reports the processed-row count of
+   * each counter function in its operator metrics.
+   */
+  def supportNativeIncrementMetric(): Boolean = false
+
   def supportSortExec(): Boolean = false
 
   def supportSortMergeJoinExec(): Boolean = true
@@ -140,6 +147,8 @@ trait BackendSettingsApi {
   def supportSampleExec(): Boolean = false
 
   def supportColumnarArrowUdf(): Boolean = false
+
+  def supportLargeVarTypes(): Boolean = false
 
   def needPreComputeRangeFrameBoundary(): Boolean = false
 

@@ -20,7 +20,7 @@ import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.exception.GlutenNotSupportException
 
 import org.apache.spark.sql.catalyst.expressions._
-import org.apache.spark.sql.types.{DataType, DecimalType}
+import org.apache.spark.sql.types.{DataType, DecimalType, IntegerType}
 
 case class DecimalRoundTransformer(
     substraitExprName: String,
@@ -33,7 +33,7 @@ case class DecimalRoundTransformer(
   }
 
   private val scaleValue = original.right.eval(EmptyRow)
-  private val toScale = Option(scaleValue) match {
+  val toScale: Int = Option(scaleValue) match {
     case Some(scale: Int) => scale
     case Some(_) =>
       throw new GlutenNotSupportException("Decimal round scale must be an integer.")
@@ -54,5 +54,5 @@ case class DecimalRoundTransformer(
 
   override def left: ExpressionTransformer = child
   override def right: ExpressionTransformer =
-    LiteralTransformer(Literal.create(scaleValue, original.right.dataType))
+    LiteralTransformer(Literal.create(scaleValue, IntegerType))
 }

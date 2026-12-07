@@ -15,11 +15,11 @@ Please set them via `--`, e.g. `--build_type=Release`.
 | build_examples         | Build udf example.                                                                            | OFF     |
 | build_benchmarks       | Build gluten cpp benchmarks.                                                                  | OFF     |
 | enable_jemalloc_stats  | Print jemalloc stats for debugging.                                                           | OFF     |
-| enable_qat             | Enable QAT for shuffle data de/compression.                                                   | OFF     |
 | enable_s3              | Build with S3 support.                                                                        | OFF     |
 | enable_gcs             | Build with GCS support.                                                                       | OFF     |
 | enable_hdfs            | Build with HDFS support.                                                                      | OFF     |
 | enable_abfs            | Build with ABFS support.                                                                      | OFF     |
+| enable_kafka           | Build with native Kafka support and install librdkafka. See [Kafka support](../backends/velox/get-started/VeloxKafka.md) for JVM setup. | OFF     |
 | enable_vcpkg           | Enable vcpkg for static build.                                                                | OFF     |
 | run_setup_script       | Run setup script to install Velox dependencies.                                               | ON      |
 | velox_repo             | Specify your own Velox repo to build.                                                         | ""      |
@@ -35,7 +35,7 @@ These environment variables can be set before running build scripts to control b
 
 | Variable               | Description                                                                                   | Default |
 |------------------------|-----------------------------------------------------------------------------------------------|---------|
-| VCPKG_DYNAMIC_OPENSSL  | Enable dynamic OpenSSL linking with FIPS support (requires `enable_vcpkg=ON`). See [Dynamic OpenSSL](VeloxDynamicOpenSSL.md) for details. | OFF     |
+| VCPKG_DYNAMIC_OPENSSL  | Enable dynamic OpenSSL linking with FIPS support (requires `enable_vcpkg=ON`). See [Dynamic OpenSSL](../backends/velox/get-started/VeloxDynamicOpenSSL.md) for details. | OFF     |
 
 
 ### Velox build parameters for build-velox.sh
@@ -66,6 +66,7 @@ The below parameters can be set via `-P` for mvn.
 | delta               | Build Gluten with Delta Lake support. | disabled      |
 | iceberg             | Build Gluten with Iceberg support.    | disabled      |
 | hudi                | Build Gluten with Hudi support.       | disabled      |
+| kafka               | Build JVM Kafka integration. See [Kafka support](../backends/velox/get-started/VeloxKafka.md) for Velox prerequisites. | disabled      |
 | spark-3.4           | Build Gluten for Spark 3.4.           | disabled      |
 | spark-3.5           | Build Gluten for Spark 3.5.           | enabled      |
 | spark-4.0           | Build Gluten for Spark 4.0. Requires JDK 17+ and Scala 2.13. | disabled      |

@@ -45,6 +45,7 @@ class SubstraitToVeloxPlanValidator {
             .hive = kHiveConnectorId,
             .iceberg = kIcebergConnectorId,
             .iterator = kIteratorConnectorId,
+            .kafka = kKafkaConnectorId,
             .cudfHive = kCudfHiveConnectorId},
         std::nullopt,
         std::nullopt,
@@ -148,11 +149,17 @@ class SubstraitToVeloxPlanValidator {
   /// Validate aggregate rel.
   bool validateAggRelFunctionType(const ::substrait::AggregateRel& substraitAgg);
 
-  /// Validate the round scalar function.
-  bool validateRound(const ::substrait::Expression::ScalarFunction& scalarFunction, const RowTypePtr& inputType);
+  /// Validate the round scalar function using its already-converted arguments.
+  /// Converted arguments may be missing or null when conversion is unavailable;
+  /// validation rejects these before inspecting their types.
+  bool validateRound(
+      const ::substrait::Expression::ScalarFunction& scalarFunction,
+      const std::vector<core::TypedExprPtr>& params);
 
   /// Validate that the BRound implementation is registered for the argument types.
-  bool validateBRound(const std::vector<core::TypedExprPtr>& params);
+  bool validateBRound(
+      const ::substrait::Expression::ScalarFunction& scalarFunction,
+      const std::vector<core::TypedExprPtr>& params);
 
   /// Validate extract function.
   bool validateExtractExpr(const std::vector<core::TypedExprPtr>& params);
@@ -161,6 +168,11 @@ class SubstraitToVeloxPlanValidator {
   /// Ensures the second pattern argument is a literal string.
   /// Check if the pattern can pass with RE2 compilation.
   bool validateRegexExpr(const std::string& name, const ::substrait::Expression::ScalarFunction& scalarFunction);
+
+  /// Validate sequence function. Only integer arguments, with no step or a non-zero literal step, are supported.
+  bool validateSequence(
+      const ::substrait::Expression::ScalarFunction& scalarFunction,
+      const std::vector<core::TypedExprPtr>& params);
 
   /// Validate Substrait scarlar function.
   bool validateScalarFunction(

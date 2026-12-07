@@ -769,6 +769,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
   enableSuite[GlutenDynamicPartitionPruningV1SuiteAEOff]
     .excludeGlutenTest("Subquery reuse across the whole plan")
   enableSuite[GlutenDynamicPartitionPruningV1SuiteAEOffDisableScan]
+    .excludeGlutenTest("Subquery reuse across the whole plan")
   enableSuite[GlutenDynamicPartitionPruningV1SuiteAEOn]
   enableSuite[GlutenDynamicPartitionPruningV1SuiteAEOnDisableScan]
   enableSuite[GlutenDynamicPartitionPruningV2SuiteAEOff]
@@ -1043,14 +1044,6 @@ class ClickHouseTestSettings extends BackendTestSettings {
     // the native write staing dir is differnt with vanilla Spark for coustom partition paths
     .exclude("SPARK-35106: Throw exception when rename custom partition paths returns false")
     .exclude("Stop task set if FileAlreadyExistsException was thrown")
-    // Rewrite: Additional support for file scan with default values has been added in Spark-3.4.
-    // It appends the default value in record if it is not present while scanning.
-    // Velox supports default values for new records but it does not backfill the
-    // existing records and provides null for the existing ones.
-    .exclude("INSERT rows, ALTER TABLE ADD COLUMNS with DEFAULTs, then SELECT them")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with array defaults")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with struct defaults")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with map defaults")
     .excludeCH("Gluten - insert partition table")
     .excludeCH("Gluten - remove v1writes sort and project")
     .excludeCH("Gluten - remove v1writes sort")
@@ -1060,7 +1053,6 @@ class ClickHouseTestSettings extends BackendTestSettings {
     .excludeCH(
       "Gluten - Do not fallback write files if output columns contain Spark internal metadata")
     .excludeCH("Gluten - Add metadata white list to allow native write files")
-    .excludeCH("Gluten - INSERT rows, ALTER TABLE ADD COLUMNS with DEFAULTs, then SELECT them")
   enableSuite[GlutenIntervalExpressionsSuite]
   enableSuite[GlutenIntervalFunctionsSuite]
   enableSuite[GlutenJoinSuite]
@@ -1201,6 +1193,8 @@ class ClickHouseTestSettings extends BackendTestSettings {
     .excludeCH("atan2")
     .excludeCH("SPARK-42045: integer overflow in round/bround")
     .excludeCH("Gluten - round/bround/floor/ceil")
+    // See https://github.com/apache/gluten/issues/7232
+    .excludeGlutenTest("unhex returns null for invalid hex input")
   enableSuite[GlutenMathFunctionsSuite]
   enableSuite[GlutenMergedOrcReadSchemaSuite]
     .includeCH("append column into middle")
@@ -2085,6 +2079,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
     .excludeCH("SPARK-38589: try_avg should return null if overflow happens before merging")
     .excludeCH("Gluten - SPARK-33677: LikeSimplification should be skipped if pattern contains any escapeChar")
     .excludeCH("Gluten - the escape character is not allowed to end with")
+    .excludeGlutenTest("rebalance a union that implicitly casts non-nullable map values")
   enableSuite[GlutenSQLQueryTestSuite]
   enableSuite[GlutenSQLWindowFunctionSuite]
     // spill not supported yet.

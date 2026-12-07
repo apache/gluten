@@ -16,7 +16,9 @@
  */
 package org.apache.gluten.expression
 
-import org.apache.spark.sql.catalyst.expressions.{BRound, Literal, Round}
+import org.apache.gluten.exception.GlutenNotSupportException
+
+import org.apache.spark.sql.catalyst.expressions.{AttributeReference, BRound, Literal, Round}
 import org.apache.spark.sql.types.{DecimalType, IntegerType}
 
 import org.scalatest.funsuite.AnyFunSuite
@@ -53,5 +55,16 @@ class DecimalRoundTransformerSuite extends AnyFunSuite {
       BRound(value, Literal(Int.MinValue)))
 
     assert(transformer.dataType == DecimalType(38, 0))
+  }
+
+  test("rejects non-foldable and non-integer decimal bround scales") {
+    val value = Literal.create(new java.math.BigDecimal("2.55"), DecimalType(3, 2))
+    val nonFoldableScale = AttributeReference("scale", IntegerType)()
+    Seq(nonFoldableScale, Literal("1")).foreach {
+      scale =>
+        intercept[GlutenNotSupportException] {
+          DecimalRoundTransformer("bround", LiteralTransformer(value), BRound(value, scale))
+        }
+    }
   }
 }

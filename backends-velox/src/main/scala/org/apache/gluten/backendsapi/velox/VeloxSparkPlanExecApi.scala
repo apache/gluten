@@ -24,16 +24,17 @@ import org.apache.gluten.expression._
 import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxBloomFilterAggregate, VeloxCollectList, VeloxCollectSet}
 import org.apache.gluten.extension.{BroadcastJoinContextInfo, BroadcastJoinContextTag}
 import org.apache.gluten.extension.columnar.FallbackTags
+import org.apache.gluten.extension.columnar.offload.OffloadJoin
 import org.apache.gluten.shuffle.NeedCustomColumnarBatchSerializer
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.{ExpressionBuilder, ExpressionNode, WindowFunctionNode}
+import org.apache.gluten.utils.VeloxIntermediateData
 import org.apache.gluten.vectorized.{ColumnarBatchSerializer, ColumnarBatchSerializeResult}
 
-import org.apache.spark.{ShuffleDependency, SparkEnv, SparkException}
+import org.apache.spark.{ShuffleDependency, SparkEnv}
 import org.apache.spark.api.python.{ColumnarArrowEvalPythonExec, PullOutArrowEvalPythonPreProjectHelper}
 import org.apache.spark.internal.Logging
-import org.apache.spark.memory.SparkMemoryUtil
 import org.apache.spark.rdd.RDD
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.shuffle.{GenShuffleReaderParameters, GenShuffleWriterParameters, GlutenShuffleReaderWrapper, GlutenShuffleWriterWrapper, VeloxShuffleUtils}
@@ -43,14 +44,15 @@ import org.apache.spark.sql.catalyst.catalog.CatalogTypes.TablePartitionSpec
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, CollectList, CollectSet}
 import org.apache.spark.sql.catalyst.expressions.objects.{AssertNotNull, StaticInvoke}
-import org.apache.spark.sql.catalyst.optimizer.BuildSide
+import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, BuildSide}
 import org.apache.spark.sql.catalyst.plans.{ExistenceJoin, FullOuter, InnerLike, JoinType, LeftAnti, LeftOuter, LeftSemi, RightOuter}
+import org.apache.spark.sql.catalyst.plans.logical.Join
 import org.apache.spark.sql.catalyst.plans.physical._
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.AQEShuffleReadExec
 import org.apache.spark.sql.execution.datasources.FileFormat
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
-import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SparkHashJoinUtils}
+import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SortMergeJoinExec, SparkHashJoinUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.execution.python.ArrowEvalPythonExec
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
@@ -69,11 +71,13 @@ import org.apache.commons.lang3.ClassUtils
 import java.net.URI
 import java.util.{ArrayList => JArrayList, List => JList}
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
 
 class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
+  import VeloxSparkPlanExecApi._
 
   /** Transform GetArrayItem to Substrait. */
   override def genGetArrayItemTransformer(
@@ -139,8 +143,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
   }
 
   /**
-   * Map arithmetic expr to different functions: substraitExprName or try(checkArithmeticExprName)
-   * based on EvalMode.
+   * Map arithmetic expr to different functions based on EvalMode: substraitExprName by default,
+   * checkArithmeticExprName in ANSI mode, and Velox's try_ function in TRY mode.
    */
   override def genArithmeticTransformer(
       substraitExprName: String,
@@ -154,11 +158,23 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         case _ =>
           throw new GlutenNotSupportException(s"$substraitExprName with try mode is not supported")
       }
-      // Offload to velox for only IntegralTypes.
-      GenericExpressionTransformer(
-        ExpressionMappings.expressionsMap(classOf[TryEval]),
-        Seq(GenericExpressionTransformer(checkArithmeticExprName, Seq(left, right), original)),
-        original)
+      // Offload to velox for only IntegralTypes. The try_ functions return NULL only when the
+      // operation overflows, so an error in an argument still throws, as in Spark.
+      original match {
+        case _: Add =>
+          GenericExpressionTransformer(ExpressionNames.TRY_ADD, Seq(left, right), original)
+        case _: Subtract =>
+          GenericExpressionTransformer(ExpressionNames.TRY_SUBTRACT, Seq(left, right), original)
+        case _: Multiply =>
+          GenericExpressionTransformer(ExpressionNames.TRY_MULTIPLY, Seq(left, right), original)
+        case _ =>
+          // TODO: Remove try(checkArithmeticExprName) and genTryArithmeticTransformer once Velox
+          // supports all relevant try_* functions.
+          GenericExpressionTransformer(
+            ExpressionMappings.expressionsMap(classOf[TryEval]),
+            Seq(GenericExpressionTransformer(checkArithmeticExprName, Seq(left, right), original)),
+            original)
+      }
     } else if (ExpressionUtils.withAnsiEvalMode(original)) {
       GenericExpressionTransformer(checkArithmeticExprName, Seq(left, right), original)
     } else {
@@ -166,9 +182,27 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     }
   }
 
-  override def getDecimalArithmeticExprName(exprName: String, allowPrecisionLoss: Boolean): String =
-    if (!allowPrecisionLoss) { exprName + "_deny_precision_loss" }
-    else { exprName }
+  /**
+   * In ANSI mode, decimal Add, Subtract and Multiply map to Velox's checked_ functions, which throw
+   * on overflow instead of returning null.
+   */
+  override def getDecimalArithmeticExprName(
+      exprName: String,
+      original: BinaryArithmetic,
+      allowPrecisionLoss: Boolean): String = {
+    val name = if (ExpressionUtils.withAnsiEvalMode(original)) {
+      original match {
+        case _: Add => ExpressionNames.CHECKED_ADD
+        case _: Subtract => ExpressionNames.CHECKED_SUBTRACT
+        case _: Multiply => ExpressionNames.CHECKED_MULTIPLY
+        case _ => exprName
+      }
+    } else {
+      exprName
+    }
+    if (!allowPrecisionLoss) { name + "_deny_precision_loss" }
+    else { name }
+  }
 
   /** Transform map_entries to Substrait. */
   override def genMapEntriesTransformer(
@@ -176,6 +210,14 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       child: ExpressionTransformer,
       expr: Expression): ExpressionTransformer = {
     GenericExpressionTransformer(substraitExprName, Seq(child), expr)
+  }
+
+  /** Transform transform_keys to Substrait. Velox honors either map key dedup policy. */
+  override def genTransformKeysTransformer(
+      substraitExprName: String,
+      children: Seq[ExpressionTransformer],
+      expr: TransformKeys): ExpressionTransformer = {
+    GenericExpressionTransformer(substraitExprName, children, expr)
   }
 
   /** Transform array filter to Substrait. */
@@ -186,11 +228,9 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       expr: ArrayFilter): ExpressionTransformer = {
     expr.function match {
       // Transformer for array_compact.
-      case LambdaFunction(_: IsNotNull, _, _) =>
+      case LambdaFunction(IsNotNull(element: NamedLambdaVariable), Seq(variable), _)
+          if element.exprId == variable.exprId =>
         GenericExpressionTransformer(ExpressionNames.ARRAY_COMPACT, Seq(argument), expr)
-      case LambdaFunction(_, arguments, _) if arguments.size == 2 =>
-        throw new GlutenNotSupportException(
-          "filter on array with lambda using index argument is not supported yet")
       case _ => GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
     }
   }
@@ -201,12 +241,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       argument: ExpressionTransformer,
       function: ExpressionTransformer,
       expr: ArrayForAll): ExpressionTransformer = {
-    expr.function match {
-      case LambdaFunction(_, arguments, _) if arguments.size == 2 =>
-        throw new GlutenNotSupportException(
-          "forall on array with lambda using index argument is not supported yet")
-      case _ => GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
-    }
+    GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
   }
 
   override def genArraySortTransformer(
@@ -223,12 +258,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       argument: ExpressionTransformer,
       function: ExpressionTransformer,
       expr: ArrayExists): ExpressionTransformer = {
-    expr.function match {
-      case LambdaFunction(_, arguments, _) if arguments.size == 2 =>
-        throw new GlutenNotSupportException(
-          "exists on array with lambda using index argument is not supported yet")
-      case _ => GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
-    }
+    GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
   }
 
   /** Transform array transform to Substrait. */
@@ -237,12 +267,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       argument: ExpressionTransformer,
       function: ExpressionTransformer,
       expr: ArrayTransform): ExpressionTransformer = {
-    expr.function match {
-      case LambdaFunction(_, arguments, _) if arguments.size == 2 =>
-        throw new GlutenNotSupportException(
-          "transform on array with lambda using index argument is not supported yet")
-      case _ => GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
-    }
+    GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
   }
 
   /** Transform posexplode to Substrait. */
@@ -532,6 +557,32 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
   }
 
   override def genSortMergeJoinExecTransformer(
+      plan: SortMergeJoinExec): SortMergeJoinExecTransformerBase = {
+    val swappable = plan.joinType match {
+      case _: InnerLike | LeftOuter | RightOuter | FullOuter => true
+      case _ => false
+    }
+    val switchChildren = VeloxConfig.get.optimizeSortMergeJoinStreamedSide &&
+      !GlutenConfig.get.forceShuffledHashJoin && swappable && !plan.isSkewJoin &&
+      plan.leftKeys.nonEmpty && plan.logicalLink.exists {
+        case join: Join =>
+          val sizes = Seq(join.left.stats.sizeInBytes, join.right.stats.sizeInBytes)
+          sizes.forall(size => size >= 0 && size != SQLConf.get.defaultSizeInBytes) &&
+          OffloadJoin.getOptimalBuildSide(join) == BuildLeft
+        case _ => false
+      }
+    SortMergeJoinExecTransformer(
+      plan.leftKeys,
+      plan.rightKeys,
+      plan.joinType,
+      plan.condition,
+      plan.left,
+      plan.right,
+      plan.isSkewJoin,
+      switchChildren = switchChildren)
+  }
+
+  override def genSortMergeJoinExecTransformer(
       leftKeys: Seq[Expression],
       rightKeys: Seq[Expression],
       joinType: JoinType,
@@ -751,6 +802,17 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         // IdentityBroadcastMode
         Seq.empty
     }
+    if (
+      mode.isInstanceOf[HashedRelationBroadcastMode] &&
+      VeloxConfig.get.benchmarkDumpRequested &&
+      VeloxConfig.get.getConf(VeloxConfig.VELOX_BROADCAST_BUILD_HASHTABLE_ONCE_PER_EXECUTOR) &&
+      warnedBroadcastBuildOncePerExecutorIgnored.compareAndSet(false, true)
+    ) {
+      logWarning(
+        s"${VeloxConfig.VELOX_BROADCAST_BUILD_HASHTABLE_ONCE_PER_EXECUTOR.key} is ignored " +
+          "while whole stage dumping is requested: the broadcast hash table is built per task " +
+          "so that the micro benchmark can replay the dumped build side.")
+    }
     var offload = true
     val (newChild, newOutput, newBuildKeys) =
       if (VeloxConfig.get.enableBroadcastBuildOncePerExecutor) {
@@ -887,10 +949,9 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     val buildSideRowCount = serialized.map(_.numRows).sum
     val rawSize = serialized.map(_.sizeInBytes()).sum
     if (rawSize >= GlutenConfig.get.maxBroadcastTableSize) {
-      throw new SparkException(
-        "Cannot broadcast the table that is larger than " +
-          s"${SparkMemoryUtil.bytesToString(GlutenConfig.get.maxBroadcastTableSize)}: " +
-          s"${SparkMemoryUtil.bytesToString(rawSize)}")
+      throw BroadcastUtils.cannotBroadcastTableOverMaxTableBytesError(
+        GlutenConfig.get.maxBroadcastTableSize,
+        rawSize)
     }
     numOutputRows += buildSideRowCount
     dataSize += rawSize
@@ -988,7 +1049,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
                   case a: Attribute if buildAttrs.contains(a) =>
                     ConverterUtils.genColumnNameWithExprId(a)
                 }.toArray
-                val propagatesNulls = SparkShimLoader.getSparkShims.isNullIntolerant(cond)
+                val propagatesNulls =
+                  BroadcastHashJoinFilter.isNullOnNullBuildColumn(cond, buildAttrs)
                 (cols, propagatesNulls, true)
               case None =>
                 (Array.empty[String], false, false)
@@ -1125,29 +1187,31 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       left: ExpressionTransformer,
       right: ExpressionTransformer,
       original: GetMapValue): ExpressionTransformer = {
-    GenericExpressionTransformer(
-      ExpressionMappings.expressionsMap(classOf[ElementAt]),
-      Seq(left, right),
-      original)
+    // Emitted as get_map_value (Gluten function overlay) rather than rewritten
+    // to element_at: the map-only subscript is subfield-pushdown capable, so a
+    // scan remaining filter on m['k'] extracts m["k"] and keeps map-key
+    // pruning effective.
+    GenericExpressionTransformer(substraitExprName, Seq(left, right), original)
   }
 
-  override def genStringToMapTransformer(
+  /**
+   * ElementAt on a map is emitted as get_map_value, like GetMapValue, so that a scan remaining
+   * filter such as element_at(m, 'k').x = 1 extracts the subfield m["k"] and map-key pruning stays
+   * effective; Velox's element_at also serves arrays and is not subfield-pushdown capable, so it
+   * would add the bare column m and keep every entry. The two agree on maps: the value under the
+   * key, or NULL when it is absent. In ANSI mode a missing key is an error instead, and the mapped
+   * element_at is kept.
+   */
+  override def genElementAtTransformer(
       substraitExprName: String,
-      children: Seq[ExpressionTransformer],
-      expr: Expression): ExpressionTransformer = {
-    // Calling `.toString` on both sides ensures compatibility across all Spark versions.
-    // Starting from Spark 4.1, `SQLConf.get.getConf(SQLConf.MAP_KEY_DEDUP_POLICY)` returns
-    // an enum instead of a String.
-    if (
-      SQLConf.get.getConf(SQLConf.MAP_KEY_DEDUP_POLICY).toString
-        != SQLConf.MapKeyDedupPolicy.EXCEPTION.toString
-    ) {
-      GlutenExceptionUtil.throwsNotFullySupported(
-        ExpressionNames.STR_TO_MAP,
-        StrToMapRestrictions.ONLY_SUPPORT_MAP_KEY_DEDUP_POLICY
-      )
+      left: ExpressionTransformer,
+      right: ExpressionTransformer,
+      original: ElementAt): ExpressionTransformer = {
+    if (original.left.dataType.isInstanceOf[MapType] && !original.failOnError) {
+      GenericExpressionTransformer(ExpressionNames.GET_MAP_VALUE, Seq(left, right), original)
+    } else {
+      GenericExpressionTransformer(substraitExprName, Seq(left, right), original)
     }
-    GenericExpressionTransformer(substraitExprName, children, expr)
   }
 
   override def genFormatNumberTransformer(
@@ -1236,7 +1300,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         ExpressionNames.FROM_JSON,
         FromJsonRestrictions.NOT_SUPPORT_COLUMN_CORRUPT_RECORD)
     }
-    GenericExpressionTransformer(substraitExprName, children, expr)
+    VeloxFromJsonTransformer(substraitExprName, children, expr)
   }
 
   /** Generate an expression transformer to transform StructsToJson to Substrait. */
@@ -1367,9 +1431,34 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       Sig[VeloxBloomFilterAggregate](ExpressionNames.BLOOM_FILTER_AGG),
       Sig[MapFilter](ExpressionNames.MAP_FILTER),
       Sig[AssertNotNull](ExpressionNames.ASSERT_NOT_NULL),
+      Sig[IncrementMetricCall](ExpressionNames.INCREMENT_METRIC),
+      Sig[MonotonicallyIncreasingID](ExpressionNames.MONOTONICALLY_INCREASING_ID),
       // For test purpose.
       Sig[VeloxDummyExpression](VeloxDummyExpression.VELOX_DUMMY_EXPRESSION)
     )
+  }
+
+  override def extraExpressionConverter(
+      substraitExprName: String,
+      expr: Expression,
+      attributeSeq: Seq[Attribute]): Option[ExpressionTransformer] = {
+    expr match {
+      case rc: RoundCeil if rc.child.dataType.isInstanceOf[DecimalType] =>
+        Some(
+          DecimalCeilFloorTransformer(
+            substraitExprName,
+            ExpressionConverter.replaceWithExpressionTransformer(rc.child, attributeSeq),
+            rc,
+            rc.scale))
+      case rf: RoundFloor if rf.child.dataType.isInstanceOf[DecimalType] =>
+        Some(
+          DecimalCeilFloorTransformer(
+            substraitExprName,
+            ExpressionConverter.replaceWithExpressionTransformer(rf.child, attributeSeq),
+            rf,
+            rf.scale))
+      case _ => None
+    }
   }
 
   override def rewriteSpillPath(path: String): String = {
@@ -1473,6 +1562,12 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
 
   override def getRDDScanTransform(plan: RDDScanExec): RDDScanTransformer =
     VeloxRDDScanTransformer.replace(plan)
+
+  override def genOneRowRelationExecTransformer(plan: SparkPlan): SparkPlan = {
+    val transformer = OneRowRelationExecTransformer()
+    transformer.copyTagsFrom(plan)
+    transformer
+  }
 
   override def genColumnarTailExec(limit: Int, child: SparkPlan): ColumnarCollectTailBaseExec =
     ColumnarCollectTailExec(limit, child)
@@ -1613,7 +1708,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
                   }
               }
 
-            val childrenNodeList = aggregateFunc.children
+            val childrenNodeList = VeloxIntermediateData
+              .getRawInputs(aggregateFunc)
               .map(
                 ExpressionConverter
                   .replaceWithExpressionTransformer(_, originalInputAttributes)
@@ -1710,4 +1806,10 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         }
     }
   }
+}
+
+object VeloxSparkPlanExecApi {
+  // A new VeloxSparkPlanExecApi is created per call to Backend.sparkPlanExecApi(), so state that
+  // must be shared across calls lives here.
+  private val warnedBroadcastBuildOncePerExecutorIgnored = new AtomicBoolean(false)
 }
