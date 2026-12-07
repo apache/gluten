@@ -48,9 +48,13 @@ class LanceColumnarBatchDataWriter(spec: FragmentWriteSpec, commitSchema: Schema
   extends DataWriter[ColumnarBatch] {
   import LanceColumnarBatchDataWriter._
 
-  private val allocator =
-    ArrowBufferAllocators.contextInstance(classOf[LanceColumnarBatchDataWriter].getSimpleName)
-  private val fragmentWriter = new LanceFragmentWriter(spec, commitSchema, allocator)
+  private val fragmentWriter = new LanceFragmentWriter(
+    spec,
+    commitSchema,
+    ArrowBufferAllocators.contextInstance(classOf[LanceColumnarBatchDataWriter].getSimpleName))
+  // Lance frees the exported batches on its own threads, so their Arrow structs come from the
+  // fragment writer's allocator, which doesn't reserve task memory.
+  private def allocator = fragmentWriter.lanceAllocator
 
   private var recordsWritten = 0L
   private var bytesWritten = 0L
@@ -152,6 +156,10 @@ object LanceColumnarBatchDataWriter {
       case _: ArrowType.Bool | _: ArrowType.Utf8 | _: ArrowType.Binary => None
       case d: ArrowType.Decimal if d.getBitWidth == 128 => None
       case d: ArrowType.Date if d.getUnit == DateUnit.DAY => None
+      // lance-spark commits TimestampNTZType without a time zone. Gluten already keeps NTZ writes on
+      // Spark, and no native NTZ write is tested, so refuse them here too.
+      case t: ArrowType.Timestamp if t.getTimezone == null =>
+        Some(s"TimestampNTZ column $name is not written natively yet")
       case t: ArrowType.Timestamp if t.getUnit == TimeUnit.MICROSECOND => None
       case _: ArrowType.List | _: ArrowType.LargeList | _: ArrowType.FixedSizeList |
           _: ArrowType.Struct | _: ArrowType.Map =>
