@@ -247,8 +247,8 @@ object PushDownInputFileExpression {
 
     /**
      * If injected input-file columns appear in the middle of `plan.output`, wraps `plan` in a
-     * project that moves them to the tail. A union matches its children by position, so every
-     * child must follow the same layout: data columns first, injected columns last.
+     * project that moves them to the tail. A union matches its children by position, so every child
+     * must follow the same layout: data columns first, injected columns last.
      */
     private def normalizeInjectedCols(plan: SparkPlan, injectedExprIds: Set[ExprId]): SparkPlan = {
       val (data, injected) = plan.output.partition(a => !injectedExprIds.contains(a.exprId))
