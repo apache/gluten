@@ -732,6 +732,7 @@ jobs:
           name: velox-native-lib-centos-8-${{github.sha}}
           path: ./cpp/build/releases/
       - name: Install Uniffle ${{ matrix.uniffle }}
+        # Both services share the 16 GB runner with Spark; Uniffle sets Xms equal to Xmx.
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk
           if [ ! -e "/opt/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz" ]; then
@@ -744,10 +745,27 @@ jobs:
           mkdir /opt/uniffle && tar xzf apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz -C /opt/uniffle --strip-components=1 && \
           tar xzf hadoop-${{ matrix.hadoop }}.tar.gz -C /opt/ && \
           cd /opt/uniffle && mkdir shuffle_data && \
-          bash -c "echo -e 'XMX_SIZE=16g\nHADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh" && \
+          bash -c "echo -e 'COORDINATOR_XMX_SIZE=512m\nSHUFFLE_SERVER_XMX_SIZE=1g\nMAX_DIRECT_MEMORY_SIZE=512m\nHADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh" && \
           bash -c "echo -e 'rss.coordinator.shuffle.nodes.max 1\nrss.rpc.server.port 19999' > ./conf/coordinator.conf" && \
           bash -c "echo -e 'rss.server.app.expired.withoutHeartbeat 7200000\nrss.server.heartbeat.delay 3000\nrss.rpc.server.port 19997\nrss.rpc.server.type GRPC_NETTY\nrss.jetty.http.port 19996\nrss.server.netty.port 19995\nrss.storage.basePath /opt/uniffle/shuffle_data\nrss.storage.type MEMORY_LOCALFILE\nrss.coordinator.quorum localhost:19999\nrss.server.flush.thread.alive 10\nrss.server.single.buffer.flush.threshold 64m' > ./conf/server.conf" && \
           bash ./bin/start-coordinator.sh && bash ./bin/start-shuffle-server.sh
+      - name: Wait for Uniffle registration
+        shell: bash
+        run: |
+          for attempt in $(seq 1 60); do
+            if ! kill -0 "$(cat /opt/uniffle/coordinator.pid)" 2>/dev/null || \
+              ! kill -0 "$(cat /opt/uniffle/shuffle-server.pid)" 2>/dev/null; then
+              break
+            fi
+            if curl --max-time 2 -fsS 'http://localhost:19998/api/server/nodes?status=ACTIVE' | grep -F '"status":"ACTIVE"' > /dev/null && \
+              (echo > /dev/tcp/localhost/19995) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Uniffle failed to register a healthy shuffle server.' >&2
+          tail -n 100 /opt/uniffle/logs/coordinator.out /opt/uniffle/logs/shuffle_server.out || true
+          exit 1
       - name: Build for Spark ${{ matrix.spark }}
         run: |
           cd $GITHUB_WORKSPACE/ && \
@@ -758,7 +776,15 @@ jobs:
           cd $GITHUB_WORKSPACE/tools/gluten-it && \
           $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle  && \
           GLUTEN_IT_JVM_ARGS=-Xmx5G sbin/gluten-it.sh queries-compare \
-            --local --preset=velox-with-uniffle --benchmark-type=h --error-on-memleak --off-heap-size=10g -s=1.0 --threads=16 --iterations=1
+            --local --preset=velox-with-uniffle --benchmark-type=h --error-on-memleak --off-heap-size=4g -s=1.0 --threads=16 --iterations=1
+      - name: Upload Uniffle failure logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uniffle-${{ matrix.uniffle }}-${{ matrix.spark }}-logs
+          path: |
+            /opt/uniffle/logs/
+            /opt/uniffle/hs_err_pid*.log
 
   tpc-test-ubuntu-2204-celeborn:
     needs: [detect-changes, build-native-lib-centos-8]
