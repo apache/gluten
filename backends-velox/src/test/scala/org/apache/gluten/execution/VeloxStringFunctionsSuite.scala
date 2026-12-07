@@ -24,6 +24,7 @@ import org.apache.spark.sql.catalyst.expressions.{Alias, Literal}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
 import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.execution.GlutenImplicits._
+import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.types.StringType
 
@@ -752,6 +753,26 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
               checkNativeRight(expected = false)
             }
           }
+      }
+    }
+  }
+
+  test("right respects the literal blacklist for nullable attribute operands") {
+    withRightTable {
+      val query = "SELECT id, right(s, n) FROM right_tbl"
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "") {
+        runQueryAndCompare(query) {
+          df =>
+            checkGlutenPlan[ProjectExecTransformer](df)
+            checkNativeRight(expected = true)(df)
+        }
+      }
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "literal") {
+        runQueryAndCompare(query, noFallBack = false) {
+          df =>
+            checkSparkPlan[ProjectExec](df)
+            checkNativeRight(expected = false)(df)
+        }
       }
     }
   }

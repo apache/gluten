@@ -1486,7 +1486,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             ExpressionNames.IS_NULL,
             ExpressionNames.NEGATIVE,
             ExpressionNames.LESS_THAN_OR_EQUAL,
-            ExpressionNames.SUBSTRING
+            ExpressionNames.SUBSTRING,
+            ExpressionNames.LITERAL
           )
         if (usedFunctions.exists(blacklist.contains)) {
           None
