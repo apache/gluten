@@ -65,7 +65,7 @@ rebuilt together. `JsonReadOptions` keeps its Gluten-local fork until upstream a
 options.
 * Added `hive_serde_properties` (1002) in `DelimiterSeparatedTextReadOptions`: the SerDe and table properties
 of a Hive text table, with Hive's names and values, for backends that read the files as Hive's LazySimpleSerDe
-does ([#PR](https://github.com/apache/gluten/pull/PR)).
+does ([#13888](https://github.com/apache/gluten/pull/13888)).
 
 ## Modifications to type.proto
 
