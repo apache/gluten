@@ -264,7 +264,7 @@ class GlutenSparkSessionJobTaggingAndCancellationSuite
       val eC = intercept[SparkException] {
         ThreadUtils.awaitResult(jobC, 1.minute)
       }.getCause
-      assert(eC.getMessage contains "cancelled")
+      assert(eC.getMessage.contains("cancelled"))
       assert(sem.tryAcquire(1, 1, TimeUnit.MINUTES))
       assert(jobEnded.intValue == 1)
 
@@ -275,7 +275,7 @@ class GlutenSparkSessionJobTaggingAndCancellationSuite
       val eA = intercept[SparkException] {
         ThreadUtils.awaitResult(jobA, 1.minute)
       }.getCause
-      assert(eA.getMessage contains "cancelled job tags one")
+      assert(eA.getMessage.contains("cancelled job tags one"))
       assert(sem.tryAcquire(1, 1, TimeUnit.MINUTES))
       assert(jobEnded.intValue == 2)
 
@@ -284,7 +284,7 @@ class GlutenSparkSessionJobTaggingAndCancellationSuite
       val eB = intercept[SparkException] {
         ThreadUtils.awaitResult(jobB, 1.minute)
       }.getCause
-      assert(eB.getMessage contains "cancellation of all jobs")
+      assert(eB.getMessage.contains("cancellation of all jobs"))
       assert(sem.tryAcquire(1, 1, TimeUnit.MINUTES))
       assert(jobEnded.intValue == 3)
     } finally {
