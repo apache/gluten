@@ -37,18 +37,27 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Spark pushes batches but Lance pulls them from an Arrow C stream, so Lance runs on a background
  * thread and reads from a small queue, like lance-spark's own writer. The stream uses the commit
- * schema, so the fragments match what LanceBatchWrite commits. Lance imports the batches on its own
- * threads, under the task's allocator, so they count as task memory while Lance holds them. Gluten
- * allows reserving task memory off the task thread.
+ * schema, so the fragments match what LanceBatchWrite commits.
+ *
+ * Lance uses the stream and the batches on its own threads, so they live in [[lanceAllocator]],
+ * which doesn't reserve task memory. A reservation there could make Spark spill the task's native
+ * operators from a thread that isn't the task's. The exported batches are still the backend's
+ * memory, so the backend counts them until Lance releases them. Only Arrow's own buffers, such as
+ * the validity bitmaps it adds for columns without nulls, aren't counted.
  */
 private[write] class LanceFragmentWriter(
     spec: FragmentWriteSpec,
     commitSchema: Schema,
-    allocator: BufferAllocator)
+    taskAllocator: BufferAllocator)
   extends Logging {
   import LanceFragmentWriter._
 
-  private val imports = importAllocator(allocator)
+  /**
+   * Holds the stream and the batches, so allocate the batches passed to write() from it. A child of
+   * the task's allocator, so the task's leak check still covers it.
+   */
+  val lanceAllocator: BufferAllocator =
+    taskAllocator.newChildAllocator("LanceWrite", AllocationListener.NOOP, 0, Long.MaxValue)
   private val queue = new ArrayBlockingQueue[Item](QueueCapacity)
 
   private var stream: ArrowArrayStream = _
@@ -106,8 +115,8 @@ private[write] class LanceFragmentWriter(
 
   def close(): Unit = {
     stop()
-    // If the thread outlived stop() it may still read the stream, so don't free the stream or the
-    // import allocator under it.
+    // If the thread outlived stop() it may still read the stream, so don't free the stream or its
+    // allocator under it.
     if (!started || !thread.isAlive) {
       if (stream != null) {
         // Only does something if Lance never took the stream.
@@ -118,23 +127,22 @@ private[write] class LanceFragmentWriter(
       if (failure != null) {
         awaitLanceRelease()
       }
-      // Anything left here is a refused buffer Arrow leaked, or part of a batch still held when the
-      // wait gave up. close() would throw on it, so leave it for the task's leak check.
-      if (imports.getAllocatedMemory == 0) {
-        imports.close()
+      // Anything left here is part of a batch still held when the wait gave up. close() would
+      // throw on it, so leave it for the task's leak check.
+      if (lanceAllocator.getAllocatedMemory == 0) {
+        lanceAllocator.close()
       }
     }
   }
 
   /**
    * When a page write fails, Lance returns without waiting for the encode tasks it started, and
-   * they can still hold our last batch. allocator is this writer's own. Imported buffers move to
-   * it, and imports keeps only each import's struct copy and what refused imports leaked, so
-   * anything else in allocator is a batch that is still held.
+   * they can still hold our last batch. By now the queue is drained and the stream released (by
+   * Lance, or above if Lance never took it), so anything left in lanceAllocator is a batch that is
+   * still held.
    */
   private def awaitLanceRelease(): Unit = {
-    // Reads allocator first. imports can only shrink by now, so this never ends too early.
-    def held = allocator.getAllocatedMemory - imports.getAllocatedMemory
+    def held = lanceAllocator.getAllocatedMemory
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(StopTimeoutMs)
     while (held > 0 && System.nanoTime() < deadline) {
       // A killed task is still interrupted here, as in stop().
@@ -149,8 +157,8 @@ private[write] class LanceFragmentWriter(
   }
 
   private def start(): Unit = {
-    stream = ArrowArrayStream.allocateNew(allocator)
-    Data.exportArrayStream(allocator, new QueueReader, stream)
+    stream = ArrowArrayStream.allocateNew(lanceAllocator)
+    Data.exportArrayStream(lanceAllocator, new QueueReader, stream)
     thread = new Thread(() => runWriter(), "gluten-lance-write")
     thread.setDaemon(true)
     thread.start()
@@ -214,7 +222,7 @@ private[write] class LanceFragmentWriter(
   }
 
   /** Feeds the queued batches to Lance. */
-  private class QueueReader extends ArrowReader(allocator) {
+  private class QueueReader extends ArrowReader(lanceAllocator) {
     override protected def readSchema(): Schema = commitSchema
 
     override def loadNextBatch(): Boolean = {
@@ -237,7 +245,7 @@ private[write] class LanceFragmentWriter(
           streamEnded = true
           false
         case batch: ExportedBatch =>
-          batch.importInto(imports, getVectorSchemaRoot)
+          batch.importInto(lanceAllocator, getVectorSchemaRoot)
           true
       }
     }
@@ -255,26 +263,6 @@ private[write] object LanceFragmentWriter {
   private val PollIntervalMs = 100L
   // lance-spark's writer waits this long in abort() too.
   private val StopTimeoutMs = TimeUnit.MINUTES.toMillis(5)
-
-  /**
-   * Child allocator for imported batches. It reserves in onAllocation, not onPreAllocation. When
-   * onPreAllocation refuses a foreign buffer, Arrow (up to 19) never releases it, so the batch's
-   * memory stays reserved after the task (apache/arrow-java#1240). Reserve and release both go to
-   * the parent's listener, because Arrow releases a buffer through whichever allocator owns it last
-   * and tells no listener when it moves.
-   */
-  def importAllocator(parent: BufferAllocator): BufferAllocator = {
-    val reservations = parent.getListener
-    parent.newChildAllocator(
-      "LanceImports",
-      new AllocationListener {
-        override def onAllocation(size: Long): Unit = reservations.onPreAllocation(size)
-        override def onRelease(size: Long): Unit = reservations.onRelease(size)
-      },
-      0,
-      Long.MaxValue
-    )
-  }
 
   sealed trait Item {
     def close(): Unit = {}

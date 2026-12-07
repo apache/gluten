@@ -178,7 +178,9 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
       val refusals = vanilla.collect {
         case a: AppendDataExec => VeloxLanceAppendDataExec(a).doValidateInternal()
       }
-      assert(refusals.exists(r => !r.ok() && r.reason().contains(reason)), refusals.map(_.reason()))
+      assert(
+        refusals.exists(r => !r.ok() && r.reason().contains(reason)),
+        refusals.map(r => if (r.ok()) "passes validation" else r.reason()))
     }
   }
 
@@ -462,7 +464,7 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
             nullEvery(7, "id * 1000003", "i64"),
             nullEvery(4, "cast(id as float) / 3", "f32"),
             nullEvery(6, "cast(id as double) / 7", "f64"),
-            nullEvery(8, "cast(id % 50 as decimal(7, 2))", "dec"),
+            nullEvery(8, "cast(id % 50 - 25 as decimal(7, 2))", "dec"),
             nullEvery(9, "cast(id * 1234567890123.0123456789 - 5e14 as decimal(38, 10))", "wide"),
             nullEvery(10, "date_add(date'2020-01-01', cast(id as int))", "dt"),
             nullEvery(11, "timestamp_seconds(id * 1000)", "ts"),
@@ -520,9 +522,12 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
             times(10, 40).write.format("lance").mode("append").option("path", uri).save()
           }
           assertOffloaded[VeloxLanceAppendDataExec](plans)
-          checkAnswer(
-            read(uri).selectExpr("id", "unix_micros(ts)"),
-            times(0, 50).selectExpr("id", "unix_micros(ts)"))
+          // Read with lance-spark, so a bug Velox's Arrow export and import share can't cancel out.
+          withSQLConf(GlutenLanceConfig.ENABLE_NATIVE_READ.key -> "false") {
+            checkAnswer(
+              read(uri).selectExpr("id", "unix_micros(ts)"),
+              times(0, 50).selectExpr("id", "unix_micros(ts)"))
+          }
       }
     }
   }
@@ -534,11 +539,11 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
         .selectExpr("cast(id as int) as id", "cast(timestamp_seconds(id) as timestamp_ntz) as ntz")
     withLanceTable(local(0, 10)) {
       uri =>
-        // Gluten's NTZ validator keeps the write on Spark.
+        // Gluten's NTZ validator keeps the write on Spark, and the Lance write refuses it too.
         val plans = executedPlans {
           local(10, 20).write.format("lance").mode("append").option("path", uri).save()
         }
-        assertFellBack(plans)
+        assertFellBack(plans, "TimestampNTZ column ntz")
     }
   }
 
