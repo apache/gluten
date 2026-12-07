@@ -71,23 +71,14 @@ abstract class ColumnarCollectLimitBaseExec(
       if (childRDD.getNumPartitions == 1) childRDD
       else shuffleLimitedPartitions(childRDD)
 
-    processedRDD.mapPartitions(
-      partition => {
-        if (limit > 0) {
-          val adjusted = math.max(0, limit - offset)
-          collectWithOffsetAndLimit(partition, offset, adjusted)
-        } else {
-          collectWithOffsetAndLimit(partition, offset, -1)
-        }
-      })
+    val adjustedLimit = if (limit > 0) math.max(0, limit - offset) else -1
+    processedRDD.mapPartitions(limitCollector(offset, adjustedLimit))
   }
 
   private def shuffleLimitedPartitions(childRDD: RDD[ColumnarBatch]): RDD[ColumnarBatch] = {
     val applyLocalLimit = (offset == 0 && limit >= 0)
     val locallyLimited = if (applyLocalLimit) {
-      childRDD.mapPartitions {
-        collectWithOffsetAndLimit(_, 0, limit)
-      }
+      childRDD.mapPartitions(limitCollector(0, limit))
     } else {
       childRDD
     }
@@ -106,10 +97,10 @@ abstract class ColumnarCollectLimitBaseExec(
     )
   }
 
-  protected def collectWithOffsetAndLimit(
-      inputIter: Iterator[ColumnarBatch],
+  // The returned task function must not capture this plan.
+  protected def limitCollector(
       offset: Int,
-      limit: Int): Iterator[ColumnarBatch]
+      limit: Int): Iterator[ColumnarBatch] => Iterator[ColumnarBatch]
 
   override def output: Seq[Attribute] = child.output
 
