@@ -26,6 +26,7 @@ import org.apache.spark.util.Utils
 
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.metadata.{ColumnChunkMetaData, CompressionCodecName}
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.apache.parquet.schema.PrimitiveType
 
@@ -65,6 +66,31 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
     super.sparkConf.set(GlutenConfig.NATIVE_WRITER_ENABLED.key, "true")
   }
 
+  test("native Parquet write of filtered dictionary containing only empty strings") {
+    import testImplicits._
+
+    withTempPath {
+      dir =>
+        val inputPath = s"${dir.getCanonicalPath}/input"
+        val outputPath = s"${dir.getCanonicalPath}/output"
+        val values = Seq((0, ""), (1, "unreferenced-a"), (2, "unreferenced-b"))
+        withSQLConf(GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false") {
+          Seq.fill(128)(values).flatten.toDF("id", "value").coalesce(1).write
+            .option("parquet.enable.dictionary", "true")
+            .parquet(inputPath)
+        }
+
+        // Keep unused, non-empty values in the source dictionary while selecting only empty
+        // strings. Dictionary statistics may then shrink Arrow Take's value buffer to zero.
+        checkNativeWrite(
+          s"""INSERT OVERWRITE DIRECTORY '$outputPath'
+             |USING PARQUET OPTIONS ('parquet.enable.dictionary' 'true')
+             |SELECT value FROM parquet.`$inputPath` WHERE id % 3 = 0
+             |""".stripMargin)
+        checkAnswer(spark.read.parquet(outputPath), Seq.fill(128)(Row("")))
+    }
+  }
+
   test("test Array(Struct) fallback") {
     withTempPath {
       f =>
@@ -72,7 +98,7 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
         // TODO: maybe remove constant complex type restriction (Spark 3.4+)
         checkNativeWrite(
           s"INSERT OVERWRITE DIRECTORY '$path' USING PARQUET SELECT array(struct(1), null) as var1",
-          expectNative = !isSparkVersionGE("3.4"))
+          expectNative = false)
     }
   }
 
@@ -178,7 +204,7 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
       // TODO: maybe remove constant complex type restriction (Spark 3.4+)
       checkNativeWrite(
         "INSERT INTO src SELECT array(1, 2, 3)",
-        expectNative = !isSparkVersionGE("3.4"))
+        expectNative = false)
       spark.sql("CREATE TABLE t (ids ARRAY<INT>) USING PARQUET")
       checkNativeWrite("INSERT INTO t SELECT ids FROM src")
       checkAnswer(spark.table("t"), Row(Seq(1, 2, 3)))
@@ -191,7 +217,7 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
       // TODO: maybe remove constant complex type restriction (Spark 3.4+)
       checkNativeWrite(
         "INSERT INTO src SELECT map('a', 1, 'b', 2)",
-        expectNative = !isSparkVersionGE("3.4"))
+        expectNative = false)
       spark.sql("CREATE TABLE t (kv MAP<STRING, INT>) USING PARQUET")
       checkNativeWrite("INSERT INTO t SELECT kv FROM src")
       checkAnswer(spark.table("t"), Row(Map("a" -> 1, "b" -> 2)))
@@ -219,9 +245,7 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
         .range(100)
         .toDF("id")
         .createOrReplaceTempView("ctas_temp")
-      checkNativeWrite(
-        "CREATE TABLE velox_ctas USING PARQUET AS SELECT * FROM ctas_temp",
-        expectNative = isSparkVersionGE("3.4"))
+      checkNativeWrite("CREATE TABLE velox_ctas USING PARQUET AS SELECT * FROM ctas_temp")
     }
   }
 
@@ -306,6 +330,57 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
         checkAnswer(parquetDf, spark.range(100).toDF("id"))
     }
   }
+
+  test("test write parquet with page index enabled/disabled/default") {
+    Seq(Some(true), Some(false), None).foreach {
+      enablePageIndex =>
+        withTempPath {
+          f =>
+            val writer = spark
+              .range(0, 100000, 1, 1)
+              .selectExpr("id", "cast(id % 100 as int) as v")
+              .write
+              .format("parquet")
+              .option(GlutenConfig.PARQUET_DATAPAGE_SIZE, (4 * 1024).toString)
+            enablePageIndex.foreach(
+              v => writer.option(GlutenConfig.PARQUET_ENABLE_PAGE_INDEX, v.toString))
+            writer.save(f.getCanonicalPath)
+
+            val expectPageIndex = enablePageIndex.getOrElse(true)
+            val parquetFiles = f.list((_, name) => name.contains("parquet"))
+            assert(parquetFiles.nonEmpty)
+            val indexRefs = parquetFiles.flatMap {
+              file =>
+                val path = new Path(f.getCanonicalPath, file)
+                val in = HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf())
+                Utils.tryWithResource(ParquetFileReader.open(in)) {
+                  reader =>
+                    reader.getFooter.getBlocks.asScala.flatMap {
+                      block =>
+                        block.getColumns.asScala.map {
+                          col =>
+                            (
+                              col.getColumnIndexReference != null,
+                              col.getOffsetIndexReference != null)
+                        }
+                    }
+                }
+            }
+            val hasColumnIndex = indexRefs.exists(_._1)
+            val hasOffsetIndex = indexRefs.exists(_._2)
+            assert(
+              hasColumnIndex == expectPageIndex,
+              s"expected column index present=$expectPageIndex but found $hasColumnIndex")
+            assert(
+              hasOffsetIndex == expectPageIndex,
+              s"expected offset index present=$expectPageIndex but found $hasOffsetIndex")
+
+            checkAnswer(
+              spark.read.parquet(f.getCanonicalPath),
+              spark.range(0, 100000, 1, 1).selectExpr("id", "cast(id % 100 as int) as v"))
+        }
+    }
+  }
 }
 
 class VeloxParquetWriteHadoopConfSuite extends VeloxWholeStageTransformerSuite with WriteUtils {
@@ -317,25 +392,26 @@ class VeloxParquetWriteHadoopConfSuite extends VeloxWholeStageTransformerSuite w
     super.sparkConf
       .set(GlutenConfig.NATIVE_WRITER_ENABLED.key, "true")
       .set(s"spark.hadoop.parquet.enable.dictionary", "false")
+      .set("spark.hadoop.parquet.compression", "gzip")
   }
 
   private val dictionaryEncodingNames = Set("PLAIN_DICTIONARY", "RLE_DICTIONARY")
 
-  private def parquetColumnEncodings(dir: File): Seq[Set[String]] = {
+  private def parquetColumnChunks(dir: File): Seq[ColumnChunkMetaData] = {
     val parquetFiles = dir.list((_, name) => name.contains("parquet"))
     assert(parquetFiles.nonEmpty)
-    parquetFiles.flatMap {
+    parquetFiles.toSeq.flatMap {
       file =>
         val path = new Path(dir.getAbsolutePath, file)
         val in = HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf())
         Utils.tryWithResource(ParquetFileReader.open(in)) {
-          reader =>
-            reader.getFooter.getBlocks.asScala.flatMap {
-              block => block.getColumns.asScala.map(_.getEncodings.asScala.map(_.name()).toSet)
-            }
+          reader => reader.getFooter.getBlocks.asScala.flatMap(_.getColumns.asScala)
         }
-    }.toSeq
+    }
   }
+
+  private def parquetColumnEncodings(dir: File): Seq[Set[String]] =
+    parquetColumnChunks(dir).map(_.getEncodings.asScala.map(_.name()).toSet)
 
   test("native writer should respect parquet dictionary config from spark.hadoop config") {
     spark
@@ -354,6 +430,17 @@ class VeloxParquetWriteHadoopConfSuite extends VeloxWholeStageTransformerSuite w
         val columnEncodings = parquetColumnEncodings(hadoopConfDir)
         assert(columnEncodings.nonEmpty)
         assert(!columnEncodings.exists(_.exists(dictionaryEncodingNames.contains)))
+    }
+  }
+
+  test("native writer should prefer Spark SQL codec over spark.hadoop.parquet.compression") {
+    withSQLConf(SQLConf.PARQUET_COMPRESSION.key -> "zstd") {
+      withTempPath {
+        dir =>
+          checkNativeWrite(
+            s"INSERT OVERWRITE DIRECTORY '${dir.getCanonicalPath}' USING PARQUET SELECT 1 AS id")
+          assert(parquetColumnChunks(dir).map(_.getCodec).toSet == Set(CompressionCodecName.ZSTD))
+      }
     }
   }
 }

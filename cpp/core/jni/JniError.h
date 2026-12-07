@@ -17,27 +17,85 @@
 
 #pragma once
 
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include "JniCommon.h"
 #include "utils/Exception.h"
 
 #ifndef JNI_METHOD_START
-#define JNI_METHOD_START try {
+#define JNI_METHOD_START                     \
+  const gluten::JniEntryGuard jniEntryGuard; \
+  try {
 // macro ended
 #endif
 
 #ifndef JNI_METHOD_END
-#define JNI_METHOD_END(fallback_expr)                                            \
-  }                                                                              \
-  catch (std::exception & e) {                                                   \
-    env->ThrowNew(gluten::getJniErrorState()->glutenExceptionClass(), e.what()); \
-    return fallback_expr;                                                        \
+#define JNI_METHOD_END(fallback_expr)   \
+  }                                     \
+  catch (const std::exception& e) {     \
+    gluten::handleJniException(env, e); \
+    return fallback_expr;               \
   }
-// macro ended
 #endif
 
 namespace gluten {
+
+// Register for the lifetime of the backend library. Called under the registry lock, the
+// callback must only inspect its own wrapper and return its immediate cause (otherwise nullptr).
+class JniExceptionUnwrapperRegistration final {
+ public:
+  explicit JniExceptionUnwrapperRegistration(ExceptionUnwrapper unwrap);
+  ~JniExceptionUnwrapperRegistration();
+  JniExceptionUnwrapperRegistration(const JniExceptionUnwrapperRegistration&) = delete;
+  JniExceptionUnwrapperRegistration& operator=(const JniExceptionUnwrapperRegistration&) = delete;
+
+ private:
+  ExceptionUnwrapper unwrap_;
+};
+
+// A backend's description of one of its native errors. When a JNI method throws, JNI_METHOD_END calls
+// handleJniException. If a registered provider (see JniExceptionMetadataRegistration) describes the exception,
+// handleJniException throws an org.apache.gluten.exception.GlutenNativeException whose getFunctionName(),
+// getReason() and getMessage() return these fields. Java code, such as an iterator's translateException, uses
+// them to choose the exception users see. The strings should be UTF-8; they reach Java unchanged, including NULs.
+struct JniExceptionMetadata {
+  // The backend's name for the function that failed, such as "cast", or empty if unknown. It can differ
+  // from the name of the Spark expression.
+  std::string functionName;
+  // The error message without its native context.
+  std::string reason;
+  // The full native diagnostic.
+  std::string diagnostic;
+};
+
+using ExceptionMetadataProvider = std::optional<JniExceptionMetadata> (*)(const std::exception&);
+
+// Register a provider for the lifetime of the backend library, for example:
+//
+//   std::optional<JniExceptionMetadata> describeMyError(const std::exception& error) {
+//     if (const auto* myError = dynamic_cast<const MyError*>(&error)) {
+//       return JniExceptionMetadata{myError->functionName(), myError->reason(), myError->what()};
+//     }
+//     return std::nullopt; // Not this backend's error.
+//   }
+//   static const JniExceptionMetadataRegistration registration(describeMyError);
+//
+// The provider runs under the registry lock, only when no Java exception is pending or carried, and must not
+// call JNI. If no provider describes the exception, or one throws, a plain GlutenException is thrown.
+class JniExceptionMetadataRegistration final {
+ public:
+  explicit JniExceptionMetadataRegistration(ExceptionMetadataProvider describe);
+  ~JniExceptionMetadataRegistration();
+  JniExceptionMetadataRegistration(const JniExceptionMetadataRegistration&) = delete;
+  JniExceptionMetadataRegistration& operator=(const JniExceptionMetadataRegistration&) = delete;
+
+ private:
+  ExceptionMetadataProvider describe_;
+};
+
+void handleJniException(JNIEnv* env, const std::exception& error);
 
 class JniErrorState {
  public:
@@ -55,6 +113,10 @@ class JniErrorState {
 
   jclass glutenExceptionClass();
 
+  jclass glutenNativeExceptionClass();
+
+  jmethodID glutenNativeExceptionConstructor();
+
  private:
   void initialize(JNIEnv* env);
 
@@ -64,6 +126,8 @@ class JniErrorState {
   jclass illegalAccessExceptionClass_ = nullptr;
   jclass illegalArgumentExceptionClass_ = nullptr;
   jclass glutenExceptionClass_ = nullptr;
+  jclass glutenNativeExceptionClass_ = nullptr;
+  jmethodID glutenNativeExceptionConstructor_ = nullptr;
   JavaVM* vm_;
   bool initialized_{false};
   bool closed_{false};

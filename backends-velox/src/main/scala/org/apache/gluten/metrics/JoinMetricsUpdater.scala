@@ -16,7 +16,6 @@
  */
 package org.apache.gluten.metrics
 
-import org.apache.gluten.metrics.Metrics.SingleMetric
 import org.apache.gluten.substrait.JoinParams
 
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -30,7 +29,6 @@ import scala.collection.JavaConverters._
 trait JoinMetricsUpdater extends MetricsUpdater {
   def updateJoinMetrics(
       joinMetrics: java.util.ArrayList[OperatorMetrics],
-      singleMetrics: SingleMetric,
       joinParams: JoinParams): Unit
 }
 
@@ -44,7 +42,6 @@ abstract class JoinMetricsUpdaterBase(val metrics: Map[String, SQLMetric])
 
   final override def updateJoinMetrics(
       joinMetrics: util.ArrayList[OperatorMetrics],
-      singleMetrics: SingleMetric,
       joinParams: JoinParams): Unit = {
     if (joinParams.postProjectionNeeded) {
       val postProjectMetrics = joinMetrics.remove(0)
@@ -101,6 +98,9 @@ class HashJoinMetricsUpdater(override val metrics: Map[String, SQLMetric])
     metrics("hashProbeDynamicFiltersProduced")
 
   val bloomFilterBlocksByteSize: SQLMetric = metrics("bloomFilterBlocksByteSize")
+  val hashProbeBloomFilterTestedRows: SQLMetric = metrics("hashProbeBloomFilterTestedRows")
+  val hashProbeBloomFilterAcceptedRows: SQLMetric = metrics("hashProbeBloomFilterAcceptedRows")
+  val hashProbeBloomFilterBypassed: SQLMetric = metrics("hashProbeBloomFilterBypassed")
 
   val streamPreProjectionCpuCount: SQLMetric = metrics("streamPreProjectionCpuCount")
   val streamPreProjectionWallNanos: SQLMetric = metrics("streamPreProjectionWallNanos")
@@ -129,6 +129,9 @@ class HashJoinMetricsUpdater(override val metrics: Map[String, SQLMetric])
     hashProbeSpilledPartitions += hashProbeMetrics.spilledPartitions
     hashProbeSpilledFiles += hashProbeMetrics.spilledFiles
     hashProbeReplacedWithDynamicFilterRows += hashProbeMetrics.numReplacedWithDynamicFilterRows
+    hashProbeBloomFilterTestedRows += hashProbeMetrics.bloomFilterTestedRows
+    hashProbeBloomFilterAcceptedRows += hashProbeMetrics.bloomFilterAcceptedRows
+    hashProbeBloomFilterBypassed += hashProbeMetrics.bloomFilterBypassed
 
     // Only skip these metrics when this join actually reuses a pre-built serialized
     // hash table from driver-side build. Fallbacks still build on executors and

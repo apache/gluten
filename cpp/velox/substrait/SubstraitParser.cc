@@ -16,6 +16,7 @@
  */
 
 #include "SubstraitParser.h"
+#include <limits>
 #include "TypeUtils.h"
 #include "VeloxSubstraitSignature.h"
 #include "velox/common/base/Exceptions.h"
@@ -75,9 +76,9 @@ TypePtr SubstraitParser::parseType(const ::substrait::Type& substraitType, bool 
       return UNKNOWN();
     case ::substrait::Type::KindCase::kDate:
       return DATE();
-    case ::substrait::Type::KindCase::kTimestampTz:
+    case ::substrait::Type::KindCase::kPrecisionTimestampTz:
       return TIMESTAMP();
-    case ::substrait::Type::KindCase::kTimestamp:
+    case ::substrait::Type::KindCase::kPrecisionTimestamp:
       return TIMESTAMP_UTC();
     case ::substrait::Type::KindCase::kDecimal: {
       auto precision = substraitType.decimal().precision();
@@ -161,6 +162,25 @@ bool SubstraitParser::parseReferenceSegment(
     default:
       VELOX_NYI("Substrait conversion not supported for ReferenceSegment '{}'", std::to_string(typeCase));
   }
+}
+
+bool SubstraitParser::isTopLevelFieldSelection(const ::substrait::Expression& expression) {
+  if (!expression.has_selection()) {
+    return false;
+  }
+
+  const auto& selection = expression.selection();
+  if (!selection.has_direct_reference() || selection.has_expression() || selection.has_outer_reference()) {
+    return false;
+  }
+
+  const auto& reference = selection.direct_reference();
+  if (!reference.has_struct_field()) {
+    return false;
+  }
+
+  const auto& field = reference.struct_field();
+  return field.field() >= 0 && !field.has_child();
 }
 
 std::vector<std::string> SubstraitParser::makeNames(const std::string& prefix, int size) {
@@ -254,10 +274,10 @@ std::string SubstraitParser::findVeloxFunction(
       break;
     }
   }
-  return mapToVeloxFunction(funcName, isDecimal);
+  return mapToVeloxFunction(funcName, isDecimal, types.size());
 }
 
-std::string SubstraitParser::mapToVeloxFunction(const std::string& substraitFunction, bool isDecimal) {
+std::string SubstraitParser::mapToVeloxFunction(const std::string& substraitFunction, bool isDecimal, size_t numArgs) {
   auto it = substraitVeloxFunctionMap_.find(substraitFunction);
   if (isDecimal) {
     if (substraitFunction == "lt" || substraitFunction == "lte" || substraitFunction == "gt" ||
@@ -266,6 +286,13 @@ std::string SubstraitParser::mapToVeloxFunction(const std::string& substraitFunc
     }
     if (substraitFunction == "round") {
       return "decimal_round";
+    }
+    // Spark RoundCeil / RoundFloor are emitted with substrait names "ceil"
+    // and "floor" but require dispatch to the 2-arg decimal special forms.
+    // The unary forms `ceil(decimal)` / `floor(decimal)` keep their original
+    // name (handled by simple-function registration).
+    if (numArgs == 2 && (substraitFunction == "ceil" || substraitFunction == "floor")) {
+      return "decimal_" + substraitFunction;
     }
   }
   if (it != substraitVeloxFunctionMap_.end()) {
@@ -279,9 +306,9 @@ std::string SubstraitParser::mapToVeloxFunction(const std::string& substraitFunc
 bool SubstraitParser::configSetInOptimization(
     const ::substrait::extensions::AdvancedExtension& extension,
     const std::string& config) {
-  if (extension.has_optimization()) {
+  if (extension.optimization_size() > 0) {
     google::protobuf::StringValue msg;
-    extension.optimization().UnpackTo(&msg);
+    extension.optimization(0).UnpackTo(&msg);
     std::size_t pos = msg.value().find(config);
     if ((pos != std::string::npos) && (msg.value().substr(pos + config.size(), 1) == "1")) {
       return true;
@@ -294,9 +321,9 @@ bool SubstraitParser::checkWindowFunction(
     const ::substrait::extensions::AdvancedExtension& extension,
     const std::string& targetFunction) {
   const std::string config = "window_function=";
-  if (extension.has_optimization()) {
+  if (extension.optimization_size() > 0) {
     google::protobuf::StringValue msg;
-    extension.optimization().UnpackTo(&msg);
+    extension.optimization(0).UnpackTo(&msg);
     std::size_t pos = msg.value().find(config);
     if ((pos != std::string::npos) && (msg.value().size() >= targetFunction.size()) &&
         (msg.value().substr(pos + config.size(), targetFunction.size()) == targetFunction)) {
@@ -314,6 +341,17 @@ std::vector<TypePtr> SubstraitParser::sigToTypes(const std::string& signature) {
     types.emplace_back(VeloxSubstraitSignature::fromSubstraitSignature(typeStr));
   }
   return types;
+}
+
+std::optional<int32_t> SubstraitParser::getRowCount(const ::substrait::Expression& expression) {
+  if (!expression.has_literal() || !expression.literal().has_i64()) {
+    return std::nullopt;
+  }
+  const int64_t count = expression.literal().i64();
+  if (count <= 0 || count > std::numeric_limits<int32_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<int32_t>(count);
 }
 
 template <typename T>
@@ -388,7 +426,7 @@ bool SubstraitParser::getLiteralValue(const ::substrait::Expression::Literal& li
 
 template <>
 Timestamp SubstraitParser::getLiteralValue(const ::substrait::Expression::Literal& literal) {
-  return Timestamp::fromMicros(literal.timestamp_tz());
+  return Timestamp::fromMicros(literal.has_timestamp() ? literal.timestamp() : literal.timestamp_tz());
 }
 
 template <>

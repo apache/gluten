@@ -169,7 +169,8 @@ case class FormatStringValidator() extends FunctionValidator {
 object CHExpressionUtil {
   final val CH_AGGREGATE_FUNC_BLACKLIST: Map[String, FunctionValidator] = Map(
     MAX_BY -> DefaultValidator(),
-    MIN_BY -> DefaultValidator()
+    MIN_BY -> DefaultValidator(),
+    BITMAP_OR_AGG -> DefaultValidator()
   )
 
   final val CH_BLACKLIST_SCALAR_FUNCTION: Map[String, FunctionValidator] = Map(
@@ -200,10 +201,8 @@ object CHExpressionUtil {
     REGR_INTERCEPT -> DefaultValidator(),
     REGR_SXY -> DefaultValidator(),
     BITMAP_CONSTRUCT_AGG -> DefaultValidator(),
-    BITMAP_OR_AGG -> DefaultValidator(),
     TO_UTC_TIMESTAMP -> UtcTimestampValidator(),
     FROM_UTC_TIMESTAMP -> UtcTimestampValidator(),
-    STACK -> DefaultValidator(),
     RAISE_ERROR -> DefaultValidator(),
     WIDTH_BUCKET -> DefaultValidator(),
     MAKE_DATE -> DefaultValidator(),
@@ -213,6 +212,11 @@ object CHExpressionUtil {
     VARCHAR_TYPE_WRITE_SIDE_CHECK -> DefaultValidator(),
     CHAR_TYPE_WRITE_SIDE_CHECK -> DefaultValidator(),
     READ_SIDE_PADDING -> DefaultValidator(),
-    DIV -> DefaultValidator()
+    DIV -> DefaultValidator(),
+    REGEXP_INSTR -> DefaultValidator(),
+    DAY_NAME -> DefaultValidator(),
+    MONTH_NAME -> DefaultValidator(),
+    FORMAT_NUMBER -> DefaultValidator(),
+    RANDN -> DefaultValidator()
   )
 }

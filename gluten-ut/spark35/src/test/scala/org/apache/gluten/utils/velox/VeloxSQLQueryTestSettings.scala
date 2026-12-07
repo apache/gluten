@@ -32,6 +32,7 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
   val SUPPORTED_SQL_QUERY_LIST: Set[String] = Set(
     "ansi/conditional-functions.sql",
     "ansi/decimalArithmeticOperations.sql",
+    "bitwise.sql",
     "cast.sql",
     "change-column.sql",
     "ceil-floor-with-scale-param.sql",
@@ -209,6 +210,15 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "udf/udf-pivot.sql - Scala UDF",
     "udf/udf-inline-table.sql - Scala UDF",
     "udf/postgreSQL/udf-select_having.sql - Scala UDF",
+    "ansi/datetime-special.sql",
+    "ansi/parse-schema-string.sql",
+    "udf/udf-count.sql - Scala UDF",
+    "udf/udf-cross-join.sql - Scala UDF",
+    "udf/udf-having.sql - Scala UDF",
+    "udf/udf-inner-join.sql - Scala UDF",
+    "udf/udf-join-empty-relation.sql - Scala UDF",
+    "udf/udf-natural-join.sql - Scala UDF",
+    "udf/udf-outer-join.sql - Scala UDF",
     "union.sql",
     "unpivot.sql",
     "using-join.sql"
@@ -226,8 +236,6 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "linear-regression.sql",
     // Overwrite exception message.
     "array.sql",
-    // Overwrite exception message.
-    "bitwise.sql",
     // Enable NullPropagation rule for
     // "legacy behavior: allow calling function count without parameters".
     "count.sql",

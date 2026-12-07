@@ -26,6 +26,7 @@
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/connectors/hive/storage_adapters/s3fs/S3Config.h"
 #include "velox/dwio/common/Options.h"
+#include "velox/dwio/dwrf/common/Config.h"
 #include "velox/dwio/parquet/common/ParquetConfig.h"
 
 namespace gluten {
@@ -83,14 +84,26 @@ void getS3HiveConfig(
       {S3Config::Keys::kIMDSEnabled, std::make_pair("aws.imds.enabled", "true")},
   };
 
-  // get Velox S3 config key from Spark Suffix.
-  auto getVeloxKey = [&](std::string_view suffix) {
+  // Split "<bucket>.<suffix>" into the bucket name and the Velox S3 config key. Bucket names may contain dots,
+  // so match a known Spark suffix at the end instead of splitting at the first dot. The longest matching suffix
+  // wins, e.g. "endpoint.region" over "endpoint".
+  auto parseBucketConfig = [&](std::string_view bucketAndSuffix) {
+    std::optional<std::pair<S3Config::Keys, std::string_view>> result;
+    size_t matchedSuffixSize = 0;
     for (const auto& [key, value] : sparkSuffixes) {
-      if (value.first == suffix) {
-        return std::optional<S3Config::Keys>(key);
+      const std::string_view suffix = value.first;
+      // At least one character for the bucket name plus the separating dot.
+      if (bucketAndSuffix.size() < suffix.size() + 2 || suffix.size() <= matchedSuffixSize) {
+        continue;
+      }
+      const auto dotPos = bucketAndSuffix.size() - suffix.size() - 1;
+      // Explicitly bound the suffix view for GCC 11's stringop-overread analysis.
+      if (bucketAndSuffix[dotPos] == '.' && bucketAndSuffix.substr(dotPos + 1, suffix.size()) == suffix) {
+        result = std::make_pair(key, bucketAndSuffix.substr(0, dotPos));
+        matchedSuffixSize = suffix.size();
       }
     }
-    return std::optional<S3Config::Keys>(std::nullopt);
+    return result;
   };
 
   auto sparkBaseConfigValue = [&](S3Config::Keys key) {
@@ -161,14 +174,10 @@ void getS3HiveConfig(
   for (const auto& [key, value] : conf->rawConfigs()) {
     if (key.find(kSparkHadoopS3BucketPrefix) == 0) {
       std::string_view skey = key;
-      auto remaining = skey.substr(kSparkHadoopS3BucketPrefix.size());
-      int dot = remaining.find(".");
-      auto bucketName = remaining.substr(0, dot);
-      auto suffix = remaining.substr(dot + 1);
-      auto veloxKey = getVeloxKey(suffix);
-
-      if (veloxKey.has_value()) {
-        hiveConfMap[S3Config::bucketConfigKey(veloxKey.value(), bucketName)] = value;
+      auto bucketConfig = parseBucketConfig(skey.substr(kSparkHadoopS3BucketPrefix.size()));
+      if (bucketConfig.has_value()) {
+        const auto& [veloxKey, bucketName] = bucketConfig.value();
+        hiveConfMap[S3Config::bucketConfigKey(veloxKey, bucketName)] = value;
       }
     }
   }
@@ -244,6 +253,11 @@ std::string parquetSessionProperty(std::string_view key) {
       std::string(key);
 }
 
+std::string orcSessionProperty(std::string_view key) {
+  return facebook::velox::dwio::common::formatConfigPrefix(facebook::velox::dwio::common::FileFormat::ORC, "_") +
+      std::string(key);
+}
+
 } // namespace
 
 std::shared_ptr<facebook::velox::config::ConfigBase> createHiveConnectorSessionConfig(
@@ -259,22 +273,20 @@ std::shared_ptr<facebook::velox::config::ConfigBase> createHiveConnectorSessionC
   configs[facebook::velox::connector::hive::HiveConfig::kReadTimestampUnitSession] = std::string("6");
   configs[facebook::velox::connector::hive::HiveConfig::kMaxPartitionsPerWritersSession] =
       conf->get<std::string>(kMaxPartitions, "10000");
-  configs[facebook::velox::connector::hive::HiveConfig::kParquetMaxTargetFileSize] =
+  configs[facebook::velox::connector::hive::HiveConfig::kParquetMaxTargetFileSizeSession] =
       conf->get<std::string>(kParquetMaxTargetFileSize, "0B"); // 0 means no limit on target file size
   configs[facebook::velox::connector::hive::HiveConfig::kIgnoreMissingFilesSession] =
       conf->get<bool>(kIgnoreMissingFiles, false) ? "true" : "false";
-  configs[facebook::velox::connector::hive::HiveConfig::kParquetUseColumnNamesSession] =
-      conf->get<bool>(kParquetUseColumnNames, true) ? "true" : "false";
   configs[facebook::velox::connector::hive::HiveConfig::kAllowInt32NarrowingSession] =
       conf->get<bool>(kAllowInt32Narrowing, true) ? "true" : "false";
-  configs[facebook::velox::connector::hive::HiveConfig::kOrcUseColumnNamesSession] =
-      conf->get<bool>(kOrcUseColumnNames, true) ? "true" : "false";
   configs[parquetSessionProperty(facebook::velox::parquet::ParquetConfig::kWriterPageSizeSession)] =
       conf->get<std::string>(kWriteParquetPageSizeBytes, "1MB");
+  configs[parquetSessionProperty(facebook::velox::parquet::ParquetConfig::kWriterRowGroupSizeSession)] =
+      conf->get<std::string>(kColumnarParquetWriteBlockSize, "128MB");
   configs[parquetSessionProperty(facebook::velox::parquet::ParquetConfig::kWriterDictionaryPageSizeLimitSession)] =
       conf->get<std::string>(kWriteParquetDictSizeBytes, "2MB");
   configs[parquetSessionProperty(facebook::velox::parquet::ParquetConfig::kNullStructIfAllFieldsMissingSession)] =
-      "true";
+      conf->get<bool>(kLegacyParquetReturnNullStructIfAllFieldsMissing, true) ? "true" : "false";
 
   overwriteVeloxConf(conf.get(), configs, kDynamicBackendConfPrefix);
   return std::make_shared<facebook::velox::config::ConfigBase>(std::move(configs));

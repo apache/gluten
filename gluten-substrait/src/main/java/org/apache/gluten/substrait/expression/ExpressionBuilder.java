@@ -177,6 +177,9 @@ public class ExpressionBuilder {
     if (typeNode instanceof TimestampTypeNode) {
       return makeTimestampLiteral((Long) obj, typeNode);
     }
+    if (typeNode instanceof TimestampNTZTypeNode) {
+      return new TimestampNTZLiteralNode((Long) obj, typeNode);
+    }
     if (typeNode instanceof StringTypeNode) {
       return makeStringLiteral(obj.toString(), typeNode);
     }
@@ -240,6 +243,11 @@ public class ExpressionBuilder {
   public static CastNode makeCast(
       TypeNode typeNode, ExpressionNode expressionNode, boolean isTryCast) {
     return new CastNode(typeNode, expressionNode, isTryCast);
+  }
+
+  public static CastNode makeCast(
+      TypeNode typeNode, ExpressionNode expressionNode, CastNode.CastMode castMode) {
+    return new CastNode(typeNode, expressionNode, castMode);
   }
 
   public static StringMapNode makeStringMap(Map<String, String> values) {

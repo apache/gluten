@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "SubstraitToVeloxExpr.h"
 #include "TypeUtils.h"
 #include "compute/VeloxConnectorIds.h"
@@ -68,6 +70,10 @@ struct SplitInfo {
   /// The schema of the table being scanned.
   RowTypePtr tableSchema;
 
+  /// Optional scan-level column mapping mode. Gluten may set this differently
+  /// for different scans or partitions in the same Velox QueryCtx.
+  std::optional<dwio::common::ColumnMappingMode> columnMappingMode;
+
   /// Make SplitInfo polymorphic
   virtual ~SplitInfo() = default;
 
@@ -104,8 +110,8 @@ class SubstraitToVeloxPlanConverter {
   /// Used to convert Substrait GenerateRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::GenerateRel& generateRel);
 
-  /// Used to convert Substrait WindowRel into Velox PlanNode.
-  core::PlanNodePtr toVeloxPlan(const ::substrait::WindowRel& windowRel);
+  /// Used to convert Substrait ConsistentPartitionWindowRel into Velox PlanNode.
+  core::PlanNodePtr toVeloxPlan(const ::substrait::ConsistentPartitionWindowRel& windowRel);
 
   /// Used to convert Substrait WindowGroupLimitRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::WindowGroupLimitRel& windowGroupLimitRel);
@@ -116,8 +122,8 @@ class SubstraitToVeloxPlanConverter {
   /// Used to convert Substrait JoinRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::JoinRel& joinRel);
 
-  /// Used to convert Substrait CrossRel into Velox PlanNode.
-  core::PlanNodePtr toVeloxPlan(const ::substrait::CrossRel& crossRel);
+  /// Used to convert Substrait NestedLoopJoinRel into Velox PlanNode.
+  core::PlanNodePtr toVeloxPlan(const ::substrait::NestedLoopJoinRel& nestedLoopJoinRel);
 
   /// Used to convert Substrait AggregateRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::AggregateRel& aggRel);
@@ -152,6 +158,11 @@ class SubstraitToVeloxPlanConverter {
 
   // Construct a cuDF value stream node.
   core::PlanNodePtr constructCudfValueStreamNode(const ::substrait::ReadRel& sRead, int32_t streamIdx);
+
+#ifdef ENABLE_KAFKA
+  // Construct a Kafka stream node for reading from Kafka topics.
+  core::PlanNodePtr constructKafkaStreamNode(const ::substrait::ReadRel& sRead);
+#endif
 
   // This is only used in benchmark and enable query trace, which will load all the data to ValuesNode.
   core::PlanNodePtr constructValuesNode(const ::substrait::ReadRel& sRead, int32_t streamIdx);
@@ -195,7 +206,7 @@ class SubstraitToVeloxPlanConverter {
   }
 
   void setSplitInfos(std::vector<std::shared_ptr<SplitInfo>> splitInfos) {
-    splitInfos_ = splitInfos;
+    splitInfos_ = std::move(splitInfos);
   }
 
   /// The input iterators not inlined to VeloxPlan. They should be then manually added to the Velox task
@@ -268,8 +279,11 @@ class SubstraitToVeloxPlanConverter {
       const core::AggregationNode::Step& aggStep);
 
   /// Helper function to convert the input of Substrait Rel to Velox Node.
+  /// Takes the Rel by reference: the protobuf message owns the whole input
+  /// subtree, and passing by value deep-copied it once per node on the chain
+  /// (O(depth^2) total over a plan).
   template <typename T>
-  core::PlanNodePtr convertSingleInput(T rel) {
+  core::PlanNodePtr convertSingleInput(const T& rel) {
     VELOX_CHECK(rel.has_input(), "Child Rel is expected here.");
     return toVeloxPlan(rel.input());
   }
@@ -277,7 +291,7 @@ class SubstraitToVeloxPlanConverter {
   const core::WindowNode::Frame createWindowFrame(
       const ::substrait::Expression_WindowFunction_Bound& lower_bound,
       const ::substrait::Expression_WindowFunction_Bound& upper_bound,
-      const ::substrait::WindowType& type,
+      const ::substrait::Expression_WindowFunction_BoundsType& type,
       const RowTypePtr& inputType);
 
   /// The unique identification for each PlanNode.

@@ -15,11 +15,11 @@ Please set them via `--`, e.g. `--build_type=Release`.
 | build_examples         | Build udf example.                                                                            | OFF     |
 | build_benchmarks       | Build gluten cpp benchmarks.                                                                  | OFF     |
 | enable_jemalloc_stats  | Print jemalloc stats for debugging.                                                           | OFF     |
-| enable_qat             | Enable QAT for shuffle data de/compression.                                                   | OFF     |
 | enable_s3              | Build with S3 support.                                                                        | OFF     |
 | enable_gcs             | Build with GCS support.                                                                       | OFF     |
 | enable_hdfs            | Build with HDFS support.                                                                      | OFF     |
 | enable_abfs            | Build with ABFS support.                                                                      | OFF     |
+| enable_kafka           | Build with native Kafka support and install librdkafka. See [Kafka support](../backends/velox/get-started/VeloxKafka.md) for JVM setup. | OFF     |
 | enable_vcpkg           | Enable vcpkg for static build.                                                                | OFF     |
 | run_setup_script       | Run setup script to install Velox dependencies.                                               | ON      |
 | velox_repo             | Specify your own Velox repo to build.                                                         | ""      |
@@ -28,14 +28,14 @@ Please set them via `--`, e.g. `--build_type=Release`.
 | build_velox_tests      | Build Velox tests.                                                                            | OFF     |
 | build_velox_benchmarks | Build Velox benchmarks (velox_tests and connectors will be disabled if ON)                    | OFF     |
 | build_arrow            | Build arrow java/cpp and install the libs in local. Can turn it OFF after first build.        | ON      |
-| spark_version          | Build for specified version of Spark(3.3, 3.4, 3.5, 4.0, 4.1, ALL). `ALL` means build for all versions. | ALL     |
+| spark_version          | Build for specified version of Spark(3.4, 3.5, 4.0, 4.1, ALL). `ALL` means build for all versions. | ALL     |
 
 ### Environment variables for build
 These environment variables can be set before running build scripts to control build behavior.
 
 | Variable               | Description                                                                                   | Default |
 |------------------------|-----------------------------------------------------------------------------------------------|---------|
-| VCPKG_DYNAMIC_OPENSSL  | Enable dynamic OpenSSL linking with FIPS support (requires `enable_vcpkg=ON`). See [Dynamic OpenSSL](VeloxDynamicOpenSSL.md) for details. | OFF     |
+| VCPKG_DYNAMIC_OPENSSL  | Enable dynamic OpenSSL linking with FIPS support (requires `enable_vcpkg=ON`). See [Dynamic OpenSSL](../backends/velox/get-started/VeloxDynamicOpenSSL.md) for details. | OFF     |
 
 
 ### Velox build parameters for build-velox.sh
@@ -66,7 +66,7 @@ The below parameters can be set via `-P` for mvn.
 | delta               | Build Gluten with Delta Lake support. | disabled      |
 | iceberg             | Build Gluten with Iceberg support.    | disabled      |
 | hudi                | Build Gluten with Hudi support.       | disabled      |
-| spark-3.3           | Build Gluten for Spark 3.3.           | disabled       |
+| kafka               | Build JVM Kafka integration. See [Kafka support](../backends/velox/get-started/VeloxKafka.md) for Velox prerequisites. | disabled      |
 | spark-3.4           | Build Gluten for Spark 3.4.           | disabled      |
 | spark-3.5           | Build Gluten for Spark 3.5.           | enabled      |
 | spark-4.0           | Build Gluten for Spark 4.0. Requires JDK 17+ and Scala 2.13. | disabled      |
@@ -78,7 +78,6 @@ It's name pattern is `gluten-<backend_type>-bundle-spark<spark.bundle.version>_<
 
 | Spark Version | spark.bundle.version | scala.binary.version |
 |---------------|----------------------|----------------------|
-| 3.3.1         | 3.3                  | 2.12                 |
 | 3.4.4         | 3.4                  | 2.12                 |
 | 3.5.5         | 3.5                  | 2.12                 |
 | 4.0.2         | 4.0                  | 2.13                 |

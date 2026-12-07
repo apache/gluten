@@ -20,19 +20,30 @@ import org.apache.gluten.backendsapi.BackendsApiManager;
 import org.apache.gluten.execution.RowToVeloxColumnarExec;
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
 import org.apache.gluten.test.VeloxBackendTestBase;
-import org.apache.gluten.vectorized.ArrowWritableColumnVector;
+import org.apache.gluten.utils.ArrowUtil;
+import org.apache.gluten.vectorized.ArrowColumnVectors;
 
+import org.apache.arrow.memory.BufferAllocator;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.spark.sql.catalyst.InternalRow;
+import org.apache.spark.sql.catalyst.expressions.GenericInternalRow;
+import org.apache.spark.sql.internal.SQLConf;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.vectorized.ColumnVector;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 import org.apache.spark.task.TaskResources$;
+import org.apache.spark.unsafe.types.UTF8String;
+import org.apache.spark.util.SparkVersionUtil;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Spliterator;
 import java.util.Spliterators;
+import java.util.function.IntFunction;
 import java.util.stream.StreamSupport;
 
 import scala.collection.JavaConverters;
@@ -44,7 +55,8 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final int numRows = 100;
-          final ColumnarBatch batch = newArrowBatch("a boolean, b int", numRows);
+          final ColumnarBatch batch =
+              newArrowBatch("a boolean, b int", numRows, j -> new Object[] {j % 2 == 0, j});
           Assert.assertTrue(ColumnarBatches.isHeavyBatch(batch));
           ColumnarBatches.checkLoaded(batch);
           Assert.assertThrows(
@@ -69,6 +81,54 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
                   .count();
           Assert.assertEquals(numRows, cnt);
           loaded.close();
+          return null;
+        });
+  }
+
+  @Test
+  public void testLoadVeloxBatchWithLargeVarTypes() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final BufferAllocator allocator = ArrowBufferAllocators.contextInstance();
+          final StructType schema = StructType.fromDDL("text string, payload binary");
+          final String[] texts = {"first", "longer second"};
+          final byte[][] payloads = {{1, 2}, {3, 4, 5}};
+          final List<InternalRow> rows = new ArrayList<>();
+          for (int i = 0; i < texts.length; i++) {
+            rows.add(
+                new GenericInternalRow(
+                    new Object[] {UTF8String.fromString(texts[i]), payloads[i]}));
+          }
+
+          final SQLConf conf = new SQLConf();
+          for (boolean enabled : new boolean[] {false, true}) {
+            try (ColumnarBatch batch =
+                RowToVeloxColumnarExec.toColumnarBatchIterator(
+                        JavaConverters.asScalaIterator(rows.iterator()),
+                        schema,
+                        rows.size(),
+                        Long.MAX_VALUE)
+                    .next()) {
+              VeloxColumnarBatches.checkVeloxBatch(batch);
+              conf.setConfString(
+                  "spark.sql.execution.arrow.useLargeVarTypes", Boolean.toString(enabled));
+              final ColumnarBatch loaded =
+                  SQLConf.withExistingConf(conf, () -> ColumnarBatches.load(allocator, batch));
+              final Schema exportedSchema = ArrowUtil.toSchema(loaded);
+              final boolean large = enabled && SparkVersionUtil.gteSpark35();
+              Assert.assertEquals(
+                  large ? ArrowType.LargeUtf8.INSTANCE : ArrowType.Utf8.INSTANCE,
+                  exportedSchema.getFields().get(0).getType());
+              Assert.assertEquals(
+                  large ? ArrowType.LargeBinary.INSTANCE : ArrowType.Binary.INSTANCE,
+                  exportedSchema.getFields().get(1).getType());
+              Assert.assertEquals(rows.size(), loaded.numRows());
+              for (int i = 0; i < rows.size(); i++) {
+                Assert.assertEquals(texts[i], loaded.column(0).getUTF8String(i).toString());
+                Assert.assertArrayEquals(payloads[i], loaded.column(1).getBinary(i));
+              }
+            }
+          }
           return null;
         });
   }
@@ -110,7 +170,8 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final int numRows = 100;
-          final ColumnarBatch batch = newArrowBatch("a boolean, b int", numRows);
+          final ColumnarBatch batch =
+              newArrowBatch("a boolean, b int", numRows, j -> new Object[] {j % 2 == 0, j});
           Assert.assertEquals(1, ColumnarBatches.getRefCnt(batch));
           final ColumnarBatch offloaded =
               ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), batch);
@@ -147,14 +208,11 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final int numRows = 20;
-          final ColumnarBatch batch = newArrowBatch("a boolean, b int", numRows);
-          final ArrowWritableColumnVector col0 = (ArrowWritableColumnVector) batch.column(0);
-          final ArrowWritableColumnVector col1 = (ArrowWritableColumnVector) batch.column(1);
-          for (int j = 0; j < numRows; j++) {
-            col0.putBoolean(j, j % 2 == 0);
-            col1.putInt(j, 15 - j);
-          }
-          col1.putNull(numRows - 1);
+          final ColumnarBatch batch =
+              newArrowBatch(
+                  "a boolean, b int",
+                  numRows,
+                  j -> new Object[] {j % 2 == 0, j == numRows - 1 ? null : 15 - j});
           Assert.assertTrue(ColumnarBatches.isHeavyBatch(batch));
           final ColumnarBatch offloaded =
               ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), batch);
@@ -180,18 +238,10 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final int numRows = 20;
-          final ColumnarBatch batch1 = newArrowBatch("a boolean, b int", numRows);
-          final ColumnarBatch batch2 = newArrowBatch("b int, a boolean", numRows);
-          final ArrowWritableColumnVector col0 = (ArrowWritableColumnVector) batch1.column(0);
-          final ArrowWritableColumnVector col1 = (ArrowWritableColumnVector) batch1.column(1);
-          final ArrowWritableColumnVector col2 = (ArrowWritableColumnVector) batch2.column(0);
-          final ArrowWritableColumnVector col3 = (ArrowWritableColumnVector) batch2.column(1);
-          for (int j = 0; j < numRows; j++) {
-            col0.putBoolean(j, j % 2 == 0);
-            col1.putInt(j, 15 - j);
-            col2.putInt(j, 15 - j);
-            col3.putBoolean(j, j % 2 == 0);
-          }
+          final ColumnarBatch batch1 =
+              newArrowBatch("a boolean, b int", numRows, j -> new Object[] {j % 2 == 0, 15 - j});
+          final ColumnarBatch batch2 =
+              newArrowBatch("b int, a boolean", numRows, j -> new Object[] {15 - j, j % 2 == 0});
           ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), batch1);
           ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), batch2);
           VeloxColumnarBatches.toVeloxBatch(batch1);
@@ -214,14 +264,11 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final int numRows = 20;
-          final ColumnarBatch batch = newArrowBatch("a boolean, b int", numRows);
-          final ArrowWritableColumnVector col0 = (ArrowWritableColumnVector) batch.column(0);
-          final ArrowWritableColumnVector col1 = (ArrowWritableColumnVector) batch.column(1);
-          for (int j = 0; j < numRows; j++) {
-            col0.putBoolean(j, j % 2 == 0);
-            col1.putInt(j, 15 - j);
-          }
-          col1.putNull(numRows - 1);
+          final ColumnarBatch batch =
+              newArrowBatch(
+                  "a boolean, b int",
+                  numRows,
+                  j -> new Object[] {j % 2 == 0, j == numRows - 1 ? null : 15 - j});
           StructType structType = new StructType();
           structType = structType.add("a", DataTypes.BooleanType, true);
           structType = structType.add("b", DataTypes.IntegerType, true);
@@ -240,14 +287,15 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
         });
   }
 
-  private static ColumnarBatch newArrowBatch(String schema, int numRows) {
-    final ArrowWritableColumnVector[] columns =
-        ArrowWritableColumnVector.allocateColumns(numRows, StructType.fromDDL(schema));
-    for (ArrowWritableColumnVector col : columns) {
-      col.setValueCount(numRows);
+  private static ColumnarBatch newArrowBatch(
+      String schema, int numRows, IntFunction<Object[]> rowValues) {
+    final List<InternalRow> rows = new ArrayList<>();
+    for (int j = 0; j < numRows; j++) {
+      rows.add(new GenericInternalRow(rowValues.apply(j)));
     }
-    final ColumnarBatch batch = new ColumnarBatch(columns);
-    batch.setNumRows(numRows);
-    return batch;
+    return ArrowColumnVectors.fromRows(
+        StructType.fromDDL(schema),
+        JavaConverters.asScalaIterator(rows.iterator()),
+        ArrowBufferAllocators.contextInstance());
   }
 }

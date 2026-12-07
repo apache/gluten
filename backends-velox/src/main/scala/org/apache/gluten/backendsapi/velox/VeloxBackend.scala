@@ -25,10 +25,9 @@ import org.apache.gluten.execution.WriteFilesExecTransformer
 import org.apache.gluten.expression.WindowFunctionsBuilder
 import org.apache.gluten.extension.columnar.cost.{LegacyCoster, LongCoster, RoughCoster}
 import org.apache.gluten.extension.columnar.transition.{Convention, ConventionFunc}
-import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.rel.LocalFilesNode
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
-import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat.{DwrfReadFormat, OrcReadFormat, ParquetReadFormat}
+import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat.{DwrfReadFormat, KafkaReadFormat, OrcReadFormat, ParquetReadFormat}
 import org.apache.gluten.utils._
 
 import org.apache.spark.sql.catalyst.catalog.BucketSpec
@@ -40,8 +39,7 @@ import org.apache.spark.sql.connector.read.Scan
 import org.apache.spark.sql.execution.{ColumnarCachedBatchSerializer, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
-import org.apache.spark.sql.execution.command.CreateDataSourceTableAsSelectCommand
-import org.apache.spark.sql.execution.datasources.{FileFormat, InsertIntoHadoopFsRelationCommand}
+import org.apache.spark.sql.execution.datasources.FileFormat
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFileFormat, ParquetOptions}
 import org.apache.spark.sql.hive.execution.HiveFileFormat
 import org.apache.spark.sql.internal.SQLConf
@@ -49,6 +47,8 @@ import org.apache.spark.sql.types._
 
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+
+import java.util.Locale
 
 import scala.util.control.Breaks.breakable
 
@@ -91,6 +91,8 @@ object VeloxBackend {
 }
 
 object VeloxBackendSettings extends BackendSettingsApi {
+  override def supportNativeIncrementMetric(): Boolean = true
+
   val SHUFFLE_SUPPORTED_CODEC = Set("lz4", "zstd")
   val GLUTEN_VELOX_UDF_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".udfLibraryPaths"
   val GLUTEN_VELOX_DRIVER_UDF_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".driver.udfLibraryPaths"
@@ -102,9 +104,22 @@ object VeloxBackendSettings extends BackendSettingsApi {
   // unit: SECONDS, default 1 day
   val GLUTEN_VELOX_BROADCAST_CACHE_EXPIRED_TIME_DEFAULT: Int = 86400
 
+  // Columns produced by the native Kafka reader. Kafka headers are not supported.
+  private val kafkaColumns = Map(
+    "key" -> BinaryType,
+    "value" -> BinaryType,
+    "topic" -> StringType,
+    "partition" -> IntegerType,
+    "offset" -> LongType,
+    "timestamp" -> TimestampType,
+    "timestamptype" -> IntegerType
+  )
+
   override def primaryBatchType: Convention.BatchType = VeloxBatchType
 
   override def supportTimestampNtz: Boolean = true
+
+  override def supportLargeVarTypes: Boolean = true
 
   override def validateScanExec(
       format: ReadFileFormat,
@@ -190,6 +205,10 @@ object VeloxBackendSettings extends BackendSettingsApi {
             validateTypes(fieldTypeValidator, fields)
               .orElse(validateTypes(schemaTypeValidator, dataSchema.fields))
           }
+        case KafkaReadFormat =>
+          fields
+            .find(f => !kafkaColumns.get(f.name.toLowerCase(Locale.ROOT)).contains(f.dataType))
+            .map(f => s"Unsupported Kafka column ${f.name}: ${f.dataType.simpleString}.")
         case _ => Some(s"Unsupported file format $format.")
       }
     }
@@ -233,7 +252,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
     }
 
     def validateDataSchema(): Option[String] = {
-      if (VeloxConfig.get.parquetUseColumnNames && VeloxConfig.get.orcUseColumnNames) {
+      if (VeloxConfig.get.parquetUseColumnNames) {
         return None
       }
 
@@ -251,7 +270,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
     val validationChecks = Seq(
       validateScheme(),
       validateFormats(),
-      validateMetadata(),
+      // Skip the storage I/O of the root-path pre-check when the validation is off.
+      if (GlutenConfig.get.parquetMetadataValidationEnabled) validateMetadata() else None,
       validateDataSchema()
     )
 
@@ -450,6 +470,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
                             "Only integral type & date type are" +
                               " supported for sort key when literal bound type is used!")
                       })
+                  WindowFunctionsBuilder.checkRangeFrameLiteralBound(e)
                 case _ =>
               }
             }
@@ -531,17 +552,10 @@ object VeloxBackendSettings extends BackendSettingsApi {
   override def fallbackAggregateWithEmptyOutputChild(): Boolean = true
 
   override def recreateJoinExecOnFallback(): Boolean = true
-  override def rescaleDecimalArithmetic(): Boolean = true
 
   override def shuffleSupportedCodec(): Set[String] = SHUFFLE_SUPPORTED_CODEC
 
   override def insertPostProjectForGenerate(): Boolean = true
-
-  override def skipNativeCtas(ctas: CreateDataSourceTableAsSelectCommand): Boolean = true
-
-  override def skipNativeInsertInto(insertInto: InsertIntoHadoopFsRelationCommand): Boolean = {
-    insertInto.bucketSpec.nonEmpty
-  }
 
   override def alwaysFailOnMapExpression(): Boolean = true
 
@@ -550,9 +564,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
   override def staticPartitionWriteOnly(): Boolean = true
 
   override def enableNativeWriteFiles(): Boolean = {
-    GlutenConfig.get.enableNativeWriter.getOrElse(
-      SparkShimLoader.getSparkShims.enableNativeWriteFilesByDefault()
-    )
+    GlutenConfig.get.enableNativeWriter.getOrElse(true)
   }
 
   override def shouldRewriteCount(): Boolean = {
@@ -570,6 +582,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
   override def needPreComputeRangeFrameBoundary(): Boolean = true
 
   override def supportIcebergEqualityDeleteRead(): Boolean = false
+
+  override def supportIcebergInitialDefaultRead(): Boolean = true
 
   override def reorderColumnsForPartitionWrite(): Boolean = true
 

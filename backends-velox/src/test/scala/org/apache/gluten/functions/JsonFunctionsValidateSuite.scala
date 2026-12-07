@@ -81,7 +81,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function bool", "3.4") {
+  test("from_json function bool") {
     withTempPath {
       path =>
         Seq[String](
@@ -103,7 +103,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function small int", "3.4") {
+  test("from_json function small int") {
     withTempPath {
       path =>
         Seq[String](
@@ -125,7 +125,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function int", "3.4") {
+  test("from_json function int") {
     withTempPath {
       path =>
         Seq[String](
@@ -147,7 +147,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function big int", "3.4") {
+  test("from_json function big int") {
     withTempPath {
       path =>
         Seq[String](
@@ -169,7 +169,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function float", "3.4") {
+  test("from_json function float") {
     withTempPath {
       path =>
         Seq[String](
@@ -193,7 +193,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function double", "3.4") {
+  test("from_json function double") {
     withTempPath {
       path =>
         Seq[String](
@@ -217,7 +217,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function string", "3.4") {
+  test("from_json function string") {
     withTempPath {
       path =>
         Seq[String](
@@ -239,7 +239,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function array", "3.4") {
+  test("from_json function array") {
     withTempPath {
       path =>
         Seq[String](
@@ -259,7 +259,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function map", "3.4") {
+  test("from_json function map") {
     withTempPath {
       path =>
         Seq[String](
@@ -281,7 +281,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function row", "3.4") {
+  test("from_json function row") {
     withTempPath {
       path =>
         Seq[String](
@@ -296,6 +296,28 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("tbl")
 
         runQueryAndCompare("select from_json(txt, 'Id STRING, Value STRING') from tbl") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+    }
+  }
+
+  test("from_json function with mixed-case field names") {
+    withTempPath {
+      path =>
+        Seq[String](
+          """{"Id":"10", "Nested":{"InnerA":1, "innerB":[{"DeepX":2}]}}""",
+          """{"id":"11", "Nested":{"innera":3, "innerB":[{"deepx":4}]}}""",
+          """{"Id":"12", "nested":{"InnerA":5}}"""
+        )
+          .toDF("txt")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("tbl")
+
+        runQueryAndCompare(
+          "select from_json(txt, 'Id STRING, " +
+            "Nested STRUCT<InnerA: INT, innerB: ARRAY<STRUCT<DeepX: INT>>>') from tbl") {
           checkGlutenPlan[ProjectExecTransformer]
         }
     }
@@ -321,7 +343,7 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("from_json function duplicate key", "3.4") {
+  test("from_json function duplicate key") {
     withTempPath {
       path =>
         Seq[String](

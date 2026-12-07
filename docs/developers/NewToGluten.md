@@ -9,12 +9,12 @@ parent: Developer Overview
 
 ## Environment
 
-Gluten supports Ubuntu 20.04/22.04, CentOS 7/8, and MacOS.
+Gluten supports Ubuntu 20.04/22.04, CentOS 8, and MacOS.
 
 ### JDK
 
-Gluten supports JDK 8 for Spark 3.3, 3.4, and 3.5. For Spark 3.3 and later versions, Gluten
-also supports JDK 11 and 17.
+Gluten supports JDK 8 for Spark 3.4 and 3.5, and also supports JDK 11 and 17 for those
+versions.
 
 Note: Starting with Spark 4.0, the minimum required JDK version is 17. JDK 21 and 25 are also
 supported for Spark 4.0 and later versions.
@@ -37,6 +37,9 @@ spark.executor.extraJavaOptions=-Dio.netty.tryReflectionSetAccessible=true
 
 Gluten requires Maven  3.6.3 or above.
 
+`./build/mvn` uses the Maven version pinned in `pom.xml`, downloading it if needed
+and retrying transient download failures.
+
 ### GCC
 
 Gluten requires GCC 11 or above.
@@ -44,13 +47,13 @@ Gluten requires GCC 11 or above.
 ### Dev Container
 
 To skip the manual environment setup, you can develop Gluten inside a pre-built Docker
-image using the [Dev Container](https://containers.dev/) configuration shipped at
-`.devcontainer/devcontainer.json`. See [Dev Container](./dev-container.md) for a brief
-guide and the list of available Gluten Docker images.
+image using the [Dev Container](https://containers.dev/) configurations under
+`.devcontainer/`. See [Dev Containers](./dev-container.md) for configuration,
+build and test instructions.
 
 ## Development
 
-To debug Java/Scala code, follow the steps in [build-gluten-with-velox-backend](../get-started/Velox.md#build-gluten-with-velox-backend).
+To debug Java/Scala code, follow the steps in [build-gluten-with-velox-backend](../backends/velox/get-started/Velox.md#build-gluten-with-velox-backend).
 
 To debug C++ code, compile the backend code and gluten C++ code in debug mode.
 
@@ -93,6 +96,90 @@ To format Java/Scala code using the [Spotless](https://github.com/diffplug/spotl
 ```
 ./dev/format-scala-code.sh
 ```
+
+### Java exceptions crossing native code
+
+JNI callbacks must call `checkException(env)` after invoking Java. It throws
+`gluten::JavaException`, which owns a shared global reference to the original Java
+throwable. `JNI_METHOD_END` restores that same object with JNI `Throw`, retaining
+its class, cause, suppressed exceptions, stack trace, and structured Spark error
+metadata. Native diagnostic formatting is best-effort after capturing the throwable.
+If native carrier construction fails within a guarded JNI entry on the current
+thread, `checkException` restores the original throwable before local-reference
+cleanup unless a newer Java exception is pending. Without such an entry, it clears
+pending JNI state before propagating the native failure so an attached worker can
+be reused. Successfully captured carriers remain transferable across threads.
+Successful carrier propagation keeps JNI clear until the return boundary restores
+the throwable.
+Do not replace this carrier with an exception constructed from `what()`.
+
+Same-object preservation applies at the JNI return boundary. Public iterator
+`hasNext()`/`next()` may apply existing Java wrappers, usually `GlutenException`;
+existing schema-error translation also retains the original as a cause. Inspect
+the cause chain rather than assuming a top-level exception class or `SparkThrowable`.
+These wrappers catch `Exception`, not every `Throwable`.
+
+Copies and `std::exception_ptr` instances keep the throwable alive until the last
+owner releases it. Cleanup uses the current thread's JNI environment and detaches
+only threads it attached itself. Failures while describing the captured throwable
+do not replace it; if creating its global reference fails within a guarded JNI
+entry, the pending Java allocation error is preserved.
+
+`JNI_METHOD_END` also restores carriers inside standard `std::nested_exception`
+wrappers. Native errors without registered metadata keep their `GlutenException` fallback.
+If carrier restoration leaves no pending Java exception, the boundary attempts
+that same fallback using the caught exception's diagnostic. A newer pending Java
+exception is left untouched; failure to throw the fallback is logged.
+
+A backend can register a `JniExceptionMetadataRegistration` to describe its own
+native errors to Java. The boundary asks the registered providers only when no
+Java exception is pending or carried. Providers must not call JNI; they return
+the backend's name for the function that failed, the error's reason and its
+diagnostic as owned strings. The function name can differ from the name of the
+Spark expression. If a provider throws, the boundary inspects and releases its
+reference to that exception before releasing the registry lock, so destroying a
+registration waits for that. A provider that rethrows an exception it still
+references, for example through a `std::exception_ptr`, remains responsible for
+that reference. After releasing the registry lock, the boundary raises a
+`GlutenNativeException` carrying these fields. They pass through as UTF-8 bytes,
+so NULs are kept. Backends don't name Java classes: Java code that catches the
+`GlutenNativeException`, such as an iterator's `translateException`, chooses the
+exception users see. A Java exception raised while creating the
+`GlutenNativeException`, such as `OutOfMemoryError`, stays pending. Any other
+failure, such as a provider exception of any type, keeps the `GlutenException`
+fallback with the original diagnostic.
+
+The Velox JNI input iterator uses `wrapJavaException` for both initial inputs
+and inputs added later through `addIteratorSplits`. This preserves the throwable
+before the driver, whose generic native-exception handler keeps only the message.
+Velox registers how to extract a `VeloxException`'s wrapped cause at backend
+initialization. The ordinary `JNI_METHOD_END` handler follows registered and
+standard nested causes without a runtime, including when lazy loading fails.
+It leaves an already-pending Java exception alone. Native callers still see the
+native exception. The runtime/system wrapper prevents TRY expressions from suppressing
+failed Java callbacks. Other native errors keep their existing handling; this
+mechanism does not classify or translate native cast failures.
+Preserving the throwable does not merge Java and C++ frames into a hybrid stack
+trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
+
+`gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
+these cases through JUnit and Maven Surefire without starting Spark or a backend.
+After configuring the native core, build its test-only bridge with
+`cmake --build cpp/build --target java_exception_jni_test`, then run
+`./build/mvn test -pl gluten-arrow -Pbackends-velox -Pspark-3.5 -Pjava-17 -Pjni-test`.
+The explicit `jni-test` profile requires the bridge in `cpp/build/test-libs`;
+a missing library fails the tests rather than skipping them. The existing
+`cpp-test-udf-test` CI job builds the bridge locally and enables this profile in
+its Java 17 Maven step. No separate test artifact is needed, and the bridge is
+neither installed nor bundled in production jars.
+
+`GlutenDeltaNativeConstraintSuite` checks CHECK, NOT NULL, and replaceWhere violations
+through native writes, including partitioned writes. It requires the original Delta
+exception type and compares structured metadata with the JVM writer, including the
+replaceWhere invariant-violation cause, then verifies that a rejected write leaves
+the Delta version, active files, and rows unchanged.
+Successful writes are checked through Parquet footers so JVM fallback cannot make
+the native-path regression pass unnoticed.
 
 ### C++ code development
 
@@ -272,7 +359,7 @@ Use the following commands to build Gluten. Note that on macOS you must disable 
 mvn clean install -Pbackends-velox -Pspark-3.4 -DskipTests
 ```
 
-Note: follow the steps in [build-gluten-with-velox-backend](../get-started/Velox.md#build-gluten-with-velox-backend).
+Note: follow the steps in [build-gluten-with-velox-backend](../backends/velox/get-started/Velox.md#build-gluten-with-velox-backend).
 
 After the build completes, you can use your IDE to run and debug Gluten locally.
 

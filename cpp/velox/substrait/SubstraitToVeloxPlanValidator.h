@@ -45,6 +45,7 @@ class SubstraitToVeloxPlanValidator {
             .hive = kHiveConnectorId,
             .iceberg = kIcebergConnectorId,
             .iterator = kIteratorConnectorId,
+            .kafka = kKafkaConnectorId,
             .cudfHive = kCudfHiveConnectorId},
         std::nullopt,
         std::nullopt,
@@ -87,7 +88,7 @@ class SubstraitToVeloxPlanValidator {
   bool validate(const ::substrait::SortRel& sortRel);
 
   /// Used to validate whether the computing of this Window is supported.
-  bool validate(const ::substrait::WindowRel& windowRel);
+  bool validate(const ::substrait::ConsistentPartitionWindowRel& windowRel);
 
   /// Used to validate whether the computing of this WindowGroupLimit is supported.
   bool validate(const ::substrait::WindowGroupLimitRel& windowGroupLimitRel);
@@ -107,8 +108,8 @@ class SubstraitToVeloxPlanValidator {
   /// Used to validate Join.
   bool validate(const ::substrait::JoinRel& joinRel);
 
-  /// Used to validate Cartesian product.
-  bool validate(const ::substrait::CrossRel& crossRel);
+  /// Used to validate nested loop join.
+  bool validate(const ::substrait::NestedLoopJoinRel& nestedLoopJoinRel);
 
   /// Used to validate whether the computing of this Read is supported.
   bool validate(const ::substrait::ReadRel& readRel);
@@ -148,8 +149,12 @@ class SubstraitToVeloxPlanValidator {
   /// Validate aggregate rel.
   bool validateAggRelFunctionType(const ::substrait::AggregateRel& substraitAgg);
 
-  /// Validate the round scalar function.
-  bool validateRound(const ::substrait::Expression::ScalarFunction& scalarFunction, const RowTypePtr& inputType);
+  /// Validate the round scalar function using its already-converted arguments.
+  /// Converted arguments may be missing or null when conversion is unavailable;
+  /// validation rejects these before inspecting their types.
+  bool validateRound(
+      const ::substrait::Expression::ScalarFunction& scalarFunction,
+      const std::vector<core::TypedExprPtr>& params);
 
   /// Validate extract function.
   bool validateExtractExpr(const std::vector<core::TypedExprPtr>& params);
@@ -158,6 +163,11 @@ class SubstraitToVeloxPlanValidator {
   /// Ensures the second pattern argument is a literal string.
   /// Check if the pattern can pass with RE2 compilation.
   bool validateRegexExpr(const std::string& name, const ::substrait::Expression::ScalarFunction& scalarFunction);
+
+  /// Validate sequence function. Only integer arguments, with no step or a non-zero literal step, are supported.
+  bool validateSequence(
+      const ::substrait::Expression::ScalarFunction& scalarFunction,
+      const std::vector<core::TypedExprPtr>& params);
 
   /// Validate Substrait scarlar function.
   bool validateScalarFunction(

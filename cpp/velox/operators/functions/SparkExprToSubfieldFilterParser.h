@@ -14,20 +14,30 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#include "velox/expression/ExprToSubfieldFilter.h"
+#include "velox/functions/sparksql/SubfieldFilterParser.h"
 
 namespace gluten {
 
-/// Parses Spark expression into subfield filter. Differences from Presto's parser include:
-/// 1) Some Spark functions are registered under different names.
-/// 2) The supported functions vary.
-class SparkExprToSubfieldFilterParser : public facebook::velox::exec::ExprToSubfieldFilterParser {
+/// Parses Spark expression into subfield filter. Extends Velox's Spark parser with:
+/// 1) Comparisons with the literal on the left, such as `5 < col`, which Spark keeps as written.
+/// 2) Bloom filter pushdown of might_contain(bloomFilter, xxhash64_with_seed(seed, col)).
+class SparkExprToSubfieldFilterParser : public facebook::velox::functions::sparksql::SubfieldFilterParser {
  public:
+  explicit SparkExprToSubfieldFilterParser(bool scanBloomFilterPushdownEnabled);
+
   std::optional<std::pair<facebook::velox::common::Subfield, std::unique_ptr<facebook::velox::common::Filter>>>
-  leafCallToSubfieldFilter(
-      const facebook::velox::core::CallTypedExpr& call,
+  toSubfieldFilter(
+      const facebook::velox::core::ITypedExpr& expr,
       facebook::velox::core::ExpressionEvaluator* evaluator,
-      bool negated) override;
+      bool negated) const override;
+
+ private:
+  std::optional<std::pair<facebook::velox::common::Subfield, std::unique_ptr<facebook::velox::common::Filter>>>
+  mightContainToSubfieldFilter(
+      const facebook::velox::core::CallTypedExpr& call,
+      facebook::velox::core::ExpressionEvaluator* evaluator) const;
+
+  const bool scanBloomFilterPushdownEnabled_;
 };
 
 } // namespace gluten

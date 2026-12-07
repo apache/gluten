@@ -16,8 +16,18 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.config.{GlutenConfig, GlutenIcebergConfig}
+
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.expressions.{DynamicPruningExpression, Literal}
+import org.apache.spark.sql.execution.QueryExecution
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.util.QueryExecutionListener
+
+import org.apache.iceberg.spark.source.GlutenIcebergSourceUtil
+
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 abstract class IcebergSuite extends WholeStageTransformerSuite {
   protected val rootPath: String = getClass.getResource("/").getPath
@@ -57,6 +67,130 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
+  test("iceberg getRootPathsInternal covers the actual scanned data files") {
+    // See https://github.com/apache/gluten/issues/12712: getRootPathsInternal used to always
+    // return Seq.empty for Iceberg scans, silently skipping native filesystem scheme validation.
+    withTable("iceberg_root_paths_tb") {
+      spark.sql("""
+                  |CREATE TABLE iceberg_root_paths_tb (id INT)
+                  |USING iceberg
+                  |""".stripMargin)
+      spark.sql("INSERT INTO iceberg_root_paths_tb VALUES (1), (2)")
+
+      val actualFilePath = spark
+        .sql("SELECT input_file_name() FROM iceberg_root_paths_tb LIMIT 1")
+        .collect()(0)
+        .getString(0)
+
+      runQueryAndCompare("SELECT * FROM iceberg_root_paths_tb") {
+        df =>
+          val scans = getExecutedPlan(df).collect { case i: IcebergScanTransformer => i }
+          assert(scans.size == 1)
+          val rootPaths = scans.head.getRootPathsInternal
+          assert(rootPaths.nonEmpty, "getRootPathsInternal should not be empty for Iceberg tables")
+          assert(
+            rootPaths.exists(actualFilePath.startsWith),
+            s"expected one of root paths ($rootPaths) to be a prefix of the actual scanned " +
+              s"file ($actualFilePath)"
+          )
+      }
+    }
+  }
+
+  test("iceberg getRootPathsInternal reflects a custom write.data.path") {
+    // See https://github.com/apache/gluten/issues/12712 (review discussion): the table's
+    // declared location can differ from where data files actually live, e.g. via the
+    // write.data.path property. getRootPathsInternal must reflect that, not just the table's
+    // default location.
+    withTempDir {
+      dataDir =>
+        withTable("iceberg_custom_data_path_tb") {
+          spark.sql(s"""
+                       |CREATE TABLE iceberg_custom_data_path_tb (id INT)
+                       |USING iceberg
+                       |TBLPROPERTIES ('write.data.path' = '${dataDir.getCanonicalPath}')
+                       |""".stripMargin)
+          spark.sql("INSERT INTO iceberg_custom_data_path_tb VALUES (1), (2)")
+
+          runQueryAndCompare("SELECT * FROM iceberg_custom_data_path_tb") {
+            df =>
+              val scans = getExecutedPlan(df).collect { case i: IcebergScanTransformer => i }
+              assert(scans.size == 1)
+              val rootPaths = scans.head.getRootPathsInternal
+              assert(
+                rootPaths.exists(_.contains(dataDir.getCanonicalPath)),
+                s"expected root paths ($rootPaths) to include the configured " +
+                  s"write.data.path (${dataDir.getCanonicalPath})"
+              )
+          }
+        }
+    }
+  }
+
+  test("rewrite_data_files uses an iceberg staged scan transformer") {
+    val tableName = "iceberg_rewrite_tb"
+    withTable(tableName) {
+      withSQLConf("spark.sql.adaptive.enabled" -> "false") {
+        spark.sql(s"CREATE TABLE $tableName (id INT, data STRING) USING iceberg")
+        (1 to 5).foreach {
+          id => spark.sql(s"INSERT INTO $tableName VALUES ($id, 'value-$id')")
+        }
+
+        def dataFileCount: Long =
+          spark.table(s"spark_catalog.default.$tableName.files").count()
+
+        assert(dataFileCount == 5)
+        val stagedScanSeen = new CountDownLatch(1)
+        val listener = new QueryExecutionListener {
+          override def onSuccess(
+              funcName: String,
+              qe: QueryExecution,
+              durationNs: Long): Unit = {
+            if (
+              qe.executedPlan.exists {
+                case scan: IcebergScanTransformer =>
+                  GlutenIcebergSourceUtil.isSparkStagedScan(scan.scan)
+                case _ => false
+              }
+            ) {
+              stagedScanSeen.countDown()
+            }
+          }
+
+          override def onFailure(
+              funcName: String,
+              qe: QueryExecution,
+              exception: Exception): Unit = {}
+        }
+
+        try {
+          spark.listenerManager.register(listener)
+          val result = spark
+            .sql(s"""
+                    |CALL spark_catalog.system.rewrite_data_files(
+                    |  table => 'default.$tableName',
+                    |  options => map('min-input-files', '2'))
+                    |""".stripMargin)
+            .collect()
+
+          assert(result.length == 1)
+          assert(result.head.getInt(0) == 5)
+          assert(result.head.getInt(1) == 1)
+          assert(
+            stagedScanSeen.await(10, TimeUnit.SECONDS),
+            "Rewrite read did not use IcebergScanTransformer with SparkStagedScan")
+        } finally {
+          spark.listenerManager.unregister(listener)
+        }
+
+        assert(dataFileCount == 1)
+        checkAnswer(
+          spark.sql(s"SELECT * FROM $tableName ORDER BY id"),
+          (1 to 5).map(id => Row(id, s"value-$id")))
+      }
+    }
+  }
+
   test("iceberg input_file_name") {
     withTable("iceberg_input_file_tb") {
       spark.sql("""
@@ -82,7 +216,7 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
-  testWithMinSparkVersion("iceberg bucketed join", "3.4") {
+  test("iceberg bucketed join") {
     val leftTable = "p_str_tb"
     val rightTable = "p_int_tb"
     withTable(leftTable, rightTable) {
@@ -156,7 +290,49 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
-  testWithMinSparkVersion("iceberg bucketed join with partition", "3.4") {
+  test("iceberg bucketed join with a runtime filter that removes every partition") {
+    withTable("spj_items", "spj_purchases") {
+      spark.sql("create table spj_items(id int, price double) using iceberg partitioned by (id)")
+      spark.sql("insert into spj_items values (1, 40.0), (1, 41.0), (2, 10.0), (3, 15.5)")
+      spark.sql(
+        "create table spj_purchases(item_id int, price double) using iceberg " +
+          "partitioned by (item_id)")
+      spark.sql("insert into spj_purchases values (1, 42.0), (1, 44.0), (2, 11.0), (3, 19.5)")
+      for {
+        pushDownValues <- Seq("true", "false")
+        partiallyClustered <- Seq("true", "false")
+      } {
+        withSQLConf(
+          "spark.sql.sources.v2.bucketing.enabled" -> "true",
+          "spark.sql.requireAllClusterKeysForCoPartition" -> "false",
+          "spark.sql.adaptive.enabled" -> "false",
+          "spark.sql.iceberg.planning.preserve-data-grouping" -> "true",
+          "spark.sql.autoBroadcastJoinThreshold" -> "-1",
+          "spark.sql.optimizer.dynamicPartitionPruning.enabled" -> "true",
+          "spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly" -> "false",
+          "spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio" -> "10",
+          "spark.sql.sources.v2.bucketing.pushPartValues.enabled" -> pushDownValues,
+          "spark.sql.sources.v2.bucketing.partiallyClusteredDistribution.enabled" ->
+            partiallyClustered
+        ) {
+          // No item is priced over 50, so dynamic filtering removes every purchases partition.
+          val df = spark.sql(
+            "select p.price from spj_items i, spj_purchases p " +
+              "where i.id = p.item_id and i.price > 50.0")
+          assert(df.collect().isEmpty)
+          // The purchases scan is offloaded, key grouped and dynamically filtered.
+          assert(getExecutedPlan(df).exists {
+            case s: IcebergScanTransformer =>
+              s.getKeyGroupPartitioning.isDefined &&
+              s.runtimeFilters.exists(_ != DynamicPruningExpression(Literal.TrueLiteral))
+            case _ => false
+          })
+        }
+      }
+    }
+  }
+
+  test("iceberg bucketed join with partition") {
     val leftTable = "p_str_tb"
     val rightTable = "p_int_tb"
     withTable(leftTable, rightTable) {
@@ -230,7 +406,7 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
-  testWithMinSparkVersion("iceberg bucketed join partition value not exists", "3.4") {
+  test("iceberg bucketed join partition value not exists") {
     val leftTable = "p_str_tb"
     val rightTable = "p_int_tb"
     withTable(leftTable, rightTable) {
@@ -305,9 +481,7 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
-  testWithMinSparkVersion(
-    "iceberg bucketed join partition value not exists partial cluster",
-    "3.4") {
+  test("iceberg bucketed join partition value not exists partial cluster") {
     val leftTable = "p_str_tb"
     val rightTable = "p_int_tb"
     withTable(leftTable, rightTable) {
@@ -382,7 +556,7 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
-  testWithMinSparkVersion("iceberg bucketed join with partition filter", "3.4") {
+  test("iceberg bucketed join with partition filter") {
     val leftTable = "p_str_tb"
     val rightTable = "p_int_tb"
     withTable(leftTable, rightTable) {
@@ -492,6 +666,44 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
       val df1 = runQueryAndCompare("select * from iceberg_pf where name = 'v1'") { _ => }
       checkLengthAndPlan(df1, 2)
       checkAnswer(df1, Row(1, "v1") :: Row(3, "v1") :: Nil)
+    }
+  }
+
+  test("iceberg scan with no data files") {
+    withTable("iceberg_empty", "iceberg_empty_orc", "iceberg_empty_avro", "iceberg_pruned") {
+      spark.sql("create table iceberg_empty (id int, name string) using iceberg")
+      runQueryAndCompare("select * from iceberg_empty") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
+
+      // The default write format doesn't matter when there is nothing to read; scans that plan
+      // files still validate their real format.
+      Seq("orc", "avro").foreach {
+        format =>
+          spark.sql(s"""
+                       |create table iceberg_empty_$format (id int) using iceberg
+                       | tblproperties ('write.format.default' = '$format')
+                       |""".stripMargin)
+          runQueryAndCompare(s"select * from iceberg_empty_$format") {
+            checkGlutenPlan[IcebergScanTransformer]
+          }
+      }
+      spark.sql("insert into iceberg_empty_avro values (1)")
+      runQueryAndCompare("select * from iceberg_empty_avro", noFallBack = false) {
+        df => checkGlutenPlanCount[IcebergScanTransformer](df, 0)
+      }
+
+      spark.sql("""
+                  |create table iceberg_pruned (id int, name string)
+                  | using iceberg partitioned by (name)
+                  |""".stripMargin)
+      spark.sql("""insert into iceberg_pruned values (1, "v1"), (2, "v2")""")
+      runQueryAndCompare("select * from iceberg_pruned where name = 'v3'") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
+      runQueryAndCompare("select true from iceberg_pruned where id > 100 limit 1") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
     }
   }
 
@@ -616,7 +828,7 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
 
   // Spark configuration spark.sql.iceberg.handle-timestamp-without-timezone is not supported
   // in Spark 3.4
-  testWithSpecifiedSparkVersion("iceberg partition type - timestamp", "3.3", "3.5") {
+  testWithSpecifiedSparkVersion("iceberg partition type - timestamp", "3.5") {
     Seq("true", "false").foreach {
       flag =>
         withSQLConf(
@@ -715,6 +927,81 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
       assert(
         e.getMessage.contains("null") || e.getMessage.contains("NOT_NULL") ||
           e.getCause != null && e.getCause.getMessage.contains("null"))
+    }
+  }
+
+  test("iceberg scan falls back when native read is disabled") {
+    withTable("iceberg_read_switch_tb") {
+      spark.sql("""
+                  |create table iceberg_read_switch_tb using iceberg as
+                  |(select 1 as col1, 2 as col2)
+                  |""".stripMargin)
+
+      withSQLConf(GlutenIcebergConfig.ENABLE_NATIVE_READ.key -> "false") {
+        val df = spark.sql("select * from iceberg_read_switch_tb")
+        checkSparkPlan[BatchScanExec](df)
+        assert(
+          !getExecutedPlan(df).exists(_.isInstanceOf[IcebergScanTransformer]),
+          "Iceberg scan should not be offloaded when native read is disabled")
+        checkAnswer(df, Seq(Row(1, 2)))
+      }
+
+      // The switch is dynamic: offload resumes once it is back to the default.
+      runQueryAndCompare("select * from iceberg_read_switch_tb") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
+    }
+  }
+
+  test("disabling iceberg native read keeps other scans offloaded") {
+    withTable("iceberg_read_switch_tb") {
+      spark.sql("""
+                  |create table iceberg_read_switch_tb using iceberg as
+                  |(select 1 as col1)
+                  |""".stripMargin)
+
+      withTempPath {
+        path =>
+          spark.range(5).toDF("col1").write.parquet(path.getCanonicalPath)
+
+          withSQLConf(GlutenIcebergConfig.ENABLE_NATIVE_READ.key -> "false") {
+            val icebergDf = spark.sql("select * from iceberg_read_switch_tb")
+            assert(
+              !getExecutedPlan(icebergDf).exists(_.isInstanceOf[IcebergScanTransformer]),
+              "Iceberg scan should fall back")
+
+            val parquetDf = spark.read.parquet(path.getCanonicalPath)
+            checkGlutenPlan[FileSourceScanExecTransformer](parquetDf)
+            assert(parquetDf.count() == 5)
+          }
+      }
+    }
+  }
+
+  test("iceberg input_file_name with special characters in column name") {
+    withTable("iceberg_input_file_special") {
+      spark.sql("""
+                  |CREATE TABLE iceberg_input_file_special (id INT, `my/data` STRING)
+                  |USING iceberg
+                  |""".stripMargin)
+      spark.sql("INSERT INTO iceberg_input_file_special VALUES (1, 'a'), (2, 'b')")
+      for {
+        projectEnabled <- Seq("true", "false")
+        query <- Seq(
+          "SELECT input_file_name() AS f, `my/data` FROM iceberg_input_file_special",
+          "SELECT `my/data` FROM iceberg_input_file_special " +
+            "WHERE input_file_name() LIKE '%.parquet'",
+          // input_file_name() at two levels: the scan outputs one input_file_name column.
+          "SELECT input_file_name() AS f, `my/data` FROM iceberg_input_file_special " +
+            "WHERE input_file_name() LIKE '%.parquet'",
+          "SELECT concat(f, input_file_name()) AS g, `my/data` FROM " +
+            "(SELECT input_file_name() AS f, `my/data` FROM iceberg_input_file_special)"
+        )
+      } {
+        withSQLConf(GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> projectEnabled) {
+          checkGlutenPlan[IcebergScanTransformer](runAndCompare(query))
+        }
+      }
     }
   }
 }

@@ -18,6 +18,7 @@ package org.apache.spark.sql.delta.files
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.backendsapi.velox.VeloxBatchType
+import org.apache.gluten.columnarbatch.VeloxColumnarBatches
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution._
 import org.apache.gluten.execution.datasource.GlutenFormatFactory
@@ -45,6 +46,7 @@ import org.apache.spark.sql.execution.datasources.FileFormatWriter._
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.DataType
+import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.util.{SerializableConfiguration, Utils}
 
 import org.apache.hadoop.conf.Configuration
@@ -70,6 +72,12 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
 
   /** A variable used in tests to check the final executed plan. */
   private var executedPlan: Option[SparkPlan] = None
+
+  private[delta] def getExecutedPlanForTesting: Option[SparkPlan] = executedPlan
+
+  private[delta] def clearExecutedPlanForTesting(): Unit = {
+    executedPlan = None
+  }
 
   // scalastyle:off argcount
   /**
@@ -222,9 +230,8 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
         committer,
         outputSpec,
         requiredOrdering,
+        actualOrdering,
         partitionColumns,
-        sortColumns,
-        orderingMatched,
         isNativeWritable
       )
     }
@@ -239,46 +246,41 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
       committer: FileCommitProtocol,
       outputSpec: OutputSpec,
       requiredOrdering: Seq[Expression],
+      actualOrdering: Seq[SortOrder],
       partitionColumns: Seq[Attribute],
-      sortColumns: Seq[Attribute],
-      orderingMatched: Boolean,
       writeOffloadable: Boolean): Set[String] = {
     val projectList = V1WritesUtils.convertEmptyToNull(plan.output, partitionColumns)
     val empty2NullPlan =
       if (projectList.nonEmpty) ProjectExecTransformer(projectList, plan) else plan
 
     writeAndCommit(job, description, committer) {
-      val (planToExecute, concurrentOutputWriterSpec) = if (orderingMatched) {
-        (empty2NullPlan, None)
+      def collapseStages(input: SparkPlan): SparkPlan =
+        GenerateTransformStageId()(
+          ColumnarCollapseTransformStages(new GlutenConfig(sparkSession.sessionState.conf))(input))
+      // Spark's concurrent output writers read the partition values of every row, which a
+      // BatchCarrierRow doesn't expose, so don't use them, and sort by partition as when
+      // spark.sql.maxConcurrentOutputFileWriters is 0.
+      val planToExecute = if (isSortedAfterProject(requiredOrdering, actualOrdering, projectList)) {
+        // The empty-to-null project is a bare transformer, which can't run outside a stage.
+        if (projectList.nonEmpty) collapseStages(empty2NullPlan) else empty2NullPlan
       } else {
         val sortPlan = createSortPlan(empty2NullPlan, requiredOrdering, outputSpec)
-        val concurrentOutputWriterSpec =
-          createConcurrentOutputWriterSpec(sparkSession, sortPlan, sortColumns)
-        if (concurrentOutputWriterSpec.isDefined) {
-          (empty2NullPlan, concurrentOutputWriterSpec)
-        } else {
-          def addNativeSort(input: SparkPlan): SparkPlan = {
-            val nativeSortPlan =
-              SortExecTransformer(sortPlan.sortOrder, sortPlan.global, child = input)
-            val validationResult = nativeSortPlan.doValidate()
-            assert(
-              validationResult.ok(),
-              s"Sort operation for Delta write is not offload-able: ${validationResult.reason()}")
-            nativeSortPlan
-          }
-          val newPlan = sortPlan.child match {
-            case wst @ WholeStageTransformer(wholeStageChild, _) =>
-              wst.withNewChildren(Seq(addNativeSort(wholeStageChild)))
-            case other if Convention.get(other).batchType == VeloxBatchType =>
-              val nativeSortPlan = addNativeSort(other)
-              val nativeSortPlanWithWst =
-                GenerateTransformStageId()(ColumnarCollapseTransformStages(
-                  new GlutenConfig(sparkSession.sessionState.conf))(nativeSortPlan))
-              nativeSortPlanWithWst
-            case other =>
-              Transitions.toBatchPlan(sortPlan, VeloxBatchType)
-          }
-          (newPlan, None)
+        def addNativeSort(input: SparkPlan): SparkPlan = {
+          val nativeSortPlan =
+            SortExecTransformer(sortPlan.sortOrder, sortPlan.global, child = input)
+          val validationResult = nativeSortPlan.doValidate()
+          assert(
+            validationResult.ok(),
+            s"Sort operation for Delta write is not offload-able: ${validationResult.reason()}")
+          nativeSortPlan
+        }
+        sortPlan.child match {
+          case wst @ WholeStageTransformer(wholeStageChild, _) =>
+            wst.withNewChildren(Seq(addNativeSort(wholeStageChild)))
+          case other if Convention.get(other).batchType == VeloxBatchType =>
+            collapseStages(addNativeSort(other))
+          case other =>
+            Transitions.toBatchPlan(sortPlan, VeloxBatchType)
         }
       }
 
@@ -317,7 +319,6 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
             sparkAttemptNumber = taskContext.taskAttemptId().toInt & Integer.MAX_VALUE,
             committer,
             iterator = iter,
-            concurrentOutputWriterSpec = concurrentOutputWriterSpec,
             partitionColumnToDataType
           )
         },
@@ -410,6 +411,30 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
     SortExec(orderingExpr, global = false, child = plan)
   }
 
+  /**
+   * Whether input sorted by `actualOrdering` is still sorted by `requiredOrdering` after
+   * `projectList`, whose Empty2Null turns "" into null. With one such column, the last required
+   * one, null and "" stay next to each other when the column is ASC NULLS FIRST or DESC NULLS LAST.
+   * Otherwise the project can break up a partition: sorted (null, 1), (null, 2), ("", 1) becomes
+   * (null, 1), (null, 2), (null, 1).
+   */
+  private def isSortedAfterProject(
+      requiredOrdering: Seq[Expression],
+      actualOrdering: Seq[SortOrder],
+      projectList: Seq[NamedExpression]): Boolean = {
+    V1WritesUtils.isOrderingMatched(requiredOrdering, actualOrdering) &&
+    (projectList.collect { case Alias(Empty2Null(column), _) => column } match {
+      case Seq() => true
+      case Seq(column) if requiredOrdering.lastOption.exists(_.semanticEquals(column)) =>
+        val order = actualOrdering(requiredOrdering.length - 1)
+        (order.direction, order.nullOrdering) match {
+          case (Ascending, NullsFirst) | (Descending, NullsLast) => true
+          case _ => false
+        }
+      case _ => false
+    })
+  }
+
   private def createConcurrentOutputWriterSpec(
       sparkSession: SparkSession,
       sortPlan: SortExec,
@@ -432,7 +457,6 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
       sparkAttemptNumber: Int,
       committer: FileCommitProtocol,
       iterator: Iterator[InternalRow],
-      concurrentOutputWriterSpec: Option[ConcurrentOutputWriterSpec],
       partitionColumnToDataType: Map[String, DataType]): WriteTaskResult = {
 
     val jobId = SparkHadoopWriterUtils.createJobID(jobTrackerID, sparkStageId)
@@ -468,20 +492,9 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
       } else if (description.partitionColumns.isEmpty && description.bucketSpec.isEmpty) {
         new SingleDirectoryDataWriter(description, taskAttemptContext, committer)
       } else {
-        concurrentOutputWriterSpec match {
-          case Some(spec) =>
-            // TODO: Concurrent writer is not yet supported.
-            new DynamicPartitionDataConcurrentWriter(
-              description,
-              taskAttemptContext,
-              committer,
-              spec
-            )
-          case _ =>
-            // Columnar-based partition writer to divide the input batch by partition values
-            // and bucket IDs in advance.
-            new GlutenDynamicPartitionDataSingleWriter(description, taskAttemptContext, committer)
-        }
+        // Columnar-based partition writer to divide the input batch by partition values
+        // and bucket IDs in advance.
+        new GlutenDynamicPartitionDataSingleWriter(description, taskAttemptContext, committer)
       }
 
     try {
@@ -590,42 +603,91 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
       record match {
         case carrierRow: BatchCarrierRow =>
           carrierRow match {
-            case placeholderRow: PlaceholderRow =>
+            case _: PlaceholderRow =>
             // Do nothing.
             case terminalRow: TerminalRow =>
-              val numRows = terminalRow.batch().numRows()
-              if (numRows > 0) {
-                val blockStripes = GlutenFormatFactory.rowSplitter
-                  .splitBlockByPartitionAndBucket(
-                    terminalRow.batch(),
-                    partitionColIndice,
-                    isBucketed)
-                val iter = blockStripes.iterator()
-                while (iter.hasNext) {
-                  val blockStripe = iter.next()
-                  val headingRow = blockStripe.getHeadingRow
-                  beforeWrite(headingRow)
-                  val currentColumnBatch = blockStripe.getColumnarBatch
-                  val numRowsOfCurrentColumnarBatch = currentColumnBatch.numRows()
-                  assert(numRowsOfCurrentColumnarBatch > 0)
-                  val currentTerminalRow = terminalRow.withNewBatch(currentColumnBatch)
-                  currentWriter.write(currentTerminalRow)
-                  statsTrackers.foreach {
-                    tracker =>
-                      tracker.newRow(currentWriter.path, currentTerminalRow)
-                      for (_ <- 0 until numRowsOfCurrentColumnarBatch - 1) {
-                        tracker.newRow(currentWriter.path, new PlaceholderRow())
-                      }
-                  }
-                  currentColumnBatch.close()
-                }
-                blockStripes.release()
-                recordsInFile += numRows
-              }
+              writePartitionedBatch(terminalRow)
           }
         case _ =>
           beforeWrite(record)
           writeRecord(record)
+      }
+    }
+
+    private def writeCurrentBatch(terminalRow: TerminalRow, rowCount: Int): Unit = {
+      assert(rowCount > 0)
+      currentWriter.write(terminalRow)
+      statsTrackers.foreach(_.newRow(currentWriter.path, terminalRow))
+      recordsInFile += rowCount
+    }
+
+    private def writeCurrentBatchWithMaxRecords(
+        terminalRow: TerminalRow,
+        columnBatch: ColumnarBatch): Unit = {
+      val numRows = columnBatch.numRows()
+      var offset = 0
+      while (offset < numRows) {
+        val rowsRemaining = numRows - offset
+        val rowsToWrite = if (description.maxRecordsPerFile > 0) {
+          if (recordsInFile >= description.maxRecordsPerFile) {
+            renewCurrentWriterIfTooManyRecords(currentPartitionValues, currentBucketId)
+          }
+          math.min(rowsRemaining.toLong, description.maxRecordsPerFile - recordsInFile).toInt
+        } else {
+          rowsRemaining
+        }
+
+        assert(rowsToWrite > 0)
+        val batchToWrite =
+          if (offset == 0 && rowsToWrite == numRows) {
+            columnBatch
+          } else {
+            VeloxColumnarBatches.slice(columnBatch, offset, rowsToWrite)
+          }
+        Utils.tryWithSafeFinally {
+          writeCurrentBatch(terminalRow.withNewBatch(batchToWrite), rowsToWrite)
+        } {
+          if (batchToWrite ne columnBatch) {
+            batchToWrite.close()
+          }
+        }
+        offset += rowsToWrite
+      }
+    }
+
+    private def writePartitionStripe(terminalRow: TerminalRow, blockStripe: BlockStripe): Unit = {
+      val currentColumnBatch = blockStripe.getColumnarBatch
+      Utils.tryWithSafeFinally {
+        beforeWrite(blockStripe.getHeadingRow)
+        assert(currentColumnBatch.numRows() > 0)
+        writeCurrentBatchWithMaxRecords(terminalRow, currentColumnBatch)
+      } {
+        currentColumnBatch.close()
+      }
+    }
+
+    private def writePartitionedBatch(terminalRow: TerminalRow): Unit = {
+      val numRows = terminalRow.batch().numRows()
+      if (numRows > 0) {
+        val blockStripes = GlutenFormatFactory.rowSplitter
+          .splitBlockByPartitionAndBucket(
+            terminalRow.batch(),
+            partitionColIndice,
+            isBucketed)
+        val iter = blockStripes.iterator()
+        Utils.tryWithSafeFinally {
+          while (iter.hasNext) {
+            writePartitionStripe(terminalRow, iter.next())
+          }
+        } {
+          // Velox creates all stripe batches eagerly, and release() does not close them.
+          // On failure, the current stripe has already been closed by writePartitionStripe.
+          while (iter.hasNext) {
+            val remainingBatch = iter.next().getColumnarBatch
+            Utils.tryLogNonFatalError(remainingBatch.close())
+          }
+          blockStripes.release()
+        }
       }
     }
   }

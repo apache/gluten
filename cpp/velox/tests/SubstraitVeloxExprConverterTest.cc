@@ -16,13 +16,114 @@
  */
 
 #include "substrait/SubstraitToVeloxExpr.h"
+#include "substrait/VeloxToSubstraitExpr.h"
 
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/core/QueryConfig.h"
+#include "velox/exec/tests/utils/AssertQueryBuilder.h"
+#include "velox/exec/tests/utils/OperatorTestBase.h"
+#include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/type/Type.h"
 
 using namespace facebook::velox;
 
 namespace gluten {
+
+class SubstraitVeloxExprConverterExecutionTest : public exec::test::OperatorTestBase {};
+
+TEST_F(SubstraitVeloxExprConverterExecutionTest, timestampLiterals) {
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool(), functionMap);
+  for (const auto& type : std::vector<TypePtr>{TIMESTAMP_UTC(), TIMESTAMP()}) {
+    SCOPED_TRACE(type->toString());
+    for (const int64_t micros : {-1LL, 0LL, 1LL, 1'704'067'200'123'456LL}) {
+      SCOPED_TRACE(micros);
+      ::substrait::Expression expression;
+      auto* literal = expression.mutable_literal();
+      if (type->equivalent(*TIMESTAMP_UTC())) {
+        literal->set_timestamp(micros);
+      } else {
+        literal->set_timestamp_tz(micros);
+      }
+      auto result =
+          std::dynamic_pointer_cast<const core::ConstantTypedExpr>(converter.toVeloxExpr(expression, ROW({}, {})));
+      ASSERT_NE(result, nullptr);
+      EXPECT_TRUE(type->equivalent(*result->type()));
+      EXPECT_EQ(result->value().value<Timestamp>().toMicros(), micros);
+    }
+  }
+}
+
+TEST_F(SubstraitVeloxExprConverterExecutionTest, timestampLiteralRoundTrip) {
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter reader(pool(), functionMap);
+  auto extensions = std::make_shared<SubstraitExtensionCollector>();
+  VeloxToSubstraitExprConvertor writer(extensions);
+  const std::vector<std::optional<Timestamp>> values = {
+      Timestamp(-1, 999'999'000), Timestamp(1'704'067'200, 123'456'000), std::nullopt};
+
+  for (const auto& type : std::vector<TypePtr>{TIMESTAMP_UTC(), TIMESTAMP()}) {
+    SCOPED_TRACE(type->toString());
+    for (const auto& value : values) {
+      SCOPED_TRACE(value.has_value() ? value->toString() : "null");
+      for (const bool vectorBacked : {false, true}) {
+        SCOPED_TRACE(vectorBacked);
+        auto constant = vectorBacked
+            ? std::make_shared<const core::ConstantTypedExpr>(makeConstant<Timestamp>(value, 1, type))
+            : std::make_shared<const core::ConstantTypedExpr>(
+                  type, value.has_value() ? variant(value.value()) : variant::null(TypeKind::TIMESTAMP));
+        google::protobuf::Arena arena;
+        ::substrait::Expression expression;
+        expression.mutable_literal()->MergeFrom(writer.toSubstraitExpr(arena, constant));
+        const auto& literal = expression.literal();
+        if (value.has_value()) {
+          if (type->equivalent(*TIMESTAMP_UTC())) {
+            ASSERT_TRUE(literal.has_timestamp());
+            EXPECT_EQ(literal.timestamp(), value->toMicros());
+          } else {
+            ASSERT_TRUE(literal.has_timestamp_tz());
+            EXPECT_EQ(literal.timestamp_tz(), value->toMicros());
+          }
+        } else {
+          ASSERT_TRUE(literal.has_null());
+          EXPECT_TRUE(type->equivalent(*SubstraitParser::parseType(literal.null())));
+        }
+        auto result =
+            std::dynamic_pointer_cast<const core::ConstantTypedExpr>(reader.toVeloxExpr(expression, ROW({}, {})));
+        ASSERT_NE(result, nullptr);
+        EXPECT_TRUE(type->equivalent(*result->type()));
+        ASSERT_EQ(result->isNull(), !value.has_value());
+        if (value.has_value()) {
+          EXPECT_EQ(result->value().value<Timestamp>(), value.value());
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SubstraitVeloxExprConverterExecutionTest, dateLiteralEncoding) {
+  auto extensions = std::make_shared<SubstraitExtensionCollector>();
+  VeloxToSubstraitExprConvertor writer(extensions);
+  for (const auto& value : std::vector<std::optional<int32_t>>{std::nullopt, 19'723}) {
+    SCOPED_TRACE(value.has_value() ? std::to_string(value.value()) : "null");
+    for (const bool vectorBacked : {false, true}) {
+      SCOPED_TRACE(vectorBacked);
+      auto constant = vectorBacked
+          ? std::make_shared<const core::ConstantTypedExpr>(makeConstant<int32_t>(value, 1, DATE()))
+          : std::make_shared<const core::ConstantTypedExpr>(
+                DATE(), value.has_value() ? variant(value.value()) : variant::null(TypeKind::INTEGER));
+      google::protobuf::Arena arena;
+      const auto& literal = writer.toSubstraitExpr(arena, constant);
+      if (value.has_value()) {
+        ASSERT_TRUE(literal.has_i32());
+        EXPECT_EQ(literal.i32(), value.value());
+      } else {
+        ASSERT_TRUE(literal.has_null());
+        EXPECT_TRUE(literal.null().has_i32());
+      }
+    }
+  }
+}
 
 // Regression test for a SIGSEGV in
 // SubstraitVeloxExprConverter::toVeloxExpr(Expression::FieldReference, ...).
@@ -64,6 +165,67 @@ TEST(SubstraitVeloxExprConverterTest, fieldReferenceIndexOutOfRangeThrows) {
   fieldReference.mutable_direct_reference()->mutable_struct_field()->set_field(5);
 
   VELOX_ASSERT_USER_THROW(SubstraitVeloxExprConverter::toVeloxExpr(fieldReference, inputType), "out of range");
+}
+
+TEST_F(SubstraitVeloxExprConverterExecutionTest, ordinalFieldReferenceIntoNonStructThrows) {
+  auto inputType = ROW({"arr"}, {ARRAY(INTEGER())});
+
+  ::substrait::Expression substraitExpr;
+  auto* structField = substraitExpr.mutable_selection()->mutable_direct_reference()->mutable_struct_field();
+  structField->set_field(0);
+  structField->mutable_child()->mutable_struct_field()->set_field(0);
+
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool(), functionMap);
+  VELOX_ASSERT_THROW(converter.toVeloxExpr(substraitExpr, inputType), "Nested field reference into a non-struct type");
+}
+
+TEST_F(SubstraitVeloxExprConverterExecutionTest, ordinalFieldReferenceIndexOutOfRangeThrows) {
+  auto inputType = ROW({"a", "b"}, {INTEGER(), INTEGER()});
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool(), functionMap);
+
+  for (const auto index : {-1, 5}) {
+    SCOPED_TRACE(index);
+    ::substrait::Expression substraitExpr;
+    substraitExpr.mutable_selection()->mutable_direct_reference()->mutable_struct_field()->set_field(index);
+    VELOX_ASSERT_USER_THROW(converter.toVeloxExpr(substraitExpr, inputType), "out of range");
+  }
+}
+
+TEST_F(SubstraitVeloxExprConverterExecutionTest, nestedFieldReferenceUsesOrdinalForUnnamedFields) {
+  auto accumulator = makeRowVector(
+      {"", ""}, {makeFlatVector<int128_t>({12345, 67890}, DECIMAL(22, 2)), makeFlatVector<bool>({false, true})});
+  auto input = makeRowVector({"acc"}, {accumulator});
+
+  // Nested ROW fields can have duplicate or empty names. A name-based lookup
+  // would bind both references to field 0 and return HUGEINT for field 1.
+  ::substrait::Expression substraitExpr;
+  auto* structField = substraitExpr.mutable_selection()->mutable_direct_reference()->mutable_struct_field();
+  structField->set_field(0);
+  structField->mutable_child()->mutable_struct_field()->set_field(1);
+
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool(), functionMap);
+  auto expression = converter.toVeloxExpr(substraitExpr, asRowType(input->type()));
+  auto dereference = std::dynamic_pointer_cast<const core::DereferenceTypedExpr>(expression);
+  ASSERT_NE(dereference, nullptr);
+  EXPECT_EQ(dereference->index(), 1);
+  EXPECT_EQ(dereference->type()->kind(), TypeKind::BOOLEAN);
+
+  auto inputField = std::dynamic_pointer_cast<const core::FieldAccessTypedExpr>(dereference->inputs().front());
+  ASSERT_NE(inputField, nullptr);
+  EXPECT_TRUE(inputField->isInputColumn());
+  EXPECT_EQ(inputField->name(), "acc");
+
+  auto plan = exec::test::PlanBuilder().values({input}).projectExpressions({expression}).planNode();
+  for (const bool simplified : {false, true}) {
+    SCOPED_TRACE(simplified ? "simplified=true" : "simplified=false");
+    auto result = exec::test::AssertQueryBuilder(plan)
+                      .config(core::QueryConfig::kExprEvalSimplified, simplified ? "true" : "false")
+                      .copyResults(pool());
+    test::assertEqualVectors(makeFlatVector<bool>({false, true}), result->childAt(0));
+  }
 }
 
 } // namespace gluten

@@ -22,10 +22,14 @@
 
 #include <google/protobuf/any.pb.h>
 #include <google/protobuf/wrappers.pb.h>
+#include "compute/ProtobufUtils.h"
 #include "config/GlutenConfig.h"
 #include "delta/DeltaSplitInfo.h"
 #include "iceberg/IcebergPlanConverter.h"
 #include "operators/plannodes/IteratorSplit.h"
+#ifdef ENABLE_KAFKA
+#include "operators/reader/KafkaSplitInfo.h"
+#endif
 
 namespace gluten {
 
@@ -53,6 +57,10 @@ VeloxPlanConverter::VeloxPlanConverter(
 }
 
 namespace {
+// Keep this key in sync with the JVM-side constant
+// LocalFilesNode.COLUMN_MAPPING_MODE_METADATA_KEY.
+constexpr std::string_view kColumnMappingModeMetadataKey = "__gluten.column_mapping_mode";
+
 std::optional<std::string> unpackMetadataValue(const google::protobuf::Any& value) {
   google::protobuf::BytesValue bytesValue;
   if (value.UnpackTo(&bytesValue)) {
@@ -79,14 +87,23 @@ std::optional<std::string> unpackMetadataValue(const google::protobuf::Any& valu
     return std::to_string(doubleValue.value());
   }
 
-  // Matches the string encoding the JVM side uses for booleans, which are packed through
-  // SubstraitUtil.convertJavaObjectToAny's toString fallback rather than as BoolValue.
+  // Matches the string encoding the JVM side uses for booleans, which are
+  // packed through SubstraitUtil.convertJavaObjectToAny's toString fallback
+  // rather than as BoolValue.
   google::protobuf::BoolValue boolValue;
   if (value.UnpackTo(&boolValue)) {
     return boolValue.value() ? "true" : "false";
   }
 
   return std::nullopt;
+}
+
+std::optional<velox::dwio::common::ColumnMappingMode> parseColumnMappingMode(const google::protobuf::Any& value) {
+  auto unpacked = unpackMetadataValue(value);
+  if (!unpacked.has_value()) {
+    return std::nullopt;
+  }
+  return velox::dwio::common::ColumnMappingModeName::tryToColumnMappingMode(*unpacked);
 }
 
 delta::DeltaRowIndexFilterType parseDeltaRowIndexFilterType(int filterType) {
@@ -135,11 +152,14 @@ std::shared_ptr<DeltaSplitInfo> parseDeltaSplitInfo(
   return deltaSplitInfo;
 }
 
-std::shared_ptr<SplitInfo> parseScanSplitInfo(
+} // namespace
+
+std::shared_ptr<SplitInfo> VeloxPlanConverter::parseScanSplitInfo(
     const facebook::velox::config::ConfigBase* veloxCfg,
-    const google::protobuf::RepeatedPtrField<substrait::ReadRel_LocalFiles_FileOrFiles>& fileList) {
+    const substrait::ReadRel_LocalFiles& localFiles) {
   using SubstraitFileFormatCase = ::substrait::ReadRel_LocalFiles_FileOrFiles::FileFormatCase;
 
+  const auto& fileList = localFiles.items();
   auto splitInfo = std::make_shared<SplitInfo>();
   splitInfo->leafType = SplitInfo::LeafType::TABLE_SCAN;
   splitInfo->paths.reserve(fileList.size());
@@ -163,6 +183,15 @@ std::shared_ptr<SplitInfo> parseScanSplitInfo(
       metadataColumnMap[metadataColumn.key()] = metadataColumn.value();
     }
     for (const auto& otherMetadataColumn : file.other_const_metadata_columns()) {
+      if (otherMetadataColumn.key() == kColumnMappingModeMetadataKey) {
+        auto mode = parseColumnMappingMode(otherMetadataColumn.value());
+        VELOX_CHECK(mode.has_value(), "Invalid column mapping mode metadata for key {}", kColumnMappingModeMetadataKey);
+        if (splitInfo->columnMappingMode.has_value()) {
+          VELOX_CHECK_EQ(*splitInfo->columnMappingMode, *mode, "A single SplitInfo cannot mix column mapping modes");
+        }
+        splitInfo->columnMappingMode = *mode;
+        continue;
+      }
       if (auto unpackedValue = unpackMetadataValue(otherMetadataColumn.value())) {
         metadataColumnMap[otherMetadataColumn.key()] = std::move(*unpackedValue);
       }
@@ -193,7 +222,8 @@ std::shared_ptr<SplitInfo> parseScanSplitInfo(
         splitInfo->format = dwio::common::FileFormat::TEXT;
         break;
       case SubstraitFileFormatCase::kIceberg:
-        splitInfo = IcebergPlanConverter::parseIcebergSplitInfo(file, std::move(splitInfo));
+        splitInfo =
+            IcebergPlanConverter::parseIcebergSplitInfo(file, localFiles.advanced_extension(), std::move(splitInfo));
         break;
       case SubstraitFileFormatCase::kDelta:
         splitInfo = parseDeltaSplitInfo(file, std::move(splitInfo));
@@ -230,26 +260,48 @@ std::shared_ptr<SplitInfo> parseScanSplitInfo(
   return splitInfo;
 }
 
-void parseLocalFileNodes(
-    SubstraitToVeloxPlanConverter* planConverter,
+std::shared_ptr<SplitInfo> VeloxPlanConverter::parseSplitInfo(
     const facebook::velox::config::ConfigBase* veloxCfg,
-    std::vector<::substrait::ReadRel_LocalFiles>& localFiles) {
-  std::vector<std::shared_ptr<SplitInfo>> splitInfos;
-  splitInfos.reserve(localFiles.size());
-  for (const auto& localFile : localFiles) {
-    const auto& fileList = localFile.items();
-    splitInfos.push_back(parseScanSplitInfo(veloxCfg, fileList));
+    const uint8_t* data,
+    int32_t size) {
+#ifdef ENABLE_KAFKA
+  // Kafka splits carry an explicit Any type URL. Parsing success alone cannot distinguish an
+  // ExtensionTable from LocalFiles because both messages use field 1 for an embedded message.
+  ::substrait::ReadRel_ExtensionTable extensionTable;
+  if (parseProtobuf(data, size, &extensionTable) && extensionTable.detail().Is<StreamKafka>()) {
+    auto splitInfo = std::make_shared<KafkaSplitInfo>();
+    splitInfo->leafType = SplitInfo::LeafType::TABLE_SCAN;
+    VELOX_CHECK(
+        extensionTable.detail().UnpackTo(&splitInfo->streamKafka),
+        "Kafka split info must contain a gluten.StreamKafka payload");
+    return splitInfo;
   }
-
-  planConverter->setSplitInfos(std::move(splitInfos));
+#endif
+  ::substrait::ReadRel_LocalFiles localFiles;
+  VELOX_CHECK(parseProtobuf(data, size, &localFiles), "Parse split info failed");
+  return parseScanSplitInfo(veloxCfg, localFiles);
 }
-} // namespace
 
 std::shared_ptr<const facebook::velox::core::PlanNode> VeloxPlanConverter::toVeloxPlan(
     const ::substrait::Plan& substraitPlan,
     std::vector<::substrait::ReadRel_LocalFiles> localFiles) {
+  std::vector<std::shared_ptr<SplitInfo>> splitInfos;
   if (!validationMode_) {
-    parseLocalFileNodes(&substraitVeloxPlanConverter_, veloxCfg_, localFiles);
+    splitInfos.reserve(localFiles.size());
+    for (const auto& localFile : localFiles) {
+      splitInfos.push_back(parseScanSplitInfo(veloxCfg_, localFile));
+    }
+  }
+  return toVeloxPlanWithSplitInfos(substraitPlan, std::move(splitInfos));
+}
+
+std::shared_ptr<const facebook::velox::core::PlanNode> VeloxPlanConverter::toVeloxPlanWithSplitInfos(
+    const ::substrait::Plan& substraitPlan,
+    std::vector<std::shared_ptr<SplitInfo>> splitInfos) {
+  if (!validationMode_) {
+    // Runtime splits are already decoded as file or Kafka SplitInfo objects in scan traversal order.
+    // Transfer the shared pointers without copying their payloads; each physical scan consumes one.
+    substraitVeloxPlanConverter_.setSplitInfos(std::move(splitInfos));
   }
 
   return substraitVeloxPlanConverter_.toVeloxPlan(substraitPlan);

@@ -17,11 +17,19 @@
 
 #include "JsonToProtoConverter.h"
 
+#include <google/protobuf/wrappers.pb.h>
 #include <filesystem>
+#include <limits>
 #include "compute/VeloxPlanConverter.h"
+#include "operators/functions/RegistrationAllFunctions.h"
+#include "operators/functions/SparkExprToSubfieldFilterParser.h"
 #include "substrait/SubstraitToVeloxPlan.h"
+#include "substrait/VeloxToSubstraitType.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/dwio/common/FileSink.h"
 #include "velox/dwio/common/tests/utils/DataFiles.h"
+#include "velox/dwio/parquet/RegisterParquetReader.h"
+#include "velox/dwio/parquet/writer/Writer.h"
 #include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/HiveConnectorTestBase.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
@@ -29,6 +37,10 @@
 
 #include "FilePathGenerator.h"
 #include "compute/VeloxBackend.h"
+#ifdef ENABLE_KAFKA
+#include "kafka.pb.h"
+#include "operators/reader/KafkaSplitInfo.h"
+#endif
 
 using namespace facebook::velox;
 using namespace facebook::velox::test;
@@ -39,6 +51,27 @@ namespace gluten {
 
 class Substrait2VeloxPlanConversionTest : public exec::test::HiveConnectorTestBase {
  protected:
+  void SetUp() override {
+    HiveConnectorTestBase::SetUp();
+    registerAllFunctions();
+    // Same order as VeloxBackend::init: Gluten's parser replaces the one registerAllFunctions() registers.
+    ExprToSubfieldFilterParser::registerParser(
+        std::make_shared<SparkExprToSubfieldFilterParser>(/*scanBloomFilterPushdownEnabled=*/false));
+    parquet::registerParquetReaderFactory();
+  }
+
+  void TearDown() override {
+    HiveConnectorTestBase::TearDown();
+    parquet::unregisterParquetReaderFactory();
+  }
+
+#ifdef ENABLE_KAFKA
+  std::shared_ptr<SplitInfo> parseSerializedSplitInfo(const std::string& serialized) {
+    return VeloxPlanConverter::parseSplitInfo(
+        veloxCfg_.get(), reinterpret_cast<const uint8_t*>(serialized.data()), static_cast<int32_t>(serialized.size()));
+  }
+#endif
+
   std::vector<std::shared_ptr<facebook::velox::connector::ConnectorSplit>> makeSplits(
       std::shared_ptr<const core::PlanNode> planNode) {
     const auto& splitInfos = planConverter_->splitInfos();
@@ -59,14 +92,93 @@ class Substrait2VeloxPlanConversionTest : public exec::test::HiveConnectorTestBa
       auto path = fmt::format("{}{}", tmpDir_->getPath(), paths[i]);
       auto start = starts[i];
       auto length = lengths[i];
-      auto split = facebook::velox::exec::test::HiveConnectorSplitBuilder(path)
-                       .fileFormat(fileFormat)
-                       .start(start)
-                       .length(length)
-                       .build();
+      facebook::velox::exec::test::HiveConnectorSplitBuilder splitBuilder(path);
+      splitBuilder.fileFormat(fileFormat).start(start).length(length);
+      if (splitInfo->columnMappingMode.has_value()) {
+        splitBuilder.columnMappingMode(*splitInfo->columnMappingMode);
+      }
+      for (const auto& [name, value] : splitInfo->metadataColumns.at(i)) {
+        splitBuilder.infoColumn(name, value);
+      }
+      auto split = splitBuilder.build();
+      EXPECT_EQ(split->columnMappingMode, splitInfo->columnMappingMode);
       splits.emplace_back(split);
     }
     return splits;
+  }
+
+  ::substrait::ReadRel makeRead(
+      const RowTypePtr& type,
+      const std::vector<::substrait::NamedStruct::ColumnType>& columnTypes = {}) {
+    google::protobuf::Arena arena;
+    VeloxToSubstraitTypeConvertor typeConverter;
+    ::substrait::ReadRel read;
+    read.mutable_common()->mutable_direct();
+    read.mutable_base_schema()->CopyFrom(typeConverter.toSubstraitNamedStruct(arena, type));
+    for (auto columnType : columnTypes) {
+      read.mutable_base_schema()->add_column_types(columnType);
+    }
+    return read;
+  }
+
+  ::substrait::ReadRel_LocalFiles makeParquetFiles(
+      const std::vector<std::string>& paths,
+      const RowTypePtr& tableSchema = nullptr,
+      dwio::common::ColumnMappingMode columnMappingMode = dwio::common::ColumnMappingMode::kName) {
+    ::substrait::ReadRel_LocalFiles files;
+    google::protobuf::Arena arena;
+    VeloxToSubstraitTypeConvertor typeConverter;
+    for (const auto& path : paths) {
+      auto* file = files.add_items();
+      file->set_uri_file(path);
+      // Velox's default whole-file range; the start offset defaults to zero.
+      file->set_length(std::numeric_limits<uint64_t>::max());
+      file->mutable_parquet();
+      auto* metadata = file->add_metadata_columns();
+      metadata->set_key("file_name");
+      metadata->set_value(std::filesystem::path(path).filename().string());
+      google::protobuf::StringValue mode;
+      mode.set_value(std::string(dwio::common::ColumnMappingModeName::toName(columnMappingMode)));
+      auto* mapping = file->add_other_const_metadata_columns();
+      mapping->set_key("__gluten.column_mapping_mode");
+      mapping->mutable_value()->PackFrom(mode);
+      if (tableSchema) {
+        file->mutable_schema()->CopyFrom(typeConverter.toSubstraitNamedStruct(arena, tableSchema));
+      }
+    }
+    return files;
+  }
+
+  std::shared_ptr<const core::TableScanNode> convertRead(
+      const ::substrait::ReadRel& read,
+      const ::substrait::ReadRel_LocalFiles& files,
+      const std::vector<std::string>& functions = {}) {
+    ::substrait::Plan plan;
+    plan.add_relations()->mutable_rel()->mutable_read()->CopyFrom(read);
+    for (size_t i = 0; i < functions.size(); ++i) {
+      auto* function = plan.add_extensions()->mutable_extension_function();
+      function->set_function_anchor(static_cast<uint32_t>(i));
+      function->set_name(functions[i]);
+    }
+    planConverter_ = std::make_shared<VeloxPlanConverter>(
+        pool(),
+        veloxCfg_.get(),
+        std::vector<std::shared_ptr<ResultIterator>>{},
+        VeloxConnectorIds{.hive = facebook::velox::exec::test::kHiveConnectorId});
+    auto scan = std::dynamic_pointer_cast<const core::TableScanNode>(planConverter_->toVeloxPlan(plan, {files}));
+    VELOX_CHECK_NOT_NULL(scan);
+    return scan;
+  }
+
+  void writeParquet(const std::string& name, const RowVectorPtr& rows) {
+    const auto path = tmpDir_->getPath() + name;
+    auto file = std::make_unique<LocalWriteFile>(path, false, true);
+    auto sink = std::make_unique<dwio::common::WriteFileSink>(std::move(file), path);
+    dwio::common::WriterOptions options;
+    options.memoryPool = rootPool_.get();
+    parquet::Writer writer(std::move(sink), options, asRowType(rows->type()));
+    writer.write(rows);
+    writer.close();
   }
 
   std::shared_ptr<exec::test::TempDirectoryPath> tmpDir_{exec::test::TempDirectoryPath::create()};
@@ -269,7 +381,7 @@ TEST_F(Substrait2VeloxPlanConversionTest, ifthenTest) {
   // Convert to Velox PlanNode.
   auto planNode = planConverter_->toVeloxPlan(substraitPlan, std::vector<::substrait::ReadRel_LocalFiles>{split});
   ASSERT_EQ(
-      "-- Project[1][expressions: ] -> \n  -- TableScan[0][table: hive_table, remaining filter: (and(and(and(and(isnotnull(\"hd_vehicle_count\"),or(equalto(\"hd_buy_potential\",>10000),equalto(\"hd_buy_potential\",unknown))),greaterthan(\"hd_vehicle_count\",0)),if(greaterthan(\"hd_vehicle_count\",0),greaterthan(divide(cast(\"hd_dep_count\" as DOUBLE),cast(\"hd_vehicle_count\" as DOUBLE)),1.2))),isnotnull(\"hd_demo_sk\"))), data columns: ROW<hd_demo_sk:BIGINT,hd_buy_potential:VARCHAR,hd_dep_count:BIGINT,hd_vehicle_count:BIGINT>] -> n0_0:BIGINT, n0_1:VARCHAR, n0_2:BIGINT, n0_3:BIGINT\n",
+      "-- Project[1][expressions: ] -> \n  -- TableScan[0][table: hive_table, remaining filter: (and(and(and(and(isnotnull(\"hd_vehicle_count\"),or(equalto(\"hd_buy_potential\",>10000),equalto(\"hd_buy_potential\",unknown))),greaterthan(\"hd_vehicle_count\",0)),if(greaterthan(\"hd_vehicle_count\",0),greaterthan(divide(spark_legacy_cast(\"hd_dep_count\"),spark_legacy_cast(\"hd_vehicle_count\")),1.2))),isnotnull(\"hd_demo_sk\"))), data columns: ROW<hd_demo_sk:BIGINT,hd_buy_potential:VARCHAR,hd_dep_count:BIGINT,hd_vehicle_count:BIGINT>] -> n0_0:BIGINT, n0_1:VARCHAR, n0_2:BIGINT, n0_3:BIGINT\n",
       planNode->toString(true, true));
 }
 
@@ -288,5 +400,434 @@ TEST_F(Substrait2VeloxPlanConversionTest, filterUpper) {
       "-- Project[1][expressions: ] -> \n  -- TableScan[0][table: hive_table, remaining filter: (and(isnotnull(\"key\"),lessthan(\"key\",3))), data columns: ROW<key:INTEGER>] -> n0_0:INTEGER\n",
       planNode->toString(true, true));
 }
+
+TEST_F(Substrait2VeloxPlanConversionTest, derivedFileSchemaUsesRegularSlots) {
+  auto read = makeRead(
+      ROW({"file_name", "p", "file_name", "row_index", "keep"}, {BIGINT(), INTEGER(), VARCHAR(), BIGINT(), BOOLEAN()}),
+      {::substrait::NamedStruct::NORMAL_COL,
+       ::substrait::NamedStruct::PARTITION_COL,
+       ::substrait::NamedStruct::METADATA_COL,
+       ::substrait::NamedStruct::ROWINDEX_COL,
+       ::substrait::NamedStruct::NORMAL_COL});
+  read.mutable_filter()->mutable_selection()->mutable_direct_reference()->mutable_struct_field()->set_field(4);
+  auto scan = convertRead(read, makeParquetFiles({"/unused.parquet"}));
+  auto table = std::dynamic_pointer_cast<const HiveTableHandle>(scan->tableHandle());
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->dataColumns()->toString(), "ROW<file_name:BIGINT,keep:BOOLEAN>");
+  EXPECT_EQ(scan->outputType()->size(), 5);
+  EXPECT_EQ(scan->assignments().size(), 5);
+  const std::vector<ColumnType> roles{
+      ColumnType::kRegular,
+      ColumnType::kPartitionKey,
+      ColumnType::kSynthesized,
+      ColumnType::kRowIndex,
+      ColumnType::kRegular};
+  for (int i = 0; i < roles.size(); ++i) {
+    auto column =
+        std::dynamic_pointer_cast<const HiveColumnHandle>(scan->assignments().at(scan->outputType()->nameOf(i)));
+    ASSERT_NE(column, nullptr);
+    EXPECT_EQ(column->columnType(), roles[i]);
+  }
+  EXPECT_EQ(scan->outputType()->childAt(0)->kind(), TypeKind::BIGINT);
+  EXPECT_EQ(scan->outputType()->childAt(2)->kind(), TypeKind::VARCHAR);
+  auto filter = std::dynamic_pointer_cast<const core::FieldAccessTypedExpr>(table->remainingFilter());
+  ASSERT_NE(filter, nullptr);
+  EXPECT_EQ(filter->name(), "keep");
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, emptyAndUntaggedFileSchemas) {
+  const auto type = ROW({"file_name", "row_index"}, {VARCHAR(), BIGINT()});
+  auto scan = convertRead(
+      makeRead(type, {::substrait::NamedStruct::METADATA_COL, ::substrait::NamedStruct::ROWINDEX_COL}),
+      makeParquetFiles({"/unused.parquet"}));
+  auto table = std::dynamic_pointer_cast<const HiveTableHandle>(scan->tableHandle());
+  ASSERT_NE(table, nullptr);
+  ASSERT_NE(table->dataColumns(), nullptr);
+  EXPECT_EQ(table->dataColumns()->size(), 0);
+  EXPECT_EQ(scan->outputType()->size(), 2);
+  EXPECT_EQ(scan->assignments().size(), 2);
+
+  scan = convertRead(makeRead(type), makeParquetFiles({"/unused.parquet"}));
+  table = std::dynamic_pointer_cast<const HiveTableHandle>(scan->tableHandle());
+  ASSERT_NE(table, nullptr);
+  EXPECT_TRUE(table->dataColumns()->equivalent(*type));
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, explicitFileSchemaPreservesPhysicalFields) {
+  auto read = makeRead(
+      ROW({"FILE_NAME", "P", "ROW_INDEX", "VALUE"}, {VARCHAR(), INTEGER(), BIGINT(), BIGINT()}),
+      {::substrait::NamedStruct::METADATA_COL,
+       ::substrait::NamedStruct::PARTITION_COL,
+       ::substrait::NamedStruct::ROWINDEX_COL,
+       ::substrait::NamedStruct::NORMAL_COL});
+  auto tableSchema = ROW({"FILE_NAME", "VALUE", "ROW_INDEX", "P"}, {BIGINT(), BIGINT(), VARCHAR(), INTEGER()});
+  auto scan = convertRead(read, makeParquetFiles({"/unused.parquet"}, tableSchema));
+  auto table = std::dynamic_pointer_cast<const HiveTableHandle>(scan->tableHandle());
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->dataColumns()->toString(), "ROW<file_name:BIGINT,value:BIGINT,row_index:VARCHAR>");
+  EXPECT_EQ(scan->outputType()->size(), 4);
+  EXPECT_EQ(scan->outputType()->childAt(0)->kind(), TypeKind::VARCHAR);
+  EXPECT_EQ(scan->outputType()->childAt(2)->kind(), TypeKind::BIGINT);
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, parquetMetadataOnlyPreservesRows) {
+  writeParquet("/first.parquet", makeRowVector({"file_name"}, {makeFlatVector<int64_t>({10, 20})}));
+  writeParquet("/second.parquet", makeRowVector({"file_name"}, {makeFlatVector<int64_t>({30})}));
+  const auto files = makeParquetFiles({"/first.parquet", "/second.parquet"});
+  auto scan = convertRead(makeRead(ROW({"file_name"}, {VARCHAR()}), {::substrait::NamedStruct::METADATA_COL}), files);
+  EXPECT_EQ(planConverter_->splitInfos().at(scan->id())->columnMappingMode, dwio::common::ColumnMappingMode::kName);
+  auto expected = makeRowVector({makeFlatVector<std::string>({"first.parquet", "first.parquet", "second.parquet"})});
+  exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected);
+
+  // The same incompatible type is still an error when requested as physical data.
+  scan = convertRead(makeRead(ROW({"file_name"}, {VARCHAR()})), files);
+  VELOX_ASSERT_THROW(
+      exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected),
+      "Converted type BIGINT is not allowed for requested type VARCHAR");
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, parquetMetadataAndRegularFilters) {
+  auto rows =
+      makeRowVector({"file_name", "keep"}, {makeFlatVector<int64_t>({10, 20}), makeFlatVector<bool>({true, false})});
+  writeParquet("/first.parquet", rows);
+  writeParquet("/second.parquet", rows);
+
+  // file_name = 'first.parquet' AND keep.
+  const auto makeFilteredRead = [this] {
+    auto read = makeRead(
+        ROW({"file_name", "keep"}, {VARCHAR(), BOOLEAN()}),
+        {::substrait::NamedStruct::METADATA_COL, ::substrait::NamedStruct::NORMAL_COL});
+    auto* conjunction = read.mutable_filter()->mutable_scalar_function();
+    conjunction->set_function_reference(1);
+    conjunction->mutable_output_type()->mutable_bool_()->set_nullability(
+        ::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    auto* equal = conjunction->add_arguments()->mutable_value()->mutable_scalar_function();
+    equal->set_function_reference(0);
+    equal->mutable_output_type()->CopyFrom(conjunction->output_type());
+    equal->add_arguments()
+        ->mutable_value()
+        ->mutable_selection()
+        ->mutable_direct_reference()
+        ->mutable_struct_field()
+        ->set_field(0);
+    equal->add_arguments()->mutable_value()->mutable_literal()->set_string("first.parquet");
+    conjunction->add_arguments()
+        ->mutable_value()
+        ->mutable_selection()
+        ->mutable_direct_reference()
+        ->mutable_struct_field()
+        ->set_field(1);
+    return read;
+  };
+  const std::vector<std::string> functions{"equal:opt_str_str", "and:opt_bool_bool"};
+
+  // Spark prunes files by constant metadata filters when listing them, so only first.parquet reaches the scan.
+  auto scan = convertRead(makeFilteredRead(), makeParquetFiles({"/first.parquet"}), functions);
+  EXPECT_EQ(planConverter_->splitInfos().at(scan->id())->columnMappingMode, dwio::common::ColumnMappingMode::kName);
+  auto expected = makeRowVector({
+      makeFlatVector<std::string>({"first.parquet"}),
+      makeFlatVector<bool>({true}),
+  });
+  exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected);
+
+  // The metadata predicate is a subfield filter on a synthesized column, which Velox requires every split to
+  // satisfy. A file Spark would have pruned is rejected rather than silently filtered.
+  scan = convertRead(makeFilteredRead(), makeParquetFiles({"/first.parquet", "/second.parquet"}), functions);
+  VELOX_ASSERT_THROW(
+      exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected),
+      "Synthesized column 'file_name' failed filter validation");
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, parquetMetadataWithExplicitPositionalSchema) {
+  auto rows = makeRowVector(
+      {"file_name", "physical_keep"}, {makeFlatVector<int64_t>({10, 20}), makeFlatVector<bool>({true, false})});
+  writeParquet("/first.parquet", rows);
+  const auto files = makeParquetFiles(
+      {"/first.parquet"},
+      ROW({"file_name", "keep"}, {BIGINT(), BOOLEAN()}),
+      dwio::common::ColumnMappingMode::kPosition);
+  auto scan = convertRead(
+      makeRead(
+          ROW({"file_name", "keep"}, {VARCHAR(), BOOLEAN()}),
+          {::substrait::NamedStruct::METADATA_COL, ::substrait::NamedStruct::NORMAL_COL}),
+      files);
+  EXPECT_EQ(planConverter_->splitInfos().at(scan->id())->columnMappingMode, dwio::common::ColumnMappingMode::kPosition);
+  auto expected = makeRowVector({
+      makeFlatVector<std::string>({"first.parquet", "first.parquet"}),
+      makeFlatVector<bool>({true, false}),
+  });
+  exec::test::AssertQueryBuilder(scan).splits(makeSplits(scan)).assertResults(expected);
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, expandSelectionMustBeTopLevelField) {
+  const auto makeExpandRel = [](bool nestedSelection) {
+    ::substrait::Rel rel;
+    auto* expand = rel.mutable_expand();
+    expand->mutable_common()->mutable_direct();
+
+    auto* read = expand->mutable_input()->mutable_read();
+    read->mutable_common()->mutable_direct();
+    auto* schema = read->mutable_base_schema();
+    for (const auto* name : {"nested", "mask", "value"}) {
+      schema->add_names(name);
+    }
+
+    auto* nestedType = schema->mutable_struct_()->add_types()->mutable_struct_();
+    nestedType->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    nestedType->add_names("");
+    nestedType->add_names("");
+    nestedType->add_types()->mutable_i64()->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    nestedType->add_types()->mutable_bool_()->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    schema->mutable_struct_()->add_types()->mutable_bool_()->set_nullability(
+        ::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    schema->mutable_struct_()->add_types()->mutable_i64()->set_nullability(
+        ::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+
+    auto* field = expand->add_fields()
+                      ->mutable_switching_field()
+                      ->add_duplicates()
+                      ->mutable_selection()
+                      ->mutable_direct_reference()
+                      ->mutable_struct_field();
+    field->set_field(nestedSelection ? 0 : 1);
+    if (nestedSelection) {
+      field->mutable_child()->mutable_struct_field()->set_field(1);
+    }
+    return rel;
+  };
+
+  const auto makeConverter = [&] {
+    return std::make_shared<SubstraitToVeloxPlanConverter>(
+        pool(),
+        veloxCfg_.get(),
+        std::vector<std::shared_ptr<ResultIterator>>{},
+        VeloxConnectorIds{.hive = facebook::velox::exec::test::kHiveConnectorId},
+        std::nullopt,
+        std::nullopt,
+        /*validationMode=*/true);
+  };
+
+  auto plan = makeConverter()->toVeloxPlan(makeExpandRel(/*nestedSelection=*/false));
+  auto expand = std::dynamic_pointer_cast<const core::ExpandNode>(plan);
+  ASSERT_NE(expand, nullptr);
+  ASSERT_EQ(expand->projections().size(), 1);
+  ASSERT_EQ(expand->projections().front().size(), 1);
+  auto field = std::dynamic_pointer_cast<const core::FieldAccessTypedExpr>(expand->projections().front().front());
+  ASSERT_NE(field, nullptr);
+  EXPECT_TRUE(field->isInputColumn());
+  EXPECT_EQ(field->name(), "n0_1");
+
+  VELOX_ASSERT_USER_THROW(
+      makeConverter()->toVeloxPlan(makeExpandRel(/*nestedSelection=*/true)),
+      "Expand Operator only supports a top-level field or literal.");
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, aggregateMaskMustBeTopLevelField) {
+  const auto makeAggregateRel = [](bool nestedMask) {
+    ::substrait::Rel rel;
+    auto* aggregate = rel.mutable_aggregate();
+    aggregate->mutable_common()->mutable_direct();
+
+    auto* read = aggregate->mutable_input()->mutable_read();
+    read->mutable_common()->mutable_direct();
+    auto* schema = read->mutable_base_schema();
+    for (const auto* name : {"nested", "mask", "value"}) {
+      schema->add_names(name);
+    }
+
+    auto* nestedType = schema->mutable_struct_()->add_types()->mutable_struct_();
+    nestedType->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    nestedType->add_names("");
+    nestedType->add_names("");
+    nestedType->add_types()->mutable_i64()->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    nestedType->add_types()->mutable_bool_()->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    schema->mutable_struct_()->add_types()->mutable_bool_()->set_nullability(
+        ::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    schema->mutable_struct_()->add_types()->mutable_i64()->set_nullability(
+        ::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+
+    auto* measure = aggregate->add_measures();
+    auto* maskField =
+        measure->mutable_filter()->mutable_selection()->mutable_direct_reference()->mutable_struct_field();
+    maskField->set_field(nestedMask ? 0 : 1);
+    if (nestedMask) {
+      maskField->mutable_child()->mutable_struct_field()->set_field(1);
+    }
+
+    auto* function = measure->mutable_measure();
+    function->set_function_reference(1);
+    function->set_phase(::substrait::AGGREGATION_PHASE_INITIAL_TO_RESULT);
+    function->set_invocation(::substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL);
+    function->add_arguments()
+        ->mutable_value()
+        ->mutable_selection()
+        ->mutable_direct_reference()
+        ->mutable_struct_field()
+        ->set_field(2);
+    function->mutable_output_type()->mutable_i64()->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    return rel;
+  };
+
+  const auto makeConverter = [&] {
+    auto converter = std::make_shared<SubstraitToVeloxPlanConverter>(
+        pool(),
+        veloxCfg_.get(),
+        std::vector<std::shared_ptr<ResultIterator>>{},
+        VeloxConnectorIds{.hive = facebook::velox::exec::test::kHiveConnectorId},
+        std::nullopt,
+        std::nullopt,
+        /*validationMode=*/true);
+    converter->constructFunctionMap(std::unordered_map<uint64_t, std::string>{{1, "sum:opt_i64"}});
+    return converter;
+  };
+
+  auto plan = makeConverter()->toVeloxPlan(makeAggregateRel(/*nestedMask=*/false));
+  auto aggregation = std::dynamic_pointer_cast<const core::AggregationNode>(plan);
+  ASSERT_NE(aggregation, nullptr);
+  ASSERT_EQ(aggregation->aggregates().size(), 1);
+  ASSERT_NE(aggregation->aggregates().front().mask, nullptr);
+  EXPECT_TRUE(aggregation->aggregates().front().mask->isInputColumn());
+  EXPECT_EQ(aggregation->aggregates().front().mask->name(), "n0_1");
+
+  // A nested selection converts to a DereferenceTypedExpr, which cannot be an
+  // AggregationNode mask. Reject it instead of silently dropping the filter.
+  VELOX_ASSERT_USER_THROW(
+      makeConverter()->toVeloxPlan(makeAggregateRel(/*nestedMask=*/true)),
+      "Aggregation Operator only supports a top-level field mask.");
+}
+
+#ifdef ENABLE_KAFKA
+TEST_F(Substrait2VeloxPlanConversionTest, serializedFileSplit) {
+  ::substrait::Plan plan;
+  auto* read = plan.add_relations()->mutable_rel()->mutable_read();
+  read->mutable_base_schema()->add_names("offset");
+  read->mutable_base_schema()->mutable_struct_()->add_types()->mutable_i64();
+
+  ::substrait::ReadRel_LocalFiles files;
+  auto* file = files.add_items();
+  file->set_uri_file("file:///tmp/kafka-join.parquet");
+  file->set_start(10);
+  file->set_length(20);
+  file->mutable_parquet();
+
+  auto splitInfo = parseSerializedSplitInfo(files.SerializeAsString());
+  auto node = planConverter_->toVeloxPlanWithSplitInfos(plan, {splitInfo});
+  const auto& split = planConverter_->splitInfos().at(node->id());
+  EXPECT_EQ(split, splitInfo);
+  EXPECT_EQ(split->paths, std::vector<std::string>{"file:///tmp/kafka-join.parquet"});
+  EXPECT_EQ(split->starts, std::vector<uint64_t>{10});
+  EXPECT_EQ(split->lengths, std::vector<uint64_t>{20});
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, kafkaReadValidation) {
+  ::substrait::ReadRel read;
+  read.mutable_extension_table()->mutable_detail()->PackFrom(StreamKafka{}, "");
+  read.mutable_base_schema()->add_names("offset");
+  read.mutable_base_schema()->mutable_struct_()->add_types()->mutable_i64();
+  SubstraitToVeloxPlanConverter converter(
+      pool(), veloxCfg_.get(), {}, VeloxConnectorIds{.kafka = "kafka-test"}, std::nullopt, std::nullopt, true);
+  auto node = converter.toVeloxPlan(read);
+  auto scan = std::dynamic_pointer_cast<const core::TableScanNode>(node);
+  ASSERT_NE(scan, nullptr);
+  EXPECT_EQ(scan->tableHandle()->connectorId(), "kafka-test");
+  EXPECT_EQ(converter.splitInfos().at(node->id())->leafType, SplitInfo::LeafType::TABLE_SCAN);
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, mixedKafkaAndFileSplits) {
+  ::substrait::ReadRel kafkaRead;
+  kafkaRead.mutable_extension_table()->mutable_detail()->PackFrom(StreamKafka{}, "");
+  kafkaRead.mutable_base_schema()->add_names("offset");
+  kafkaRead.mutable_base_schema()->mutable_struct_()->add_types()->mutable_i64();
+  auto fileRead = kafkaRead;
+  fileRead.clear_extension_table();
+
+  StreamKafka kafka;
+  kafka.mutable_topic_partition()->set_topic("test-topic");
+  kafka.mutable_topic_partition()->set_partition(2);
+  kafka.set_start_offset(5);
+  kafka.set_end_offset(9);
+  kafka.set_poll_timeout_ms(1000);
+  kafka.set_fail_on_data_loss(true);
+  (*kafka.mutable_params())["bootstrap.servers"] = "localhost:9092";
+  ::substrait::ReadRel_ExtensionTable kafkaSplit;
+  kafkaSplit.mutable_detail()->PackFrom(kafka, "");
+
+  ::substrait::ReadRel_LocalFiles files;
+  files.add_items()->set_uri_file("file:///tmp/kafka-join.parquet");
+  files.mutable_items(0)->mutable_parquet();
+
+  for (const bool kafkaFirst : {true, false}) {
+    SubstraitToVeloxPlanConverter converter(
+        pool(),
+        veloxCfg_.get(),
+        {},
+        VeloxConnectorIds{.hive = facebook::velox::exec::test::kHiveConnectorId, .kafka = "kafka-test"});
+    auto parsedKafkaSplit = parseSerializedSplitInfo(kafkaSplit.SerializeAsString());
+    auto parsedFileSplit = parseSerializedSplitInfo(files.SerializeAsString());
+    converter.setSplitInfos(
+        kafkaFirst ? std::vector<std::shared_ptr<SplitInfo>>{parsedKafkaSplit, parsedFileSplit}
+                   : std::vector<std::shared_ptr<SplitInfo>>{parsedFileSplit, parsedKafkaSplit});
+    auto first = converter.toVeloxPlan(kafkaFirst ? kafkaRead : fileRead);
+    auto second = converter.toVeloxPlan(kafkaFirst ? fileRead : kafkaRead);
+    const auto& kafkaNode = kafkaFirst ? first : second;
+    const auto& fileNode = kafkaFirst ? second : first;
+    EXPECT_EQ(converter.splitInfos().at(kafkaNode->id()), parsedKafkaSplit);
+    EXPECT_EQ(converter.splitInfos().at(fileNode->id()), parsedFileSplit);
+    auto splitInfo = std::dynamic_pointer_cast<KafkaSplitInfo>(converter.splitInfos().at(kafkaNode->id()));
+    ASSERT_NE(splitInfo, nullptr);
+    auto split = splitInfo->toConnectorSplit("kafka-test");
+    EXPECT_EQ(split->topic, "test-topic");
+    EXPECT_EQ(split->partition, 2);
+    EXPECT_EQ(split->startOffset, 5);
+    EXPECT_EQ(split->endOffset, 9);
+    EXPECT_EQ(split->pollTimeoutMs, 1000);
+    EXPECT_TRUE(split->failOnDataLoss);
+    EXPECT_EQ(split->kafkaParams.at("bootstrap.servers"), "localhost:9092");
+    EXPECT_EQ(
+        converter.splitInfos().at(fileNode->id())->paths, std::vector<std::string>{"file:///tmp/kafka-join.parquet"});
+  }
+}
+
+TEST_F(Substrait2VeloxPlanConversionTest, kafkaSplitValidation) {
+  ::substrait::ReadRel read;
+  read.mutable_extension_table()->mutable_detail()->PackFrom(StreamKafka{});
+  read.mutable_base_schema()->add_names("offset");
+  read.mutable_base_schema()->mutable_struct_()->add_types()->mutable_i64();
+
+  auto fileRead = read;
+  fileRead.clear_extension_table();
+
+  const auto makeConverter = [&](std::vector<std::shared_ptr<SplitInfo>> splits) {
+    auto converter = std::make_unique<SubstraitToVeloxPlanConverter>(
+        pool(),
+        veloxCfg_.get(),
+        std::vector<std::shared_ptr<ResultIterator>>{},
+        VeloxConnectorIds{.hive = facebook::velox::exec::test::kHiveConnectorId, .kafka = "kafka-test"});
+    converter->setSplitInfos(std::move(splits));
+    return converter;
+  };
+
+  VELOX_ASSERT_THROW(makeConverter({})->toVeloxPlan(read), "Plan must have readRel and related split info.");
+  VELOX_ASSERT_THROW(parseSerializedSplitInfo(std::string(1, '\xff')), "Parse split info failed");
+
+  ::substrait::ReadRel_ExtensionTable split;
+  split.mutable_detail()->PackFrom(StreamKafka{});
+  split.mutable_detail()->set_value(std::string(1, '\xff'));
+  VELOX_ASSERT_THROW(
+      parseSerializedSplitInfo(split.SerializeAsString()),
+      "Kafka split info must contain a gluten.StreamKafka payload");
+
+  ::substrait::ReadRel_LocalFiles files;
+  files.add_items()->set_uri_file("file:///tmp/kafka-join.parquet");
+  files.mutable_items(0)->mutable_parquet();
+  VELOX_ASSERT_THROW(
+      makeConverter({parseSerializedSplitInfo(files.SerializeAsString())})->toVeloxPlan(read),
+      "Kafka read requires Kafka split info");
+  split.mutable_detail()->PackFrom(StreamKafka{});
+  VELOX_ASSERT_THROW(
+      makeConverter({parseSerializedSplitInfo(split.SerializeAsString())})->toVeloxPlan(fileRead),
+      "File read requires local file split info");
+}
+#endif
 
 } // namespace gluten

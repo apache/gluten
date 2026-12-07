@@ -51,6 +51,10 @@ public abstract class ArrowVectorWriter {
               IntegerType.class,
               (fieldType, allocator, vector) -> new IntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
+              TinyIntType.class,
+              (fieldType, allocator, vector) ->
+                  new TinyIntVectorWriter(fieldType, allocator, vector)),
+          Map.entry(
               BooleanType.class,
               (fieldType, allocator, vector) ->
                   new BooleanVectorWriter(fieldType, allocator, vector)),
@@ -124,6 +128,10 @@ public abstract class ArrowVectorWriter {
     throw new UnsupportedOperationException("writeArray is not supported");
   }
 
+  void writeNull() {
+    throw new UnsupportedOperationException("writeNull is not supported");
+  }
+
   int getValueCount() {
     return valueCount;
   }
@@ -154,6 +162,7 @@ class FieldVectorCreator {
       Map.ofEntries(
           Map.entry(BooleanType.class, (dataType, timeZoneId) -> ArrowType.Bool.INSTANCE),
           Map.entry(IntegerType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 4, true)),
+          Map.entry(TinyIntType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 1, true)),
           Map.entry(BigIntType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 8, true)),
           Map.entry(
               DoubleType.class,
@@ -240,10 +249,14 @@ abstract class BaseVectorWriter<T extends FieldVector, V> extends ArrowVectorWri
 
   protected abstract void setValue(int index, V value);
 
+  protected void setNull(int index) {
+    this.typedVector.setNull(index);
+  }
+
   @Override
   public void write(int fieldIndex, RowData rowData) {
     if (rowData.isNullAt(fieldIndex)) {
-      this.typedVector.setNull(valueCount);
+      setNull(valueCount);
     } else {
       setValue(valueCount, getValue(rowData, fieldIndex));
     }
@@ -251,10 +264,16 @@ abstract class BaseVectorWriter<T extends FieldVector, V> extends ArrowVectorWri
   }
 
   @Override
+  void writeNull() {
+    setNull(valueCount);
+    valueCount++;
+  }
+
+  @Override
   public void writeArray(ArrayData arrayData) {
     for (int i = 0; i < arrayData.size(); i++) {
       if (arrayData.isNullAt(i)) {
-        this.typedVector.setNull(valueCount);
+        setNull(valueCount);
       } else {
         setValue(valueCount, getValue(arrayData, i));
       }
@@ -280,6 +299,27 @@ class IntVectorWriter extends BaseVectorWriter<IntVector, Integer> {
 
   @Override
   protected void setValue(int index, Integer value) {
+    this.typedVector.setSafe(index, value);
+  }
+}
+
+class TinyIntVectorWriter extends BaseVectorWriter<TinyIntVector, Byte> {
+  public TinyIntVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Byte getValue(RowData rowData, int fieldIndex) {
+    return rowData.getByte(fieldIndex);
+  }
+
+  @Override
+  protected Byte getValue(ArrayData arrayData, int index) {
+    return arrayData.getByte(index);
+  }
+
+  @Override
+  protected void setValue(int index, Byte value) {
     this.typedVector.setSafe(index, value);
   }
 }
@@ -490,6 +530,15 @@ class StructVectorWriter extends BaseVectorWriter<StructVector, RowData> {
     this.typedVector.setIndexDefined(index);
     for (int i = 0; i < fieldCount; ++i) {
       fieldWriters.get(i).write(i, value);
+    }
+  }
+
+  // The fields take a null for a null row too, so they stay aligned with the struct's rows.
+  @Override
+  protected void setNull(int index) {
+    this.typedVector.setNull(index);
+    for (ArrowVectorWriter fieldWriter : fieldWriters) {
+      fieldWriter.writeNull();
     }
   }
 

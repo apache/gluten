@@ -27,9 +27,13 @@
 #include "compute/delta/DeltaSplit.h"
 #include "compute/delta/DeltaSplitInfo.h"
 #include "config/VeloxConfig.h"
+#include "operators/functions/IncrementMetricFunction.h"
 #include "utils/ConfigExtractor.h"
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
+#ifdef ENABLE_KAFKA
+#include "operators/reader/KafkaSplitInfo.h"
+#endif
 #include "velox/exec/PlanNodeStats.h"
 #include "velox/functions/sparksql/SparkQueryConfig.h"
 #ifdef GLUTEN_ENABLE_GPU
@@ -103,6 +107,7 @@ WholeStageResultIterator::WholeStageResultIterator(
       taskInfo_(taskInfo),
       executor_(executor),
       veloxPlan_(planNode),
+      usesIncrementMetricFunctions_(usesIncrementMetricFunctions(*planNode)),
       spillExecutor_(spillExecutor),
       connectorIds_(std::move(connectorIds)),
       scanNodeIds_(scanNodeIds),
@@ -144,6 +149,14 @@ WholeStageResultIterator::WholeStageResultIterator(
 
   for (size_t scanInfoIdx = 0; scanInfoIdx < scanInfos.size(); ++scanInfoIdx) {
     const auto& scanInfo = scanInfos[scanInfoIdx];
+#ifdef ENABLE_KAFKA
+    if (auto kafkaSplitInfo = std::dynamic_pointer_cast<KafkaSplitInfo>(scanInfo)) {
+      std::vector<velox::exec::Split> kafkaSplits;
+      kafkaSplits.emplace_back(kafkaSplitInfo->toConnectorSplit(connectorIds_.kafka));
+      splits_.emplace_back(std::move(kafkaSplits));
+      continue;
+    }
+#endif
     // Get the information for TableScan.
     // Partition index in scan info is not used.
     const auto& paths = scanInfo->paths;
@@ -188,7 +201,10 @@ WholeStageResultIterator::WholeStageResultIterator(
             true,
             deleteFiles,
             metadataColumn,
-            properties[idx]);
+            properties[idx],
+            /*dataSequenceNumber=*/0,
+            /*identityPartitionKeys=*/std::unordered_map<int32_t, std::optional<std::string>>{},
+            scanInfo->columnMappingMode);
       } else if (isDeltaScan) {
         std::unordered_map<std::string, std::string> customSplitInfo{{"table_format", kDeltaTableFormat}};
         std::optional<gluten::delta::DeltaDeletionVectorDescriptor> deletionVector = std::nullopt;
@@ -215,7 +231,8 @@ WholeStageResultIterator::WholeStageResultIterator(
             std::nullopt,
             rowIndexFilterType,
             metadataColumn,
-            properties[idx]);
+            properties[idx],
+            scanInfo->columnMappingMode);
       } else {
         auto connectorId = connectorIds_.hive;
 #ifdef GLUTEN_ENABLE_GPU
@@ -238,7 +255,10 @@ WholeStageResultIterator::WholeStageResultIterator(
             0,
             true,
             metadataColumn,
-            properties[idx]);
+            properties[idx],
+            std::nullopt,
+            std::nullopt,
+            scanInfo->columnMappingMode);
       }
       connectorSplits.emplace_back(split);
     }
@@ -261,6 +281,9 @@ std::shared_ptr<velox::core::QueryCtx> WholeStageResultIterator::createNewVeloxQ
   connectorConfigs[connectorIds_.iceberg] = hiveSessionConfig;
   connectorConfigs[connectorIds_.delta] = hiveSessionConfig;
   connectorConfigs[connectorIds_.iterator] = hiveSessionConfig;
+#ifdef ENABLE_KAFKA
+  connectorConfigs[connectorIds_.kafka] = hiveSessionConfig;
+#endif
 #ifdef GLUTEN_ENABLE_GPU
   if (!connectorIds_.cudfHive.empty()) {
     connectorConfigs[connectorIds_.cudfHive] = hiveSessionConfig;
@@ -307,8 +330,17 @@ int64_t WholeStageResultIterator::spillFixedSize(int64_t size) {
   std::string poolName{pool->root()->name() + "/" + pool->name()};
   std::string logPrefix{"Spill[" + poolName + "]: "};
   int64_t shrunken = memoryManager_->shrink(size);
+  if (shrunken >= size) {
+    LOG(INFO) << fmt::format(
+        "{} Reclaimed {} by shrinking for a target of {}; skipping spill.",
+        logPrefix,
+        velox::succinctBytes(shrunken),
+        velox::succinctBytes(size));
+    return shrunken;
+  }
   if (spillStrategy_ == "auto") {
     int64_t remaining = size - shrunken;
+    VELOX_CHECK_GT(remaining, 0);
     LOG(INFO) << fmt::format("{} trying to request spill for {}.", logPrefix, velox::succinctBytes(remaining));
     auto mm = memoryManager_->getMemoryManager();
     uint64_t spilledOut = mm->arbitrator()->shrinkCapacity(remaining); // this conducts spill
@@ -490,8 +522,7 @@ void WholeStageResultIterator::collectMetrics() {
         customStats[customMetric.first] = folly::dynamic::object("sum", customMetric.second.sum)(
             "count", customMetric.second.count)("min", customMetric.second.min)("max", customMetric.second.max);
       }
-
-      operatorStats.push_back(folly::dynamic::object("inputRows", opStats->inputRows)(
+      folly::dynamic operatorJson = folly::dynamic::object("inputRows", opStats->inputRows)(
           "inputVectors", opStats->inputVectors)("inputBytes", opStats->inputBytes)(
           "rawInputRows", opStats->rawInputRows)("rawInputBytes", opStats->rawInputBytes)(
           "outputRows", opStats->outputRows)("outputVectors", opStats->outputVectors)(
@@ -500,7 +531,19 @@ void WholeStageResultIterator::collectMetrics() {
           "numMemoryAllocations", opStats->numMemoryAllocations)("spilledInputBytes", opStats->spilledInputBytes)(
           "spilledBytes", opStats->spilledBytes)("spilledRows", opStats->spilledRows)(
           "spilledPartitions", opStats->spilledPartitions)("spilledFiles", opStats->spilledFiles)(
-          "physicalWrittenBytes", opStats->physicalWrittenBytes)("customStats", customStats));
+          "physicalWrittenBytes", opStats->physicalWrittenBytes)("customStats", customStats);
+      // Rows processed per Delta counter function, keyed by its slot name. Only FilterProject
+      // operators export these, and only when the plan calls a counter, so other operators get no key.
+      folly::dynamic expressionStats = folly::dynamic::object();
+      for (const auto& exprStats : opStats->expressionStats) {
+        if (isIncrementMetricFunction(exprStats.first)) {
+          expressionStats[exprStats.first] = exprStats.second.numProcessedRows;
+        }
+      }
+      if (!expressionStats.empty()) {
+        operatorJson["expressionStats"] = std::move(expressionStats);
+      }
+      operatorStats.push_back(std::move(operatorJson));
     }
 
     statsNum += static_cast<unsigned int>(operatorStats.size());
@@ -580,6 +623,8 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
     configs[velox::core::QueryConfig::kMaxSpillLevel] = std::to_string(veloxCfg_->get<int32_t>(kMaxSpillLevel, 4));
     configs[velox::core::QueryConfig::kMaxSpillFileSize] =
         std::to_string(veloxCfg_->get<uint64_t>(kMaxSpillFileSize, 1L * 1024 * 1024 * 1024));
+    configs[velox::core::QueryConfig::kSpillNumMaxMergeFiles] =
+        std::to_string(veloxCfg_->get<uint32_t>(kSpillNumMaxMergeFiles, 0));
     configs[velox::core::QueryConfig::kMaxSpillRunRows] =
         std::to_string(veloxCfg_->get<uint64_t>(kMaxSpillRunRows, 3L * 1024 * 1024));
     configs[velox::core::QueryConfig::kMaxSpillBytes] =
@@ -607,6 +652,10 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
         std::to_string(veloxCfg_->get<bool>(kHashProbeDynamicFilterPushdownEnabled, true));
     configs[velox::core::QueryConfig::kHashProbeBloomFilterPushdownMaxSize] =
         std::to_string(veloxCfg_->get<uint64_t>(kHashProbeBloomFilterPushdownMaxSize, 0));
+    configs[velox::core::QueryConfig::kBypassHashProbeBloomFilterMinRows] = std::to_string(
+        veloxCfg_->get<int32_t>(kHashProbeBloomFilterBypassMinRows, kHashProbeBloomFilterBypassMinRowsDefault));
+    configs[velox::core::QueryConfig::kBypassHashProbeBloomFilterMinPct] = std::to_string(
+        veloxCfg_->get<int32_t>(kHashProbeBloomFilterBypassMinPct, kHashProbeBloomFilterBypassMinPctDefault));
 
     if (const auto opt = veloxCfg_->get<std::string>(kSparkBloomFilterExpectedNumItems)) {
       configs[SparkQueryConfig::qualify(SparkQueryConfig::kBloomFilterExpectedNumItems)] = opt.value();
@@ -637,6 +686,10 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
 
     configs[SparkQueryConfig::qualify(SparkQueryConfig::kPartitionId)] = std::to_string(taskInfo_.partitionId);
 
+    // Spark keeps each call of a non-deterministic function separate, with its own state. Without
+    // this, Velox merges identical calls such as two monotonically_increasing_id() into one.
+    configs[velox::core::QueryConfig::kExprDedupNonDeterministic] = "false";
+
     // Enable Spark legacy date formatter if spark.sql.legacy.timeParserPolicy is set to 'LEGACY'
     // or 'legacy'
     if (veloxCfg_->get<std::string>(kSparkLegacyTimeParserPolicy, "") == "LEGACY") {
@@ -656,6 +709,9 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
 
     configs[SparkQueryConfig::qualify(SparkQueryConfig::kJsonIgnoreNullFields)] =
         std::to_string(veloxCfg_->get<bool>(kSparkJsonIgnoreNullFields, true));
+
+    configs[SparkQueryConfig::qualify(SparkQueryConfig::kDecimalToFloatHighPrecisionCastEnabled)] =
+        std::to_string(veloxCfg_->get<bool>(kDecimalToFloatHighPrecisionCastEnabled, false));
 
     configs[velox::core::QueryConfig::kExprMaxCompiledRegexes] =
         std::to_string(veloxCfg_->get<int32_t>(kExprMaxCompiledRegexes, 100));
@@ -677,6 +733,14 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
     setIfExists(kOpTraceDirectoryCreateConfig, velox::core::QueryConfig::kOpTraceDirectoryCreateConfig);
 
     overwriteVeloxConf(veloxCfg_.get(), configs, kDynamicBackendConfPrefix);
+
+    // Only a plan that calls a Delta counter reads its counts from the per-expression processed-row
+    // stats (see IncrementMetricFunction.h). Set after the user overrides: a query that disabled
+    // the stats, or switched to simplified evaluation, which does not count, would report zero
+    // modified rows and could suppress valid change-data-feed rows.
+    if (usesIncrementMetricFunctions_) {
+      setIncrementMetricQueryConfigs(configs);
+    }
   } catch (const std::invalid_argument& err) {
     std::string errDetails = err.what();
     throw std::runtime_error("Invalid conf arg: " + errDetails);

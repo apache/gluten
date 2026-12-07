@@ -16,7 +16,9 @@
  */
 
 #include "SubstraitToVeloxExpr.h"
+#include <glog/logging.h>
 #include "TypeUtils.h"
+#include "velox/functions/sparksql/specialforms/SparkCastExpr.h"
 #include "velox/type/Timestamp.h"
 #include "velox/vector/FlatVector.h"
 #include "velox/vector/VariantToVector.h"
@@ -24,6 +26,9 @@
 using namespace facebook::velox;
 
 namespace {
+constexpr const char* kSparkAnsiCast = "spark_ansi_cast";
+constexpr const char* kSparkLegacyCast = "spark_legacy_cast";
+
 ArrayVectorPtr makeArrayVector(const VectorPtr& elements) {
   BufferPtr offsets = allocateOffsets(1, elements->pool());
   BufferPtr sizes = allocateOffsets(1, elements->pool());
@@ -68,6 +73,14 @@ ArrayVectorPtr makeEmptyArrayVector(memory::MemoryPool* pool, const TypePtr& ele
   return std::make_shared<ArrayVector>(pool, ARRAY(elementType), nullptr, 1, offsets, sizes, nullptr);
 }
 
+ArrayVectorPtr makeNullArrayVector(memory::MemoryPool* pool, const TypePtr& elementType, size_t child_size) {
+  BufferPtr nulls = allocateNulls(1, pool, bits::kNull);
+  BufferPtr offsets = allocateOffsets(1, pool);
+  BufferPtr sizes = allocateOffsets(1, pool);
+
+  return std::make_shared<ArrayVector>(pool, elementType, nulls, child_size, offsets, sizes, nullptr);
+}
+
 MapVectorPtr makeEmptyMapVector(memory::MemoryPool* pool, const TypePtr& keyType, const TypePtr& valueType) {
   BufferPtr offsets = allocateOffsets(1, pool);
   BufferPtr sizes = allocateOffsets(1, pool);
@@ -76,6 +89,17 @@ MapVectorPtr makeEmptyMapVector(memory::MemoryPool* pool, const TypePtr& keyType
 
 RowVectorPtr makeEmptyRowVector(memory::MemoryPool* pool) {
   return makeRowVector({}, {}, 0, pool);
+}
+
+RowVectorPtr makeNullRowVector(memory::MemoryPool* pool, const TypePtr& rowType) {
+  auto rowTyped = asRowType(rowType);
+  std::vector<VectorPtr> children;
+  children.reserve(rowTyped->size());
+  for (int i = 0; i < rowTyped->size(); i++) {
+    children.push_back(BaseVector::createNullConstant(rowTyped->childAt(i), 1, pool));
+  }
+  BufferPtr nulls = allocateNulls(1, pool, bits::kNull);
+  return std::make_shared<RowVector>(pool, rowType, nulls, 1, children);
 }
 
 template <typename T>
@@ -108,6 +132,8 @@ VectorPtr constructFlatVector(
 TypePtr getScalarType(const ::substrait::Expression::Literal& literal) {
   auto typeCase = literal.literal_type_case();
   switch (typeCase) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kNull:
+      return gluten::SubstraitParser::parseType(literal.null());
     case ::substrait::Expression_Literal::LiteralTypeCase::kBoolean:
       return BOOLEAN();
     case ::substrait::Expression_Literal::LiteralTypeCase::kI8:
@@ -147,14 +173,20 @@ TypePtr getScalarType(const ::substrait::Expression::Literal& literal) {
   }
 }
 
-/// Whether is try cast.
-bool isTryCast(::substrait::Expression::Cast::FailureBehavior failureBehavior) {
+enum class SparkCastMode {
+  kLegacy,
+  kAnsi,
+  kTry,
+};
+
+SparkCastMode sparkCastMode(::substrait::Expression::Cast::FailureBehavior failureBehavior) {
   switch (failureBehavior) {
     case ::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_UNSPECIFIED:
+      return SparkCastMode::kLegacy;
     case ::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_THROW_EXCEPTION:
-      return false;
+      return SparkCastMode::kAnsi;
     case ::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_RETURN_NULL:
-      return true;
+      return SparkCastMode::kTry;
     default:
       VELOX_NYI("The given failure behavior is NOT supported: '{}'", std::to_string(failureBehavior));
   }
@@ -196,6 +228,55 @@ makeFieldAccessExpr(const std::string& name, const TypePtr& type, core::FieldAcc
   }
 
   return std::make_shared<core::FieldAccessTypedExpr>(type, name);
+}
+
+core::TypedExprPtr
+makeOrdinalFieldReferenceExpr(uint32_t index, const RowTypePtr& inputType, core::TypedExprPtr input) {
+  const auto& type = inputType->childAt(index);
+  if (input) {
+    return std::make_shared<core::DereferenceTypedExpr>(type, std::move(input), index);
+  }
+
+  return std::make_shared<core::FieldAccessTypedExpr>(type, inputType->nameOf(index));
+}
+
+core::TypedExprPtr toVeloxOrdinalFieldReferenceExpr(
+    const ::substrait::Expression::FieldReference& substraitField,
+    const RowTypePtr& inputType) {
+  auto typeCase = substraitField.reference_type_case();
+  switch (typeCase) {
+    case ::substrait::Expression::FieldReference::ReferenceTypeCase::kDirectReference: {
+      const auto& directRef = substraitField.direct_reference();
+      core::TypedExprPtr fieldReference{nullptr};
+      const auto* tmp = &directRef.struct_field();
+
+      auto inputColumnType = inputType;
+      for (;;) {
+        auto idx = tmp->field();
+        VELOX_USER_CHECK(
+            idx >= 0 && static_cast<uint32_t>(idx) < inputColumnType->size(),
+            "Field reference index {} is out of range for the {}-field row type.",
+            idx,
+            inputColumnType->size());
+        const TypePtr childType = inputColumnType->childAt(idx);
+        fieldReference =
+            makeOrdinalFieldReferenceExpr(static_cast<uint32_t>(idx), inputColumnType, std::move(fieldReference));
+
+        if (!tmp->has_child()) {
+          break;
+        }
+
+        inputColumnType = asRowType(childType);
+        VELOX_USER_CHECK_NOT_NULL(
+            inputColumnType,
+            "Nested field reference into a non-struct type (e.g. an array or map element) is not supported.");
+        tmp = &tmp->child().struct_field();
+      }
+      return fieldReference;
+    }
+    default:
+      VELOX_NYI("Substrait conversion not supported for Reference '{}'", std::to_string(typeCase));
+  }
 }
 
 } // namespace
@@ -415,7 +496,8 @@ std::shared_ptr<const core::ConstantTypedExpr> SubstraitVeloxExprConverter::toVe
 
 ArrayVectorPtr SubstraitVeloxExprConverter::literalsToArrayVector(const ::substrait::Expression::Literal& literal) {
   auto childSize = literal.list().values().size();
-  VELOX_CHECK_GT(childSize, 0, "there should be at least 1 value in list literal.");
+  auto childType = literal.literal_type_case();
+
   auto childLiteral = literal.list().values(0);
   auto elementAtFunc = [&](vector_size_t idx) { return literal.list().values(idx); };
   auto childVector = literalsToVector(childLiteral, childSize, elementAtFunc);
@@ -439,37 +521,51 @@ VectorPtr SubstraitVeloxExprConverter::literalsToVector(
     vector_size_t childSize,
     std::function<::substrait::Expression::Literal(vector_size_t /* idx */)> elementAtFunc) {
   auto childTypeCase = childLiteral.literal_type_case();
-  switch (childTypeCase) {
-    case ::substrait::Expression_Literal::LiteralTypeCase::kNull: {
-      auto veloxType = SubstraitParser::parseType(childLiteral.null());
-      auto kind = veloxType->kind();
-      return VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH_ALL(
-          constructFlatVector, kind, elementAtFunc, childSize, veloxType, pool_);
+  if (childLiteral.has_null()) {
+    auto nullType = SubstraitParser::parseType(childLiteral.null());
+    if (nullType) {
+      switch (nullType->kind()) {
+        case TypeKind::ARRAY:
+          childTypeCase = ::substrait::Expression_Literal::LiteralTypeCase::kList;
+          break;
+        case TypeKind::ROW:
+          childTypeCase = ::substrait::Expression_Literal::LiteralTypeCase::kStruct;
+          break;
+        case TypeKind::MAP:
+          childTypeCase = ::substrait::Expression_Literal::LiteralTypeCase::kMap;
+          break;
+        default:
+          break;
+      }
     }
+  }
+  switch (childTypeCase) {
     case ::substrait::Expression_Literal::LiteralTypeCase::kIntervalDayToSecond:
       return constructFlatVector<TypeKind::BIGINT>(elementAtFunc, childSize, INTERVAL_DAY_TIME(), pool_);
     // Handle EmptyList and List together since the children could be either case.
     case ::substrait::Expression_Literal::LiteralTypeCase::kEmptyList:
     case ::substrait::Expression_Literal::LiteralTypeCase::kList: {
-      ArrayVectorPtr elements;
+      ArrayVectorPtr arrayVector;
       for (int i = 0; i < childSize; i++) {
         auto child = elementAtFunc(i);
         auto childType = child.literal_type_case();
         ArrayVectorPtr grandVector;
-
-        if (childType == ::substrait::Expression_Literal::LiteralTypeCase::kEmptyList) {
+        if (childType == ::substrait::Expression_Literal::LiteralTypeCase::kNull) {
+          auto veloxType = SubstraitParser::parseType(child.null());
+          grandVector = makeNullArrayVector(pool_, veloxType, 1);
+        } else if (childType == ::substrait::Expression_Literal::LiteralTypeCase::kEmptyList) {
           auto elementType = SubstraitParser::parseType(child.empty_list().type());
           grandVector = makeEmptyArrayVector(pool_, elementType);
         } else {
           grandVector = literalsToArrayVector(child);
         }
-        if (!elements) {
-          elements = grandVector;
+        if (!arrayVector) {
+          arrayVector = grandVector;
         } else {
-          elements->append(grandVector.get());
+          arrayVector->append(grandVector.get());
         }
       }
-      return elements;
+      return arrayVector;
     }
     // Handle EmptyMap and Map together since the children could be either case.
     case ::substrait::Expression_Literal::LiteralTypeCase::kEmptyMap:
@@ -499,7 +595,13 @@ VectorPtr SubstraitVeloxExprConverter::literalsToVector(
       RowVectorPtr rowVector;
       for (int i = 0; i < childSize; i++) {
         auto element = elementAtFunc(i);
-        RowVectorPtr grandVector = literalsToRowVector(element);
+        RowVectorPtr grandVector;
+        if (element.literal_type_case() == ::substrait::Expression_Literal::LiteralTypeCase::kNull) {
+          auto veloxType = SubstraitParser::parseType(element.null());
+          grandVector = makeNullRowVector(pool_, veloxType);
+        } else {
+          grandVector = literalsToRowVector(element);
+        }
         if (!rowVector) {
           rowVector = grandVector;
         } else {
@@ -508,24 +610,37 @@ VectorPtr SubstraitVeloxExprConverter::literalsToVector(
       }
       return rowVector;
     }
-    default:
+    default: {
+      // if null, get null type instead of next element type
       auto veloxType = getScalarType(elementAtFunc(0));
       if (veloxType) {
-        auto kind = veloxType->kind();
-        return VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(
-            constructFlatVector, kind, elementAtFunc, childSize, veloxType, pool_);
+        // Handle UNKNOWN elements (mapped from Spark NullType, as in array(null))
+        // by creating an all-null vector.
+        if (veloxType->kind() == TypeKind::UNKNOWN) {
+          return BaseVector::createNullConstant(UNKNOWN(), childSize, pool_);
+        }
+        // if veloxType is scalar type
+        if (veloxType->isPrimitiveType()) {
+          auto kind = veloxType->kind();
+          return VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(
+              constructFlatVector, kind, elementAtFunc, childSize, veloxType, pool_);
+        }
       }
       VELOX_NYI("literals not supported for type case '{}'", std::to_string(childTypeCase));
+    }
   }
 }
 
 RowVectorPtr SubstraitVeloxExprConverter::literalsToRowVector(const ::substrait::Expression::Literal& structLiteral) {
-  if (structLiteral.has_null()) {
-    VELOX_NYI("NULL for struct type is not supported.");
-  }
   auto numFields = structLiteral.struct_().fields().size();
   if (numFields == 0) {
-    return makeEmptyRowVector(pool_);
+    auto is_null = structLiteral.literal_type_case() == ::substrait::Expression_Literal::LiteralTypeCase::kNull;
+    if (!is_null) {
+      return makeEmptyRowVector(pool_);
+    } else {
+      auto veloxType = SubstraitParser::parseType(structLiteral.null());
+      return makeNullRowVector(pool_, veloxType);
+    }
   }
   std::vector<VectorPtr> vectors;
   std::vector<std::string> names;
@@ -544,9 +659,15 @@ RowVectorPtr SubstraitVeloxExprConverter::literalsToRowVector(const ::substrait:
       case ::substrait::Expression_Literal::LiteralTypeCase::kNull: {
         auto veloxType = SubstraitParser::parseType(child.null());
         auto kind = veloxType->kind();
-        auto vecPtr =
-            VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(constructFlatVectorForStruct, kind, child, 1, veloxType, pool_);
-        vectors.emplace_back(vecPtr);
+        if (kind == TypeKind::ROW) {
+          vectors.emplace_back(makeNullRowVector(pool_, veloxType));
+        } else if (kind == TypeKind::ARRAY || kind == TypeKind::MAP || kind == TypeKind::UNKNOWN) {
+          vectors.emplace_back(BaseVector::createNullConstant(veloxType, 1, pool_));
+        } else {
+          auto vecPtr =
+              VELOX_DYNAMIC_SCALAR_TYPE_DISPATCH(constructFlatVectorForStruct, kind, child, 1, veloxType, pool_);
+          vectors.emplace_back(vecPtr);
+        }
         break;
       }
       case ::substrait::Expression_Literal::LiteralTypeCase::kList: {
@@ -581,7 +702,20 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     const RowTypePtr& inputType) {
   auto type = SubstraitParser::parseType(castExpr.type());
   std::vector<core::TypedExprPtr> inputs{toVeloxExpr(castExpr.input(), inputType)};
-  return std::make_shared<core::CastTypedExpr>(type, inputs, isTryCast(castExpr.failure_behavior()));
+  switch (sparkCastMode(castExpr.failure_behavior())) {
+    case SparkCastMode::kLegacy:
+      return std::make_shared<const core::CallTypedExpr>(type, std::move(inputs), kSparkLegacyCast);
+    case SparkCastMode::kAnsi: {
+      const auto castName = functions::sparksql::SparkCastCallToSpecialForm::isAnsiSupported(inputs[0]->type(), type)
+          ? kSparkAnsiCast
+          : kSparkLegacyCast;
+      return std::make_shared<const core::CallTypedExpr>(type, std::move(inputs), castName);
+    }
+    case SparkCastMode::kTry:
+      return std::make_shared<core::CastTypedExpr>(type, std::move(inputs), true);
+    default:
+      VELOX_UNREACHABLE();
+  }
 }
 
 core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
@@ -628,7 +762,7 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     case ::substrait::Expression::RexTypeCase::kScalarFunction:
       return toVeloxExpr(substraitExpr.scalar_function(), inputType);
     case ::substrait::Expression::RexTypeCase::kSelection:
-      return toVeloxExpr(substraitExpr.selection(), inputType);
+      return toVeloxOrdinalFieldReferenceExpr(substraitExpr.selection(), inputType);
     case ::substrait::Expression::RexTypeCase::kCast:
       return toVeloxExpr(substraitExpr.cast(), inputType);
     case ::substrait::Expression::RexTypeCase::kIfThen:
@@ -654,5 +788,4 @@ std::unordered_map<std::string, std::string> SubstraitVeloxExprConverter::extrac
     {"YEAR", "year"},
     {"WEEK_OF_YEAR", "week_of_year"},
     {"YEAR_OF_WEEK", "year_of_week"}};
-
 } // namespace gluten

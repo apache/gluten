@@ -18,6 +18,7 @@
 #include "SubstraitToVeloxPlanValidator.h"
 #include <google/protobuf/wrappers.pb.h>
 #include <re2/re2.h>
+#include <limits>
 #include <string>
 #include "TypeUtils.h"
 #include "udf/UdfLoader.h"
@@ -54,9 +55,36 @@ const char* extractFileName(const char* file) {
       reason))
 
 const std::unordered_set<std::string> kRegexFunctions =
-    {"regexp_extract", "regexp_extract_all", "regexp_replace", "rlike", "split"};
+    {"regexp_extract", "regexp_extract_all", "regexp_replace", "regexp_instr", "rlike", "split"};
 
-const std::unordered_set<std::string> kBlackList = {"split_part", "sequence", "approx_percentile", "map_from_arrays"};
+const std::unordered_set<std::string> kBlackList = {"split_part", "approx_percentile"};
+
+constexpr int32_t kMaxQualifiedIntegralRoundScale = 400;
+
+// DATE and the interval types share a TypeKind with the integer types, so compare exact types.
+bool isIntegerType(const TypePtr& type) {
+  return TINYINT()->equivalent(*type) || SMALLINT()->equivalent(*type) || INTEGER()->equivalent(*type) ||
+      BIGINT()->equivalent(*type);
+}
+
+bool isNonZeroIntegerLiteral(const ::substrait::Expression& expression) {
+  if (!expression.has_literal()) {
+    return false;
+  }
+  const auto& literal = expression.literal();
+  switch (literal.literal_type_case()) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI8:
+      return literal.i8() != 0;
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI16:
+      return literal.i16() != 0;
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
+      return literal.i32() != 0;
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
+      return literal.i64() != 0;
+    default:
+      return false;
+  }
+}
 } // namespace
 
 bool SubstraitToVeloxPlanValidator::parseVeloxType(
@@ -116,38 +144,51 @@ bool SubstraitToVeloxPlanValidator::flattenDualLevel(const TypePtr& type, std::v
 
 bool SubstraitToVeloxPlanValidator::validateRound(
     const ::substrait::Expression::ScalarFunction& scalarFunction,
-    const RowTypePtr& inputType) {
+    const std::vector<core::TypedExprPtr>& params) {
   const auto& arguments = scalarFunction.arguments();
   if (arguments.size() < 2) {
     return false;
   }
-
-  if (!arguments[1].value().has_literal()) {
-    LOG_VALIDATION_MSG("Round scale is expected.");
+  if (params.empty() || !params[0]) {
+    LOG_VALIDATION_MSG("Round value expression is unavailable.");
     return false;
   }
-
-  // Velox has different result with Spark on negative scale.
-  auto typeCase = arguments[1].value().literal().literal_type_case();
-  switch (typeCase) {
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI32: {
-      int32_t scale = arguments[1].value().literal().i32();
-      if (scale < 0) {
-        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale) + " is negative.");
+  if (!arguments[1].value().has_literal()) {
+    LOG_VALIDATION_MSG("Round scale must be a literal integer for native execution.");
+    return false;
+  }
+  const auto& valueType = params[0]->type();
+  const auto& scale = arguments[1].value().literal();
+  if (valueType->isDecimal()) {
+    if (scale.has_null() && scale.null().has_i32()) {
+      return true;
+    }
+    if (scale.has_i32() && scale.i32() != std::numeric_limits<int32_t>::min() &&
+        scale.i32() != std::numeric_limits<int32_t>::min() + 1) {
+      return true;
+    }
+    LOG_VALIDATION_MSG("Decimal ROUND does not support INTEGER scales INT_MIN and INT_MIN + 1.");
+    return false;
+  }
+  if (scale.has_null() && scale.null().has_i32() && isIntegerType(valueType)) {
+    return true;
+  }
+  switch (scale.literal_type_case()) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
+      if (scale.i32() < 0) {
+        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale.i32()) + " is negative.");
         return false;
       }
       return true;
-    }
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI64: {
-      int64_t scale = arguments[1].value().literal().i64();
-      if (scale < 0) {
-        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale) + " is negative.");
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
+      if (scale.i64() < 0) {
+        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale.i64()) + " is negative.");
         return false;
       }
       return true;
-    }
     default:
-      LOG_VALIDATION_MSG("Round scale validation is not supported for type case " + std::to_string(typeCase));
+      LOG_VALIDATION_MSG(
+          "Round scale validation is not supported for type case " + std::to_string(scale.literal_type_case()));
       return false;
   }
 }
@@ -195,6 +236,28 @@ bool SubstraitToVeloxPlanValidator::validateRegexExpr(
   return true;
 }
 
+bool SubstraitToVeloxPlanValidator::validateSequence(
+    const ::substrait::Expression::ScalarFunction& scalarFunction,
+    const std::vector<core::TypedExprPtr>& params) {
+  for (const auto& param : params) {
+    if (!isIntegerType(param->type())) {
+      LOG_VALIDATION_MSG(
+          "Function 'sequence' is not fully supported. Cause: sequence only supports tinyint, smallint, integer and "
+          "bigint arguments; date and timestamp arguments are not supported in Velox");
+      return false;
+    }
+  }
+  // Velox rejects a zero step even when start equals stop, where Spark returns [start]. Only a literal step is
+  // known to be non-zero at planning time.
+  if (params.size() == 3 && !isNonZeroIntegerLiteral(scalarFunction.arguments()[2].value())) {
+    LOG_VALIDATION_MSG(
+        "Function 'sequence' is not fully supported. Cause: sequence only supports an omitted step or a non-zero "
+        "literal step in Velox");
+    return false;
+  }
+  return true;
+}
+
 bool SubstraitToVeloxPlanValidator::validateScalarFunction(
     const ::substrait::Expression::ScalarFunction& scalarFunction,
     const RowTypePtr& inputType) {
@@ -213,10 +276,13 @@ bool SubstraitToVeloxPlanValidator::validateScalarFunction(
   std::vector<std::string> types = SubstraitParser::getSubFunctionTypes(function);
 
   if (name == "round") {
-    return validateRound(scalarFunction, inputType);
+    return validateRound(scalarFunction, params);
   }
   if (name == "extract") {
     return validateExtractExpr(params);
+  }
+  if (name == "sequence") {
+    return validateSequence(scalarFunction, params);
   }
 
   // Validate regex functions.
@@ -245,6 +311,14 @@ bool SubstraitToVeloxPlanValidator::isAllowedCast(const TypePtr& fromType, const
   // Don't support isIntervalYearMonth.
   if (fromType->isIntervalYearMonth() || toType->isIntervalYearMonth()) {
     return false;
+  }
+
+  // Casting from UNKNOWN, e.g. a null constant, is allowed for any target type,
+  // including complex ones. The input is all nulls, so Velox short-circuits the
+  // cast to a null constant of the target type without ever looking at the
+  // input values.
+  if (fromType->kind() == TypeKind::UNKNOWN) {
+    return true;
   }
 
   // Limited support for DATE to X.
@@ -297,13 +371,15 @@ bool SubstraitToVeloxPlanValidator::isAllowedCast(const TypePtr& fromType, const
   // Limited support for TimestampNTZ from/to X
   // Casts between Timestamp and TimestampNTZ are handled in from/to timestamp.
   if (fromType->equivalent(*TIMESTAMP_UTC())) {
-    if (toType->isVarchar() || toType->isVarbinary()) {
+    if (toType->isDate() || toType->isVarchar() || toType->isVarbinary()) {
       return true;
     }
     return false;
   }
   if (toType->equivalent(*TIMESTAMP_UTC())) {
-    // Only supports from Timestamp to TimestampNTZ.
+    if (fromType->isDate() || fromType->isVarchar()) {
+      return true;
+    }
     return false;
   }
 
@@ -482,7 +558,11 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::FetchRel& fetchR
     }
   }
 
-  if (fetchRel.offset() < 0 || fetchRel.count() < 0) {
+  int64_t offset =
+      fetchRel.has_offset_expr() ? SubstraitParser::getLiteralValue<int64_t>(fetchRel.offset_expr().literal()) : 0;
+  int64_t count =
+      fetchRel.has_count_expr() ? SubstraitParser::getLiteralValue<int64_t>(fetchRel.count_expr().literal()) : 0;
+  if (offset < 0 || count < 0) {
     LOG_VALIDATION_MSG("Offset and count should be valid in FetchRel.");
     return false;
   }
@@ -511,8 +591,27 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::TopNRel& topNRel
     rowType = std::make_shared<RowType>(std::move(names), std::move(types));
   }
 
-  if (topNRel.n() < 0) {
-    LOG_VALIDATION_MSG("N should be valid in TopNRel.");
+  // Velox's TopN supports neither an OFFSET nor WITH TIES, and its row count is a positive int32.
+  // Reject anything else here so the query falls back instead of throwing during plan conversion.
+  // The mode is checked against an allow list: FETCH_MODE_UNSPECIFIED is the proto3 default and is
+  // not a valid producer choice, and a future mode must not be silently treated as ROWS_ONLY.
+  if (topNRel.mode() != ::substrait::FETCH_MODE_ROWS_ONLY) {
+    LOG_VALIDATION_MSG("Only FETCH_MODE_ROWS_ONLY is supported in TopNRel.");
+    return false;
+  }
+  if (topNRel.has_offset()) {
+    LOG_VALIDATION_MSG("Offset is not supported in TopNRel.");
+    return false;
+  }
+  if (!SubstraitParser::getRowCount(topNRel.count()).has_value()) {
+    LOG_VALIDATION_MSG("Count should be an i64 literal in the range [1, INT32_MAX] in TopNRel.");
+    return false;
+  }
+  // Substrait requires at least one sort field, and core::TopNNode asserts on an empty key list.
+  // The duplicate-key loop below is a no-op for an empty list, so reject here to fall back instead
+  // of throwing during plan conversion.
+  if (topNRel.sorts_size() == 0) {
+    LOG_VALIDATION_MSG("At least one sort field is required in TopNRel.");
     return false;
   }
 
@@ -606,6 +705,11 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ExpandRel& expan
         const auto& typeCase = projectExpr.rex_type_case();
         switch (typeCase) {
           case ::substrait::Expression::RexTypeCase::kSelection:
+            if (!SubstraitParser::isTopLevelFieldSelection(projectExpr)) {
+              LOG_VALIDATION_MSG("Expand Operator only supports a top-level field or literal.");
+              return false;
+            }
+            break;
           case ::substrait::Expression::RexTypeCase::kLiteral:
             break;
           default:
@@ -633,8 +737,7 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ExpandRel& expan
 
 bool validateBoundType(::substrait::Expression_WindowFunction_Bound boundType) {
   switch (boundType.kind_case()) {
-    case ::substrait::Expression_WindowFunction_Bound::kUnboundedFollowing:
-    case ::substrait::Expression_WindowFunction_Bound::kUnboundedPreceding:
+    case ::substrait::Expression_WindowFunction_Bound::kUnbounded:
     case ::substrait::Expression_WindowFunction_Bound::kCurrentRow:
     case ::substrait::Expression_WindowFunction_Bound::kFollowing:
     case ::substrait::Expression_WindowFunction_Bound::kPreceding:
@@ -645,28 +748,28 @@ bool validateBoundType(::substrait::Expression_WindowFunction_Bound boundType) {
   return true;
 }
 
-bool SubstraitToVeloxPlanValidator::validate(const ::substrait::WindowRel& windowRel) {
+bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartitionWindowRel& windowRel) {
   if (windowRel.has_input() && !validate(windowRel.input())) {
-    LOG_VALIDATION_MSG("WindowRel input fails to validate.");
+    LOG_VALIDATION_MSG("ConsistentPartitionWindowRel input fails to validate.");
     return false;
   }
 
   // Get and validate the input types from extension.
   if (!windowRel.has_advanced_extension()) {
-    LOG_VALIDATION_MSG("Input types are expected in WindowRel.");
+    LOG_VALIDATION_MSG("Input types are expected in ConsistentPartitionWindowRel.");
     return false;
   }
   const auto& extension = windowRel.advanced_extension();
   TypePtr inputRowType;
   std::vector<TypePtr> types;
   if (!parseVeloxType(extension, inputRowType) || !flattenSingleLevel(inputRowType, types)) {
-    LOG_VALIDATION_MSG("Validation failed for input types in WindowRel.");
+    LOG_VALIDATION_MSG("Validation failed for input types in ConsistentPartitionWindowRel.");
     return false;
   }
 
   if (types.empty()) {
     // See: https://github.com/apache/gluten/issues/7600.
-    LOG_VALIDATION_MSG("Validation failed for empty input schema in WindowRel.");
+    LOG_VALIDATION_MSG("Validation failed for empty input schema in ConsistentPartitionWindowRel.");
     return false;
   }
 
@@ -680,9 +783,8 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::WindowRel& windo
 
   // Validate WindowFunction
   std::vector<std::string> funcSpecs;
-  funcSpecs.reserve(windowRel.measures().size());
-  for (const auto& smea : windowRel.measures()) {
-    const auto& windowFunction = smea.measure();
+  funcSpecs.reserve(windowRel.window_functions().size());
+  for (const auto& windowFunction : windowRel.window_functions()) {
     funcSpecs.emplace_back(planConverter_->findFuncSpec(windowFunction.function_reference()));
     SubstraitParser::parseType(windowFunction.output_type());
     for (const auto& arg : windowFunction.arguments()) {
@@ -697,14 +799,14 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::WindowRel& windo
       }
     }
     // Validate BoundType and Frame Type
-    switch (windowFunction.window_type()) {
-      case ::substrait::WindowType::ROWS:
-      case ::substrait::WindowType::RANGE:
+    switch (windowFunction.bounds_type()) {
+      case ::substrait::Expression_WindowFunction_BoundsType_BOUNDS_TYPE_ROWS:
+      case ::substrait::Expression_WindowFunction_BoundsType_BOUNDS_TYPE_RANGE:
         break;
       default:
         LOG_VALIDATION_MSG(
-            "the window type only support ROWS and RANGE, and the input type is " +
-            std::to_string(windowFunction.window_type()));
+            "the bounds type only support ROWS and RANGE, and the input type is " +
+            std::to_string(windowFunction.bounds_type()));
         return false;
     }
 
@@ -1097,38 +1199,38 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::JoinRel& joinRel
   return true;
 }
 
-bool SubstraitToVeloxPlanValidator::validate(const ::substrait::CrossRel& crossRel) {
-  if (crossRel.has_left() && !validate(crossRel.left())) {
-    logValidateMsg("Native validation failed due to: validation fails for cross join left input. ");
+bool SubstraitToVeloxPlanValidator::validate(const ::substrait::NestedLoopJoinRel& nestedLoopJoinRel) {
+  if (nestedLoopJoinRel.has_left() && !validate(nestedLoopJoinRel.left())) {
+    logValidateMsg("Native validation failed due to: validation fails for nested loop join left input. ");
     return false;
   }
 
-  if (crossRel.has_right() && !validate(crossRel.right())) {
-    logValidateMsg("Native validation failed due to: validation fails for cross join right input. ");
+  if (nestedLoopJoinRel.has_right() && !validate(nestedLoopJoinRel.right())) {
+    logValidateMsg("Native validation failed due to: validation fails for nested loop join right input. ");
     return false;
   }
 
   // Validate input types.
-  if (!crossRel.has_advanced_extension()) {
-    logValidateMsg("Native validation failed due to: Input types are expected in CrossRel.");
+  if (!nestedLoopJoinRel.has_advanced_extension()) {
+    logValidateMsg("Native validation failed due to: Input types are expected in NestedLoopJoinRel.");
     return false;
   }
 
-  switch (crossRel.type()) {
-    case ::substrait::CrossRel_JoinType_JOIN_TYPE_INNER:
-    case ::substrait::CrossRel_JoinType_JOIN_TYPE_LEFT:
-    case ::substrait::CrossRel_JoinType_JOIN_TYPE_LEFT_SEMI:
+  switch (nestedLoopJoinRel.type()) {
+    case ::substrait::NestedLoopJoinRel_JoinType_JOIN_TYPE_INNER:
+    case ::substrait::NestedLoopJoinRel_JoinType_JOIN_TYPE_LEFT:
+    case ::substrait::NestedLoopJoinRel_JoinType_JOIN_TYPE_LEFT_SEMI:
       break;
     default:
-      LOG_VALIDATION_MSG("Unsupported Join type in CrossRel");
+      LOG_VALIDATION_MSG("Unsupported Join type in NestedLoopJoinRel");
       return false;
   }
 
-  const auto& extension = crossRel.advanced_extension();
+  const auto& extension = nestedLoopJoinRel.advanced_extension();
   TypePtr inputRowType;
   std::vector<TypePtr> types;
   if (!parseVeloxType(extension, inputRowType) || !flattenSingleLevel(inputRowType, types)) {
-    logValidateMsg("Native validation failed due to: Validation failed for input types in CrossRel");
+    logValidateMsg("Native validation failed due to: Validation failed for input types in NestedLoopJoinRel");
     return false;
   }
 
@@ -1140,11 +1242,11 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::CrossRel& crossR
   }
   auto rowType = std::make_shared<RowType>(std::move(names), std::move(types));
 
-  if (crossRel.has_expression()) {
-    if (!validateExpression(crossRel.expression(), rowType)) {
+  if (nestedLoopJoinRel.has_expression()) {
+    if (!validateExpression(nestedLoopJoinRel.expression(), rowType)) {
       return false;
     }
-    auto expression = exprConverter_->toVeloxExpr(crossRel.expression(), rowType);
+    auto expression = exprConverter_->toVeloxExpr(nestedLoopJoinRel.expression(), rowType);
     exec::ExprSet exprSet({std::move(expression)}, execCtx_.get());
   }
 
@@ -1252,10 +1354,11 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::AggregateRel& ag
     }
   }
 
-  // Validate groupings.
+  // Validate groupings. Grouping expressions live in the rel-level pool; each
+  // grouping references them by index.
   for (const auto& grouping : aggRel.groupings()) {
-    for (const auto& groupingExpr : grouping.grouping_expressions()) {
-      const auto& typeCase = groupingExpr.rex_type_case();
+    for (const auto& ref : grouping.expression_references()) {
+      const auto& typeCase = aggRel.grouping_expressions(ref).rex_type_case();
       switch (typeCase) {
         case ::substrait::Expression::RexTypeCase::kSelection:
           break;
@@ -1274,13 +1377,9 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::AggregateRel& ag
     if (smea.has_filter()) {
       ::substrait::Expression aggRelMask = smea.filter();
       if (aggRelMask.ByteSizeLong() > 0) {
-        auto typeCase = aggRelMask.rex_type_case();
-        switch (typeCase) {
-          case ::substrait::Expression::RexTypeCase::kSelection:
-            break;
-          default:
-            LOG_VALIDATION_MSG("Only field is supported in aggregate filter expression.");
-            return false;
+        if (!SubstraitParser::isTopLevelFieldSelection(aggRelMask)) {
+          LOG_VALIDATION_MSG("Aggregation Operator only supports a top-level field mask.");
+          return false;
         }
       }
     }
@@ -1366,7 +1465,7 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::AggregateRel& ag
   if (aggRel.measures_size() == 0) {
     bool hasExpr = false;
     for (const auto& grouping : aggRel.groupings()) {
-      if (grouping.grouping_expressions().size() > 0) {
+      if (grouping.expression_references_size() > 0) {
         hasExpr = true;
         break;
       }
@@ -1425,8 +1524,8 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::Rel& rel) {
   if (rel.has_join()) {
     return validate(rel.join());
   }
-  if (rel.has_cross()) {
-    return validate(rel.cross());
+  if (rel.has_nested_loop_join()) {
+    return validate(rel.nested_loop_join());
   }
   if (rel.has_read()) {
     return validate(rel.read());

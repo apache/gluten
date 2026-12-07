@@ -23,18 +23,6 @@ trait ExpressionRestrictions {
   val restrictionMessages: Array[String]
 }
 
-object StrToMapRestrictions extends ExpressionRestrictions {
-  val ONLY_SUPPORT_MAP_KEY_DEDUP_POLICY: String =
-    s"Only ${SQLConf.MAP_KEY_DEDUP_POLICY.key} = " +
-      s"${SQLConf.MapKeyDedupPolicy.EXCEPTION.toString} is supported for Velox backend"
-
-  override val functionName: String = ExpressionNames.STR_TO_MAP
-
-  override val restrictionMessages: Array[String] = Array(
-    ONLY_SUPPORT_MAP_KEY_DEDUP_POLICY
-  )
-}
-
 object FromJsonRestrictions extends ExpressionRestrictions {
   val MUST_ENABLE_PARTIAL_RESULTS: String =
     s"${ExpressionNames.FROM_JSON} with 'spark.sql.json.enablePartialResults = false' " +
@@ -101,15 +89,30 @@ object RaiseErrorRestrictions extends ExpressionRestrictions {
   override val restrictionMessages: Array[String] = Array(ONLY_SUPPORT_ERROR_MESSAGE)
 }
 
+object FormatNumberRestrictions extends ExpressionRestrictions {
+  val NOT_SUPPORT_DECIMAL_INPUT: String =
+    s"${ExpressionNames.FORMAT_NUMBER} only supports tinyint, smallint, integer, bigint, " +
+      s"float and double input; DecimalType input is not supported in Velox"
+
+  val NOT_SUPPORT_STRING_FORMAT: String =
+    s"${ExpressionNames.FORMAT_NUMBER} with a string format argument (e.g. '#,###.##') is not " +
+      s"supported in Velox; only an integer number of decimal places is supported"
+
+  override val functionName: String = ExpressionNames.FORMAT_NUMBER
+
+  override val restrictionMessages: Array[String] =
+    Array(NOT_SUPPORT_DECIMAL_INPUT, NOT_SUPPORT_STRING_FORMAT)
+}
+
 object ExpressionRestrictions {
   // Called by gen-function-support-docs.py to get all restrictions.
   def listAllRestrictions(): Array[ExpressionRestrictions] = {
     Array(
-      StrToMapRestrictions,
       FromJsonRestrictions,
       ToJsonRestrictions,
       Unbase64Restrictions,
-      Base64Restrictions
+      Base64Restrictions,
+      FormatNumberRestrictions
     )
   }
 }

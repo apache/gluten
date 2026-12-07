@@ -13,42 +13,105 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Labels pull requests by changed files (.github/labeler.yml) and links the issue named
+# in a `[GLUTEN-<id>]` title. Scheduled because the ASF disables pull_request_target;
+# never check out or run PR code here. Adapted from apache/spark's labeler.yml.
+# Labels in .github/labeler.yml are authoritative and must already exist. Manually added
+# configured labels are removed on the next scan if they do not match the changed files.
+#
+# Each run handles the PRs updated since 10 minutes before the last successful scheduled
+# run was created, but at most 7 days back. The PRs are split into groups of 100 handled
+# by parallel jobs, keeping each job well within ubuntu-slim's 15-minute job limit.
 name: PR Bot
 
 on:
-  pull_request_target:
-    types:
-      - opened
-      - edited
-      - synchronize
+  schedule:
+    - cron: '4-59/10 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
-  label:
-    name: label-pull-requests
-    runs-on: ubuntu-latest
+  list:
+    name: List pull requests
+    if: github.repository == 'apache/gluten' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-slim
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      groups: ${{ steps.prs.outputs.groups }}
+    steps:
+      - name: List PRs
+        id: prs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Only scheduled runs count: the old pull_request_target runs are in this
+          # workflow's history too.
+          last_success=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow pr_bot.yml --event schedule --status success --limit 1 \
+            --json createdAt --jq '.[0].createdAt // empty')
+          # The cap keeps a PR that fails every run from growing the window forever.
+          since=$(date -u -d "7 days ago" +%Y-%m-%dT%H:%M:%SZ)
+          if [ -n "$last_success" ]; then
+            # Keep a short overlap to cover updates around the run's creation time.
+            from_last=$(date -u -d "$last_success - 10 minutes" +%Y-%m-%dT%H:%M:%SZ)
+            if [[ "$from_last" > "$since" ]]; then
+              since=$from_last
+            else
+              echo "::warning::No successful run in the last 7 days; skipping updates before $since"
+            fi
+          fi
+          echo "Listing PRs updated since $since"
+          numbers=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" \
+            -f state=all -f since="$since" -f sort=updated -f direction=desc \
+            -f per_page=100 --jq '.[] | select(.pull_request != null) | .number')
+          # Dedupe, since updates during pagination can shift PRs across page boundaries.
+          numbers=$(sort -nu <<< "$numbers")
+          echo "PRs to process: $(tr '\n' ' ' <<< "$numbers")"
+          groups=$(jq -Rnc '[inputs | select(. != "")]
+            | [range(0; length; 100) as $i | .[$i:$i+100] | join("\n")]' <<< "$numbers")
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+
+  process:
+    # Keep names short; matrix values contain up to 100 PR numbers.
+    name: Process pull requests (group ${{ strategy.job-index }})
+    needs: list
+    if: needs.list.outputs.groups != '[]'
+    runs-on: ubuntu-slim
     permissions:
       contents: read
       pull-requests: write
+    strategy:
+      # Let the other groups finish when one fails.
+      fail-fast: false
+      # ASF policy caps a workflow at 20 concurrent jobs.
+      max-parallel: 10
+      matrix:
+        prs: ${{ fromJSON(needs.list.outputs.groups) }}
     steps:
-      - uses: actions/labeler@v5
+      - name: Checkout labeler configuration and scripts
+        uses: actions/checkout@v7
         with:
-          repo-token: "${{ secrets.GITHUB_TOKEN }}"
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Label PRs
+        uses: actions/labeler@v7
+        with:
+          pr-number: ${{ matrix.prs }}
           sync-labels: true
-
-  process:
-    name: link-referenced-issues
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
       - name: Link referenced issues
-        if: |
-          github.event.action == 'opened' ||
-          github.event.action == 'edited'
+        if: ${{ !cancelled() }}
         uses: actions/github-script@v9
+        env:
+          PR_NUMBERS: ${{ matrix.prs }}
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          retries: 3
           script: |
             const script = require(`${process.env.GITHUB_WORKSPACE}/.github/workflows/dev_cron/pr_issue_linker.js`);
-            script({github, context});
+            await script({ github, context, core, prNumbers: process.env.PR_NUMBERS });

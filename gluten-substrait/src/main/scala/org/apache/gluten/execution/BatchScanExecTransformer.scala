@@ -24,7 +24,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.utils.FileIndexUtil
 
 import org.apache.spark.Partition
-import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.catalyst.{FileSourceOptions, InternalRow}
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.catalyst.plans.physical.UnknownPartitioning
@@ -32,10 +32,14 @@ import org.apache.spark.sql.catalyst.util.truncatedString
 import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.Scan
 import org.apache.spark.sql.execution.datasources.v2.{BatchScanExecShim, FileScan}
+import org.apache.spark.sql.execution.datasources.v2.orc.OrcScan
+import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.types.StructType
 
 import com.google.common.base.Objects
+
+import scala.collection.JavaConverters._
 
 /** Columnar Based BatchScanExec. */
 case class BatchScanExecTransformer(
@@ -48,7 +52,8 @@ case class BatchScanExecTransformer(
     override val commonPartitionValues: Option[Seq[(InternalRow, Int)]] = None,
     override val applyPartialClustering: Boolean = false,
     override val replicatePartitions: Boolean = false,
-    override val pushDownFilters: Option[Seq[Expression]] = None)
+    override val pushDownFilters: Option[Seq[Expression]] = None,
+    override val requiredMapSubfields: Map[String, Seq[SubfieldPath]] = Map.empty)
   extends BatchScanExecTransformerBase(
     output,
     scan,
@@ -70,12 +75,21 @@ case class BatchScanExecTransformer(
       runtimeFilters = QueryPlan.normalizePredicates(
         runtimeFilters.filterNot(_ == DynamicPruningExpression(Literal.TrueLiteral)),
         output),
+      keyGroupedPartitioning = keyGroupedPartitioning.map(
+        _.map(QueryPlan.normalizeExpressions(_, output))),
       pushDownFilters = pushDownFilters.map(QueryPlan.normalizePredicates(_, output))
     )
   }
 
   override def withNewPushdownFilters(filters: Seq[Expression]): BatchScanExecTransformerBase = {
     this.copy(pushDownFilters = Some(filters))
+  }
+
+  override def supportsMapKeyPruning: Boolean = true
+
+  override def withRequiredMapSubfields(
+      subfields: Map[String, Seq[SubfieldPath]]): BatchScanExecTransformerBase = {
+    this.copy(requiredMapSubfields = subfields)
   }
 
   override def withOutput(newOutput: Seq[AttributeReference]): BatchScanExecTransformerBase = {
@@ -111,10 +125,6 @@ abstract class BatchScanExecTransformerBase(
     BackendsApiManager.getMetricsApiInstance.genBatchScanTransformerMetrics(
       sparkContext) ++ customMetrics
 
-  def doPostDriverMetrics(): Unit = {
-    postDriverMetrics()
-  }
-
   override def scanFilters: Seq[Expression] = scan match {
     case fileScan: FileScan => fileScan.dataFilters
     case _ =>
@@ -139,6 +149,19 @@ abstract class BatchScanExecTransformerBase(
     case _ => new StructType()
   }
 
+  override def getReadOptions: Map[String, String] = {
+    scan match {
+      case parquetScan: ParquetScan => parquetScan.options.asCaseSensitiveMap.asScala.toMap
+      case orcScan: OrcScan => orcScan.options.asCaseSensitiveMap.asScala.toMap
+      case _ => Map.empty
+    }
+  }
+
+  override protected def ignoreCorruptFiles: Boolean = scan match {
+    case _: ParquetScan | _: OrcScan => new FileSourceOptions(getReadOptions).ignoreCorruptFiles
+    case _ => false
+  }
+
   override def getRootPathsInternal: Seq[String] = {
     scan match {
       case fileScan: FileScan =>
@@ -154,12 +177,24 @@ abstract class BatchScanExecTransformerBase(
       return ValidationResult.failed(s"Unsupported scan $scan")
     }
 
+    scan match {
+      case fileScan: FileScan =>
+        val defaultsValidation = validateExistenceDefaults(fileScan.readDataSchema)
+        if (!defaultsValidation.ok()) {
+          return defaultsValidation
+        }
+      case _ =>
+    }
+
     if (pushedAggregate.nonEmpty) {
       return ValidationResult.failed(s"Unsupported aggregation push down for $scan.")
     }
 
+    val hasRowIndexColumn =
+      SparkShimLoader.getSparkShims.findRowIndexColumnIndexInSchema(schema) >= 0 ||
+        output.exists(isRowIndexMetadataColumn)
     if (
-      SparkShimLoader.getSparkShims.findRowIndexColumnIndexInSchema(schema) > 0 &&
+      hasRowIndexColumn &&
       !BackendsApiManager.getSettings.supportNativeRowIndexColumn()
     ) {
       return ValidationResult.failed("Unsupported row index column scan in native.")
@@ -216,12 +251,21 @@ abstract class BatchScanExecTransformerBase(
 
   override def equals(other: Any): Boolean = other match {
     case other: BatchScanExecTransformerBase =>
-      this.pushDownFilters == other.pushDownFilters && super.equals(other)
+      this.keyGroupedPartitioning == other.keyGroupedPartitioning &&
+      this.pushDownFilters == other.pushDownFilters &&
+      this.requiredMapSubfields == other.requiredMapSubfields &&
+      super.equals(other)
     case _ =>
       false
   }
 
-  override def hashCode(): Int = Objects.hashCode(batch, runtimeFilters, pushDownFilters)
+  override def hashCode(): Int =
+    Objects.hashCode(
+      batch,
+      runtimeFilters,
+      keyGroupedPartitioning,
+      pushDownFilters,
+      requiredMapSubfields)
 
   /** Return a copy of this scan with a new output schema. */
   def withOutput(newOutput: Seq[AttributeReference]): BatchScanExecTransformerBase

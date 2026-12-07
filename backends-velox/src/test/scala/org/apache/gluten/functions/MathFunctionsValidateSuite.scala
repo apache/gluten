@@ -16,12 +16,15 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.execution.{BatchScanExecTransformer, ProjectExecTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.expressions.{RoundCeil, RoundFloor}
+import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.DecimalType
 
 class MathFunctionsValidateSuiteAnsiOn extends FunctionsValidateSuite {
 
@@ -119,6 +122,129 @@ class MathFunctionsValidateSuite extends FunctionsValidateSuite {
   test("ceiling") {
     runQueryAndCompare("SELECT ceiling(cast(l_orderkey as long)) from lineitem limit 1") {
       checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
+  test("2-arg ceiling / floor on decimals (RoundCeil / RoundFloor)") {
+    // The 2-arg forms produce Spark RoundCeil / RoundFloor and dispatch to the Velox
+    // decimal_ceil / decimal_floor special forms. The projection is native only when the
+    // expression offloads, so checkGlutenPlan[ProjectExecTransformer] doubles as an offload
+    // assertion; runQueryAndCompare additionally validates results against vanilla Spark.
+    withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+      runQueryAndCompare(
+        "SELECT ceiling(cast(l_quantity as decimal(12, 2)), 1) FROM lineitem limit 10") {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+      runQueryAndCompare(
+        "SELECT floor(cast(l_quantity as decimal(12, 2)), 1) FROM lineitem limit 10") {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+      // Negative scale rounds to the left of the decimal point.
+      runQueryAndCompare(
+        "SELECT ceiling(cast(l_extendedprice as decimal(20, 4)), -2) FROM lineitem limit 10") {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+      runQueryAndCompare(
+        "SELECT floor(cast(l_extendedprice as decimal(20, 4)), -2) FROM lineitem limit 10") {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+    }
+  }
+
+  test("2-arg ceiling / floor on decimals offloads under ANSI when precision cannot overflow") {
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false") {
+      runQueryAndCompare(
+        "SELECT ceiling(cast(l_quantity as decimal(12, 2)), 1) FROM lineitem limit 10") {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+      runQueryAndCompare(
+        "SELECT floor(cast(l_extendedprice as decimal(20, 4)), -2) FROM lineitem limit 10") {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+    }
+  }
+
+  test("2-arg ceiling / floor on decimals falls back when precision can overflow") {
+    Seq("true", "false").foreach {
+      ansiEnabled =>
+        withSQLConf(
+          SQLConf.ANSI_ENABLED.key -> ansiEnabled,
+          GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false") {
+          Seq(
+            ("ceiling", "99999999999999999999999999999999999999", "decimal(38, 0)", "-1"),
+            ("floor", "-99999999999999999999999999999999999999", "decimal(38, 0)", "-1"),
+            ("ceiling", "5", "decimal(10, 2)", "-38")
+          ).foreach {
+            case (function, value, decimalType, scale) =>
+              val df =
+                spark.sql(s"SELECT $function(cast('$value' as $decimalType), $scale)")
+              assert(
+                df.queryExecution.executedPlan
+                  .collect { case project: ProjectExecTransformer => project }
+                  .isEmpty,
+                s"Expected decimal $function overflow to fall back to Spark:\n" +
+                  df.queryExecution.executedPlan
+              )
+              val error = intercept[Exception] {
+                df.collect()
+              }
+              assert(
+                Iterator
+                  .iterate[Throwable](error)(_.getCause)
+                  .takeWhile(_ != null)
+                  .exists(_.isInstanceOf[ArithmeticException]),
+                s"Expected an arithmetic overflow error but received: $error"
+              )
+          }
+
+          val df =
+            spark.sql(
+              "SELECT ceiling(cast('0' as decimal(10, 2)), cast(-2147483648 as int))")
+          assert(
+            df.queryExecution.executedPlan
+              .collect { case project: ProjectExecTransformer => project }
+              .isEmpty,
+            s"Expected extreme-scale decimal ceiling to fall back to Spark:\n" +
+              df.queryExecution.executedPlan
+          )
+          assert(df.collect().head.getDecimal(0).signum() == 0)
+        }
+    }
+  }
+
+  test("2-arg ceiling / floor on negative-scale decimals falls back") {
+    withSQLConf(
+      SQLConf.LEGACY_ALLOW_NEGATIVE_SCALE_OF_DECIMAL_ENABLED.key -> "true",
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false"
+    ) {
+      val input = spark
+        .range(-1L, 2L)
+        .select(col("id").cast(DecimalType(1, -256)).as("d"))
+
+      Seq("ceiling(d, -255)", "floor(d, -255)").foreach {
+        expression =>
+          val df = input.selectExpr(expression)
+          assert(
+            df.queryExecution.optimizedPlan.expressions.exists(
+              _.find {
+                case _: RoundCeil | _: RoundFloor => true
+                case _ => false
+              }.isDefined),
+            s"Expected $expression to remain in the optimized plan:\n" +
+              df.queryExecution.optimizedPlan
+          )
+          assert(
+            df.queryExecution.executedPlan
+              .collect { case project: ProjectExecTransformer => project }
+              .isEmpty,
+            s"Expected $expression on a negative-scale decimal to fall back to Spark:\n" +
+              df.queryExecution.executedPlan
+          )
+          assert(df.collect().forall(_.getDecimal(0).signum() == 0))
+      }
     }
   }
 
@@ -299,6 +425,16 @@ class MathFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("randn") {
+    // randn draws from the standard normal distribution, so only verify native execution.
+    runQueryAndCompare("SELECT randn() from lineitem limit 100", compareResult = false) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+    runQueryAndCompare("SELECT randn(0) from lineitem limit 100", compareResult = false) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
   testWithMinSparkVersion("randstr", "4.0") {
     // randstr generates random strings, so we only verify native execution, not result equality.
     runQueryAndCompare("SELECT randstr(5, 0) from lineitem limit 100", compareResult = false) {
@@ -405,7 +541,7 @@ class MathFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
-  testWithMinSparkVersion("width_bucket", "3.4") {
+  test("width_bucket") {
     withTempPath {
       path =>
         Seq[(Integer, Integer, Integer, Integer)](
@@ -441,9 +577,127 @@ class MathFunctionsValidateSuite extends FunctionsValidateSuite {
       Seq("true", "false").foreach {
         enabled =>
           withSQLConf("spark.sql.decimalOperations.allowPrecisionLoss" -> enabled) {
-            runQueryAndCompare("SELECT a - b, a + b, a * b, a / b FROM t") {
+            runQueryAndCheck("SELECT a - b, a + b, a * b, a / b FROM t") {
               checkGlutenPlan[ProjectExecTransformer]
             }
+          }
+      }
+    }
+  }
+
+  test("GLUTEN-7082: nested decimal arithmetic with a literal") {
+    runQueryAndCompare(
+      "select cast(l_orderkey as decimal(20,0)) / (cast(l_partkey as decimal(20,0)) + 0.00001)" +
+        " from lineitem") {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
+  // Gluten's checkAnswer accepts any two doubles within 1e-5 of each other, which is far
+  // wider than the precision loss under test here: 214.4 and 214.39999999999998 compare
+  // equal under it. Comparing the rendered values admits no tolerance at all, because
+  // Double.toString emits the shortest decimal that round-trips to the same double.
+  private def assertDoublesMatchVanillaExactly(sqlText: String, glutenRows: Array[Row]): Unit = {
+    var vanillaRows: Array[Row] = Array.empty
+    withSQLConf(vanillaSparkConfs(): _*) {
+      vanillaRows = spark.sql(sqlText).collect()
+    }
+    def render(rows: Array[Row]): Seq[String] = rows.toSeq.map(_.toSeq.mkString("|")).sorted
+    assert(render(glutenRows) === render(vanillaRows))
+  }
+
+  test("decimal to double preserves precision after decimal division") {
+    withSQLConf(
+      "spark.sql.optimizer.excludedRules" ->
+        "org.apache.spark.sql.catalyst.optimizer.ConstantFolding",
+      "spark.sql.decimalOperations.allowPrecisionLoss" -> "false",
+      VeloxConfig.DECIMAL_TO_FLOAT_HIGH_PRECISION_CAST_ENABLED.key -> "true"
+    ) {
+      val sqlText = "SELECT CAST(2.8 / CAST(0.0130597014925373134 AS DECIMAL(38,19)) AS DOUBLE)"
+      runQueryAndCompare(sqlText) {
+        df =>
+          checkGlutenPlan[ProjectExecTransformer](df)
+          assertDoublesMatchVanillaExactly(sqlText, df.collect())
+      }
+    }
+  }
+
+  test("GLUTEN-12356: high-precision decimal to double matches vanilla Spark") {
+    withTempView("decimal_double_cast") {
+      withTempPath {
+        path =>
+          // Cover short decimal, long decimal at both precision bounds,
+          // zero/negative/NULL values, values around 2^53, and near-max 38-digit values.
+          // The d38_27 and d38_37 columns are the ones whose direct conversion actually
+          // differs from Spark: divergence depends on the unscaled value and the scale,
+          // and the other columns here agree even without the high-precision cast.
+          spark
+            .sql("""
+                   |SELECT
+                   |  CAST(v18 AS DECIMAL(18,6)) AS d18_6,
+                   |  CAST(v19 AS DECIMAL(19,0)) AS d19_0,
+                   |  CAST(v38_0 AS DECIMAL(38,0)) AS d38_0,
+                   |  CAST(v38_19 AS DECIMAL(38,19)) AS d38_19,
+                   |  CAST(v38_38 AS DECIMAL(38,38)) AS d38_38,
+                   |  CAST(v38_27 AS DECIMAL(38,27)) AS d38_27,
+                   |  CAST(v38_37 AS DECIMAL(38,37)) AS d38_37
+                   |FROM VALUES
+                   |  ('123456789012.345678', '9007199254740991',
+                   |   '12345678901234567890123456789012345678',
+                   |   '214.4000000000000006143270301075587414',
+                   |   '0.99999999999999999999999999999999999999',
+                   |   '214.400000000000000539062857143',
+                   |   '1.2345678901234567890123456789012345678'),
+                   |  ('999999999999.999999', '9007199254740992',
+                   |   '9007199254740993',
+                   |   '9007199254740993.0000000000000000001',
+                   |   '0.00000000000000000000000000000000000001',
+                   |   '1.000000000000000000000000001',
+                   |   '0.0000000000000000000000000000000000001'),
+                   |  ('-123456789012.345678', '-9007199254740993',
+                   |   '-99999999999999999999999999999999999999',
+                   |   '-0.0130597014925373134',
+                   |   '-0.5',
+                   |   '-214.400000000000000539062857143',
+                   |   '-1.2345678901234567890123456789012345678'),
+                   |  ('0', '0', '0', '0', '0', '0', '0'),
+                   |  (NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+                   |  ('999999999999.999999', '9999999999999999999',
+                   |   '99999999999999999999999999999999999999',
+                   |   '9999999999999999999.9999999999999999999',
+                   |   '0.12345678901234567890123456789012345678',
+                   |   '99999999999.999999999999999999999999999',
+                   |   '9.9999999999999999999999999999999999999')
+                   |AS t(v18, v19, v38_0, v38_19, v38_38, v38_27, v38_37)
+                   |""".stripMargin)
+            .write
+            .parquet(path.getCanonicalPath)
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("decimal_double_cast")
+
+          Seq("true", "false").foreach {
+            ansi =>
+              withSQLConf(
+                SQLConf.ANSI_ENABLED.key -> ansi,
+                GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false",
+                VeloxConfig.DECIMAL_TO_FLOAT_HIGH_PRECISION_CAST_ENABLED.key -> "true"
+              ) {
+                val sqlText = """
+                                |SELECT
+                                |  CAST(d18_6 AS DOUBLE),
+                                |  CAST(d19_0 AS DOUBLE),
+                                |  CAST(d38_0 AS DOUBLE),
+                                |  CAST(d38_19 AS DOUBLE),
+                                |  CAST(d38_38 AS DOUBLE),
+                                |  CAST(d38_27 AS DOUBLE),
+                                |  CAST(d38_37 AS DOUBLE)
+                                |FROM decimal_double_cast
+                                |""".stripMargin
+                runQueryAndCompare(sqlText) {
+                  df =>
+                    checkGlutenPlan[ProjectExecTransformer](df)
+                    assertDoublesMatchVanillaExactly(sqlText, df.collect())
+                }
+              }
           }
       }
     }
@@ -470,7 +724,7 @@ class MathFunctionsValidateSuite extends FunctionsValidateSuite {
 
       // Query under the opposite setting -- Gluten must use the captured context, not SQLConf.
       withSQLConf("spark.sql.decimalOperations.allowPrecisionLoss" -> "true") {
-        runQueryAndCompare("SELECT * FROM v") {
+        runQueryAndCheck("SELECT * FROM v") {
           checkGlutenPlan[ProjectExecTransformer]
         }
       }

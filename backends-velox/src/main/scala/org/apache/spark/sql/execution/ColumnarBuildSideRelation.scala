@@ -18,12 +18,13 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.columnarbatch.ColumnarBatches
-import org.apache.gluten.execution.BroadcastHashJoinContext
+import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.execution.{BroadcastHashJoinContext, HashTableBuildKey}
 import org.apache.gluten.expression.ConverterUtils
+import org.apache.gluten.expression.ExpressionUtils
 import org.apache.gluten.iterator.Iterators
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.runtime.Runtimes
-import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.utils.{ArrowAbiUtil, SubstraitUtil}
 import org.apache.gluten.vectorized.{ColumnarBatchSerializerJniWrapper, HashJoinBuilder, NativeColumnarToRowInfo, NativeColumnarToRowJniWrapper}
 
@@ -32,13 +33,14 @@ import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeSeq, BindReferences, BoundReference, Expression, UnsafeProjection, UnsafeRow}
 import org.apache.spark.sql.catalyst.plans.physical.BroadcastMode
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode}
-import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.utils.SparkArrowUtil
+import org.apache.spark.sql.utils.SparkSchemaUtil
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
 import org.apache.spark.util.KnownSizeEstimation
 
 import org.apache.arrow.c.ArrowSchema
+
+import java.util.Collections
 
 import scala.collection.JavaConverters._
 import scala.collection.JavaConverters.asScalaIteratorConverter
@@ -110,16 +112,25 @@ case class ColumnarBuildSideRelation(
       }
   }
 
-  override def deserialized: Iterator[ColumnarBatch] = {
+  /** Host-resident deserialization, for CPU consumers. */
+  override def deserialized: Iterator[ColumnarBatch] = deserialized(cudfEnabled = false)
+
+  /**
+   * Residency follows the consuming stage: a cuDF-offloaded stage sources from CudfValueStream and
+   * needs device batches, a non-offloaded stage from RowVectorStream and needs host batches.
+   */
+  def deserialized(cudfEnabled: Boolean): Iterator[ColumnarBatch] = {
     val runtime =
-      Runtimes.contextInstance(BackendsApiManager.getBackendName, "BuildSideRelation#deserialized")
+      Runtimes.contextInstance(
+        BackendsApiManager.getBackendName,
+        "BuildSideRelation#deserialized",
+        Collections.singletonMap(GlutenConfig.COLUMNAR_CUDF_ENABLED.key, cudfEnabled.toString)
+      )
     val jniWrapper = ColumnarBatchSerializerJniWrapper.create(runtime)
     val serializeHandle: Long = {
       val allocator = ArrowBufferAllocators.contextInstance()
       val cSchema = ArrowSchema.allocateNew(allocator)
-      val arrowSchema = SparkArrowUtil.toArrowSchema(
-        SparkShimLoader.getSparkShims.structFromAttributes(output),
-        SQLConf.get.sessionLocalTimeZone)
+      val arrowSchema = SparkSchemaUtil.toArrowSchema(ExpressionUtils.structFromAttributes(output))
       ArrowAbiUtil.exportSchema(allocator, arrowSchema, cSchema)
       val handle = jniWrapper
         .init(cSchema.memoryAddress())
@@ -153,15 +164,16 @@ case class ColumnarBuildSideRelation(
 
   override def asReadOnlyCopy(): ColumnarBuildSideRelation = this
 
-  // The relation can be reused as different hash tables by whether dropping duplicates or not.
-  private val hashTableData = Map.empty[Boolean, Long]
+  // Joins that reuse this relation can need different hash tables, one per build key. The handles
+  // are native, so they are not serialized with the relation.
+  @transient private lazy val hashTableData = Map.empty[HashTableBuildKey, Long]
 
   def buildHashTable(
       broadcastContext: BroadcastHashJoinContext)
-      : (Long, ColumnarBuildSideRelation, Boolean) =
+      : (Long, ColumnarBuildSideRelation, HashTableBuildKey) =
     synchronized {
-      val droppedDuplicates = broadcastContext.droppedDuplicates
-      if (!hashTableData.contains(droppedDuplicates)) {
+      val buildKey = broadcastContext.hashTableBuildKey
+      if (!hashTableData.contains(buildKey)) {
         val startTime = System.nanoTime()
         val runtime = Runtimes.contextInstance(
           BackendsApiManager.getBackendName,
@@ -170,9 +182,8 @@ case class ColumnarBuildSideRelation(
         val serializeHandle: Long = {
           val allocator = ArrowBufferAllocators.contextInstance()
           val cSchema = ArrowSchema.allocateNew(allocator)
-          val arrowSchema = SparkArrowUtil.toArrowSchema(
-            SparkShimLoader.getSparkShims.structFromAttributes(output),
-            SQLConf.get.sessionLocalTimeZone)
+          val arrowSchema =
+            SparkSchemaUtil.toArrowSchema(ExpressionUtils.structFromAttributes(output))
           ArrowAbiUtil.exportSchema(allocator, arrowSchema, cSchema)
           val handle = jniWrapper
             .init(cSchema.memoryAddress())
@@ -216,12 +227,12 @@ case class ColumnarBuildSideRelation(
 
         try {
           // Build the hash table
-          hashTableData(droppedDuplicates) = hashJoinBuilder
+          hashTableData(buildKey) = hashJoinBuilder
             .nativeBuild(
               broadcastContext.buildHashTableId,
               batchArray.toArray,
               joinKeys,
-              broadcastContext.filterBuildColumns,
+              broadcastContext.filterBuildColumnsIn(newOutput.asScala.toSeq),
               broadcastContext.filterPropagatesNulls,
               broadcastContext.substraitJoinType.ordinal(),
               broadcastContext.hasMixedFiltCondition,
@@ -239,14 +250,14 @@ case class ColumnarBuildSideRelation(
         val elapsedTime = System.nanoTime() - startTime
         broadcastContext.buildHashTableTimeMetric.foreach(_ += elapsedTime / 1000000)
 
-        (hashTableData(droppedDuplicates), this, droppedDuplicates)
+        (hashTableData(buildKey), this, buildKey)
       } else {
         (
           HashJoinBuilder.cloneHashTable(
             broadcastContext.buildHashTableId,
-            hashTableData(droppedDuplicates)),
+            hashTableData(buildKey)),
           null,
-          droppedDuplicates)
+          buildKey)
       }
     }
 
@@ -256,18 +267,18 @@ case class ColumnarBuildSideRelation(
    */
   def buildHashTableWithRuntime(
       broadcastContext: BroadcastHashJoinContext,
-      runtime: org.apache.gluten.runtime.Runtime): (Long, ColumnarBuildSideRelation, Boolean) =
+      runtime: org.apache.gluten.runtime.Runtime)
+      : (Long, ColumnarBuildSideRelation, HashTableBuildKey) =
     synchronized {
-      val droppedDuplicates = broadcastContext.droppedDuplicates
-      if (!hashTableData.contains(droppedDuplicates)) {
+      val buildKey = broadcastContext.hashTableBuildKey
+      if (!hashTableData.contains(buildKey)) {
         val startTime = System.nanoTime()
         val jniWrapper = ColumnarBatchSerializerJniWrapper.create(runtime)
         val serializeHandle: Long = {
           val allocator = ArrowBufferAllocators.globalInstance()
           val cSchema = ArrowSchema.allocateNew(allocator)
-          val arrowSchema = SparkArrowUtil.toArrowSchema(
-            SparkShimLoader.getSparkShims.structFromAttributes(output),
-            SQLConf.get.sessionLocalTimeZone)
+          val arrowSchema =
+            SparkSchemaUtil.toArrowSchema(ExpressionUtils.structFromAttributes(output))
           ArrowAbiUtil.exportSchema(allocator, arrowSchema, cSchema)
           val handle = jniWrapper
             .init(cSchema.memoryAddress())
@@ -299,22 +310,24 @@ case class ColumnarBuildSideRelation(
           )
         }
 
+        val outputByExprId = newOutput.asScala.map(attr => attr.exprId -> attr).toMap
         val joinKeys = keys.asScala.map {
           key =>
             val attr = ConverterUtils.getAttrFromExpr(key)
-            ConverterUtils.genColumnNameWithExprId(attr)
+            val outputAttr = outputByExprId.getOrElse(attr.exprId, attr)
+            ConverterUtils.genColumnNameWithExprId(outputAttr)
         }.toArray
 
         val hashJoinBuilder = HashJoinBuilder.create(runtime)
 
         try {
           // Build the hash table
-          hashTableData(droppedDuplicates) = hashJoinBuilder
+          hashTableData(buildKey) = hashJoinBuilder
             .nativeBuild(
               broadcastContext.buildHashTableId,
               batchArray.toArray,
               joinKeys,
-              broadcastContext.filterBuildColumns,
+              broadcastContext.filterBuildColumnsIn(newOutput.asScala.toSeq),
               broadcastContext.filterPropagatesNulls,
               broadcastContext.substraitJoinType.ordinal(),
               broadcastContext.hasMixedFiltCondition,
@@ -332,19 +345,19 @@ case class ColumnarBuildSideRelation(
         val elapsedTime = System.nanoTime() - startTime
         broadcastContext.buildHashTableTimeMetric.foreach(_ += elapsedTime / 1000000)
 
-        (hashTableData(droppedDuplicates), this, droppedDuplicates)
+        (hashTableData(buildKey), this, buildKey)
       } else {
         (
           HashJoinBuilder.cloneHashTable(
             broadcastContext.buildHashTableId,
-            hashTableData(droppedDuplicates)),
+            hashTableData(buildKey)),
           null,
-          droppedDuplicates)
+          buildKey)
       }
     }
 
-  def reset(droppedDuplicates: Boolean): Unit = synchronized {
-    hashTableData.remove(droppedDuplicates)
+  def reset(buildKey: HashTableBuildKey): Unit = synchronized {
+    hashTableData.remove(buildKey)
   }
 
   /**
@@ -362,9 +375,7 @@ case class ColumnarBuildSideRelation(
     val serializeHandle = {
       val allocator = ArrowBufferAllocators.contextInstance()
       val cSchema = ArrowSchema.allocateNew(allocator)
-      val arrowSchema = SparkArrowUtil.toArrowSchema(
-        SparkShimLoader.getSparkShims.structFromAttributes(output),
-        SQLConf.get.sessionLocalTimeZone)
+      val arrowSchema = SparkSchemaUtil.toArrowSchema(ExpressionUtils.structFromAttributes(output))
       ArrowAbiUtil.exportSchema(allocator, arrowSchema, cSchema)
       val handle = serializerJniWrapper.init(cSchema.memoryAddress())
       cSchema.close()

@@ -17,8 +17,11 @@
 package org.apache.gluten.utils
 
 import org.apache.gluten.expression.ConverterUtils
+import org.apache.gluten.expression.aggregate.VeloxCollectSet
+import org.apache.gluten.extension.CollectRewriteRule
 import org.apache.gluten.substrait.`type`.{TypeBuilder, TypeNode}
 
+import org.apache.spark.sql.catalyst.expressions.{Expression, Literal}
 import org.apache.spark.sql.catalyst.expressions.aggregate._
 import org.apache.spark.sql.types._
 
@@ -33,9 +36,14 @@ object VeloxIntermediateData {
   // Accumulator is mapped to both xAvg and avg in Spark's RegrSlope aggBufferAttributes. In this
   // scenario, when passing the output of Spark's partial aggregation to Velox, we only need to
   // take one of them.
-  // Corr, RegrR2
+  // Corr
   private val veloxCorrIntermediateDataOrder: Seq[Seq[String]] =
     Seq("ck", "n", "xMk", "yMk", "xAvg", "yAvg").map(Seq(_))
+  // RegrR2. Velox's accumulator is (c2, count, m2X, meanX, meanY, m2Y) with X = the second
+  // argument, while Spark's RegrR2(y, x) extends PearsonCorrelation(y, x), so Spark's x* buffer
+  // fields describe y and its y* fields describe x.
+  private val veloxRegrR2IntermediateDataOrder: Seq[Seq[String]] =
+    Seq("ck", "n", "yMk", "yAvg", "xAvg", "xMk").map(Seq(_))
   // CovPopulation, CovSample
   private val veloxCovarIntermediateDataOrder: Seq[Seq[String]] =
     Seq("ck", "n", "xAvg", "yAvg").map(Seq(_))
@@ -87,6 +95,9 @@ object VeloxIntermediateData {
    */
   def veloxIntermediateDataOrder(aggFunc: AggregateFunction): Seq[Seq[String]] = {
     aggFunc match {
+      // RegrR2 extends PearsonCorrelation, it must be placed before PearsonCorrelation.
+      case _: RegrR2 =>
+        veloxRegrR2IntermediateDataOrder
       case _: PearsonCorrelation =>
         veloxCorrIntermediateDataOrder
       case _: CovPopulation | _: CovSample =>
@@ -109,6 +120,24 @@ object VeloxIntermediateData {
   }
 
   /**
+   * Get the arguments passed to a Velox aggregate function when it consumes raw input (Partial or
+   * Complete mode).
+   *
+   * @param aggregateFunc
+   *   The input aggregate function.
+   * @return
+   *   The raw input arguments of a Velox aggregate function.
+   */
+  def getRawInputs(aggregateFunc: AggregateFunction): Seq[Expression] = aggregateFunc match {
+    // Velox's collect_set takes RESPECT NULLS as a constant `ignoreNulls` argument. Window
+    // functions keep Spark's CollectSet, because CollectRewriteRule only rewrites aggregates.
+    case c: VeloxCollectSet if !c.ignoreNulls => Seq(c.child, Literal.FalseLiteral)
+    case c: CollectSet if !CollectRewriteRule.getIgnoreNulls(c) =>
+      Seq(c.child, Literal.FalseLiteral)
+    case _ => aggregateFunc.children
+  }
+
+  /**
    * Get the compatible input types for a Velox aggregate function.
    *
    * @param aggregateFunc
@@ -120,7 +149,7 @@ object VeloxIntermediateData {
    */
   def getInputTypes(aggregateFunc: AggregateFunction, forMergeCompanion: Boolean): Seq[DataType] = {
     if (!forMergeCompanion) {
-      return aggregateFunc.children.map(_.dataType)
+      return getRawInputs(aggregateFunc).map(_.dataType)
     }
     aggregateFunc match {
       case _ @Type(veloxDataTypes: Seq[DataType]) =>

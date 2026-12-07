@@ -17,10 +17,16 @@
 
 set -e
 
+source /opt/rh/gcc-toolset-13/enable
+
 if [ "$(uname -m)" = "aarch64" ]; then
     export CPU_TARGET="aarch64";
     export VCPKG_FORCE_SYSTEM_BINARIES=1;
 fi
+
+# Rewrite absolute paths under the checkout to relative ones, so a ccache saved by
+# a checkout at another path still hits.
+export CCACHE_BASEDIR=$(cd "$(dirname "$BASH_SOURCE")/.."; pwd)
 
 export NUM_THREADS=2
 ./dev/builddeps-veloxbe.sh --enable_vcpkg=ON --build_arrow=OFF --build_tests=OFF --build_benchmarks=OFF \
