@@ -112,22 +112,30 @@ object ExecUtil {
             cb =>
               val pidRoot =
                 ArrowColumnVectors.allocateRoot(new StructType().add("pid", IntegerType))
-              val pidVec = pidRoot.getVector(0).asInstanceOf[IntVector]
-              pidVec.allocateNew(cb.numRows)
-              converter.toRowIterator(cb).zipWithIndex.foreach {
-                case (row, i) =>
-                  val pid = partitioner.getPartition(partitionKeyExtractor(row))
-                  pidVec.set(i, pid)
+              val pidBatch =
+                try {
+                  val pidVec = pidRoot.getVector(0).asInstanceOf[IntVector]
+                  pidVec.allocateNew(cb.numRows)
+                  converter.toRowIterator(cb).zipWithIndex.foreach {
+                    case (row, i) =>
+                      val pid = partitioner.getPartition(partitionKeyExtractor(row))
+                      pidVec.set(i, pid)
+                  }
+                  pidRoot.setRowCount(cb.numRows)
+                  ArrowColumnVectors.toBatch(pidRoot)
+                } catch {
+                  case t: Throwable =>
+                    pidRoot.close()
+                    throw t
+                }
+              Utils.tryWithSafeFinally {
+                val veloxPidBatch = VeloxColumnarBatches.toVeloxBatch(
+                  ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), pidBatch))
+                (0, VeloxColumnarBatches.compose(veloxPidBatch, cb))
+              } {
+                // Both conversions update pidBatch in place; compose retains its shared vectors.
+                ColumnarBatches.forceClose(pidBatch)
               }
-              pidRoot.setRowCount(cb.numRows)
-              val pidBatch = VeloxColumnarBatches.toVeloxBatch(
-                ColumnarBatches.offload(
-                  ArrowBufferAllocators.contextInstance(),
-                  ArrowColumnVectors.toBatch(pidRoot)))
-              val newBatch = VeloxColumnarBatches.compose(pidBatch, cb)
-              // Composed batch already hold pidBatch's shared ref, so close is safe.
-              ColumnarBatches.forceClose(pidBatch)
-              (0, newBatch)
           })
       .recyclePayload(p => ColumnarBatches.forceClose(p._2)) // FIXME why force close?
       .recycleIterator {

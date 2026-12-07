@@ -134,6 +134,58 @@ class GlutenPartitionIdSuite extends GlutenQueryTest with SharedSparkSession {
   }
 
   Seq(false, true).foreach {
+    failConversion =>
+      test(s"partition ID buffers close when producing a batch fails, conversion=$failConversion") {
+        var converter: TrackingConverter = null
+        var usage: SimpleMemoryUsageRecorder = null
+        val failure = new IllegalStateException("fail while producing partition IDs")
+        val runTask = () =>
+          TaskResources.runUnsafe {
+            usage = TaskResources.getSharedUsage()
+            val batch = inputBatch()
+            converter = new TrackingConverter {
+              override def toRowIterator(batch: ColumnarBatch): Iterator[InternalRow] = {
+                val rows = super.toRowIterator(batch)
+                if (failConversion) {
+                  rows.map(_ => throw failure)
+                } else {
+                  rows
+                }
+              }
+            }
+            val allocator = ArrowBufferAllocators.contextInstance()
+            val allocatedBefore = allocator.getAllocatedMemory
+            var extracted = 0
+            val output = ExecUtil.computeAndAddPartitionId(
+              Iterator(batch),
+              partitioner,
+              row => {
+                extracted += 1
+                if (extracted == 2) {
+                  throw failure
+                }
+                row
+              },
+              converter)
+            assert(intercept[IllegalStateException](output.next()) eq failure)
+            assert(allocator.getAllocatedMemory == allocatedBefore)
+
+            val reader = new VeloxColumnarToRowExec.Converter(new SQLMetric("convertTime"))
+            TaskResources.addRecycler("partition ID failure test reader", 100) {
+              reader.close()
+            }
+            // The input is borrowed and must remain readable after PID construction fails.
+            assert(reader.toRowIterator(batch).map(_.getInt(0)).toList == List(2, 1, 2, 1))
+            throw failure
+          }
+        assert(intercept[IllegalStateException](runTask()) eq failure)
+        assert(converter.closeCalls == 1)
+        assert(usage.current() == 0)
+        assert(!TaskResources.inSparkTask())
+      }
+  }
+
+  Seq(false, true).foreach {
     failTask =>
       test(s"partition ID conversion closes on early task completion, failure=$failTask") {
         var converter: TrackingConverter = null
