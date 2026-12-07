@@ -272,9 +272,9 @@ private[write] object LanceFragmentWriter {
   final class ExportedBatch(val array: ArrowArray) extends Item {
 
     /**
-     * Imports through a view of the struct, because Arrow 15 and 18 close the struct they are given
-     * and close() still needs ours. Once the import owns the batch it marks the struct released and
-     * close() does nothing. If it fails before that, close() releases the batch.
+     * Imports through a view of the struct, because Arrow closes the struct it is given and close()
+     * still needs ours. Once the import owns the batch it marks the struct released, so close()
+     * only frees our struct. If it fails before that, close() releases the batch.
      */
     def importInto(allocator: BufferAllocator, root: VectorSchemaRoot): Unit =
       try {
