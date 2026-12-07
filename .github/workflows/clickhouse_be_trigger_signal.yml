@@ -1,0 +1,58 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Signal for clickhouse_be_trigger.yml. This pull_request run has no token permissions
+# and only saves the pull request number as an artifact. When it succeeds,
+# clickhouse_be_trigger.yml posts the comment that starts the ClickHouse CI.
+name: Clickhouse Backend Trigger Signal
+
+on:
+  pull_request:
+    paths:
+      - 'pom.xml'
+      - 'backends-clickhouse/**'
+      - 'gluten-celeborn/**'
+      - 'gluten-iceberg/**'
+      - 'gluten-paimon/**'
+      - 'gluten-core/**'
+      - 'gluten-substrait/**'
+      - 'gluten-ut/**'
+      - 'shims/**'
+      - 'tools/gluten-it/**'
+      - 'cpp-ch/**'
+      - 'gluten-delta/**'
+      - 'gluten-ui/**'
+      - 'gluten-kafka/**'
+      - '!shims/spark40/**'
+      - '!shims/spark41/**'
+      - '!gluten-ut/spark40/**'
+      - '!gluten-ut/spark41/**'
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-slim
+    steps:
+      - name: Save the pull request number
+        env:
+          PR_NUMBER: ${{ github.event.number }}
+        run: echo "$PR_NUMBER" > pr-number
+      - name: Upload the pull request number
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-number
+          path: pr-number
+          retention-days: 1
