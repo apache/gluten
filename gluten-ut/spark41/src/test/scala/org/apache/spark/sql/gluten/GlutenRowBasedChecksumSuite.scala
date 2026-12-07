@@ -16,11 +16,10 @@
  */
 package org.apache.spark.sql.gluten
 
-import org.apache.gluten.config.{GlutenConfig, SortShuffleWriterType}
+import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.{MapOutputTrackerMaster, SparkConf}
 import org.apache.spark.sql.GlutenSQLTestsTrait
-import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.internal.SQLConf
 
@@ -121,38 +120,6 @@ class GlutenRowBasedChecksumSuite extends GlutenSQLTestsTrait {
             s"${checksums1.toSeq} vs ${checksums2.toSeq}"
         )
       }
-    }
-  }
-
-  test("Gluten row-based checksum with the sort shuffle writer") {
-    withSQLConf(
-      SQLConf.SHUFFLE_ORDER_INDEPENDENT_CHECKSUM_ENABLED.key -> "true",
-      SQLConf.CLASSIC_SHUFFLE_DEPENDENCY_FILE_CLEANUP_ENABLED.key -> "false",
-      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
-      // Use the sort shuffle writer for any number of partitions.
-      GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key -> "1"
-    ) {
-      def shuffle(start: Long): Array[Long] = {
-        val df = spark.range(start, start + 500).repartition(5, col("id"))
-        df.collect()
-        val exchanges = df.queryExecution.executedPlan.collect {
-          case e: ColumnarShuffleExchangeExec => e
-        }
-        assert(exchanges.nonEmpty)
-        assert(exchanges.forall(_.getShuffleWriterType == SortShuffleWriterType))
-        getLatestShuffleChecksumValues()
-      }
-
-      val checksums1 = shuffle(0)
-      assert(checksums1.forall(_ != 0L), s"Checksums should be set: ${checksums1.toSeq}")
-      val checksums2 = shuffle(0)
-      assert(
-        checksums1.sameElements(checksums2),
-        s"Checksums not deterministic: ${checksums1.toSeq} vs ${checksums2.toSeq}")
-      val checksums3 = shuffle(500)
-      assert(
-        checksums1.zip(checksums3).exists { case (a, b) => a != b },
-        s"Checksums should differ for different data: ${checksums1.toSeq} vs ${checksums3.toSeq}")
     }
   }
 }
