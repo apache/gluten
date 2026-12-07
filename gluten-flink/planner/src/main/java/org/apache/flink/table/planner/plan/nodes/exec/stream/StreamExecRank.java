@@ -227,9 +227,9 @@ public class StreamExecRank extends ExecNodeBase<RowData>
     RowType inputRowType = (RowType) inputEdge.getOutputType();
 
     // --- Begin Gluten-specific code changes ---
-    // TopN-only translation guards, checked before any translation (every
-    // rejection fails loud with a "not supported" message): only the grouped
-    // TopN shapes of an insert-only input (AppendFast) and a constant rank
+    // Translation guards, checked before any translation (every rejection
+    // fails loud with a "not supported" message): only the grouped TopN and
+    // Top1 shapes of an insert-only input (AppendFast) and a constant rank
     // range reach the native operator.
     //
     // The bare LIMIT shape (ORDER BY ... LIMIT without an OVER window) rides
@@ -269,13 +269,6 @@ public class StreamExecRank extends ExecNodeBase<RowData>
           "Gluten rank does not support the FirstN shape (a single proctime ascending "
               + "sort key) in this version: the PROCTIME mapping it depends on is out "
               + "of this version's boundary");
-    }
-    // Top1: the (1,1) rank range routes to FastTop1Function semantics in
-    // Flink; the native branch is out of this version's boundary.
-    if (constantRange.getRankStart() == 1 && constantRange.getRankEnd() == 1) {
-      throw new TableException(
-          "Gluten rank does not support Top1 (rank range [1,1]) in this version: "
-              + "the native Top1 branch is out of this version's boundary");
     }
     // The rank window end rides on the int32 limit/count of the core TopN
     // child node below; a window past the int32 range is rejected here

@@ -56,8 +56,11 @@ import org.apache.flink.table.runtime.operators.rank.ConstantRankRange;
 import org.apache.flink.table.runtime.operators.rank.RankType;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
 import org.apache.flink.table.types.logical.BigIntType;
+import org.apache.flink.table.types.logical.IntType;
+import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.TimestampKind;
 import org.apache.flink.types.Row;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -79,18 +82,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Translation-level tests of the gluten shadow StreamExecRank (TopN-only): the translation guards
- * (bare LIMIT/Top1/FirstN/global shape/source-direct keyed input/TIME/nested columns/P>1 offloaded
- * source/rank range end above int32) and the positive TopN shapes (grouped with/without the row
- * number, the offset window, a sort key that is also a partition key). Every positive query runs
- * end to end through the velox operator at parallelism 1 in the via-calc form - an inner projection
- * places a gluten calc between the source and the rank so the feeding hash exchange takes the
- * native route (the from-elements direct form is a source-direct keyed input and is rejected by its
- * own guard). The plan-shape tests translate the same queries without running them and pin the
- * upstream three-piece plan (StreamRankNode -> StreamTopNNode -> TopN child) the native operator is
- * built from, including the non-keyed transformation. The parallelism-above-1 input guard is
- * covered at translation time too: the gluten-routed hash exchange over a gluten calc is accepted
- * and Flink's vanilla key-group partitioner wrapping the same operator is rejected.
+ * Translation-level tests of the gluten shadow StreamExecRank (grouped TopN and Top1): the
+ * translation guards (bare LIMIT/FirstN/global shape/source-direct keyed input/TIME/nested
+ * columns/P>1 offloaded source/rank range end above int32) and the positive shapes (TopN with and
+ * without the row number, the offset window, a sort key that is also a partition key; Top1 with and
+ * without the row number, the [1,1] range reached through the EQUALS predicate). Every positive
+ * query runs end to end through the velox operator at parallelism 1 in the via-calc form - an inner
+ * projection places a gluten calc between the source and the rank so the feeding hash exchange
+ * takes the native route (the from-elements direct form is a source-direct keyed input and is
+ * rejected by its own guard). The plan-shape tests translate the same queries without running them
+ * and pin the upstream three-piece plan (StreamRankNode -> StreamTopNNode -> TopN child) the native
+ * operator is built from, including the non-keyed transformation. The parallelism-above-1 input
+ * guard is covered at translation time too: the gluten-routed hash exchange over a gluten calc is
+ * accepted and Flink's vanilla key-group partitioner wrapping the same operator is rejected. The
+ * guard order is pinned as well: the FirstN shape is rejected ahead of the Top1 identification, and
+ * a global Top1 falls through to the partition guard.
  */
 public class StreamExecRankTranslationTest extends GlutenStreamingTestBase {
 
@@ -170,18 +176,134 @@ public class StreamExecRankTranslationTest extends GlutenStreamingTestBase {
         "does not support the FirstN shape");
   }
 
-  // The Top1 shape (the [1,1] rank range) routes to FastTop1Function
-  // semantics in Flink and is rejected here: the native Top1 branch is out
-  // of this version's boundary.
+  // The via-calc Top1 query with the row number over the rank_l data: the [1,1] rank range
+  // reaches the native Top1 path - each key's first row emits +I, a strictly better row
+  // replaces it with (-U, +U), every emitted row carries rn 1 (a literal the calc above the
+  // rank projects: see testTop1PlanShape).
+  private static final String TOP1_WITH_RN_QUERY =
+      "SELECT k, v, rn FROM ("
+          + "  SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) AS rn FROM"
+          + "    (SELECT ABS(k) AS k, v FROM rank_l)"
+          + ") WHERE rn <= 1";
+
+  // The same Top1 query without the row number in the output.
+  private static final String TOP1_WITHOUT_RN_QUERY =
+      "SELECT k, v FROM ("
+          + "  SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) AS rn FROM"
+          + "    (SELECT ABS(k) AS k, v FROM rank_l)"
+          + ") WHERE rn <= 1";
+
   @Test
-  public void testTop1ShapeRejected() {
+  public void testTop1WithRowNumber() {
     createLimitTable();
-    rejectAtTranslation(
+    runAndCheck(
+        TOP1_WITH_RN_QUERY,
+        Arrays.asList(
+            "+I[1, 30, 1]",
+            "+I[2, 50, 1]",
+            "-U[1, 30, 1]",
+            "+U[1, 20, 1]",
+            "-U[2, 50, 1]",
+            "+U[2, 40, 1]",
+            "-U[1, 20, 1]",
+            "+U[1, 10, 1]"));
+  }
+
+  // The Top1 shape without the row number: the same replacements, no rn column, and no -D/+I
+  // (the eviction changelog of the TopN shape) anywhere.
+  @Test
+  public void testTop1WithoutRowNumber() {
+    createLimitTable();
+    runAndCheck(
+        TOP1_WITHOUT_RN_QUERY,
+        Arrays.asList(
+            "+I[1, 30]",
+            "+I[2, 50]",
+            "-U[1, 30]",
+            "+U[1, 20]",
+            "-U[2, 50]",
+            "+U[2, 40]",
+            "-U[1, 20]",
+            "+U[1, 10]"));
+  }
+
+  // The EQUALS predicate reaches the same [1,1] constant rank range (the planner normalizes
+  // rn = 1 to it), so the query translates to the Top1 plan shape.
+  @Test
+  public void testTop1EqualsPredicate() {
+    createLimitTable();
+    assertRankShape(
         "SELECT k, v, rn FROM ("
             + "  SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) AS rn FROM"
             + "    (SELECT ABS(k) AS k, v FROM rank_l)"
+            + ") WHERE rn = 1",
+        false,
+        1,
+        1,
+        Arrays.asList("v"),
+        10000L);
+  }
+
+  // The plan shape of the Top1 range: rankStart 1 and a TopN child count of 1, the same
+  // three-piece nodes and the non-keyed transformation as the TopN shapes. Both queries reach
+  // the rank as the without-row-number shape: Flink's planner removes the rank-number output
+  // column of a ROW_NUMBER window whose range is a single rank
+  // (ConstantRankNumberColumnRemoveRule) and projects the constant in the calc above, so the
+  // query that selects rn no longer asks the rank for the column. The TopNRowNumberNode child
+  // with limit 1 is the plan-level shape of the same range (the velox4j and velox levels pin
+  // it); the rank translation itself builds it only for a rank node that still outputs the
+  // number.
+  @Test
+  public void testTop1PlanShape() {
+    createLimitTable();
+    assertRankShape(TOP1_WITHOUT_RN_QUERY, false, 1, 1, Arrays.asList("v"), 10000L);
+    assertRankShape(TOP1_WITH_RN_QUERY, false, 1, 1, Arrays.asList("v"), 10000L);
+  }
+
+  // The FirstN shape carries the [1,1] rank range too (a single proctime ascending sort key
+  // under rn <= 1). The planner never hands that shape to the rank translation: the rank-number
+  // column is removed for the single-rank range (ConstantRankNumberColumnRemoveRule), which is
+  // exactly when the proctime window converts to a deduplicate node. So the rank node is built
+  // directly over a pre-built input: the FirstN guard rejects it before the range is looked at
+  // - the same order Flink routes the shapes in - and the proctime-ordered Top1 never reaches
+  // the native Top1 path. The control is the same node with the sort key on a plain column: it
+  // translates, so the rejection comes from the FirstN guard alone.
+  @Test
+  public void testFirstNGuardPrecedesTop1() {
+    createLimitTable();
+    final Transformation<RowData> input = viaCalcRankInput();
+    final RowType proctimeRowType =
+        RowType.of(
+            new LogicalType[] {
+              new IntType(),
+              new BigIntType(),
+              new LocalZonedTimestampType(true, TimestampKind.PROCTIME, 3)
+            },
+            new String[] {"k", "v", "pt"});
+    final Planner planner = ((TableEnvironmentImpl) tEnv()).getPlanner();
+
+    final StreamExecRank firstN =
+        rankOverPrebuiltInput(
+            input, proctimeRowType, 0, 2, new ConstantRankRange(1, 1), true, true);
+    assertThatThrownBy(() -> firstN.translateToPlan(planner))
+        .hasMessageContaining("does not support the FirstN shape");
+
+    final StreamExecRank top1 =
+        rankOverPrebuiltInput(
+            input, proctimeRowType, 0, 1, new ConstantRankRange(1, 1), true, true);
+    assertThat(top1.translateToPlan(planner)).isInstanceOf(OneInputTransformation.class);
+  }
+
+  // A global Top1 (no PARTITION BY) passes the shape guards and is rejected by the partition
+  // guard: the global shape has no partition key for the keyed state.
+  @Test
+  public void testGlobalTop1RejectedByPartitionGuard() {
+    createLimitTable();
+    rejectAtTranslation(
+        "SELECT k, v FROM ("
+            + "  SELECT k, v, ROW_NUMBER() OVER (ORDER BY v) AS rn FROM rank_l"
             + ") WHERE rn <= 1",
-        "does not support Top1");
+        "Gluten rank requires a PARTITION BY");
   }
 
   // The generic TopN shapes stay on the positive path: rowtime sort keys
@@ -758,6 +880,40 @@ public class StreamExecRankTranslationTest extends GlutenStreamingTestBase {
   // input guard is the translation step under test.
   private StreamExecRank rankOverPrebuiltInput(
       Transformation<RowData> input, RowType inputRowType, int partitionChannel, int sortChannel) {
+    return rankOverPrebuiltInput(
+        input,
+        inputRowType,
+        partitionChannel,
+        sortChannel,
+        new ConstantRankRange(1, 2),
+        true,
+        true);
+  }
+
+  // The input transformation of a planner-translated via-calc rank (the
+  // gluten hash exchange in front of the rank): the pre-built-input tests
+  // reuse it as the input of a rank node they build themselves.
+  @SuppressWarnings("unchecked")
+  private Transformation<RowData> viaCalcRankInput() {
+    final Map.Entry<Transformation<?>, StreamRankNode> rank =
+        translateRank(
+            "SELECT k, v, rn FROM ("
+                + "  SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) AS rn FROM"
+                + "    (SELECT ABS(k) AS k, v FROM rank_l)"
+                + ") WHERE rn <= 2");
+    assertThat(rank.getKey().getInputs()).hasSize(1);
+    return (Transformation<RowData>) rank.getKey().getInputs().get(0);
+  }
+
+  // The same rank node with an explicit rank range and sort direction.
+  private StreamExecRank rankOverPrebuiltInput(
+      Transformation<RowData> input,
+      RowType inputRowType,
+      int partitionChannel,
+      int sortChannel,
+      ConstantRankRange rankRange,
+      boolean ascending,
+      boolean nullsFirst) {
     final ExecNode<RowData> inputNode = new PrebuiltInputNode(input, inputRowType);
     final List<LogicalType> outputTypes = new ArrayList<>(inputRowType.getChildren());
     outputTypes.add(new BigIntType());
@@ -768,8 +924,8 @@ public class StreamExecRankTranslationTest extends GlutenStreamingTestBase {
             tEnv().getConfig().getConfiguration(),
             RankType.ROW_NUMBER,
             new PartitionSpec(new int[] {partitionChannel}),
-            SortSpec.builder().addField(sortChannel, true, true).build(),
-            new ConstantRankRange(1, 2),
+            SortSpec.builder().addField(sortChannel, ascending, nullsFirst).build(),
+            rankRange,
             new RankProcessStrategy.AppendFastStrategy(),
             true,
             false,
