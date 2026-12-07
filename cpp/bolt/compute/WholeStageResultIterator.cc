@@ -728,7 +728,7 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
       configs[bolt::core::QueryConfig::kMaxHashTableSize] =
           std::to_string(boltCfg_->get<int32_t>(kMaxHashTableSize, 50L << 20));
       configs[bolt::core::QueryConfig::kHashAggregationCompositeOutputEnabled] =
-          std::to_string(boltCfg_->get<bool>(kHashAggregationCompositeOutputEnabled, true));
+          std::to_string(boltCfg_->get<bool>(kHashAggregationCompositeOutputEnabled, false));
       configs[bolt::core::QueryConfig::kHashAggregationUniqueRowOpt] =
           std::to_string(boltCfg_->get<bool>(kHashAggregationUniqueRowOpt, true));
       configs[bolt::core::QueryConfig::kHashAggregationCompositeOutputAccumulatorRatio] =

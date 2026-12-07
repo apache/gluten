@@ -119,6 +119,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
 
   override def supportTimestampNtz: Boolean = true
 
+  override def supportLargeVarTypes: Boolean = true
+
   override def validateScanExec(
       format: ReadFileFormat,
       fields: Array[StructField],
@@ -268,7 +270,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
     val validationChecks = Seq(
       validateScheme(),
       validateFormats(),
-      validateMetadata(),
+      // Skip the storage I/O of the root-path pre-check when the validation is off.
+      if (GlutenConfig.get.parquetMetadataValidationEnabled) validateMetadata() else None,
       validateDataSchema()
     )
 
