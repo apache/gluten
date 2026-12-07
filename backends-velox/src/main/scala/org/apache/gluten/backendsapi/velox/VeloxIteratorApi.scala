@@ -63,9 +63,11 @@ class VeloxIteratorApi extends IteratorApi with Logging {
     // schema is all Hive placeholder names (_col0, ...) is mapped by position even though ORC is
     // read by name by default, matching vanilla Spark's OrcUtils.requestedColumnIds.
     // For Parquet, keep the previous behavior (only attach when mapping by position).
+    // Text files have no column names, so the reader needs the table schema to find a column.
     if (
       (fileFormat == ReadFileFormat.OrcReadFormat || fileFormat == ReadFileFormat.DwrfReadFormat)
       || (fileFormat == ReadFileFormat.ParquetReadFormat && !VeloxConfig.get.parquetUseColumnNames)
+      || fileFormat == ReadFileFormat.TextReadFormat
     ) {
       localFilesNode.setFileSchema(fileSchema)
     }

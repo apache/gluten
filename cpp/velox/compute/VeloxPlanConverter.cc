@@ -220,6 +220,12 @@ std::shared_ptr<SplitInfo> VeloxPlanConverter::parseScanSplitInfo(
         break;
       case SubstraitFileFormatCase::kText:
         splitInfo->format = dwio::common::FileFormat::TEXT;
+        // All files of a Hive table scan share the table's properties.
+        if (splitInfo->hiveSerdeProperties.empty()) {
+          for (const auto& [key, value] : file.text().hive_serde_properties()) {
+            splitInfo->hiveSerdeProperties.emplace(key, value);
+          }
+        }
         break;
       case SubstraitFileFormatCase::kIceberg:
         splitInfo =

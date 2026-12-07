@@ -17,8 +17,9 @@
 package org.apache.spark.sql.hive
 
 import org.apache.gluten.backendsapi.BackendsApiManager
-import org.apache.gluten.execution.BasicScanExecTransformer
+import org.apache.gluten.execution.{BasicScanExecTransformer, ValidationResult}
 import org.apache.gluten.metrics.{MetricsUpdater, ScanMetricsUtil}
+import org.apache.gluten.substrait.rel.LocalFilesNode
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
 import org.apache.spark.Partition
@@ -81,6 +82,45 @@ case class HiveTableScanExecTransformer(
       conf.ignoreCorruptFiles
     } else {
       sparkContext.conf.get(IGNORE_CORRUPT_FILES)
+    }
+
+  override protected def doValidateInternal(): ValidationResult = {
+    val result = super.doValidateInternal()
+    if (!result.ok()) {
+      return result
+    }
+    BackendsApiManager.getValidatorApiInstance.supportedTextCompressionCodecs
+      .flatMap(hivePartitionConverter.unsupportedCompressionCodec(textFileLocations, _))
+      .map(codec => ValidationResult.failed(s"Unsupported compression codec $codec of text files."))
+      .getOrElse(result)
+  }
+
+  // The locations of the text files that the scan may read. A partitioned table's partitions are
+  // pruned statically only, since validation must not run the subqueries of dynamic pruning.
+  private def textFileLocations: Seq[URI] =
+    if (!relation.isPartitioned) {
+      if (fileFormat == ReadFileFormat.TextReadFormat) {
+        relation.tableMeta.storage.locationUri.toSeq
+      } else {
+        Seq.empty
+      }
+    } else {
+      val tableInputFormatClass = tableDesc.getInputFileFormatClass
+      val formatCache =
+        collection.mutable.Map[(Class[_ <: InputFormat[_, _]], Option[String]), ReadFileFormat]()
+      basePrunedPartitions
+        .filter {
+          partition =>
+            val cls = partition.getInputFormatClass
+            val format =
+              if (cls == tableInputFormatClass) {
+                fileFormat
+              } else {
+                getReadFileFormatFromCache(cls, partition, formatCache)
+              }
+            format == ReadFileFormat.TextReadFormat
+        }
+        .map(_.getDataLocation.toUri)
     }
 
   override def getPartitions: Seq[Partition] = partitions
@@ -254,7 +294,10 @@ case class HiveTableScanExecTransformer(
       case ("serialization.null.format", v) => options += ("nullValue" -> v)
       case (_, _) =>
     }
-    options
+    options ++ properties.collect {
+      case (k, v) if TEXT_SERDE_PROPERTIES.contains(k) =>
+        (LocalFilesNode.HIVE_SERDE_PROPERTY_PREFIX + k) -> v
+    }
   }
 
   override def nodeName: String = s"NativeScan hive ${relation.tableMeta.qualifiedName}"
@@ -273,6 +316,26 @@ object HiveTableScanExecTransformer {
 
   private val NULL_VALUE: Char = 0x00
   private val DEFAULT_FIELD_DELIMITER: Char = 0x01
+  // The properties of org.apache.hadoop.hive.serde.serdeConstants that shape how a text table
+  // is read, passed to the backend under their Hive names. skip.header.line.count and
+  // skip.footer.line.count are not among them: Spark reads header and footer lines as rows.
+  val TEXT_SERDE_PROPERTIES: Set[String] = Set(
+    "serialization.lib",
+    "field.delim",
+    "serialization.format",
+    "collection.delim",
+    "colelction.delim",
+    "mapkey.delim",
+    "escape.delim",
+    "line.delim",
+    "serialization.null.format",
+    "serialization.last.column.takes.rest",
+    "serialization.escape.crlf",
+    "serialization.encoding",
+    "serialization.extend.nesting.levels",
+    "serialization.extend.additional.nesting.levels",
+    "timestamp.formats"
+  )
   val TEXT_INPUT_FORMAT_CLASS: Class[TextInputFormat] =
     Utils.classForName("org.apache.hadoop.mapred.TextInputFormat")
   val ORC_INPUT_FORMAT_CLASS: Class[OrcInputFormat] =

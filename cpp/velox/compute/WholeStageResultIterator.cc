@@ -251,7 +251,7 @@ WholeStageResultIterator::WholeStageResultIterator(
             std::nullopt /*tableBucketName*/,
             std::unordered_map<std::string, std::string>(),
             nullptr,
-            std::unordered_map<std::string, std::string>(),
+            scanInfo->hiveSerdeProperties,
             0,
             true,
             metadataColumn,

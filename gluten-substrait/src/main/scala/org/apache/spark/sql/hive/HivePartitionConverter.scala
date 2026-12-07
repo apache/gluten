@@ -149,6 +149,15 @@ class HivePartitionConverter(hadoopConf: Configuration, session: SparkSession)
       }
       .sortBy(_.length)(implicitly[Ordering[Long]].reverse)
 
+  /** The first codec of the files under the locations that is not in `supportedCodecs`. */
+  def unsupportedCompressionCodec(
+      locations: Seq[URI],
+      supportedCodecs: Set[String]): Option[String] =
+    listFiles(locations.map((_, InternalRow.empty))).iterator
+      .flatMap(SparkShimLoader.getSparkShims.getFileStatus(_).map(_._1.getPath))
+      .flatMap(path => Option(codecFactory.getCodec(path)).map(_.getClass.getSimpleName))
+      .find(!supportedCodecs.contains(_))
+
   def createFilePartition(tableLocation: URI): Seq[FilePartition] = {
     val selectedPartitions = listFiles(Seq((tableLocation, InternalRow.empty)))
     val maxSplitBytes = FilePartition.maxSplitBytes(session, selectedPartitions)
