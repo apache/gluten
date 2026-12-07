@@ -22,6 +22,7 @@ import org.apache.arrow.vector.{IntVector, ValueVector, VectorSchemaRoot}
 import org.apache.arrow.vector.types.{DateUnit, TimeUnit}
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
 import org.lance.FragmentMetadata
+import org.lance.spark.utils.BlobUtils
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.IOException
@@ -124,7 +125,7 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
       calls.add(s"released $size on ${Thread.currentThread().getName}")
   }
 
-  test("the write doesn't reserve task memory") {
+  test("the fragment writer doesn't reserve task memory") {
     val source = new RootAllocator()
     val reservations = new Reservations
     val task = new RootAllocator(reservations, Long.MaxValue)
@@ -135,8 +136,8 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     val struct = writer.lanceAllocator
     writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 1000, struct)))
     intercept[IOException](writer.finish())
-    // Lance still holds part of the batch, and the task's allocator counts it for the leak check.
-    assert(task.getAllocatedMemory > 0)
+    // Lance still holds part of the batch, so Velox can't free it yet.
+    assert(source.getAllocatedMemory > 0)
     writer.held.close()
     writer.close()
     assert(task.getAllocatedMemory == 0)
@@ -192,8 +193,6 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
         ArrowType.LargeList.INSTANCE,
         new ArrowType.Map(false),
         new ArrowType.FixedSizeList(4)),
-      // Blob v1 is committed as LargeBinary and v2 as a struct.
-      "Blob columns" -> Seq(ArrowType.LargeBinary.INSTANCE, ArrowType.Struct.INSTANCE),
       "Timestamps not in microseconds, dates in milliseconds" -> Seq(
         new ArrowType.Timestamp(TimeUnit.SECOND, "UTC"),
         new ArrowType.Timestamp(TimeUnit.MILLISECOND, "UTC"),
@@ -211,6 +210,20 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     for ((row, arrowTypes) <- fallbacks; arrowType <- arrowTypes) {
       val refusal = LanceColumnarBatchDataWriter.unexportableColumn(schema(field("c", arrowType)))
       assert(refusal.isDefined, s"$row: $arrowType is not refused")
+    }
+    // Blob columns: v1 is committed as LargeBinary and v2 as a struct, each marked in its metadata.
+    val blobs = Seq(
+      ArrowType.LargeBinary.INSTANCE ->
+        (BlobUtils.LANCE_ENCODING_BLOB_KEY -> BlobUtils.LANCE_ENCODING_BLOB_VALUE),
+      ArrowType.Struct.INSTANCE ->
+        (BlobUtils.ARROW_EXTENSION_NAME_KEY -> BlobUtils.ARROW_EXTENSION_BLOB_V2)
+    )
+    for ((arrowType, marker) <- blobs) {
+      val blob = new Field("c", new FieldType(true, arrowType, null, Map(marker).asJava), null)
+      val refusal = LanceColumnarBatchDataWriter.unexportableColumn(schema(blob))
+      assert(
+        refusal.exists(_.startsWith("Blob column c")),
+        s"Blob columns: $arrowType gives $refusal")
     }
     // lance-spark commits TimestampType in microseconds with a time zone.
     val timestamps = schema(field("t", new ArrowType.Timestamp(TimeUnit.MICROSECOND, "UTC")))
