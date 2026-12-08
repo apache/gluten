@@ -113,7 +113,13 @@ public class RexCallConverterFactory {
                   () -> new StringNumberCompareRexCallConverter("lessthanorequal"),
                   () -> new TimestampIntervalRexCallConverter("lessthanorequal"),
                   () -> new IntervalCompareRexCallConverter("interval_lessthanorequal"))),
-          Map.entry("PROCTIME", Arrays.asList(() -> new DefaultRexCallConverter("unix_timestamp"))),
+          // PROCTIME() materializes as a TIMESTAMP: the plan declares the
+          // column as TIMESTAMP (TIMESTAMP_LTZ) and every typed consumer
+          // downstream - the rank operator copying the column by its
+          // declared kind, a windowing descriptor over it - reads it as
+          // such. The unix_timestamp mapping returned a BIGINT instead.
+          Map.entry(
+              "PROCTIME", Arrays.asList(() -> new DefaultRexCallConverter("current_timestamp"))),
           Map.entry("OR", Arrays.asList(() -> new DefaultRexCallConverter("or"))),
           Map.entry("IS NOT NULL", Arrays.asList(() -> new DefaultRexCallConverter("isnotnull"))),
           Map.entry("IS NULL", Arrays.asList(() -> new DefaultRexCallConverter("isnull"))),
