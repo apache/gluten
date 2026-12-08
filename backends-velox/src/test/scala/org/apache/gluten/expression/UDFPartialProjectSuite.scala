@@ -471,8 +471,8 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
         assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
         val filters = getExecutedPlan(df).collect { case f: FilterExecTransformerBase => f }
         assert(filters.size == 2)
-        val (postFilters, preFilters) =
-          filters.partition(_.child.isInstanceOf[ColumnarPartialProjectExec])
+        val (preFilters, postFilters) =
+          filters.partition(_.child.isInstanceOf[BasicScanExecTransformer])
         assert(preFilters.size == 1 && preFilters.head.cond.isInstanceOf[And])
         assert(postFilters.size == 1 && postFilters.head.cond.isInstanceOf[AttributeReference])
     }
