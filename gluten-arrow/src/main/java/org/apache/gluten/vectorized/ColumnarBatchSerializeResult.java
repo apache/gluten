@@ -45,12 +45,12 @@ public class ColumnarBatchSerializeResult implements Serializable {
           serialized.stream()
               .map(JniUnsafeByteBuffer::toUnsafeByteArray)
               .collect(Collectors.toList());
-      sizeInBytes = offHeapData.stream().mapToInt(unsafe -> Math.toIntExact(unsafe.size())).sum();
+      sizeInBytes = offHeapData.stream().mapToLong(unsafe -> Math.toIntExact(unsafe.size())).sum();
     } else {
       onHeapData =
           serialized.stream().map(JniUnsafeByteBuffer::toByteArray).collect(Collectors.toList());
       offHeapData = null;
-      sizeInBytes = onHeapData.stream().mapToInt(bytes -> bytes.length).sum();
+      sizeInBytes = onHeapData.stream().mapToLong(bytes -> bytes.length).sum();
     }
   }
 
