@@ -228,9 +228,9 @@ public class StreamExecRank extends ExecNodeBase<RowData>
 
     // --- Begin Gluten-specific code changes ---
     // Translation guards, checked before any translation (every rejection
-    // fails loud with a "not supported" message): only the grouped TopN and
-    // Top1 shapes of an insert-only input (AppendFast) and a constant rank
-    // range reach the native operator.
+    // fails loud with a "not supported" message): only the grouped TopN,
+    // Top1 and FirstN shapes of an insert-only input (AppendFast) and a
+    // constant rank range reach the native operator.
     //
     // The bare LIMIT shape (ORDER BY ... LIMIT without an OVER window) rides
     // in through the StreamExecSortLimit subclass, which calls this same
@@ -258,18 +258,17 @@ public class StreamExecRank extends ExecNodeBase<RowData>
     final ConstantRankRange constantRange = (ConstantRankRange) rankRange;
     final int[] sortFields = sortSpec.getFieldIndices();
     final LogicalType[] sortFieldTypes = sortSpec.getFieldTypes(inputRowType);
-    // FirstN: a single proctime ascending sort key routes to the per-key
-    // counter branch in Flink (StreamExecRank there checks it before
-    // Top1); the PROCTIME mapping is out of this version's boundary, so
-    // the shape cannot stand here and is rejected.
-    if (sortFields.length == 1
-        && TypeCheckUtils.isProcTime(sortFieldTypes[0])
-        && sortSpec.getFieldSpec(0).getIsAscendingOrder()) {
-      throw new TableException(
-          "Gluten rank does not support the FirstN shape (a single proctime ascending "
-              + "sort key) in this version: the PROCTIME mapping it depends on is out "
-              + "of this version's boundary");
-    }
+    // FirstN identification, the same condition Flink's StreamExecRank
+    // checks ahead of Top1 (a single proctime ascending sort key routes to
+    // the per-key counter branch there): the result travels to the native
+    // side as the firstN plan flag - the velox type layer normalizes a
+    // proctime column to a plain timestamp, so the shape cannot be
+    // recognized again there. Identified here at the former guard position,
+    // the shape goes on through the remaining guards like every other.
+    final boolean firstN =
+        sortFields.length == 1
+            && TypeCheckUtils.isProcTime(sortFieldTypes[0])
+            && sortSpec.getFieldSpec(0).getIsAscendingOrder();
     // The rank window end rides on the int32 limit/count of the core TopN
     // child node below; a window past the int32 range is rejected here
     // instead of wrapping on the Java side and failing at the native plan
@@ -459,7 +458,8 @@ public class StreamExecRank extends ExecNodeBase<RowData>
             cacheSize,
             constantRange.getRankStart(),
             keyedStateSpec,
-            inputType);
+            inputType,
+            firstN);
     List<Integer> keyIndexes =
         Arrays.stream(partitionSpec.getFieldIndices()).boxed().collect(Collectors.toList());
     PartitionFunctionSpec keySelectorSpec = new HashPartitionFunctionSpec(inputType, keyIndexes);

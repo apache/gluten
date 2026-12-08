@@ -91,7 +91,7 @@ jobs:
           export folly_SOURCE=BUNDLED
           # TODO: point back to bigo-sg/velox4j (branch gluten-20260829) once the
           # presto-serde/byte[] JNI contract change lands upstream.
-          git clone -b rank-top1 https://github.com/sunshone/velox4j.git
+          git clone -b rank-firstn https://github.com/sunshone/velox4j.git
           cd velox4j
           git reset --hard $(cat $GITHUB_WORKSPACE/gluten-flink/velox4j-ref.txt)
           git apply $GITHUB_WORKSPACE/gluten-flink/patches/fix-velox4j.patch
