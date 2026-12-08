@@ -335,13 +335,19 @@ underlying bug is fixed so the test is enforced again.
 ## Running the comparison locally
 
 ```bash
-# after an sbt spark/test run that wrote delta/**/target/test-reports/*.xml
+# after an sbt spark/test run that wrote delta/spark/target/test-reports/TEST-*.xml
 python3 .github/workflows/util/delta-spark-ut/compare-test-results.py \
   --mode enforce \
-  --reports-dir delta \
+  --reports-dir delta/spark/target/test-reports \
   --known-failures .github/workflows/util/delta-spark-ut/known-failures.txt \
   --flaky-tests .github/workflows/util/delta-spark-ut/flaky-tests.txt \
   --failures-out /tmp/failures.txt --ran-out /tmp/ran.txt
+```
+
+Run the report-selection regression on Linux without building Spark or Delta:
+
+```bash
+python3 .github/workflows/util/delta-spark-ut/test-report-selection.py
 ```
 
 ## Running the suite locally

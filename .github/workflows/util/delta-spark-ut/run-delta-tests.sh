@@ -269,7 +269,8 @@ fi
 
 # A compile/launch failure leaves no reports at all. In that case the
 # gate would see zero failures and pass spuriously, so fail loudly.
-REPORT_COUNT=$(find . -path '*/target/test-reports/*.xml' 2>/dev/null | wc -l || true)
+REPORTS_DIR="$GITHUB_WORKSPACE/delta/spark/target/test-reports"
+REPORT_COUNT=$(find "$REPORTS_DIR" -type f -name 'TEST-*.xml' 2>/dev/null | wc -l || true)
 echo "Found ${REPORT_COUNT} JUnit XML report file(s)."
 if [ "${REPORT_COUNT}" -eq 0 ]; then
   echo "::error::sbt produced no test reports (exit ${SBT_EXIT}) -- likely a compile or launch failure, not test failures."
@@ -288,7 +289,7 @@ fi
 mkdir -p "$GITHUB_WORKSPACE/gate-out"
 python3 "$UTIL_DIR/compare-test-results.py" \
   --mode "$GATE_MODE" \
-  --reports-dir "$GITHUB_WORKSPACE/delta" \
+  --reports-dir "$REPORTS_DIR" \
   --known-failures "$UTIL_DIR/known-failures.txt" \
   --flaky-tests "$UTIL_DIR/flaky-tests.txt" \
   --flaky-error-patterns "$UTIL_DIR/flaky-error-patterns.txt" \
