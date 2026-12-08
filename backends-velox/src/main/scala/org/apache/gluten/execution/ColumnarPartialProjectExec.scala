@@ -168,11 +168,11 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
     val a2c = longMetric("arrow_to_velox_time")
     // Capture only the projection inputs and metrics in the task closure.
     val aliases = replacedAlias
+    val projectedSchema = ExpressionUtils.structFromAttributes(aliases.map(_.toAttribute))
     val inputAttributes = projectAttributes.toVector
     val inputIndices = projectIndexInChild.toArray
     child.executeColumnar().mapPartitions {
       batches =>
-        val projectedSchema = ExpressionUtils.structFromAttributes(aliases.map(_.toAttribute))
         val projectRow: InternalRow => InternalRow = {
           val projection = MutableProjection.create(aliases, inputAttributes)
           projection.initialize(TaskContext.getPartitionId())
