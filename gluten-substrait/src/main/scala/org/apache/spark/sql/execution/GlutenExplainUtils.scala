@@ -79,7 +79,7 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
       fallbackNodeToReason: mutable.HashMap[String, String]): Unit = {
     SparkShimLoader.getSparkShims.getOperatorId(p).foreach {
       opId =>
-        // e.g., 002 project, it is used to help analysis by `substring(4)`
+        // e.g., 002 project; the UI splits the ID and node name at the first space.
         val formattedNodeName = f"$opId%03d ${p.nodeName}"
         fallbackNodeToReason.put(formattedNodeName, reason)
     }

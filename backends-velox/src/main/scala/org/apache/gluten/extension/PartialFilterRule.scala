@@ -70,8 +70,9 @@ case class PartialFilterRule() extends Rule[SparkPlan] with PredicateHelper {
 
   private def tryAddColumnarPartialProjectExec(filter: FilterExec): SparkPlan = {
     val api = BackendsApiManager.getSparkPlanExecApiInstance
-    val (udfConditions, nativeConditions) = splitConjunctivePredicates(filter.condition)
-      .partition(ColumnarPartialProjectExec.containsUDFOrBlacklistExpression)
+    val conditions = splitConjunctivePredicates(filter.condition)
+    val nativeIndices = conditions.indices.filterNot(
+      i => ColumnarPartialProjectExec.containsUDFOrBlacklistExpression(conditions(i)))
 
     def reject(step: String, result: ValidationResult): SparkPlan = {
       val reason = result.reason().trim.stripPrefix("- ")
@@ -79,35 +80,40 @@ case class PartialFilterRule() extends Rule[SparkPlan] with PredicateHelper {
       filter
     }
 
-    val (preFilter, partialConditions) = if (nativeConditions.isEmpty) {
-      (filter.child, udfConditions)
+    def nativeFilter(indices: Seq[Int]) =
+      api.genFilterExecTransformer(indices.map(conditions).reduce(And), filter.child)
+
+    val (preFilter, preFilterIndices) = if (nativeIndices.isEmpty) {
+      (filter.child, Seq.empty[Int])
     } else {
-      val transformer = api.genFilterExecTransformer(nativeConditions.reduce(And), filter.child)
+      val transformer = nativeFilter(nativeIndices)
       if (transformer.doValidate().ok()) {
-        (transformer, udfConditions)
-      } else if (nativeConditions.size == 1) {
-        (filter.child, udfConditions ++ nativeConditions)
+        (transformer, nativeIndices)
       } else {
-        val (validNative, invalidNative) = nativeConditions.partition(
-          c => api.genFilterExecTransformer(c, filter.child).doValidate().ok())
-        if (validNative.isEmpty) {
-          (filter.child, udfConditions ++ invalidNative)
+        val validIndices =
+          if (nativeIndices.size == 1) Seq.empty[Int]
+          else nativeIndices.filter(i => nativeFilter(Seq(i)).doValidate().ok())
+        if (validIndices.isEmpty) {
+          (filter.child, Seq.empty[Int])
         } else {
-          val validTransformer =
-            api.genFilterExecTransformer(validNative.reduce(And), filter.child)
+          val validTransformer = nativeFilter(validIndices)
           val result = validTransformer.doValidate()
           if (!result.ok()) {
             return reject("native conditions", result)
           }
-          (validTransformer, udfConditions ++ invalidNative)
+          (validTransformer, validIndices)
         }
       }
     }
 
-    ColumnarPartialProjectExec.createForExpressions(partialConditions, preFilter) match {
+    // Keep the remaining conjuncts in their original order and evaluate them as one AND, so
+    // ColumnarPartialProjectExec short-circuits them on the JVM like vanilla Spark does.
+    val partialConditions = conditions.indices.filterNot(preFilterIndices.contains).map(conditions)
+
+    ColumnarPartialProjectExec
+      .createForExpressions(Seq(partialConditions.reduce(And)), preFilter) match {
       case Right((rewrittenConditions, partialProject)) =>
-        val postFilter =
-          api.genFilterExecTransformer(rewrittenConditions.reduce(And), partialProject)
+        val postFilter = api.genFilterExecTransformer(rewrittenConditions.head, partialProject)
         val postFilterResult = postFilter.doValidate()
         if (!postFilterResult.ok()) {
           return reject("rewritten conditions", postFilterResult)

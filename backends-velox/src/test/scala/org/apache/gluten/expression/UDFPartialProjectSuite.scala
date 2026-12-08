@@ -17,10 +17,11 @@
 package org.apache.gluten.expression
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, ProjectExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.catalyst.expressions.{And, AttributeReference, GreaterThan}
+import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, ArrayTransform, AttributeReference, GreaterThan, Size}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation, PushDownPredicates}
 import org.apache.spark.sql.execution.{FilterExec, ProjectExec}
 import org.apache.spark.sql.execution.GlutenImplicits._
@@ -176,6 +177,82 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   test("test plus_one with many columns in project") {
     runQueryAndCompare("SELECT plus_one(cast(l_orderkey as long)), hash(l_partkey) from lineitem") {
       checkGlutenPlan[ColumnarPartialProjectExec]
+    }
+  }
+
+  test("lambda expression with nullable arrays uses partial project") {
+    withTable("partial_project_arrays") {
+      sql("""CREATE TABLE partial_project_arrays
+            |(id BIGINT, items ARRAY<BIGINT>, extra BIGINT) USING PARQUET""".stripMargin)
+      sql("""INSERT INTO partial_project_arrays VALUES
+            |(1, array(1L, CAST(NULL AS BIGINT), 3L), 10), (2, array(), 20), (3, NULL, 30)
+            |""".stripMargin)
+      Seq("true", "false").foreach {
+        nativeValidation =>
+          withSQLConf(
+            GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true",
+            GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> nativeValidation) {
+            runQueryAndCompare("""SELECT plus_one(id),
+                                 |       transform(items, x -> x + 1) AS native_items,
+                                 |       transform(items, x -> plus_one(x)) AS jvm_items,
+                                 |       hash(extra)
+                                 |FROM partial_project_arrays""".stripMargin) {
+              df =>
+                checkGlutenPlan[ColumnarPartialProjectExec](df)
+                val nativeTransforms = getExecutedPlan(df).collect {
+                  case p: ProjectExecTransformer =>
+                    p.projectList.filter(_.exists(_.isInstanceOf[ArrayTransform])).map(_.name)
+                }.flatten
+                assert(nativeTransforms == Seq("native_items"))
+            }
+          }
+      }
+
+      withSQLConf(
+        GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true",
+        GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> "true") {
+        // A non-literal sequence step is rejected by Velox, so the entire transform falls back.
+        runQueryAndCompare("""SELECT size(transform(items, x -> sequence(1L, 10L, x))), hash(extra)
+                             |FROM partial_project_arrays""".stripMargin) {
+          df =>
+            checkGlutenPlan[ColumnarPartialProjectExec](df)
+            assert(getExecutedPlan(df).exists {
+              case p: ProjectExecTransformer =>
+                p.projectList.exists {
+                  case Alias(Size(_: AttributeReference, _), _) => true
+                  case _ => false
+                }
+              case _ => false
+            })
+        }
+      }
+    }
+  }
+
+  test("lambda expression with null map values uses partial project") {
+    withTable("partial_project_maps") {
+      sql("""CREATE TABLE partial_project_maps
+            |(m MAP<INT, BIGINT>, extra BIGINT) USING PARQUET""".stripMargin)
+      sql("""INSERT INTO partial_project_maps VALUES
+            |(map(1, 10L, 2, CAST(NULL AS BIGINT)), 20L)""".stripMargin)
+
+      withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true") {
+        val df = sql("""SELECT transform_values(m, (k, v) -> plus_one(v)), extra + 1L
+                       |FROM partial_project_maps""".stripMargin)
+        checkAnswer(df, Row(Map(1 -> Long.box(11L), 2 -> null), 21L))
+        checkGlutenPlan[ColumnarPartialProjectExec](df)
+      }
+    }
+  }
+
+  test("nested lambda with UDF and captured columns uses partial project") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true") {
+      runQueryAndCompare("""SELECT transform(array(l_orderkey),
+                           |         x -> transform(array(x, x + 1),
+                           |           y -> plus_one(x + y + l_suppkey))), hash(l_partkey)
+                           |FROM lineitem""".stripMargin) {
+        checkGlutenPlan[ColumnarPartialProjectExec]
+      }
     }
   }
 
@@ -394,7 +471,20 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
         assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
         val filters = getExecutedPlan(df).collect { case f: FilterExecTransformerBase => f }
         assert(filters.size == 2)
-        assert(filters.forall(_.cond.isInstanceOf[And]))
+        val (postFilters, preFilters) =
+          filters.partition(_.child.isInstanceOf[ColumnarPartialProjectExec])
+        assert(preFilters.size == 1 && preFilters.head.cond.isInstanceOf[And])
+        assert(postFilters.size == 1 && postFilters.head.cond.isInstanceOf[AttributeReference])
+    }
+  }
+
+  test("udf conditions in filter short-circuit in order") {
+    runQueryAndCompare(
+      "SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 6 AND " +
+        "fail_if_le_five(l_orderkey)") {
+      df =>
+        checkGlutenPlanCount[ColumnarPartialProjectExec](df, 1)
+        assert(getExecutedPlan(df).collect { case f: FilterExec => f }.isEmpty)
     }
   }
 
@@ -513,16 +603,6 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
     }
   }
 
-  test("partial project for filter can be disabled") {
-    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_FILTER.key -> "false") {
-      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
-        df =>
-          assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
-          assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
-      }
-    }
-  }
-
   test("partial project for filter is disabled with columnar filter") {
     withSQLConf(GlutenConfig.COLUMNAR_FILTER_ENABLED.key -> "false") {
       runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
@@ -534,9 +614,7 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   }
 
   test("partial project for filter is disabled with partial project") {
-    withSQLConf(
-      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false",
-      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_FILTER.key -> "true") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false") {
       runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
         df =>
           assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
