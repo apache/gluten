@@ -32,6 +32,12 @@ object VeloxNativeErrorTranslator extends Logging {
   // Velox's message when a char or varchar value is longer than its declared length.
   private val CharVarcharLengthExceeded = "Exceeds allowed length limitation: (\\d+)".r
 
+  // Velox's message when raise_error fails, which assert_true also calls. The Context line names
+  // the expression that failed, and the Reason line, absent for an empty message, is the message.
+  private val RaiseErrorFailed =
+    ("(?m)^Error Code: INVALID_ARGUMENT\n(?:Reason: ([\\s\\S]*?)\n)?Retriable: False\n" +
+      "Context: (?:Top-level Expression: )?raise_error\\(").r
+
   // Velox's messages when a map has a duplicate key: "Duplicate map key was found: <key>", and
   // "Duplicate map key <key> was found." from map_concat.
   private val DuplicatedMapKey =
@@ -58,6 +64,7 @@ object VeloxNativeErrorTranslator extends Logging {
       message =>
         toSchemaException(message, error)
           .orElse(toCharVarcharLengthException(message, error))
+          .orElse(toUserRaisedException(message, error))
           .orElse(toDuplicatedMapKeyException(message, error))
           .orElse(toInvalidBitPositionException(message, error))
           .orElse(toNotNullAssertViolation(message, error))
@@ -98,6 +105,29 @@ object VeloxNativeErrorTranslator extends Logging {
           new SparkRuntimeException(
             "EXCEED_LIMIT_LENGTH",
             Map("limit" -> limit),
+            error,
+            Array.empty[QueryContext],
+            "")
+        }
+    }
+  }
+
+  // Translates a Velox raise_error failure into the exception Spark's raise_error throws.
+  private def toUserRaisedException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    RaiseErrorFailed.findFirstMatchIn(message).map {
+      m =>
+        // raise_error(NULL) gives Velox an empty message, so no Reason line means a null message.
+        val errorMessage = m.group(1)
+        if (!SparkVersionUtil.gteSpark40) {
+          // Spark 3.x has no USER_RAISED_EXCEPTION error class and throws a plain RuntimeException.
+          new RuntimeException(errorMessage, error)
+        } else {
+          // Builds the exception QueryExecutionErrors.raiseError builds for USER_RAISED_EXCEPTION.
+          new SparkRuntimeException(
+            "USER_RAISED_EXCEPTION",
+            Map("errorMessage" -> Option(errorMessage).getOrElse("null")),
             error,
             Array.empty[QueryContext],
             "")
