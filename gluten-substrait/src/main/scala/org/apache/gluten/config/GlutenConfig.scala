@@ -1622,7 +1622,7 @@ object GlutenConfig extends ConfigRegistry {
           "evaluates the offload-able expressions in native, " +
           "phase two preserves the output from phase one and evaluates the remaining " +
           "non-offload-able expressions using vanilla Spark projections. Also applies to " +
-          "filters whose conditions contain UDFs or blacklisted expressions")
+          "filters whose conditions contain UDFs or blacklisted expressions.")
       .booleanConf
       .createWithDefault(true)
 
