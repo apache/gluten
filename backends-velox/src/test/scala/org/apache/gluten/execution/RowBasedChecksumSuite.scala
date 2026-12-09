@@ -31,6 +31,8 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")
       .set("spark.sql.shuffle.orderIndependentChecksum.enabled", "true")
+      // ANSI mode is on by default since Spark 4.0, and Gluten falls back to vanilla Spark under it
+      // (spark.gluten.sql.ansiFallback.enabled), so the plan would have no columnar shuffle.
       .set("spark.sql.ansi.enabled", "false")
       // Shuffle file cleanup at the end of a query also unregisters the shuffle from the
       // MapOutputTracker in local mode, which drops the checksums that the test reads.

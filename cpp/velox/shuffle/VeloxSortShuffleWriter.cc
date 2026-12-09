@@ -73,8 +73,7 @@ VeloxSortShuffleWriter::VeloxSortShuffleWriter(
     : VeloxShuffleWriter(numPartitions, partitionWriter, options, memoryManager),
       useRadixSort_(options->useRadixSort),
       initialSortBufferSize_(options->initialSortBufferSize),
-      diskWriteBufferSize_(options->diskWriteBufferSize),
-      rowBasedChecksumEnabled_(options->rowBasedChecksumEnabled) {}
+      diskWriteBufferSize_(options->diskWriteBufferSize) {}
 
 arrow::Status VeloxSortShuffleWriter::write(std::shared_ptr<ColumnarBatch> cb, int64_t memLimit) {
   writtenBytes_ = 0;
@@ -97,12 +96,7 @@ arrow::Status VeloxSortShuffleWriter::stop() {
   pages_.clear();
   pageAddresses_.clear();
   RETURN_NOT_OK(partitionWriter_->stop(&metrics_, writtenBytes_));
-  if (rowBasedChecksumEnabled_) {
-    metrics_.rowBasedChecksums.resize(numPartitions_);
-    for (auto pid = 0; pid < numPartitions_; ++pid) {
-      metrics_.rowBasedChecksums[pid] = combineRowBasedChecksum(checksumXor_[pid], checksumSum_[pid]);
-    }
-  }
+  populateRowBasedChecksums();
   return arrow::Status::OK();
 }
 
@@ -126,10 +120,7 @@ arrow::Status VeloxSortShuffleWriter::init() {
   // memory overhead. To align with Spark, we use arrow::default_memory_pool() to avoid counting these memory in Gluten.
   ARROW_ASSIGN_OR_RAISE(sortedBuffer_, arrow::AllocateBuffer(diskWriteBufferSize_, arrow::default_memory_pool()));
   sortedBufferPtr_ = sortedBuffer_->mutable_data();
-  if (rowBasedChecksumEnabled_) {
-    checksumXor_.resize(numPartitions_, 0);
-    checksumSum_.resize(numPartitions_, 0);
-  }
+  initRowBasedChecksums();
   return arrow::Status::OK();
 }
 
@@ -247,13 +238,11 @@ arrow::Status VeloxSortShuffleWriter::insertRows(
   }
   compact.serialize(offset, size, offsets.data(), currentPage_);
   if (rowBasedChecksumEnabled_) {
-    // Hash the serialized rows, so the checksum doesn't depend on the row order within a partition.
+    // Hash each serialized row into the checksum of its partition.
     for (auto i = 0; i < size; ++i) {
       auto row = offset + i;
-      auto pid = row2Partition_[row];
-      auto hash = static_cast<int64_t>(XXH64(currentPage_ + offsets[i], rowSize_[row], 0));
-      checksumXor_[pid] ^= hash;
-      checksumSum_[pid] += hash;
+      updateRowBasedChecksum(
+          row2Partition_[row], static_cast<int64_t>(XXH64(currentPage_ + offsets[i], rowSize_[row], 0)));
     }
   }
   return arrow::Status::OK();

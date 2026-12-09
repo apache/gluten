@@ -131,11 +131,6 @@ class VeloxSortShuffleWriter final : public VeloxShuffleWriter {
   int64_t c2rTime_{0};
   int64_t sortTime_{0};
   bool stopped_{false};
-
-  // Row-based checksum state (per-partition XOR + SUM of the row hashes).
-  bool rowBasedChecksumEnabled_{false};
-  std::vector<int64_t> checksumXor_;
-  std::vector<int64_t> checksumSum_;
 };
 
 } // namespace gluten
