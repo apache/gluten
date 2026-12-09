@@ -20,16 +20,18 @@ import org.apache.gluten.backendsapi.velox.VeloxBatchType
 import org.apache.gluten.extension.columnar.transition.Transitions
 
 import org.apache.spark.sql.{AnalysisException, Dataset, SparkSession}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeSet, BindReferences}
+import org.apache.spark.sql.catalyst.optimizer.ComputeCurrentTime
 import org.apache.spark.sql.catalyst.types.DataTypeUtils
 import org.apache.spark.sql.delta.actions.{AddFile, FileAction}
-import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
+import org.apache.spark.sql.delta.constraints.{CheckDeltaInvariant, Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
 import org.apache.spark.sql.delta.files.{DeltaFileFormatWriter, GlutenDeltaFileFormatWriter, TransactionalWrite}
 import org.apache.spark.sql.delta.hooks.AutoCompact
 import org.apache.spark.sql.delta.perf.{DeltaOptimizedWriterExec, GlutenDeltaOptimizedWriterExec}
 import org.apache.spark.sql.delta.schema.{EmptySchemaWriteException, InnerInvariantViolationException}
 import org.apache.spark.sql.delta.shims.VariantShreddingShims
 import org.apache.spark.sql.delta.sources.DeltaSQLConf
-import org.apache.spark.sql.delta.util.TableParquetVersionOption
+import org.apache.spark.sql.delta.util.{AnalysisHelper, TableParquetVersionOption}
 import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
@@ -180,7 +182,7 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
             GlutenDeltaFileFormatWriter.write(
               sparkSession = spark,
               plan =
-                glutenPhysicalPlan(spark, empty2NullPlan, constraints, isOptimize, writeOptions),
+                glutenPhysicalPlan(spark, checkInvariants, constraints, isOptimize, writeOptions),
               fileFormat = new GlutenDeltaParquetFileFormat(protocol, metadata),
               committer = committer,
               outputSpec = outputSpec,
@@ -280,19 +282,23 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
 
   /**
    * The plan the Velox writer consumes: Delta's plan made columnar. The invariant checker is left
-   * out when there are no constraints, to avoid the transitions around it. When every constraint is
-   * a top-level NOT NULL, [[GlutenDeltaInvariantCheckerExec]] checks them on the Velox batches.
+   * out when there are no constraints, to avoid the transitions around it. Otherwise
+   * [[GlutenDeltaInvariantCheckerExec]] checks them on the Velox batches.
+   *
+   * @param checkInvariants
+   *   Delta's checker of `constraints` on its Empty2Null plan, whose checks are reused
    */
   private def glutenPhysicalPlan(
       spark: SparkSession,
-      empty2NullPlan: SparkPlan,
+      checkInvariants: DeltaInvariantCheckerExec,
       constraints: Seq[Constraint],
       isOptimize: Boolean,
       writeOptions: Option[DeltaOptions]): SparkPlan = {
+    val empty2NullPlan = checkInvariants.child
     val maybeCheckInvariants = if (constraints.isEmpty) {
       empty2NullPlan
     } else {
-      DeltaInvariantCheckerExec(spark, empty2NullPlan, constraints)
+      checkInvariants
     }
     def toVeloxPlan(plan: SparkPlan): SparkPlan = plan match {
       case aqe: AdaptiveSparkPlanExec =>
@@ -300,10 +306,19 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
         aqe.copy(supportsColumnar = true)
       case _ => Transitions.toBatchPlan(plan, VeloxBatchType)
     }
+    // Check the constraints on the Velox batches: top-level NOT NULL constraints natively, and any
+    // others with Delta's checks on the columns they reference.
     val nativeInvariantChecker =
-      GlutenDeltaInvariantChecker.create(empty2NullPlan.output, constraints)
+      GlutenDeltaInvariantChecker
+        .create(empty2NullPlan.output, constraints)
+        .orElse(GlutenOptimisticTransaction
+          .referencedColumnsChecker(empty2NullPlan.output, checkInvariants.constraints))
     val veloxPlan = nativeInvariantChecker match {
-      case Some(checker) => GlutenDeltaInvariantCheckerExec(toVeloxPlan(empty2NullPlan), checker)
+      case Some(checker) =>
+        // Delta's Empty2Null projection on the string partition columns also runs natively.
+        GlutenDeltaInvariantCheckerExec(
+          GlutenDeltaEmpty2Null.toVeloxPlan(empty2NullPlan, spark.sessionState.conf, toVeloxPlan),
+          checker)
       case None => toVeloxPlan(maybeCheckInvariants)
     }
     // No need to plan optimized write if the write command is OPTIMIZE, which aims to produce
@@ -342,5 +357,30 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     writeOptions
       .flatMap(_.optimizeWrite)
       .getOrElse(TransactionalWrite.shouldOptimizeWrite(metadata, sessionConf))
+  }
+}
+
+private[delta] object GlutenOptimisticTransaction {
+
+  /**
+   * A checker that runs Delta's `invariantChecks` on the columns of `output` they reference, as
+   * DeltaInvariantCheckerExec runs them on whole rows, or None if there are no checks.
+   */
+  private[delta] def referencedColumnsChecker(
+      output: Seq[Attribute],
+      invariantChecks: Seq[CheckDeltaInvariant]): Option[GlutenDeltaInvariantChecker] = {
+    if (invariantChecks.isEmpty) {
+      return None
+    }
+    // Resolve current_date()/current_time() for all checks together, as DeltaInvariantCheckerExec
+    // does.
+    val checks = ComputeCurrentTime(AnalysisHelper.FakeLogicalPlan(invariantChecks, Nil))
+      .expressions
+    // A check's children include the extractors that build a CHECK violation's message.
+    val references = AttributeSet(checks.flatMap(_.references))
+    val columns = output.filter(references.contains)
+    Some(
+      GlutenDeltaInvariantChecker
+        .forColumns(output, columns, checks.map(BindReferences.bindReference(_, columns))))
   }
 }
