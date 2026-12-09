@@ -310,6 +310,20 @@ TEST_F(SparkFunctionTest, expressionLevelLegacyCastIgnoresSessionAnsiOn) {
   facebook::velox::test::assertEqualVectors(makeFlatVector<int8_t>({-121}), evaluate(legacyCast, input));
 }
 
+TEST_F(SparkFunctionTest, legacyTranslateNulReplacement) {
+  const std::string nul(1, '\0');
+  const std::string nulZ("\0Z", 2);
+  const auto translate = [&](const std::string& input, const std::string& matching, const std::string& replacement) {
+    return evaluateOnce<std::string>(
+        "translate_legacy(c0, c1, c2)", std::optional(input), std::optional(matching), std::optional(replacement));
+  };
+
+  EXPECT_EQ(translate("A", "A", nul), "");
+  EXPECT_EQ(translate("é", "é", nul), "");
+  EXPECT_EQ(translate("Aé", "Aé", nulZ), "Z");
+  EXPECT_EQ(translate("AB", "AB", "X"), "X");
+}
+
 // Spark GetMapValue is emitted as get_map_value and registered through the
 // function overlay as a map-only, pushdown-capable subscript, so that
 // Expr::extractSubfields() yields m["k"] instead of the bare column path. This
