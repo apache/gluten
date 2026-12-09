@@ -667,8 +667,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     val conf = GlutenConfig.get
     // Celeborn also auto-selects sort-based shuffle when the partitioning / output size crosses
     // the same thresholds as the local columnar shuffle, so that wide / many-partition Celeborn
-    // jobs don't get stuck with the hash writer. This restores the behaviour that was present
-    // before #10244 split the celeborn branch out of the threshold check.
+    // jobs don't get stuck with the hash writer.
     val preferSortShuffle = partitioning != SinglePartition &&
       (partitioning.numPartitions >= GlutenConfig.get.columnarShuffleSortPartitionsThreshold ||
         output.size >= GlutenConfig.get.columnarShuffleSortColumnsThreshold)
