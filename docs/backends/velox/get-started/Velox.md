@@ -123,8 +123,11 @@ Build the Velox backend with
 containing `PaimonConfig.cmake`. Make the SDK libraries available to the driver and executors.
 
 Set `spark.gluten.paimon.native.cpp.source.enabled=true` to enable the SDK for batch reads.
-Spark's Paimon connector selects the snapshot and plans the splits. Gluten prefers the existing
-Parquet or ORC reader for raw-convertible splits, including supported positional deletion vectors.
+Spark's Paimon connector selects the snapshot and plans the splits. Dynamic partition pruning
+filters those splits even if a new snapshot is committed during the query. Gluten prefers the
+existing Parquet or ORC reader for raw-convertible splits, including supported positional deletion
+vectors. Both readers can read an increase in decimal precision with the same scale. ORC also
+requires both precisions to use the same 64-bit or 128-bit representation.
 Splits requiring primary-key merging or field-ID mapping use the SDK. If a required split cannot
 be read natively, Spark uses its Paimon reader for the scan. Gluten's ANSI fallback still applies.
 Disabling Velox ORC scanning also disables SDK reads of ORC splits.
@@ -135,8 +138,8 @@ The SDK uses `spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the
 unless the table or query sets `read.batch-size` or `parquet.read.executor.thread-count`.
 
 Gluten uses the Java reader for ORC `TIME`, primary-key merges that read `TIME`, and legacy ORC
-`TIMESTAMP_LTZ` footers that SDK 0.4 cannot decode. ORC columns with timestamp precision above
-six also use Java because the SDK's nanosecond representation covers a shorter date range.
+`TIMESTAMP_LTZ` footers that SDK 0.4 cannot decode. When the SDK would read Parquet INT96 or
+ORC timestamps with precision above six, Gluten uses Java to cover Spark's full date range.
 Queries that need the contents of inline BLOB descriptors and primary-key merges that require
 an unsupported field aggregate use Java. Spark compares timestamps at microsecond
 precision. With Paimon Java 1.4.1, split pruning on sub-microsecond timestamps can omit matches
