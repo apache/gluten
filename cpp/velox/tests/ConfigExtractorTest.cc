@@ -26,6 +26,7 @@
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
 #include "velox/functions/sparksql/SparkQueryConfig.h"
+#include "velox/parse/TypeResolver.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
 
 using namespace facebook::velox;
@@ -112,6 +113,7 @@ class QueryConfigIteratorTest : public ::testing::Test, public test::VectorTestB
  protected:
   static void SetUpTestSuite() {
     VeloxBackend::create(AllocationListener::noop(), {{kSessionTimezone, "UTC"}});
+    parse::registerTypeResolver();
   }
 
   static void TearDownTestSuite() {
