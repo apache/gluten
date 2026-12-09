@@ -673,7 +673,10 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         output.size >= GlutenConfig.get.columnarShuffleSortColumnsThreshold)
     // todo: remove isUseCelebornShuffleManager here
     if (conf.isUseCelebornShuffleManager) {
-      if (conf.celebornShuffleWriterType == ReservedKeys.GLUTEN_SORT_SHUFFLE_WRITER || preferSortShuffle) {
+      if (
+        conf.celebornShuffleWriterType == ReservedKeys.GLUTEN_SORT_SHUFFLE_WRITER ||
+        preferSortShuffle
+      ) {
         if (conf.useCelebornRssSort) {
           RssSortShuffleWriterType
         } else if (partitioning != SinglePartition) {
