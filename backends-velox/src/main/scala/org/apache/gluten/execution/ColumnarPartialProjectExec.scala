@@ -291,7 +291,7 @@ object ColumnarPartialProjectExec {
     ExpressionMappings.blacklistExpressionMap.contains(e.getClass)
   }
 
-  private def containsUDFOrBlacklistExpression(expr: Expression): Boolean = {
+  def containsUDFOrBlacklistExpression(expr: Expression): Boolean = {
     if (expr == null) return false
     expr match {
       case _: ScalaUDF => true
@@ -317,6 +317,8 @@ object ColumnarPartialProjectExec {
     case _: CaseWhen => true
     case _: NaNvl => true
     case _: Coalesce => true
+    case _: And => true
+    case _: Or => true
     case _ => false
   }
 
@@ -502,5 +504,27 @@ object ColumnarPartialProjectExec {
     val partialProject =
       ColumnarPartialProjectExec(original.projectList, original.child)(replacedAlias.toSeq)
     ProjectExecTransformer(newProjectList, partialProject)
+  }
+
+  /**
+   * Builds a partial project over `child` that evaluates the non-offload-able parts of `exprs`.
+   * Returns the rewritten `exprs`, which reference the partial project output, and the partial
+   * project, or the validation result if the partial project fails validation.
+   */
+  def createForExpressions(
+      exprs: Seq[Expression],
+      child: SparkPlan): Either[ValidationResult, (Seq[Expression], ColumnarPartialProjectExec)] = {
+    val aliases = exprs.zipWithIndex.map { case (e, i) => Alias(e, s"_partial_input$i")() }
+    val transformer = create(ProjectExec(child.output ++ aliases, child))
+    val partialProject = transformer.child.asInstanceOf[ColumnarPartialProjectExec]
+    val result = partialProject.doValidate()
+    if (!result.ok()) {
+      return scala.util.Left(result)
+    }
+    val rewritten = transformer.projectList.takeRight(aliases.size).map {
+      case a: Alias => a.child
+      case other => other
+    }
+    scala.util.Right((rewritten, partialProject))
   }
 }
