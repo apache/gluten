@@ -118,21 +118,21 @@ private[execution] class PaimonReadPlanner(
     })
   }
 
-  // SDK 0.4 decodes high-precision ORC timestamps and Parquet INT96 as signed 64-bit nanos.
-  // Spark's Paimon ReadBuilder drops the statistics that could establish a safe date range.
-  private val nanosFields = TrieMap.empty[(Long, Boolean), Set[String]]
+  private val timestampFields = TrieMap.empty[(Long, Boolean, Boolean), Set[String]]
 
-  private def readsNanos(file: DataFileMeta, merge: Boolean): Boolean = {
-    val fields = nanosFields.getOrElseUpdate(
-      (file.schemaId(), merge), {
+  private def readsUnsupportedTimestamp(file: DataFileMeta, merge: Boolean): Boolean = {
+    val orc = file.fileFormat().equalsIgnoreCase("orc")
+    if (!orc && !file.fileFormat().equalsIgnoreCase("parquet")) return false
+    val fields = timestampFields.getOrElseUpdate(
+      (file.schemaId(), merge, orc), {
         val physical = fileType(file.schemaId())
         val names = if (merge) mergeNames else readNames
         names.iterator.map(rowType.getField).filter(f => physical.containsField(f.id())).flatMap {
           logical =>
             val stored = physical.getField(logical.id())
             if (
-              PaimonReadPlanner.hasNanos(stored.`type`()) || PaimonReadPlanner.hasNanos(
-                logical.`type`())
+              PaimonReadPlanner.requiresJavaTimestamp(stored.`type`(), orc) ||
+              PaimonReadPlanner.requiresJavaTimestamp(logical.`type`(), orc)
             ) {
               Some(stored.name())
             } else None
@@ -162,10 +162,8 @@ private[execution] class PaimonReadPlanner(
               s"Paimon SDK file format is unavailable or disabled (enabled formats: ${formats.toSeq.sorted.mkString(", ")})."
             case file if file.fileFormat().equalsIgnoreCase("orc") && projectedTime =>
               "Paimon SDK 0.4 cannot read ORC TIME fields."
-            case file
-                if (file.fileFormat().equalsIgnoreCase("orc") ||
-                  file.fileFormat().equalsIgnoreCase("parquet")) && readsNanos(file, merge) =>
-              s"Paimon SDK 0.4 cannot safely decode high-precision ${file.fileFormat()} timestamps over Spark's full range."
+            case file if readsUnsupportedTimestamp(file, merge) =>
+              s"Paimon SDK 0.4 cannot decode the requested ${file.fileFormat()} timestamp over Spark's full date range."
             // The SDK opens the complete ORC footer before it applies the requested projection.
             case file
                 if file.fileFormat().equalsIgnoreCase("orc") && legacyOrcLtz &&
@@ -276,11 +274,15 @@ private[execution] object PaimonReadPlanner {
     "theta_sketch"
   )
 
-  private def hasNanos(t: DataType): Boolean = t match {
-    case ts: TimestampType => ts.getPrecision > 6
+  // The SDK and Java ORC readers can apply different historical offsets for the writer's zone
+  // to wall-clock timestamps. Spark's Paimon splits omit the statistics needed to bound the dates.
+  // Both ORC and Parquet INT96 can also overflow the SDK's signed 64-bit nanosecond timestamps.
+  private def requiresJavaTimestamp(t: DataType, orc: Boolean): Boolean = t match {
+    case ts: TimestampType => orc || ts.getPrecision > 6
     case ts: LocalZonedTimestampType => ts.getPrecision > 6
     case _ =>
-      t.is(DataTypeFamily.CONSTRUCTED) && DataTypeChecks.getNestedTypes(t).asScala.exists(hasNanos)
+      t.is(DataTypeFamily.CONSTRUCTED) &&
+      DataTypeChecks.getNestedTypes(t).asScala.exists(requiresJavaTimestamp(_, orc))
   }
 
   // External data and deletion files may use a different filesystem from the table.
