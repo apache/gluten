@@ -50,7 +50,10 @@
 #ifdef ENABLE_S3
 #include "filesystem/GlutenS3FileSystem.h"
 #endif
+#include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
+#include "jni/VeloxInputIterator.h"
+#include "jni/VeloxJavaException.h"
 #include "memory/GlutenBufferedInputBuilder.h"
 #include "operators/functions/SparkExprToSubfieldFilterParser.h"
 #include "operators/plannodes/RowVectorStream.h"
@@ -60,7 +63,7 @@
 #include "utils/VeloxWriterUtils.h"
 #include "velox/common/caching/SsdCache.h"
 #include "velox/common/file/FileSystems.h"
-#include "velox/connectors/hive/BufferedInputBuilder.h"
+#include "velox/connectors/common/BufferedInputBuilder.h"
 #include "velox/connectors/hive/HiveConnector.h"
 #include "velox/connectors/hive/HiveDataSource.h"
 #include "velox/connectors/hive/iceberg/IcebergConnector.h"
@@ -127,6 +130,10 @@ void veloxThreadManagerReleaser(ThreadManager* threadManager) {
   delete threadManager;
 }
 
+void registerVeloxExceptionUnwrapper() {
+  static const JniExceptionUnwrapperRegistration registration(unwrapVeloxException);
+}
+
 bool hasCudaDevice() {
 #ifdef GLUTEN_ENABLE_GPU
   int count = 0;
@@ -160,10 +167,12 @@ void VeloxBackend::init(
 
   globalMemoryManager_ = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, std::move(listener), *backendConf_);
 
-  // Register factories.
+  // Register backend factories and JNI hooks.
   MemoryManager::registerFactory(kVeloxBackendKind, veloxMemoryManagerFactory, veloxMemoryManagerReleaser);
   ThreadManager::registerFactory(kVeloxBackendKind, veloxThreadManagerFactory, veloxThreadManagerReleaser);
   Runtime::registerFactory(kVeloxBackendKind, veloxRuntimeFactory, veloxRuntimeReleaser);
+  registerJniInputIteratorFactory(kVeloxBackendKind, createVeloxJniInputIterator);
+  registerVeloxExceptionUnwrapper();
 
   if (backendConf_->get<bool>(kDebugModeEnabled, false)) {
     LOG(INFO) << "VeloxBackend config:" << printConfig(backendConf_->rawConfigs());
@@ -279,12 +288,14 @@ void VeloxBackend::init(
   velox::parquet::registerParquetReaderFactory();
   velox::dwio::common::registerWriterFactory(std::make_shared<GlutenParquetWriterFactory>());
   velox::orc::registerOrcReaderFactory();
-  velox::exec::ExprToSubfieldFilterParser::registerParser(std::make_unique<SparkExprToSubfieldFilterParser>(
-      backendConf_->get<bool>(kScanBloomFilterPushdownEnabled, kScanBloomFilterPushdownEnabledDefault)));
-  velox::connector::hive::BufferedInputBuilder::registerBuilder(std::make_shared<GlutenBufferedInputBuilder>());
+  velox::connector::BufferedInputBuilder::registerBuilder(std::make_shared<GlutenBufferedInputBuilder>());
 
   // Register Velox functions
   registerAllFunctions();
+  // Must follow registerAllFunctions(): velox::functions::sparksql::registerFunctions() registers Velox's
+  // Spark parser, which would otherwise replace Gluten's.
+  velox::exec::ExprToSubfieldFilterParser::registerParser(std::make_unique<SparkExprToSubfieldFilterParser>(
+      backendConf_->get<bool>(kScanBloomFilterPushdownEnabled, kScanBloomFilterPushdownEnabledDefault)));
   if (!facebook::velox::isRegisteredVectorSerde()) {
     // serde, for spill
     facebook::velox::serializer::presto::PrestoVectorSerde::registerVectorSerde();
@@ -322,6 +333,7 @@ void VeloxBackend::init(
   LOG(INFO) << "Setting global Velox memory manager with capacity: " << memoryManagerCapacity;
   facebook::velox::memory::MemoryManager::Options options;
   options.allocatorCapacity = memoryManagerCapacity;
+  options.mallocContiguousEnabled = backendConf_->get<bool>(kMallocContiguousEnabled, kMallocContiguousEnabledDefault);
   facebook::velox::memory::initializeMemoryManager(options);
 
   // local cache persistent relies on the cache pool from root memory pool so we need to init this
@@ -397,9 +409,17 @@ void VeloxBackend::initCache() {
     uint64_t memCacheSize = backendConf_->get<uint64_t>(kVeloxMemCacheSize, kVeloxMemCacheSizeDefault);
     uint64_t ssdCacheSize = backendConf_->get<uint64_t>(kVeloxSsdCacheSize, kVeloxSsdCacheSizeDefault);
 
-    velox::memory::MmapAllocator::Options options;
+    velox::memory::MemoryAllocator::Options options;
     options.capacity = memCacheSize;
-    cacheAllocator_ = std::make_shared<velox::memory::MmapAllocator>(options);
+    // MmapAllocator tracks memory in 4 KB pages and refuses to start when the system page size differs (e.g. 64 KB
+    // pages on aarch64 kernels); fall back to MallocAllocator there.
+    if (velox::memory::MmapAllocator::isPageSizeSupported()) {
+      cacheAllocator_ = std::make_shared<velox::memory::MmapAllocator>(options);
+    } else {
+      LOG(WARNING) << "System page size " << velox::memory::MmapAllocator::systemPageSize()
+                   << " is not supported by MmapAllocator; using MallocAllocator for AsyncDataCache";
+      cacheAllocator_ = std::make_shared<velox::memory::MallocAllocator>(options);
+    }
     if (ssdCacheSize == 0) {
       LOG(INFO) << "AsyncDataCache will do memory caching only as ssd cache size is 0";
       // TODO: this is not tracked by Spark.
@@ -504,10 +524,13 @@ void VeloxBackend::tearDown() {
   // dump cache stats on exit if enabled
   if (dynamic_cast<facebook::velox::cache::AsyncDataCache*>(asyncDataCache_.get())) {
     LOG(INFO) << asyncDataCache_->toString();
-    for (const auto& entry : std::filesystem::directory_iterator(cachePathPrefix_)) {
-      if (entry.path().filename().string().find(cacheFilePrefix_) != std::string::npos) {
-        LOG(INFO) << "Removing cache file " << entry.path().filename().string();
-        std::filesystem::remove(cachePathPrefix_ + "/" + entry.path().filename().string());
+    // cachePathPrefix_ is only set when the SSD cache is enabled.
+    if (!cachePathPrefix_.empty()) {
+      for (const auto& entry : std::filesystem::directory_iterator(cachePathPrefix_)) {
+        if (entry.path().filename().string().find(cacheFilePrefix_) != std::string::npos) {
+          LOG(INFO) << "Removing cache file " << entry.path().filename().string();
+          std::filesystem::remove(cachePathPrefix_ + "/" + entry.path().filename().string());
+        }
       }
     }
     asyncDataCache_->shutdown();

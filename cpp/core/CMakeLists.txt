@@ -146,8 +146,10 @@ set(SPARK_COLUMNAR_PLUGIN_SRCS
     utils/tac/TypeAwareCompressCodec.cc
     utils/StringUtil.cc
     utils/ObjectStore.cc
+    jni/JavaException.cc
     jni/JniError.cc
     jni/JniCommon.cc
+    jni/JniThreadExit.cc
     jni/TaskContextJniWrapper.cc)
 
 file(MAKE_DIRECTORY ${root_directory}/releases)
@@ -184,6 +186,11 @@ if(NOT CMAKE_SYSTEM_NAME MATCHES "Darwin")
   target_link_options(
     gluten PRIVATE -Wl,--exclude-libs,libstdc++.a -Wl,--exclude-libs,libgcc.a
     -Wl,--exclude-libs,libgcc_eh.a)
+  # Bind intra-library function references locally so hot internal calls of the
+  # statically linked deps (snappy::MemCopy64 / DeferMemCopy, ...) and of gluten
+  # itself do not go through PLT stubs. Functions only; data symbols keep their
+  # usual (unique/interposable) binding.
+  target_link_options(gluten PRIVATE -Wl,-Bsymbolic-functions)
 endif()
 
 if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
@@ -260,6 +267,16 @@ if(NOT ENABLE_GLUTEN_VCPKG)
                         PUBLIC Arrow::arrow_bundled_dependencies)
 endif()
 target_link_libraries(gluten_core_impl PRIVATE glog::glog)
+
+# Java CI builds this explicitly and transfers it separately from production
+# libraries.
+add_library(java_exception_jni_test SHARED EXCLUDE_FROM_ALL
+            tests/JavaExceptionJniTest.cc)
+target_link_libraries(java_exception_jni_test
+                      PRIVATE gluten_core_impl glog::glog Threads::Threads)
+set_target_properties(
+  java_exception_jni_test PROPERTIES LIBRARY_OUTPUT_DIRECTORY
+                                     ${root_directory}/test-libs)
 
 install(TARGETS gluten DESTINATION ${CMAKE_INSTALL_LIBDIR})
 

@@ -22,11 +22,14 @@ import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.utils.VeloxFileSystemValidationJniWrapper
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.expressions.GreaterThan
 import org.apache.spark.sql.execution.ScalarSubquery
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.util.SparkVersionUtil
+
+import org.apache.hadoop.fs.{FileSystem, Path}
 
 import scala.reflect.ClassTag
 
@@ -328,6 +331,152 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
               Seq(Row(null, "10", 0L), Row(null, "11", 1L)))
           }
       }
+    }
+  }
+
+  test("ignoreMissingFiles read option overrides the session conf") {
+    // Reads two parquet dirs, then deletes the files of the first dir before running the query.
+    def readWithMissingFile(basePath: String, options: Map[String, String]): DataFrame = {
+      val path1 = new Path(basePath, "first")
+      val path2 = new Path(basePath, "second")
+      spark.range(1).toDF("a").write.parquet(path1.toString)
+      spark.range(1, 2).toDF("a").write.parquet(path2.toString)
+      val df = spark.read.options(options).parquet(path1.toString, path2.toString)
+      val fs = FileSystem.get(spark.sessionState.newHadoopConf())
+      fs.listStatus(path1)
+        .filter(f => f.isFile && !f.getPath.getName.startsWith("_"))
+        .foreach(f => fs.delete(f.getPath, false))
+      df
+    }
+
+    def isOffloaded(df: DataFrame): Boolean =
+      df.queryExecution.executedPlan.collect { case s: BasicScanExecTransformer => s }.nonEmpty
+
+    // (spark.sql.files.ignoreMissingFiles, read options, expected to ignore the missing file)
+    val cases = Seq(
+      ("true", Map.empty[String, String], true),
+      ("false", Map("ignoreMissingFiles" -> "true"), true),
+      ("false", Map.empty[String, String], false),
+      ("true", Map("ignoreMissingFiles" -> "false"), false)
+    )
+    // "parquet" uses the V1 scan, "" uses the V2 scan.
+    Seq("parquet", "").foreach {
+      v1Sources =>
+        cases.foreach {
+          case (conf, options, ignored) =>
+            withTempDir {
+              dir =>
+                withSQLConf(
+                  SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+                  SQLConf.IGNORE_MISSING_FILES.key -> conf) {
+                  val df = readWithMissingFile(dir.getCanonicalPath, options)
+                  if (ignored) {
+                    checkAnswer(df, Seq(Row(1)))
+                  } else {
+                    intercept[Exception](df.collect())
+                  }
+                  // The native scan only reads the session conf, so it must fall back when
+                  // the read option is set to a different value.
+                  assert(isOffloaded(df) == options.isEmpty)
+                }
+            }
+        }
+    }
+  }
+
+  test("struct with all requested fields missing follows Spark's default nullness") {
+    // Since Spark 4.1 (SPARK-53535), such a struct is null only where the struct in the file is
+    // null. Before, it was always null. The conf is left unset to check the default.
+    withTempPath {
+      dir =>
+        val path = dir.getCanonicalPath
+        spark
+          .range(3)
+          .selectExpr("if(id = 1, null, named_struct('a', id, 'b', id)) as s")
+          .write
+          .parquet(path)
+        val df = spark.read.schema("s struct<x: int>").parquet(path)
+        val expected = if (SparkVersionUtil.gteSpark41) {
+          Seq(Row(Row(null)), Row(null), Row(Row(null)))
+        } else {
+          Seq(Row(null), Row(null), Row(null))
+        }
+        checkAnswer(df, expected)
+        checkGlutenPlan[FileSourceScanExecTransformer](df)
+    }
+  }
+
+  test("fall back the scan when ignoreCorruptFiles is set") {
+    // Reads a dir of the format and a dir whose only data file isn't of that format.
+    def readWithCorruptFile(
+        format: String,
+        basePath: String,
+        options: Map[String, String]): DataFrame = {
+      val good = new Path(basePath, "good")
+      val corrupt = new Path(basePath, "corrupt")
+      spark.range(1).toDF("a").write.format(format).save(good.toString)
+      spark.range(1, 2).toDF("a").write.format(format).save(corrupt.toString)
+      val fs = FileSystem.get(spark.sessionState.newHadoopConf())
+      fs.listStatus(corrupt)
+        .filter(f => f.isFile && !f.getPath.getName.startsWith("_"))
+        .foreach {
+          f =>
+            val out = fs.create(f.getPath, true)
+            try out.write(s"not a $format file".getBytes)
+            finally out.close()
+        }
+      // The schema is given, so reading the footers to infer it doesn't hit the corrupt file.
+      spark.read
+        .schema("a LONG")
+        .options(options)
+        .format(format)
+        .load(good.toString, corrupt.toString)
+    }
+
+    def isOffloaded(df: DataFrame): Boolean =
+      df.queryExecution.executedPlan.collect { case s: BasicScanExecTransformer => s }.nonEmpty
+
+    // (spark.sql.files.ignoreCorruptFiles, read options, expected to ignore the corrupt file)
+    val cases = Seq(
+      ("true", Map.empty[String, String], true),
+      ("false", Map("ignoreCorruptFiles" -> "true"), true),
+      ("false", Map.empty[String, String], false),
+      ("true", Map("ignoreCorruptFiles" -> "false"), false)
+    )
+    // The format in the V1 source list uses the V1 scan, "" uses the V2 scan.
+    for {
+      format <- Seq("parquet", "orc")
+      v1Sources <- Seq(format, "")
+      (conf, options, ignored) <- cases
+    } {
+      withTempDir {
+        dir =>
+          withSQLConf(
+            SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+            SQLConf.IGNORE_CORRUPT_FILES.key -> conf) {
+            val df = readWithCorruptFile(format, dir.getCanonicalPath, options)
+            if (ignored) {
+              checkAnswer(df, Seq(Row(0)))
+            } else {
+              intercept[Exception](df.collect())
+            }
+            // The native scan fails on a corrupt file, so it must fall back when Spark
+            // would skip the file, and only then.
+            assert(isOffloaded(df) == !ignored)
+          }
+      }
+    }
+
+    // With the fallback disabled, the scan stays native and fails on the corrupt file
+    withTempDir {
+      dir =>
+        withSQLConf(
+          SQLConf.IGNORE_CORRUPT_FILES.key -> "true",
+          GlutenConfig.SCAN_FALLBACK_ON_IGNORE_CORRUPT_FILES_ENABLED.key -> "false") {
+          val df = readWithCorruptFile("parquet", dir.getCanonicalPath, Map.empty)
+          intercept[Exception](df.collect())
+          assert(isOffloaded(df))
+        }
     }
   }
 }
