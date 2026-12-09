@@ -88,6 +88,7 @@ object ExecUtil {
   def genShuffleDependency(
       rdd: RDD[ColumnarBatch],
       outputAttributes: Seq[Attribute],
+      projectOutputAttributes: Seq[Attribute],
       newPartitioning: Partitioning,
       serializer: Serializer,
       writeMetrics: Map[String, SQLMetric],
@@ -134,10 +135,9 @@ object ExecUtil {
       case _ => None
     }
 
-    // only used for fallback range partitioning
     def computeAndAddPartitionId(
         cbIter: Iterator[ColumnarBatch],
-        partitionKeyExtractor: InternalRow => Any): Iterator[(Int, ColumnarBatch)] = {
+        partitionId: InternalRow => Int): Iterator[(Int, ColumnarBatch)] = {
       Iterators
         .wrap(
           cbIter
@@ -146,22 +146,21 @@ object ExecUtil {
               cb =>
                 val pidRoot =
                   ArrowColumnVectors.allocateRoot(new StructType().add("pid", IntegerType))
-                val pidVec = pidRoot.getVector(0).asInstanceOf[IntVector]
-                pidVec.allocateNew(cb.numRows)
-                convertColumnarToRow(cb).zipWithIndex.foreach {
-                  case (row, i) =>
-                    val pid = rangePartitioner.get.getPartition(partitionKeyExtractor(row))
-                    pidVec.set(i, pid)
+                val pidBatch = ArrowColumnVectors.toBatch(pidRoot)
+                try {
+                  val pidVec = pidRoot.getVector(0).asInstanceOf[IntVector]
+                  pidVec.allocateNew(cb.numRows)
+                  convertColumnarToRow(cb).zipWithIndex.foreach {
+                    case (row, i) => pidVec.set(i, partitionId(row))
+                  }
+                  pidVec.setValueCount(cb.numRows)
+                  pidBatch.setNumRows(cb.numRows)
+                  val nativeIds = VeloxColumnarBatches.toVeloxBatch(
+                    ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), pidBatch))
+                  (0, VeloxColumnarBatches.compose(nativeIds, cb))
+                } finally {
+                  pidBatch.close()
                 }
-                pidRoot.setRowCount(cb.numRows)
-                val pidBatch = VeloxColumnarBatches.toVeloxBatch(
-                  ColumnarBatches.offload(
-                    ArrowBufferAllocators.contextInstance(),
-                    ArrowColumnVectors.toBatch(pidRoot)))
-                val newBatch = VeloxColumnarBatches.compose(pidBatch, cb)
-                // Composed batch already hold pidBatch's shared ref, so close is safe.
-                ColumnarBatches.forceClose(pidBatch)
-                (0, newBatch)
             })
         .recyclePayload(p => ColumnarBatches.forceClose(p._2)) // FIXME why force close?
         .create()
@@ -192,19 +191,23 @@ object ExecUtil {
     val isOrderSensitive = isRoundRobin && !SQLConf.get.sortBeforeRepartition
 
     val rddWithDummyKey: RDD[Product2[Int, ColumnarBatch]] = newPartitioning match {
+      case hp: HashPartitioning if projectOutputAttributes == null =>
+        rdd.mapPartitionsWithIndexInternal {
+          (index, batches) =>
+            val projection =
+              UnsafeProjection.create(hp.partitionIdExpression :: Nil, outputAttributes)
+            projection.initialize(index)
+            computeAndAddPartitionId(batches, row => projection(row).getInt(0))
+        }
       case RangePartitioning(sortingExpressions, _) =>
-        rdd.mapPartitionsWithIndexInternal(
-          (_, cbIter) => {
-            val partitionKeyExtractor: InternalRow => Any = {
-              val projection =
-                UnsafeProjection.create(sortingExpressions.map(_.child), outputAttributes)
-              row => projection(row)
-            }
-            val newIter = computeAndAddPartitionId(cbIter, partitionKeyExtractor)
-            newIter
-          },
-          isOrderSensitive = isOrderSensitive
-        )
+        rdd.mapPartitionsInternal {
+          batches =>
+            val projection =
+              UnsafeProjection.create(sortingExpressions.map(_.child), outputAttributes)
+            computeAndAddPartitionId(
+              batches,
+              row => rangePartitioner.get.getPartition(projection(row)))
+        }
       case _ =>
         rdd.mapPartitionsWithIndexInternal(
           (_, cbIter) => cbIter.map(cb => (0, cb)),

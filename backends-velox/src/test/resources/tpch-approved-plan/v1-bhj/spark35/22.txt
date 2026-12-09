@@ -89,7 +89,7 @@ Aggregate Attributes [3]: [count#X, sum#X, isEmpty#X]
 Results [4]: [cntrycode#X, count#X, sum#X, isEmpty#X]
 
 (12) ProjectExecTransformer
-Output [5]: [hash(cntrycode#X, 42) AS hash_partition_key#X, cntrycode#X, count#X, sum#X, isEmpty#X]
+Output [5]: [pmod(hash(cntrycode#X, 42), 1) AS hash_partition_key#X, cntrycode#X, count#X, sum#X, isEmpty#X]
 Input [4]: [cntrycode#X, count#X, sum#X, isEmpty#X]
 
 (13) WholeStageCodegenTransformer (X)

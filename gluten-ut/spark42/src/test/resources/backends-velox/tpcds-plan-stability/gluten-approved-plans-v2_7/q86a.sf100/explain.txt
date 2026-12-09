@@ -129,7 +129,7 @@ Aggregate Attributes [1]: [sum#10]
 Results [3]: [i_category#8, i_class#7, sum#11]
 
 (17) ProjectExecTransformer
-Output [4]: [hash(i_category#8, i_class#7, 42) AS hash_partition_key#12, i_category#8, i_class#7, sum#11]
+Output [4]: [pmod(collation_aware_hash(i_category#8, i_class#7, 42), 1) AS hash_partition_key#12, i_category#8, i_class#7, sum#11]
 Input [3]: [i_category#8, i_class#7, sum#11]
 
 (18) WholeStageCodegenTransformer (4)
@@ -192,7 +192,7 @@ Aggregate Attributes [2]: [sum#23, isEmpty#24]
 Results [3]: [i_category#18, sum#25, isEmpty#26]
 
 (32) ProjectExecTransformer
-Output [4]: [hash(i_category#18, 42) AS hash_partition_key#27, i_category#18, sum#25, isEmpty#26]
+Output [4]: [pmod(collation_aware_hash(i_category#18, 42), 1) AS hash_partition_key#27, i_category#18, sum#25, isEmpty#26]
 Input [3]: [i_category#18, sum#25, isEmpty#26]
 
 (33) WholeStageCodegenTransformer (10)
@@ -279,7 +279,7 @@ Aggregate Attributes: []
 Results [6]: [total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17]
 
 (53) ProjectExecTransformer
-Output [7]: [hash(total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17, 42) AS hash_partition_key#46, total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17]
+Output [7]: [pmod(collation_aware_hash(total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17, 42), 1) AS hash_partition_key#46, total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17]
 Input [6]: [total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17]
 
 (54) WholeStageCodegenTransformer (17)
@@ -311,7 +311,7 @@ Output [5]: [total_sum#14, i_category#8, i_class#7, lochierarchy#17, CASE WHEN (
 Input [6]: [total_sum#14, i_category#8, i_class#7, g_category#15, g_class#16, lochierarchy#17]
 
 (61) ProjectExecTransformer
-Output [6]: [hash(lochierarchy#17, _w0#47, 42) AS hash_partition_key#48, total_sum#14, i_category#8, i_class#7, lochierarchy#17, _w0#47]
+Output [6]: [pmod(collation_aware_hash(lochierarchy#17, _w0#47, 42), 1) AS hash_partition_key#48, total_sum#14, i_category#8, i_class#7, lochierarchy#17, _w0#47]
 Input [5]: [total_sum#14, i_category#8, i_class#7, lochierarchy#17, _w0#47]
 
 (62) WholeStageCodegenTransformer (18)

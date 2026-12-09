@@ -394,7 +394,7 @@ Join type: LeftOuter
 Join condition: None
 
 (73) ProjectExecTransformer
-Output [6]: [hash(cs_item_sk#4, cs_order_number#6, 42) AS hash_partition_key#30, cs_item_sk#4, cs_order_number#6, w_warehouse_name#15, i_item_desc#17, d_week_seq#24]
+Output [6]: [pmod(collation_aware_hash(cs_item_sk#4, cs_order_number#6, 42), 1) AS hash_partition_key#30, cs_item_sk#4, cs_order_number#6, w_warehouse_name#15, i_item_desc#17, d_week_seq#24]
 Input [7]: [cs_item_sk#4, cs_promo_sk#5, cs_order_number#6, w_warehouse_name#15, i_item_desc#17, d_week_seq#24, p_promo_sk#29]
 
 (74) WholeStageCodegenTransformer (11)
@@ -426,7 +426,7 @@ Input [3]: [cr_item_sk#31, cr_order_number#32, cr_returned_date_sk#33]
 Arguments: (isnotnull(cr_item_sk#31) AND isnotnull(cr_order_number#32))
 
 (81) ProjectExecTransformer
-Output [3]: [hash(cr_item_sk#31, cr_order_number#32, 42) AS hash_partition_key#34, cr_item_sk#31, cr_order_number#32]
+Output [3]: [pmod(collation_aware_hash(cr_item_sk#31, cr_order_number#32, 42), 1) AS hash_partition_key#34, cr_item_sk#31, cr_order_number#32]
 Input [3]: [cr_item_sk#31, cr_order_number#32, cr_returned_date_sk#33]
 
 (82) WholeStageCodegenTransformer (12)
@@ -464,7 +464,7 @@ Aggregate Attributes [1]: [count#35]
 Results [4]: [i_item_desc#17, w_warehouse_name#15, d_week_seq#24, count#36]
 
 (90) ProjectExecTransformer
-Output [5]: [hash(i_item_desc#17, w_warehouse_name#15, d_week_seq#24, 42) AS hash_partition_key#37, i_item_desc#17, w_warehouse_name#15, d_week_seq#24, count#36]
+Output [5]: [pmod(collation_aware_hash(i_item_desc#17, w_warehouse_name#15, d_week_seq#24, 42), 1) AS hash_partition_key#37, i_item_desc#17, w_warehouse_name#15, d_week_seq#24, count#36]
 Input [4]: [i_item_desc#17, w_warehouse_name#15, d_week_seq#24, count#36]
 
 (91) WholeStageCodegenTransformer (13)

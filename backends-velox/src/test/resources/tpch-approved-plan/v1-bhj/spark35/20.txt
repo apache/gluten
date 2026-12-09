@@ -210,7 +210,7 @@ Aggregate Attributes [2]: [sum#X, isEmpty#X]
 Results [4]: [l_partkey#X, l_suppkey#X, sum#X, isEmpty#X]
 
 (28) ProjectExecTransformer
-Output [5]: [hash(l_partkey#X, l_suppkey#X, 42) AS hash_partition_key#X, l_partkey#X, l_suppkey#X, sum#X, isEmpty#X]
+Output [5]: [pmod(hash(l_partkey#X, l_suppkey#X, 42), 1) AS hash_partition_key#X, l_partkey#X, l_suppkey#X, sum#X, isEmpty#X]
 Input [4]: [l_partkey#X, l_suppkey#X, sum#X, isEmpty#X]
 
 (29) WholeStageCodegenTransformer (X)

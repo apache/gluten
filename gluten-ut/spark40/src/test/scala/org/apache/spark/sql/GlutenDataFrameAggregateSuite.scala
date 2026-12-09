@@ -131,20 +131,6 @@ class GlutenDataFrameAggregateSuite extends DataFrameAggregateSuite with GlutenS
 //      Row(new java.math.BigDecimal(2), new java.math.BigDecimal(6)) :: Nil)
   }
 
-  ignoreGluten("SPARK-32038: NormalizeFloatingNumbers should work on distinct aggregate") {
-    withTempView("view") {
-      Seq(
-        ("mithunr", Float.NaN),
-        ("mithunr", Float.NaN),
-        ("mithunr", Float.NaN),
-        ("abellina", 1.0f),
-        ("abellina", 2.0f)).toDF("uid", "score").createOrReplaceTempView("view")
-
-      val df = spark.sql("select uid, count(distinct score) from view group by 1 order by 1 asc")
-      checkAnswer(df, Row("abellina", 2) :: Row("mithunr", 1) :: Nil)
-    }
-  }
-
   testGluten("variance") {
     checkAnswer(
       testData2.agg(var_samp($"a"), var_pop($"a"), variance($"a")),

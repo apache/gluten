@@ -174,7 +174,7 @@ Aggregate Attributes [6]: [sum#18, sum#19, sum#20, isEmpty#21, sum#22, isEmpty#2
 Results [7]: [ws_item_sk#1, sum#24, sum#25, sum#26, isEmpty#27, sum#28, isEmpty#29]
 
 (19) ProjectExecTransformer
-Output [8]: [hash(ws_item_sk#1, 42) AS hash_partition_key#30, ws_item_sk#1, sum#24, sum#25, sum#26, isEmpty#27, sum#28, isEmpty#29]
+Output [8]: [pmod(collation_aware_hash(ws_item_sk#1, 42), 1) AS hash_partition_key#30, ws_item_sk#1, sum#24, sum#25, sum#26, isEmpty#27, sum#28, isEmpty#29]
 Input [7]: [ws_item_sk#1, sum#24, sum#25, sum#26, isEmpty#27, sum#28, isEmpty#29]
 
 (20) WholeStageCodegenTransformer (4)
@@ -315,7 +315,7 @@ Aggregate Attributes [6]: [sum#57, sum#58, sum#59, isEmpty#60, sum#61, isEmpty#6
 Results [7]: [cs_item_sk#41, sum#63, sum#64, sum#65, isEmpty#66, sum#67, isEmpty#68]
 
 (52) ProjectExecTransformer
-Output [8]: [hash(cs_item_sk#41, 42) AS hash_partition_key#69, cs_item_sk#41, sum#63, sum#64, sum#65, isEmpty#66, sum#67, isEmpty#68]
+Output [8]: [pmod(collation_aware_hash(cs_item_sk#41, 42), 1) AS hash_partition_key#69, cs_item_sk#41, sum#63, sum#64, sum#65, isEmpty#66, sum#67, isEmpty#68]
 Input [7]: [cs_item_sk#41, sum#63, sum#64, sum#65, isEmpty#66, sum#67, isEmpty#68]
 
 (53) WholeStageCodegenTransformer (9)
@@ -456,7 +456,7 @@ Aggregate Attributes [6]: [sum#96, sum#97, sum#98, isEmpty#99, sum#100, isEmpty#
 Results [7]: [ss_item_sk#80, sum#102, sum#103, sum#104, isEmpty#105, sum#106, isEmpty#107]
 
 (85) ProjectExecTransformer
-Output [8]: [hash(ss_item_sk#80, 42) AS hash_partition_key#108, ss_item_sk#80, sum#102, sum#103, sum#104, isEmpty#105, sum#106, isEmpty#107]
+Output [8]: [pmod(collation_aware_hash(ss_item_sk#80, 42), 1) AS hash_partition_key#108, ss_item_sk#80, sum#102, sum#103, sum#104, isEmpty#105, sum#106, isEmpty#107]
 Input [7]: [ss_item_sk#80, sum#102, sum#103, sum#104, isEmpty#105, sum#106, isEmpty#107]
 
 (86) WholeStageCodegenTransformer (14)
@@ -532,7 +532,7 @@ Aggregate Attributes: []
 Results [5]: [channel#40, item#35, return_ratio#36, return_rank#38, currency_rank#39]
 
 (104) ProjectExecTransformer
-Output [6]: [hash(channel#40, item#35, return_ratio#36, return_rank#38, currency_rank#39, 42) AS hash_partition_key#119, channel#40, item#35, return_ratio#36, return_rank#38, currency_rank#39]
+Output [6]: [pmod(collation_aware_hash(channel#40, item#35, return_ratio#36, return_rank#38, currency_rank#39, 42), 1) AS hash_partition_key#119, channel#40, item#35, return_ratio#36, return_rank#38, currency_rank#39]
 Input [5]: [channel#40, item#35, return_ratio#36, return_rank#38, currency_rank#39]
 
 (105) WholeStageCodegenTransformer (16)

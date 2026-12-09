@@ -151,7 +151,7 @@ Aggregate Attributes: []
 Results [3]: [i_item_id#2, i_item_desc#3, i_current_price#4]
 
 (28) ProjectExecTransformer
-Output [4]: [hash(i_item_id#2, i_item_desc#3, i_current_price#4, 42) AS hash_partition_key#13, i_item_id#2, i_item_desc#3, i_current_price#4]
+Output [4]: [pmod(collation_aware_hash(i_item_id#2, i_item_desc#3, i_current_price#4, 42), 1) AS hash_partition_key#13, i_item_id#2, i_item_desc#3, i_current_price#4]
 Input [3]: [i_item_id#2, i_item_desc#3, i_current_price#4]
 
 (29) WholeStageCodegenTransformer (5)

@@ -66,7 +66,7 @@ Aggregate Attributes [1]: [count#9]
 Results [2]: [i_manufact#5, count#10]
 
 (8) ProjectExecTransformer
-Output [3]: [hash(i_manufact#5, 42) AS hash_partition_key#11, i_manufact#5, count#10]
+Output [3]: [pmod(collation_aware_hash(i_manufact#5, 42), 1) AS hash_partition_key#11, i_manufact#5, count#10]
 Input [2]: [i_manufact#5, count#10]
 
 (9) WholeStageCodegenTransformer (1)
@@ -137,7 +137,7 @@ Aggregate Attributes: []
 Results [1]: [i_product_name#3]
 
 (25) ProjectExecTransformer
-Output [2]: [hash(i_product_name#3, 42) AS hash_partition_key#14, i_product_name#3]
+Output [2]: [pmod(collation_aware_hash(i_product_name#3, 42), 1) AS hash_partition_key#14, i_product_name#3]
 Input [1]: [i_product_name#3]
 
 (26) WholeStageCodegenTransformer (3)

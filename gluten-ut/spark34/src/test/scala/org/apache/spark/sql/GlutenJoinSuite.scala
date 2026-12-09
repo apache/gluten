@@ -35,9 +35,7 @@ class GlutenJoinSuite extends JoinSuite with GlutenSQLTestsTrait {
     "SPARK-32649: Optimize BHJ/SHJ inner/semi join with empty hashed relation",
     "SPARK-34593: Preserve broadcast nested loop join partitioning and ordering",
     "SPARK-35984: Config to force applying shuffled hash join",
-    "test SortMergeJoin (with spill)",
-    // NaN is not supported currently, just skip.
-    "NaN and -0.0 in join keys"
+    "test SortMergeJoin (with spill)"
   )
 
   testGluten("test case sensitive for BHJ") {

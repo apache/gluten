@@ -72,7 +72,7 @@ Input [2]: [c_custkey#X, c_mktsegment#X]
 Arguments: ((isnotnull(c_mktsegment#X) AND (c_mktsegment#X = BUILDING)) AND isnotnull(c_custkey#X))
 
 (3) ProjectExecTransformer
-Output [2]: [hash(c_custkey#X, 42) AS hash_partition_key#X, c_custkey#X]
+Output [2]: [pmod(hash(c_custkey#X, 42), 1) AS hash_partition_key#X, c_custkey#X]
 Input [2]: [c_custkey#X, c_mktsegment#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -108,7 +108,7 @@ Input [4]: [o_orderkey#X, o_custkey#X, o_orderdate#X, o_shippriority#X]
 Arguments: (((isnotnull(o_orderdate#X) AND (o_orderdate#X < 1995-03-15)) AND isnotnull(o_custkey#X)) AND isnotnull(o_orderkey#X))
 
 (12) ProjectExecTransformer
-Output [5]: [hash(o_custkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_custkey#X, o_orderdate#X, o_shippriority#X]
+Output [5]: [pmod(hash(o_custkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_custkey#X, o_orderdate#X, o_shippriority#X]
 Input [4]: [o_orderkey#X, o_custkey#X, o_orderdate#X, o_shippriority#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -139,7 +139,7 @@ Join type: Inner
 Join condition: None
 
 (20) ProjectExecTransformer
-Output [4]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_orderdate#X, o_shippriority#X]
+Output [4]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_orderdate#X, o_shippriority#X]
 Input [5]: [c_custkey#X, o_orderkey#X, o_custkey#X, o_orderdate#X, o_shippriority#X]
 
 (21) WholeStageCodegenTransformer (X)
@@ -175,7 +175,7 @@ Input [4]: [l_orderkey#X, l_extendedprice#X, l_discount#X, l_shipdate#X]
 Arguments: ((isnotnull(l_shipdate#X) AND (l_shipdate#X > 1995-03-15)) AND isnotnull(l_orderkey#X))
 
 (29) ProjectExecTransformer
-Output [4]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_extendedprice#X, l_discount#X]
+Output [4]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_extendedprice#X, l_discount#X]
 Input [4]: [l_orderkey#X, l_extendedprice#X, l_discount#X, l_shipdate#X]
 
 (30) WholeStageCodegenTransformer (X)

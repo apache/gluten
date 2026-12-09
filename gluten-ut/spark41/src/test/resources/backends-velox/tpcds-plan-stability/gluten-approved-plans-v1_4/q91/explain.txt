@@ -273,7 +273,7 @@ Aggregate Attributes [1]: [sum#23]
 Results [6]: [cc_call_center_id#2, cc_name#3, cc_manager#4, cd_marital_status#18, cd_education_status#19, sum#24]
 
 (51) ProjectExecTransformer
-Output [7]: [hash(cc_call_center_id#2, cc_name#3, cc_manager#4, cd_marital_status#18, cd_education_status#19, 42) AS hash_partition_key#25, cc_call_center_id#2, cc_name#3, cc_manager#4, cd_marital_status#18, cd_education_status#19, sum#24]
+Output [7]: [pmod(collation_aware_hash(cc_call_center_id#2, cc_name#3, cc_manager#4, cd_marital_status#18, cd_education_status#19, 42), 1) AS hash_partition_key#25, cc_call_center_id#2, cc_name#3, cc_manager#4, cd_marital_status#18, cd_education_status#19, sum#24]
 Input [6]: [cc_call_center_id#2, cc_name#3, cc_manager#4, cd_marital_status#18, cd_education_status#19, sum#24]
 
 (52) WholeStageCodegenTransformer (8)

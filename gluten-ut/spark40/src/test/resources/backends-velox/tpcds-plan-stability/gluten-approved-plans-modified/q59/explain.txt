@@ -116,7 +116,7 @@ Aggregate Attributes [7]: [sum#14, sum#15, sum#16, sum#17, sum#18, sum#19, sum#2
 Results [9]: [d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
 
 (12) ProjectExecTransformer
-Output [10]: [hash(d_week_seq#5, ss_store_sk#1, 42) AS hash_partition_key#28, d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
+Output [10]: [pmod(collation_aware_hash(d_week_seq#5, ss_store_sk#1, 42), 1) AS hash_partition_key#28, d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
 Input [9]: [d_week_seq#5, ss_store_sk#1, sum#21, sum#22, sum#23, sum#24, sum#25, sum#26, sum#27]
 
 (13) WholeStageCodegenTransformer (2)
@@ -260,7 +260,7 @@ Aggregate Attributes [6]: [sum#70, sum#71, sum#72, sum#73, sum#74, sum#75]
 Results [8]: [d_week_seq#62, ss_store_sk#58, sum#76, sum#77, sum#78, sum#79, sum#80, sum#81]
 
 (45) ProjectExecTransformer
-Output [9]: [hash(d_week_seq#62, ss_store_sk#58, 42) AS hash_partition_key#82, d_week_seq#62, ss_store_sk#58, sum#76, sum#77, sum#78, sum#79, sum#80, sum#81]
+Output [9]: [pmod(collation_aware_hash(d_week_seq#62, ss_store_sk#58, 42), 1) AS hash_partition_key#82, d_week_seq#62, ss_store_sk#58, sum#76, sum#77, sum#78, sum#79, sum#80, sum#81]
 Input [8]: [d_week_seq#62, ss_store_sk#58, sum#76, sum#77, sum#78, sum#79, sum#80, sum#81]
 
 (46) WholeStageCodegenTransformer (6)

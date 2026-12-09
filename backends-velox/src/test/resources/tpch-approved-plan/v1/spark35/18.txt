@@ -110,7 +110,7 @@ Input [2]: [c_custkey#X, c_name#X]
 Arguments: isnotnull(c_custkey#X)
 
 (3) ProjectExecTransformer
-Output [3]: [hash(c_custkey#X, 42) AS hash_partition_key#X, c_custkey#X, c_name#X]
+Output [3]: [pmod(hash(c_custkey#X, 42), 1) AS hash_partition_key#X, c_custkey#X, c_name#X]
 Input [2]: [c_custkey#X, c_name#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -146,7 +146,7 @@ Input [4]: [o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
 Arguments: (isnotnull(o_custkey#X) AND isnotnull(o_orderkey#X))
 
 (12) ProjectExecTransformer
-Output [5]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
+Output [5]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
 Input [4]: [o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -184,7 +184,7 @@ Aggregate Attributes [2]: [sum#X, isEmpty#X]
 Results [3]: [l_orderkey#X, sum#X, isEmpty#X]
 
 (21) ProjectExecTransformer
-Output [4]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, sum#X, isEmpty#X]
+Output [4]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, sum#X, isEmpty#X]
 Input [3]: [l_orderkey#X, sum#X, isEmpty#X]
 
 (22) WholeStageCodegenTransformer (X)
@@ -230,7 +230,7 @@ Join type: LeftSemi
 Join condition: None
 
 (32) ProjectExecTransformer
-Output [5]: [hash(o_custkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
+Output [5]: [pmod(hash(o_custkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
 Input [4]: [o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
 
 (33) WholeStageCodegenTransformer (X)
@@ -261,7 +261,7 @@ Join type: Inner
 Join condition: None
 
 (40) ProjectExecTransformer
-Output [6]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, c_custkey#X, c_name#X, o_orderkey#X, o_totalprice#X, o_orderdate#X]
+Output [6]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, c_custkey#X, c_name#X, o_orderkey#X, o_totalprice#X, o_orderdate#X]
 Input [6]: [c_custkey#X, c_name#X, o_orderkey#X, o_custkey#X, o_totalprice#X, o_orderdate#X]
 
 (41) WholeStageCodegenTransformer (X)
@@ -297,7 +297,7 @@ Input [2]: [l_orderkey#X, l_quantity#X]
 Arguments: isnotnull(l_orderkey#X)
 
 (49) ProjectExecTransformer
-Output [3]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_quantity#X]
+Output [3]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_quantity#X]
 Input [2]: [l_orderkey#X, l_quantity#X]
 
 (50) WholeStageCodegenTransformer (X)

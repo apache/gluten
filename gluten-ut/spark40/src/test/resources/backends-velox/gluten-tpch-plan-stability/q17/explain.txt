@@ -105,7 +105,7 @@ Aggregate Attributes [2]: [sum#11, count#12]
 Results [3]: [l_partkey#8, sum#13, count#14]
 
 (16) ProjectExecTransformer
-Output [4]: [hash(l_partkey#8, 42) AS hash_partition_key#15, l_partkey#8, sum#13, count#14]
+Output [4]: [pmod(collation_aware_hash(l_partkey#8, 42), 1) AS hash_partition_key#15, l_partkey#8, sum#13, count#14]
 Input [3]: [l_partkey#8, sum#13, count#14]
 
 (17) WholeStageCodegenTransformer (2)

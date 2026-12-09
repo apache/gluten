@@ -97,7 +97,7 @@ Aggregate Attributes [1]: [sum#8]
 Results [3]: [ss_store_sk#2, ss_item_sk#1, sum#9]
 
 (9) ProjectExecTransformer
-Output [4]: [hash(ss_store_sk#2, ss_item_sk#1, 42) AS hash_partition_key#10, ss_store_sk#2, ss_item_sk#1, sum#9]
+Output [4]: [pmod(collation_aware_hash(ss_store_sk#2, ss_item_sk#1, 42), 1) AS hash_partition_key#10, ss_store_sk#2, ss_item_sk#1, sum#9]
 Input [3]: [ss_store_sk#2, ss_item_sk#1, sum#9]
 
 (10) WholeStageCodegenTransformer (3)
@@ -171,7 +171,7 @@ Aggregate Attributes [1]: [sum#19]
 Results [3]: [ss_store_sk#14, ss_item_sk#13, sum#20]
 
 (26) ProjectExecTransformer
-Output [4]: [hash(ss_store_sk#14, ss_item_sk#13, 42) AS hash_partition_key#21, ss_store_sk#14, ss_item_sk#13, sum#20]
+Output [4]: [pmod(collation_aware_hash(ss_store_sk#14, ss_item_sk#13, 42), 1) AS hash_partition_key#21, ss_store_sk#14, ss_item_sk#13, sum#20]
 Input [3]: [ss_store_sk#14, ss_item_sk#13, sum#20]
 
 (27) WholeStageCodegenTransformer (6)
@@ -210,7 +210,7 @@ Aggregate Attributes [2]: [sum#24, count#25]
 Results [3]: [ss_store_sk#14, sum#26, count#27]
 
 (35) ProjectExecTransformer
-Output [4]: [hash(ss_store_sk#14, 42) AS hash_partition_key#28, ss_store_sk#14, sum#26, count#27]
+Output [4]: [pmod(collation_aware_hash(ss_store_sk#14, 42), 1) AS hash_partition_key#28, ss_store_sk#14, sum#26, count#27]
 Input [3]: [ss_store_sk#14, sum#26, count#27]
 
 (36) WholeStageCodegenTransformer (7)
@@ -297,7 +297,7 @@ Join type: Inner
 Join condition: None
 
 (56) ProjectExecTransformer
-Output [4]: [hash(ss_item_sk#1, 42) AS hash_partition_key#33, ss_item_sk#1, revenue#12, s_store_name#32]
+Output [4]: [pmod(collation_aware_hash(ss_item_sk#1, 42), 1) AS hash_partition_key#33, ss_item_sk#1, revenue#12, s_store_name#32]
 Input [5]: [ss_store_sk#2, ss_item_sk#1, revenue#12, s_store_sk#31, s_store_name#32]
 
 (57) WholeStageCodegenTransformer (10)
@@ -329,7 +329,7 @@ Input [5]: [i_item_sk#34, i_item_desc#35, i_current_price#36, i_wholesale_cost#3
 Arguments: isnotnull(i_item_sk#34)
 
 (64) ProjectExecTransformer
-Output [6]: [hash(i_item_sk#34, 42) AS hash_partition_key#39, i_item_sk#34, i_item_desc#35, i_current_price#36, i_wholesale_cost#37, i_brand#38]
+Output [6]: [pmod(collation_aware_hash(i_item_sk#34, 42), 1) AS hash_partition_key#39, i_item_sk#34, i_item_desc#35, i_current_price#36, i_wholesale_cost#37, i_brand#38]
 Input [5]: [i_item_sk#34, i_item_desc#35, i_current_price#36, i_wholesale_cost#37, i_brand#38]
 
 (65) WholeStageCodegenTransformer (11)

@@ -71,7 +71,7 @@ Input [7]: [ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_num
 Arguments: (((((isnotnull(ws_ship_date_sk#1) AND isnotnull(ws_ship_addr_sk#2)) AND isnotnull(ws_web_site_sk#3)) AND velox_might_contain(Subquery scalar-subquery#8, [id=#1], xxhash64(ws_ship_addr_sk#2, 42))) AND velox_might_contain(Subquery scalar-subquery#9, [id=#2], xxhash64(ws_web_site_sk#3, 42))) AND velox_might_contain(Subquery scalar-subquery#10, [id=#3], xxhash64(ws_ship_date_sk#1, 42)))
 
 (3) ProjectExecTransformer
-Output [7]: [hash(ws_order_number#4, 42) AS hash_partition_key#11, ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_number#4, ws_ext_ship_cost#5, ws_net_profit#6]
+Output [7]: [pmod(collation_aware_hash(ws_order_number#4, 42), 1) AS hash_partition_key#11, ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_number#4, ws_ext_ship_cost#5, ws_net_profit#6]
 Input [7]: [ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_number#4, ws_ext_ship_cost#5, ws_net_profit#6, ws_sold_date_sk#7]
 
 (4) WholeStageCodegenTransformer (7)
@@ -103,7 +103,7 @@ Input [3]: [ws_warehouse_sk#12, ws_order_number#13, ws_sold_date_sk#14]
 Arguments: (isnotnull(ws_order_number#13) AND isnotnull(ws_warehouse_sk#12))
 
 (11) ProjectExecTransformer
-Output [3]: [hash(ws_order_number#13, 42) AS hash_partition_key#15, ws_warehouse_sk#12, ws_order_number#13]
+Output [3]: [pmod(collation_aware_hash(ws_order_number#13, 42), 1) AS hash_partition_key#15, ws_warehouse_sk#12, ws_order_number#13]
 Input [3]: [ws_warehouse_sk#12, ws_order_number#13, ws_sold_date_sk#14]
 
 (12) WholeStageCodegenTransformer (8)
@@ -160,7 +160,7 @@ Input [2]: [wr_order_number#18, wr_returned_date_sk#19]
 Arguments: isnotnull(wr_order_number#18)
 
 (25) ProjectExecTransformer
-Output [2]: [hash(wr_order_number#18, 42) AS hash_partition_key#20, wr_order_number#18]
+Output [2]: [pmod(collation_aware_hash(wr_order_number#18, 42), 1) AS hash_partition_key#20, wr_order_number#18]
 Input [2]: [wr_order_number#18, wr_returned_date_sk#19]
 
 (26) WholeStageCodegenTransformer (10)

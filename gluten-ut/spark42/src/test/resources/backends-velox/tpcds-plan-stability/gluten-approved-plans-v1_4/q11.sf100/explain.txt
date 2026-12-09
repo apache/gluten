@@ -137,7 +137,7 @@ Join type: Inner
 Join condition: None
 
 (7) ProjectExecTransformer
-Output [5]: [hash(ss_customer_sk#1, 42) AS hash_partition_key#8, ss_customer_sk#1, ss_ext_discount_amt#2, ss_ext_list_price#3, d_year#7]
+Output [5]: [pmod(collation_aware_hash(ss_customer_sk#1, 42), 1) AS hash_partition_key#8, ss_customer_sk#1, ss_ext_discount_amt#2, ss_ext_list_price#3, d_year#7]
 Input [6]: [ss_customer_sk#1, ss_ext_discount_amt#2, ss_ext_list_price#3, ss_sold_date_sk#4, d_date_sk#6, d_year#7]
 
 (8) WholeStageCodegenTransformer (3)
@@ -169,7 +169,7 @@ Input [8]: [c_customer_sk#9, c_customer_id#10, c_first_name#11, c_last_name#12, 
 Arguments: (isnotnull(c_customer_sk#9) AND isnotnull(c_customer_id#10))
 
 (15) ProjectExecTransformer
-Output [9]: [hash(c_customer_sk#9, 42) AS hash_partition_key#17, c_customer_sk#9, c_customer_id#10, c_first_name#11, c_last_name#12, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16]
+Output [9]: [pmod(collation_aware_hash(c_customer_sk#9, 42), 1) AS hash_partition_key#17, c_customer_sk#9, c_customer_id#10, c_first_name#11, c_last_name#12, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16]
 Input [8]: [c_customer_sk#9, c_customer_id#10, c_first_name#11, c_last_name#12, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16]
 
 (16) WholeStageCodegenTransformer (4)
@@ -207,7 +207,7 @@ Aggregate Attributes [1]: [sum#19]
 Results [9]: [c_customer_id#10, c_first_name#11, c_last_name#12, d_year#7, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16, sum#20]
 
 (24) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#10, c_first_name#11, c_last_name#12, d_year#7, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16, 42) AS hash_partition_key#21, c_customer_id#10, c_first_name#11, c_last_name#12, d_year#7, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16, sum#20]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#10, c_first_name#11, c_last_name#12, d_year#7, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16, 42), 1) AS hash_partition_key#21, c_customer_id#10, c_first_name#11, c_last_name#12, d_year#7, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16, sum#20]
 Input [9]: [c_customer_id#10, c_first_name#11, c_last_name#12, d_year#7, c_preferred_cust_flag#13, c_birth_country#14, c_login#15, c_email_address#16, sum#20]
 
 (25) WholeStageCodegenTransformer (5)
@@ -243,7 +243,7 @@ Input [2]: [customer_id#23, year_total#24]
 Arguments: (isnotnull(year_total#24) AND (year_total#24 > 0.00))
 
 (33) ProjectExecTransformer
-Output [3]: [hash(customer_id#23, 42) AS hash_partition_key#25, customer_id#23, year_total#24]
+Output [3]: [pmod(collation_aware_hash(customer_id#23, 42), 1) AS hash_partition_key#25, customer_id#23, year_total#24]
 Input [2]: [customer_id#23, year_total#24]
 
 (34) WholeStageCodegenTransformer (6)
@@ -291,7 +291,7 @@ Join type: Inner
 Join condition: None
 
 (45) ProjectExecTransformer
-Output [5]: [hash(ss_customer_sk#26, 42) AS hash_partition_key#33, ss_customer_sk#26, ss_ext_discount_amt#27, ss_ext_list_price#28, d_year#32]
+Output [5]: [pmod(collation_aware_hash(ss_customer_sk#26, 42), 1) AS hash_partition_key#33, ss_customer_sk#26, ss_ext_discount_amt#27, ss_ext_list_price#28, d_year#32]
 Input [6]: [ss_customer_sk#26, ss_ext_discount_amt#27, ss_ext_list_price#28, ss_sold_date_sk#29, d_date_sk#31, d_year#32]
 
 (46) WholeStageCodegenTransformer (9)
@@ -338,7 +338,7 @@ Aggregate Attributes [1]: [sum#43]
 Results [9]: [c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, sum#44]
 
 (57) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, 42) AS hash_partition_key#45, c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, sum#44]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, 42), 1) AS hash_partition_key#45, c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, sum#44]
 Input [9]: [c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, sum#44]
 
 (58) WholeStageCodegenTransformer (11)
@@ -366,7 +366,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue((ss_ext_list_price#28 - ss_ext_disc
 Results [9]: [c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, sum(UnscaledValue((ss_ext_list_price#28 - ss_ext_discount_amt#27)))#22]
 
 (64) ProjectExecTransformer
-Output [4]: [hash(c_customer_id#35, 42) AS hash_partition_key#46, c_customer_id#35 AS customer_id#47, c_preferred_cust_flag#38 AS customer_preferred_cust_flag#48, MakeDecimal(sum(UnscaledValue((ss_ext_list_price#28 - ss_ext_discount_amt#27)))#22,18,2) AS year_total#49]
+Output [4]: [pmod(collation_aware_hash(c_customer_id#35, 42), 1) AS hash_partition_key#46, c_customer_id#35 AS customer_id#47, c_preferred_cust_flag#38 AS customer_preferred_cust_flag#48, MakeDecimal(sum(UnscaledValue((ss_ext_list_price#28 - ss_ext_discount_amt#27)))#22,18,2) AS year_total#49]
 Input [9]: [c_customer_id#35, c_first_name#36, c_last_name#37, d_year#32, c_preferred_cust_flag#38, c_birth_country#39, c_login#40, c_email_address#41, sum(UnscaledValue((ss_ext_list_price#28 - ss_ext_discount_amt#27)))#22]
 
 (65) WholeStageCodegenTransformer (12)
@@ -424,7 +424,7 @@ Join type: Inner
 Join condition: None
 
 (78) ProjectExecTransformer
-Output [5]: [hash(ws_bill_customer_sk#50, 42) AS hash_partition_key#56, ws_bill_customer_sk#50, ws_ext_discount_amt#51, ws_ext_list_price#52, d_year#55]
+Output [5]: [pmod(collation_aware_hash(ws_bill_customer_sk#50, 42), 1) AS hash_partition_key#56, ws_bill_customer_sk#50, ws_ext_discount_amt#51, ws_ext_list_price#52, d_year#55]
 Input [6]: [ws_bill_customer_sk#50, ws_ext_discount_amt#51, ws_ext_list_price#52, ws_sold_date_sk#53, d_date_sk#54, d_year#55]
 
 (79) WholeStageCodegenTransformer (15)
@@ -471,7 +471,7 @@ Aggregate Attributes [1]: [sum#66]
 Results [9]: [c_customer_id#58, c_first_name#59, c_last_name#60, c_preferred_cust_flag#61, c_birth_country#62, c_login#63, c_email_address#64, d_year#55, sum#67]
 
 (90) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#58, c_first_name#59, c_last_name#60, c_preferred_cust_flag#61, c_birth_country#62, c_login#63, c_email_address#64, d_year#55, 42) AS hash_partition_key#68, c_customer_id#58, c_first_name#59, c_last_name#60, c_preferred_cust_flag#61, c_birth_country#62, c_login#63, c_email_address#64, d_year#55, sum#67]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#58, c_first_name#59, c_last_name#60, c_preferred_cust_flag#61, c_birth_country#62, c_login#63, c_email_address#64, d_year#55, 42), 1) AS hash_partition_key#68, c_customer_id#58, c_first_name#59, c_last_name#60, c_preferred_cust_flag#61, c_birth_country#62, c_login#63, c_email_address#64, d_year#55, sum#67]
 Input [9]: [c_customer_id#58, c_first_name#59, c_last_name#60, c_preferred_cust_flag#61, c_birth_country#62, c_login#63, c_email_address#64, d_year#55, sum#67]
 
 (91) WholeStageCodegenTransformer (17)
@@ -507,7 +507,7 @@ Input [2]: [customer_id#70, year_total#71]
 Arguments: (isnotnull(year_total#71) AND (year_total#71 > 0.00))
 
 (99) ProjectExecTransformer
-Output [3]: [hash(customer_id#70, 42) AS hash_partition_key#72, customer_id#70, year_total#71]
+Output [3]: [pmod(collation_aware_hash(customer_id#70, 42), 1) AS hash_partition_key#72, customer_id#70, year_total#71]
 Input [2]: [customer_id#70, year_total#71]
 
 (100) WholeStageCodegenTransformer (18)
@@ -565,7 +565,7 @@ Join type: Inner
 Join condition: None
 
 (113) ProjectExecTransformer
-Output [5]: [hash(ws_bill_customer_sk#73, 42) AS hash_partition_key#79, ws_bill_customer_sk#73, ws_ext_discount_amt#74, ws_ext_list_price#75, d_year#78]
+Output [5]: [pmod(collation_aware_hash(ws_bill_customer_sk#73, 42), 1) AS hash_partition_key#79, ws_bill_customer_sk#73, ws_ext_discount_amt#74, ws_ext_list_price#75, d_year#78]
 Input [6]: [ws_bill_customer_sk#73, ws_ext_discount_amt#74, ws_ext_list_price#75, ws_sold_date_sk#76, d_date_sk#77, d_year#78]
 
 (114) WholeStageCodegenTransformer (21)
@@ -612,7 +612,7 @@ Aggregate Attributes [1]: [sum#89]
 Results [9]: [c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, sum#90]
 
 (125) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, 42) AS hash_partition_key#91, c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, sum#90]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, 42), 1) AS hash_partition_key#91, c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, sum#90]
 Input [9]: [c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, sum#90]
 
 (126) WholeStageCodegenTransformer (23)
@@ -640,7 +640,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue((ws_ext_list_price#75 - ws_ext_disc
 Results [9]: [c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, sum(UnscaledValue((ws_ext_list_price#75 - ws_ext_discount_amt#74)))#69]
 
 (132) ProjectExecTransformer
-Output [3]: [hash(c_customer_id#81, 42) AS hash_partition_key#92, c_customer_id#81 AS customer_id#93, MakeDecimal(sum(UnscaledValue((ws_ext_list_price#75 - ws_ext_discount_amt#74)))#69,18,2) AS year_total#94]
+Output [3]: [pmod(collation_aware_hash(c_customer_id#81, 42), 1) AS hash_partition_key#92, c_customer_id#81 AS customer_id#93, MakeDecimal(sum(UnscaledValue((ws_ext_list_price#75 - ws_ext_discount_amt#74)))#69,18,2) AS year_total#94]
 Input [9]: [c_customer_id#81, c_first_name#82, c_last_name#83, c_preferred_cust_flag#84, c_birth_country#85, c_login#86, c_email_address#87, d_year#78, sum(UnscaledValue((ws_ext_list_price#75 - ws_ext_discount_amt#74)))#69]
 
 (133) WholeStageCodegenTransformer (24)

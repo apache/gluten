@@ -239,7 +239,7 @@ Aggregate Attributes [1]: [min#17]
 Results [2]: [ps_partkey#8, min#18]
 
 (40) ProjectExecTransformer
-Output [3]: [hash(ps_partkey#8, 42) AS hash_partition_key#19, ps_partkey#8, min#18]
+Output [3]: [pmod(collation_aware_hash(ps_partkey#8, 42), 1) AS hash_partition_key#19, ps_partkey#8, min#18]
 Input [2]: [ps_partkey#8, min#18]
 
 (41) WholeStageCodegenTransformer (5)

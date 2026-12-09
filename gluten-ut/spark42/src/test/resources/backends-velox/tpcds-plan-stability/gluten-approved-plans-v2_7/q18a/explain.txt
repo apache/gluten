@@ -411,7 +411,7 @@ Aggregate Attributes [14]: [sum#35, count#36, sum#37, count#38, sum#39, count#40
 Results [18]: [i_item_id#27, ca_country#24, ca_state#23, ca_county#22, sum#49, count#50, sum#51, count#52, sum#53, count#54, sum#55, count#56, sum#57, count#58, sum#59, count#60, sum#61, count#62]
 
 (51) ProjectExecTransformer
-Output [19]: [hash(i_item_id#27, ca_country#24, ca_state#23, ca_county#22, 42) AS hash_partition_key#63, i_item_id#27, ca_country#24, ca_state#23, ca_county#22, sum#49, count#50, sum#51, count#52, sum#53, count#54, sum#55, count#56, sum#57, count#58, sum#59, count#60, sum#61, count#62]
+Output [19]: [pmod(collation_aware_hash(i_item_id#27, ca_country#24, ca_state#23, ca_county#22, 42), 1) AS hash_partition_key#63, i_item_id#27, ca_country#24, ca_state#23, ca_county#22, sum#49, count#50, sum#51, count#52, sum#53, count#54, sum#55, count#56, sum#57, count#58, sum#59, count#60, sum#61, count#62]
 Input [18]: [i_item_id#27, ca_country#24, ca_state#23, ca_county#22, sum#49, count#50, sum#51, count#52, sum#53, count#54, sum#55, count#56, sum#57, count#58, sum#59, count#60, sum#61, count#62]
 
 (52) WholeStageCodegenTransformer (8)
@@ -592,7 +592,7 @@ Aggregate Attributes [14]: [sum#107, count#108, sum#109, count#110, sum#111, cou
 Results [17]: [i_item_id#99, ca_country#96, ca_state#95, sum#121, count#122, sum#123, count#124, sum#125, count#126, sum#127, count#128, sum#129, count#130, sum#131, count#132, sum#133, count#134]
 
 (95) ProjectExecTransformer
-Output [18]: [hash(i_item_id#99, ca_country#96, ca_state#95, 42) AS hash_partition_key#135, i_item_id#99, ca_country#96, ca_state#95, sum#121, count#122, sum#123, count#124, sum#125, count#126, sum#127, count#128, sum#129, count#130, sum#131, count#132, sum#133, count#134]
+Output [18]: [pmod(collation_aware_hash(i_item_id#99, ca_country#96, ca_state#95, 42), 1) AS hash_partition_key#135, i_item_id#99, ca_country#96, ca_state#95, sum#121, count#122, sum#123, count#124, sum#125, count#126, sum#127, count#128, sum#129, count#130, sum#131, count#132, sum#133, count#134]
 Input [17]: [i_item_id#99, ca_country#96, ca_state#95, sum#121, count#122, sum#123, count#124, sum#125, count#126, sum#127, count#128, sum#129, count#130, sum#131, count#132, sum#133, count#134]
 
 (96) WholeStageCodegenTransformer (17)
@@ -781,7 +781,7 @@ Aggregate Attributes [14]: [sum#180, count#181, sum#182, count#183, sum#184, cou
 Results [16]: [i_item_id#172, ca_country#169, sum#194, count#195, sum#196, count#197, sum#198, count#199, sum#200, count#201, sum#202, count#203, sum#204, count#205, sum#206, count#207]
 
 (141) ProjectExecTransformer
-Output [17]: [hash(i_item_id#172, ca_country#169, 42) AS hash_partition_key#208, i_item_id#172, ca_country#169, sum#194, count#195, sum#196, count#197, sum#198, count#199, sum#200, count#201, sum#202, count#203, sum#204, count#205, sum#206, count#207]
+Output [17]: [pmod(collation_aware_hash(i_item_id#172, ca_country#169, 42), 1) AS hash_partition_key#208, i_item_id#172, ca_country#169, sum#194, count#195, sum#196, count#197, sum#198, count#199, sum#200, count#201, sum#202, count#203, sum#204, count#205, sum#206, count#207]
 Input [16]: [i_item_id#172, ca_country#169, sum#194, count#195, sum#196, count#197, sum#198, count#199, sum#200, count#201, sum#202, count#203, sum#204, count#205, sum#206, count#207]
 
 (142) WholeStageCodegenTransformer (26)
@@ -970,7 +970,7 @@ Aggregate Attributes [14]: [sum#253, count#254, sum#255, count#256, sum#257, cou
 Results [15]: [i_item_id#245, sum#267, count#268, sum#269, count#270, sum#271, count#272, sum#273, count#274, sum#275, count#276, sum#277, count#278, sum#279, count#280]
 
 (187) ProjectExecTransformer
-Output [16]: [hash(i_item_id#245, 42) AS hash_partition_key#281, i_item_id#245, sum#267, count#268, sum#269, count#270, sum#271, count#272, sum#273, count#274, sum#275, count#276, sum#277, count#278, sum#279, count#280]
+Output [16]: [pmod(collation_aware_hash(i_item_id#245, 42), 1) AS hash_partition_key#281, i_item_id#245, sum#267, count#268, sum#269, count#270, sum#271, count#272, sum#273, count#274, sum#275, count#276, sum#277, count#278, sum#279, count#280]
 Input [15]: [i_item_id#245, sum#267, count#268, sum#269, count#270, sum#271, count#272, sum#273, count#274, sum#275, count#276, sum#277, count#278, sum#279, count#280]
 
 (188) WholeStageCodegenTransformer (35)

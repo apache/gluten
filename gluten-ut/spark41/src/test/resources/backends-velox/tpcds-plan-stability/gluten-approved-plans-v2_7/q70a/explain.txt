@@ -198,7 +198,7 @@ Aggregate Attributes [1]: [sum#16]
 Results [2]: [s_state#13, sum#17]
 
 (26) ProjectExecTransformer
-Output [3]: [hash(s_state#13, 42) AS hash_partition_key#18, s_state#13, sum#17]
+Output [3]: [pmod(collation_aware_hash(s_state#13, 42), 1) AS hash_partition_key#18, s_state#13, sum#17]
 Input [2]: [s_state#13, sum#17]
 
 (27) WholeStageCodegenTransformer (6)
@@ -301,7 +301,7 @@ Aggregate Attributes [1]: [sum#23]
 Results [3]: [s_state#8, s_county#7, sum#24]
 
 (51) ProjectExecTransformer
-Output [4]: [hash(s_state#8, s_county#7, 42) AS hash_partition_key#25, s_state#8, s_county#7, sum#24]
+Output [4]: [pmod(collation_aware_hash(s_state#8, s_county#7, 42), 1) AS hash_partition_key#25, s_state#8, s_county#7, sum#24]
 Input [3]: [s_state#8, s_county#7, sum#24]
 
 (52) WholeStageCodegenTransformer (9)
@@ -364,7 +364,7 @@ Aggregate Attributes [2]: [sum#36, isEmpty#37]
 Results [3]: [s_state#31, sum#38, isEmpty#39]
 
 (66) ProjectExecTransformer
-Output [4]: [hash(s_state#31, 42) AS hash_partition_key#40, s_state#31, sum#38, isEmpty#39]
+Output [4]: [pmod(collation_aware_hash(s_state#31, 42), 1) AS hash_partition_key#40, s_state#31, sum#38, isEmpty#39]
 Input [3]: [s_state#31, sum#38, isEmpty#39]
 
 (67) WholeStageCodegenTransformer (20)
@@ -451,7 +451,7 @@ Aggregate Attributes: []
 Results [6]: [total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30]
 
 (87) ProjectExecTransformer
-Output [7]: [hash(total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30, 42) AS hash_partition_key#59, total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30]
+Output [7]: [pmod(collation_aware_hash(total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30, 42), 1) AS hash_partition_key#59, total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30]
 Input [6]: [total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30]
 
 (88) WholeStageCodegenTransformer (32)
@@ -483,7 +483,7 @@ Output [5]: [total_sum#27, s_state#8, s_county#7, lochierarchy#30, CASE WHEN (g_
 Input [6]: [total_sum#27, s_state#8, s_county#7, g_state#28, g_county#29, lochierarchy#30]
 
 (95) ProjectExecTransformer
-Output [6]: [hash(lochierarchy#30, _w0#60, 42) AS hash_partition_key#61, total_sum#27, s_state#8, s_county#7, lochierarchy#30, _w0#60]
+Output [6]: [pmod(collation_aware_hash(lochierarchy#30, _w0#60, 42), 1) AS hash_partition_key#61, total_sum#27, s_state#8, s_county#7, lochierarchy#30, _w0#60]
 Input [5]: [total_sum#27, s_state#8, s_county#7, lochierarchy#30, _w0#60]
 
 (96) WholeStageCodegenTransformer (33)

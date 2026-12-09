@@ -209,7 +209,7 @@ Aggregate Attributes [2]: [sum#10, sum#11]
 Results [3]: [s_store_sk#7, sum#12, sum#13]
 
 (17) ProjectExecTransformer
-Output [4]: [hash(s_store_sk#7, 42) AS hash_partition_key#14, s_store_sk#7, sum#12, sum#13]
+Output [4]: [pmod(collation_aware_hash(s_store_sk#7, 42), 1) AS hash_partition_key#14, s_store_sk#7, sum#12, sum#13]
 Input [3]: [s_store_sk#7, sum#12, sum#13]
 
 (18) WholeStageCodegenTransformer (4)
@@ -298,7 +298,7 @@ Aggregate Attributes [2]: [sum#27, sum#28]
 Results [3]: [s_store_sk#24, sum#29, sum#30]
 
 (38) ProjectExecTransformer
-Output [4]: [hash(s_store_sk#24, 42) AS hash_partition_key#31, s_store_sk#24, sum#29, sum#30]
+Output [4]: [pmod(collation_aware_hash(s_store_sk#24, 42), 1) AS hash_partition_key#31, s_store_sk#24, sum#29, sum#30]
 Input [3]: [s_store_sk#24, sum#29, sum#30]
 
 (39) WholeStageCodegenTransformer (8)
@@ -391,7 +391,7 @@ Aggregate Attributes [2]: [sum#47, sum#48]
 Results [3]: [cs_call_center_sk#40, sum#49, sum#50]
 
 (60) ProjectExecTransformer
-Output [4]: [hash(cs_call_center_sk#40, 42) AS hash_partition_key#51, cs_call_center_sk#40, sum#49, sum#50]
+Output [4]: [pmod(collation_aware_hash(cs_call_center_sk#40, 42), 1) AS hash_partition_key#51, cs_call_center_sk#40, sum#49, sum#50]
 Input [3]: [cs_call_center_sk#40, sum#49, sum#50]
 
 (61) WholeStageCodegenTransformer (13)
@@ -529,7 +529,7 @@ Aggregate Attributes [2]: [sum#70, sum#71]
 Results [3]: [wp_web_page_sk#67, sum#72, sum#73]
 
 (93) ProjectExecTransformer
-Output [4]: [hash(wp_web_page_sk#67, 42) AS hash_partition_key#74, wp_web_page_sk#67, sum#72, sum#73]
+Output [4]: [pmod(collation_aware_hash(wp_web_page_sk#67, 42), 1) AS hash_partition_key#74, wp_web_page_sk#67, sum#72, sum#73]
 Input [3]: [wp_web_page_sk#67, sum#72, sum#73]
 
 (94) WholeStageCodegenTransformer (27)
@@ -618,7 +618,7 @@ Aggregate Attributes [2]: [sum#87, sum#88]
 Results [3]: [wp_web_page_sk#84, sum#89, sum#90]
 
 (114) ProjectExecTransformer
-Output [4]: [hash(wp_web_page_sk#84, 42) AS hash_partition_key#91, wp_web_page_sk#84, sum#89, sum#90]
+Output [4]: [pmod(collation_aware_hash(wp_web_page_sk#84, 42), 1) AS hash_partition_key#91, wp_web_page_sk#84, sum#89, sum#90]
 Input [3]: [wp_web_page_sk#84, sum#89, sum#90]
 
 (115) WholeStageCodegenTransformer (31)
@@ -694,7 +694,7 @@ Aggregate Attributes [6]: [sum#100, isEmpty#101, sum#102, isEmpty#103, sum#104, 
 Results [8]: [channel#36, id#37, sum#106, isEmpty#107, sum#108, isEmpty#109, sum#110, isEmpty#111]
 
 (133) ProjectExecTransformer
-Output [9]: [hash(channel#36, id#37, 42) AS hash_partition_key#112, channel#36, id#37, sum#106, isEmpty#107, sum#108, isEmpty#109, sum#110, isEmpty#111]
+Output [9]: [pmod(collation_aware_hash(channel#36, id#37, 42), 1) AS hash_partition_key#112, channel#36, id#37, sum#106, isEmpty#107, sum#108, isEmpty#109, sum#110, isEmpty#111]
 Input [8]: [channel#36, id#37, sum#106, isEmpty#107, sum#108, isEmpty#109, sum#110, isEmpty#111]
 
 (134) WholeStageCodegenTransformer (34)
@@ -757,7 +757,7 @@ Aggregate Attributes [6]: [sum#133, isEmpty#134, sum#135, isEmpty#136, sum#137, 
 Results [7]: [channel#119, sum#139, isEmpty#140, sum#141, isEmpty#142, sum#143, isEmpty#144]
 
 (148) ProjectExecTransformer
-Output [8]: [hash(channel#119, 42) AS hash_partition_key#145, channel#119, sum#139, isEmpty#140, sum#141, isEmpty#142, sum#143, isEmpty#144]
+Output [8]: [pmod(collation_aware_hash(channel#119, 42), 1) AS hash_partition_key#145, channel#119, sum#139, isEmpty#140, sum#141, isEmpty#142, sum#143, isEmpty#144]
 Input [7]: [channel#119, sum#139, isEmpty#140, sum#141, isEmpty#142, sum#143, isEmpty#144]
 
 (149) WholeStageCodegenTransformer (70)
@@ -844,7 +844,7 @@ Aggregate Attributes: []
 Results [5]: [channel#36, id#37, sales#116, returns#117, profit#118]
 
 (169) ProjectExecTransformer
-Output [6]: [hash(channel#36, id#37, sales#116, returns#117, profit#118, 42) AS hash_partition_key#175, channel#36, id#37, sales#116, returns#117, profit#118]
+Output [6]: [pmod(collation_aware_hash(channel#36, id#37, sales#116, returns#117, profit#118, 42), 1) AS hash_partition_key#175, channel#36, id#37, sales#116, returns#117, profit#118]
 Input [5]: [channel#36, id#37, sales#116, returns#117, profit#118]
 
 (170) WholeStageCodegenTransformer (107)

@@ -299,7 +299,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [s_name#X, count#X]
 
 (50) ProjectExecTransformer
-Output [3]: [hash(s_name#X, 42) AS hash_partition_key#X, s_name#X, count#X]
+Output [3]: [pmod(hash(s_name#X, 42), 1) AS hash_partition_key#X, s_name#X, count#X]
 Input [2]: [s_name#X, count#X]
 
 (51) WholeStageCodegenTransformer (X)

@@ -107,7 +107,7 @@ Join type: Inner
 Join condition: None
 
 (15) ProjectExecTransformer
-Output [8]: [hash(ss_item_sk#1, 42) AS hash_partition_key#13, ss_item_sk#1, ss_quantity#3, ss_sales_price#4, d_year#8, d_moy#9, d_qoy#10, s_store_id#12]
+Output [8]: [pmod(collation_aware_hash(ss_item_sk#1, 42), 1) AS hash_partition_key#13, ss_item_sk#1, ss_quantity#3, ss_sales_price#4, d_year#8, d_moy#9, d_qoy#10, s_store_id#12]
 Input [9]: [ss_item_sk#1, ss_store_sk#2, ss_quantity#3, ss_sales_price#4, d_year#8, d_moy#9, d_qoy#10, s_store_sk#11, s_store_id#12]
 
 (16) WholeStageCodegenTransformer (4)
@@ -139,7 +139,7 @@ Input [5]: [i_item_sk#14, i_brand#15, i_class#16, i_category#17, i_product_name#
 Arguments: isnotnull(i_item_sk#14)
 
 (23) ProjectExecTransformer
-Output [6]: [hash(i_item_sk#14, 42) AS hash_partition_key#19, i_item_sk#14, i_brand#15, i_class#16, i_category#17, i_product_name#18]
+Output [6]: [pmod(collation_aware_hash(i_item_sk#14, 42), 1) AS hash_partition_key#19, i_item_sk#14, i_brand#15, i_class#16, i_category#17, i_product_name#18]
 Input [5]: [i_item_sk#14, i_brand#15, i_class#16, i_category#17, i_product_name#18]
 
 (24) WholeStageCodegenTransformer (5)
@@ -185,7 +185,7 @@ Aggregate Attributes [2]: [sum#30, isEmpty#31]
 Results [11]: [i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, spark_grouping_id#28, sum#32, isEmpty#33]
 
 (34) ProjectExecTransformer
-Output [12]: [hash(i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, spark_grouping_id#28, 42) AS hash_partition_key#34, i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, spark_grouping_id#28, sum#32, isEmpty#33]
+Output [12]: [pmod(collation_aware_hash(i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, spark_grouping_id#28, 42), 1) AS hash_partition_key#34, i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, spark_grouping_id#28, sum#32, isEmpty#33]
 Input [11]: [i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, spark_grouping_id#28, sum#32, isEmpty#33]
 
 (35) WholeStageCodegenTransformer (6)
@@ -221,7 +221,7 @@ Input [9]: [i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24,
 Arguments: [i_category#20], [sumsales#36 DESC NULLS LAST], rank(sumsales#36), 100, GlutenPartial
 
 (43) ProjectExecTransformer
-Output [10]: [hash(i_category#20, 42) AS hash_partition_key#37, i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, sumsales#36]
+Output [10]: [pmod(collation_aware_hash(i_category#20, 42), 1) AS hash_partition_key#37, i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, sumsales#36]
 Input [9]: [i_category#20, i_class#21, i_brand#22, i_product_name#23, d_year#24, d_qoy#25, d_moy#26, s_store_id#27, sumsales#36]
 
 (44) WholeStageCodegenTransformer (7)
