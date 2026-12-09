@@ -30,6 +30,12 @@ inputs:
   paths-ignore:
     description: Extended regex for files to leave out before matching `paths`.
     default: '^$'
+  max-attempts:
+    description: Total push attempts (positive integer).
+    default: '3'
+  initial-delay-seconds:
+    description: Initial retry delay in seconds (positive integer), doubled per retry.
+    default: '2'
 outputs:
   base_sha:
     description: The apache/gluten main commit the branch was merged onto.
@@ -75,24 +81,29 @@ runs:
     - name: Publish the merged commit in the fork
       if: steps.merge.outputs.relevant == 'true'
       shell: bash
+      env:
+        MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        INITIAL_DELAY_SECONDS: ${{ inputs.initial-delay-seconds }}
       run: |
+        for value in "$MAX_ATTEMPTS" "$INITIAL_DELAY_SECONDS"; do
+          [[ "$value" =~ ^[1-9][0-9]*$ ]] && [ "$value" -gt 0 ] 2>/dev/null || {
+            echo "::error::Retry inputs must be positive integers within Bash's integer range."
+            exit 1
+          }
+        done
         workflow=${GITHUB_WORKFLOW_REF%%@*}
         workflow=${workflow##*/}
         ref="HEAD:refs/gluten-ci/${workflow%.*}/${GITHUB_REF_NAME//\//-}"
         # GitHub can time out checking workflow permissions even when no workflow
         # changed. Retry that server-side error, but fail immediately on other errors.
-        for attempt in 1 2 3; do
-          if output=$(git push --force origin "$ref" 2>&1); then
-            printf '%s\n' "$output"
-            exit 0
-          else
-            status=$?
-          fi
+        for ((attempt = 1, delay = INITIAL_DELAY_SECONDS; attempt <= MAX_ATTEMPTS; attempt++, delay *= 2)); do
+          status=0
+          output=$(git push --force origin "$ref" 2>&1) || status=$?
           printf '%s\n' "$output" >&2
-          if [ "$attempt" -eq 3 ] ||
+          if ((status == 0 || attempt == MAX_ATTEMPTS || delay <= 0)) ||
              [[ "$output" != *"Unable to determine if workflow can be created or updated due to timeout"* ]]; then
             exit "$status"
           fi
-          echo "::warning::GitHub timed out checking workflow permissions; retrying push (attempt $((attempt + 1))/3)."
-          sleep $((attempt * 10))
+          echo "::warning::Workflow permission timeout; retrying push (attempt $((attempt + 1))/$MAX_ATTEMPTS)."
+          sleep "$delay"
         done
