@@ -28,13 +28,13 @@ import org.apache.paimon.mergetree.compact.PartialUpdateMergeFunction
 import org.apache.paimon.spark.SparkTypeUtils
 import org.apache.paimon.table.{BucketMode, FileStoreTable}
 import org.apache.paimon.table.source.DataSplit
-import org.apache.paimon.types.{ArrayType, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, LocalZonedTimestampType, MapType, RowType, TimestampType}
+import org.apache.paimon.types.{ArrayType, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, DecimalType, LocalZonedTimestampType, MapType, RowType, TimestampType}
 
 import scala.collection.JavaConverters._
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 
-/** Decide at planning time and repeat the same check on the splits returned by runtime pruning. */
+/** Choose a reader for each split of the planned Paimon snapshot. */
 private[execution] class PaimonReadPlanner(
     table: FileStoreTable,
     projection: StructType,
@@ -118,12 +118,12 @@ private[execution] class PaimonReadPlanner(
     })
   }
 
-  // Spark's Paimon ReadBuilder drops file statistics. It cannot prove that the seconds in
-  // an ORC TIMESTAMP(7..9) fit in the SDK's signed 64-bit nanosecond representation.
-  private val orcNanosFields = TrieMap.empty[(Long, Boolean), Set[String]]
+  // SDK 0.4 decodes high-precision ORC timestamps and Parquet INT96 as signed 64-bit nanos.
+  // Spark's Paimon ReadBuilder drops the statistics that could establish a safe date range.
+  private val nanosFields = TrieMap.empty[(Long, Boolean), Set[String]]
 
-  private def readsOrcNanos(file: DataFileMeta, merge: Boolean): Boolean = {
-    val fields = orcNanosFields.getOrElseUpdate(
+  private def readsNanos(file: DataFileMeta, merge: Boolean): Boolean = {
+    val fields = nanosFields.getOrElseUpdate(
       (file.schemaId(), merge), {
         val physical = fileType(file.schemaId())
         val names = if (merge) mergeNames else readNames
@@ -162,8 +162,10 @@ private[execution] class PaimonReadPlanner(
               s"Paimon SDK file format is unavailable or disabled (enabled formats: ${formats.toSeq.sorted.mkString(", ")})."
             case file if file.fileFormat().equalsIgnoreCase("orc") && projectedTime =>
               "Paimon SDK 0.4 cannot read ORC TIME fields."
-            case file if file.fileFormat().equalsIgnoreCase("orc") && readsOrcNanos(file, merge) =>
-              "Paimon SDK 0.4 cannot safely decode high-precision ORC timestamps over Spark's full range."
+            case file
+                if (file.fileFormat().equalsIgnoreCase("orc") ||
+                  file.fileFormat().equalsIgnoreCase("parquet")) && readsNanos(file, merge) =>
+              s"Paimon SDK 0.4 cannot safely decode high-precision ${file.fileFormat()} timestamps over Spark's full range."
             // The SDK opens the complete ORC footer before it applies the requested projection.
             case file
                 if file.fileFormat().equalsIgnoreCase("orc") && legacyOrcLtz &&
@@ -222,9 +224,7 @@ private[execution] class PaimonReadPlanner(
           direct)
       case _ =>
         (!direct || supportsRawType(current)) && SparkTypeUtils.fromPaimonType(current) == read &&
-        (old.equalsIgnoreNullable(current) || supportsNumericWidening(
-          old.getTypeRoot,
-          current.getTypeRoot))
+        (old.equalsIgnoreNullable(current) || supportsNumericWidening(old, current))
     }
 
   private def supportsRawType(t: DataType): Boolean = t match {
@@ -237,10 +237,16 @@ private[execution] class PaimonReadPlanner(
       t.getTypeRoot != DataTypeRoot.TIME_WITHOUT_TIME_ZONE || format != ReadFileFormat.ParquetReadFormat
   }
 
-  // Both direct readers preserve these widenings, including for historical Paimon files.
-  private def supportsNumericWidening(from: DataTypeRoot, to: DataTypeRoot): Boolean = {
+  private def supportsNumericWidening(from: DataType, to: DataType): Boolean = {
     import DataTypeRoot._
-    (from, to) match {
+    (from.getTypeRoot, to.getTypeRoot) match {
+      case (DECIMAL, DECIMAL) =>
+        val oldPrecision = DataTypeChecks.getPrecision(from)
+        val newPrecision = DataTypeChecks.getPrecision(to)
+        // The ORC reader cannot widen a 64-bit decimal to a 128-bit decimal.
+        DataTypeChecks.getScale(from) == DataTypeChecks.getScale(to) &&
+        oldPrecision < newPrecision && (format == ReadFileFormat.ParquetReadFormat ||
+          DecimalType.isCompact(oldPrecision) == DecimalType.isCompact(newPrecision))
       case (TINYINT, SMALLINT | INTEGER | BIGINT) | (SMALLINT, INTEGER | BIGINT) |
           (INTEGER, BIGINT) | (FLOAT, DOUBLE) => true
       case _ => false

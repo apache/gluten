@@ -30,7 +30,7 @@ import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.catalyst.plans.physical.UnknownPartitioning
 import org.apache.spark.sql.catalyst.util.truncatedString
 import org.apache.spark.sql.connector.catalog.Table
-import org.apache.spark.sql.connector.read.Scan
+import org.apache.spark.sql.connector.read.{InputPartition, Scan}
 import org.apache.spark.sql.execution.datasources.v2.{BatchScanExecShim, FileScan}
 import org.apache.spark.sql.execution.datasources.v2.orc.OrcScan
 import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
@@ -210,17 +210,20 @@ abstract class BatchScanExecTransformerBase(
   override def metricsUpdater(): MetricsUpdater =
     BackendsApiManager.getMetricsApiInstance.genBatchScanTransformerMetricsUpdater(metrics)
 
+  protected def partitionsAfterRuntimeFiltering: Seq[Seq[InputPartition]] = filteredPartitions
+
   @transient protected lazy val finalPartitions: Seq[Partition] = {
     val orderedPartitions =
       SparkShimLoader.getSparkShims.orderPartitions(
         this,
         scan,
         keyGroupedPartitioning,
-        filteredPartitions,
+        partitionsAfterRuntimeFiltering,
         outputPartitioning,
         commonPartitionValues,
         applyPartialClustering,
-        replicatePartitions)
+        replicatePartitions
+      )
 
     val target = GlutenConfig.get.batchScanMaxInputPartitions
     val taskPartitions =

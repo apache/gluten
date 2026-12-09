@@ -33,8 +33,8 @@ import org.apache.spark.sql.catalyst.expressions.{AttributeReference, DynamicPru
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.catalyst.util.CharVarcharUtils
 import org.apache.spark.sql.connector.catalog.Table
-import org.apache.spark.sql.connector.read.Scan
-import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.connector.read.{InputPartition, Scan}
+import org.apache.spark.sql.execution.datasources.v2.{BatchScanExec, PaimonRuntimeFiltering}
 import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
@@ -142,6 +142,15 @@ case class PaimonScanTransformer(
   override def getPartitionSchema: StructType = projectedSchemas._1
   override def getDataSchema: StructType = projectedSchemas._2
 
+  override protected def partitionsAfterRuntimeFiltering: Seq[Seq[InputPartition]] = {
+    if (sdkFormats.isDefined && runtimeFilters.nonEmpty) {
+      // A new Paimon scan could select a later snapshot with different reader requirements.
+      PaimonRuntimeFiltering.prune(paimonScan, runtimeFilters, partitions)
+    } else {
+      super.partitionsAfterRuntimeFiltering
+    }
+  }
+
   override def withNewPushdownFilters(filters: Seq[Expression]): PaimonScanTransformer = {
     this.copy(pushDownFilters = Some(filters))
   }
@@ -223,8 +232,7 @@ case class PaimonScanTransformer(
     if (paimonScan.pushedVectorSearch.nonEmpty || paimonScan.pushedFullTextSearch.nonEmpty) {
       return Some("Native Paimon scan cannot reproduce this pushed search.")
     }
-    // Use the batch's planned partitions so validation does not independently plan
-    // another snapshot. Runtime pruning is handled when serializing the actual splits.
+    // Runtime filters prune these same splits after their subqueries finish.
     val batchSplits = inputPartitions.iterator.flatMap {
       case p: PaimonInputPartition => p.splits
       case _ => return Some("Native Paimon scan requires Paimon input partitions.")

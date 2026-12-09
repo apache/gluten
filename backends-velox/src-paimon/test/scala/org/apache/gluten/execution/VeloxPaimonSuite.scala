@@ -31,7 +31,7 @@ import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.types.DataTypes
 
 import java.nio.file.Files
-import java.time.LocalDateTime
+import java.time.{LocalDateTime, ZoneOffset}
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -524,6 +524,68 @@ class VeloxPaimonSuite extends PaimonSuite {
     }
   }
 
+  for (sdk <- Seq(false, true)) {
+    test(s"dynamic partition pruning keeps the planned snapshot (SDK enabled: $sdk)") {
+      if (sdk) {
+        assume(
+          PaimonReadJniWrapper.registeredFormats().contains("parquet"),
+          "requires the Parquet SDK")
+      }
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> sdk.toString,
+        "spark.sql.adaptive.enabled" -> "false",
+        "spark.sql.sources.v2.bucketing.enabled" -> "true",
+        "spark.sql.optimizer.dynamicPartitionPruning.enabled" -> "true",
+        "spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly" -> "false",
+        "spark.sql.optimizer.dynamicPartitionPruning.useStats" -> "false",
+        "spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio" -> "1.0"
+      ) {
+        withTable("paimon_dpp") {
+          withTempView("dpp_keys") {
+            withTempDir {
+              dir =>
+                val keys = dir.toPath.resolve("keys").toString
+                spark.range(4).selectExpr("cast(id as int) as p", "cast(id % 2 as int) as keep")
+                  .write.parquet(keys)
+                spark.read.parquet(keys).createOrReplaceTempView("dpp_keys")
+                val pk = if (sdk) {
+                  ", 'primary-key'='id,p', 'bucket'='1', 'merge-engine'='aggregation', " +
+                    "'fields.v.aggregate-function'='first_not_null_value'"
+                } else ""
+                withSQLConf("spark.gluten.enabled" -> "false") {
+                  sql(s"""CREATE TABLE paimon_dpp (id INT, v INT, p INT) USING paimon
+                         |PARTITIONED BY (p) TBLPROPERTIES ('file.format'='parquet', 'write-only'='true'$pk)
+                         |""".stripMargin)
+                  sql("INSERT INTO paimon_dpp VALUES (1,11,1), (2,22,2)")
+                }
+
+                val query = """SELECT /*+ BROADCAST(d) */ f.id, f.v FROM paimon_dpp f
+                              |JOIN dpp_keys d ON f.p = d.p WHERE d.keep = 1""".stripMargin
+                val planned = sql(query)
+                val scans = planned.queryExecution.executedPlan.collect {
+                  case s: PaimonScanTransformer => s
+                }
+                assert(scans.size == 1 && scans.head.runtimeFilters.nonEmpty)
+                withSQLConf("spark.gluten.enabled" -> "false") {
+                  if (sdk) {
+                    // The new overlapping file requires an aggregate the SDK cannot evaluate.
+                    sql("INSERT INTO paimon_dpp VALUES (1,99,1), (3,33,1)")
+                  } else {
+                    sql("ALTER TABLE paimon_dpp SET TBLPROPERTIES ('file.format'='orc')")
+                    sql("INSERT INTO paimon_dpp VALUES (3,33,1)")
+                  }
+                  checkAnswer(sql(query), Seq(Row(1, 11), Row(3, 33)))
+                }
+                checkAnswer(planned, Seq(Row(1, 11)))
+                val pruned = files(planned)
+                assert(pruned.size == 1 && pruned.head.hasParquet)
+            }
+          }
+        }
+      }
+    }
+  }
+
   test("inline BLOB descriptors are materialized for both projections and filters") {
     assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
     withSQLConf(
@@ -566,53 +628,73 @@ class VeloxPaimonSuite extends PaimonSuite {
     }
   }
 
-  test("only projected high-precision ORC timestamps require the Java reader") {
-    assume(PaimonReadJniWrapper.registeredFormats().contains("orc"), "requires the ORC SDK")
-    withSQLConf(
-      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
-      "spark.sql.adaptive.enabled" -> "false") {
-      withTempDir {
-        dir =>
-          val catalog = CatalogFactory.createCatalog(CatalogContext.create(new Path(dir.toURI)))
-          try {
-            catalog.createDatabase("default", true)
-            val id = Identifier.create("default", "wide_orc")
-            val schema = Schema.newBuilder().column("ts9", DataTypes.TIMESTAMP(9))
-              .column("ts6", DataTypes.TIMESTAMP(6)).option("file.format", "orc")
-              .option("write-only", "true").build()
-            catalog.createTable(id, schema, false)
-            val builder = catalog.getTable(id).newBatchWriteBuilder()
-            val writer = builder.newWrite()
-            val commit = builder.newCommit()
-            val dates = Seq("2262-04-11T23:47:16.854775808", "3000-01-02T03:04:05.123456789")
-              .map(LocalDateTime.parse(_))
-            val micros = dates.map(t => t.withNano(t.getNano / 1000 * 1000))
+  for (format <- Seq("parquet", "orc")) {
+    test(s"only projected high-precision $format timestamps require the Java reader") {
+      assume(PaimonReadJniWrapper.registeredFormats().contains(format), s"requires the $format SDK")
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.adaptive.enabled" -> "false") {
+        withTempDir {
+          dir =>
+            val catalog = CatalogFactory.createCatalog(CatalogContext.create(new Path(dir.toURI)))
             try {
-              dates.zip(micros).foreach {
-                case (nanoseconds, microseconds) =>
-                  writer.write(GenericRow.of(
-                    Timestamp.fromLocalDateTime(nanoseconds),
-                    Timestamp.fromLocalDateTime(microseconds)))
+              catalog.createDatabase("default", true)
+              val id = Identifier.create("default", "wide_timestamps")
+              val schema = Schema.newBuilder().column("ts9", DataTypes.TIMESTAMP(9))
+                .column("ts6", DataTypes.TIMESTAMP(6))
+                .column("ltz9", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(9))
+                .option("file.format", format).option("orc.timestamp-ltz.legacy.type", "false")
+                .option("write-only", "true").build()
+              catalog.createTable(id, schema, false)
+              val builder = catalog.getTable(id).newBatchWriteBuilder()
+              val writer = builder.newWrite()
+              val commit = builder.newCommit()
+              val dates = Seq(
+                "1600-01-02T03:04:05.123456789",
+                "2262-04-11T23:47:16.854775808",
+                "3000-01-02T03:04:05.123456789")
+                .map(LocalDateTime.parse(_))
+              val micros = dates.map(t => t.withNano(t.getNano / 1000 * 1000))
+              try {
+                dates.zip(micros).foreach {
+                  case (nanoseconds, microseconds) =>
+                    writer.write(GenericRow.of(
+                      Timestamp.fromLocalDateTime(nanoseconds),
+                      Timestamp.fromLocalDateTime(microseconds),
+                      Timestamp.fromInstant(nanoseconds.toInstant(ZoneOffset.UTC))))
+                }
+                commit.commit(writer.prepareCommit())
+              } finally {
+                writer.close()
+                commit.close()
               }
-              commit.commit(writer.prepareCommit())
+              withTempView("nanos") {
+                val path = dir.toPath.resolve("default.db/wide_timestamps")
+                spark.read.format(
+                  "paimon").load(path.toUri.toString).createOrReplaceTempView("nanos")
+                val nanos = runAndCompare("SELECT ts9 FROM nanos")
+                checkAnswer(nanos, micros.map(Row(_)))
+                assertJavaScan(nanos)
+                val filtered = runAndCompare(
+                  "SELECT ts6 FROM nanos WHERE ts9 >= TIMESTAMP_NTZ '3000-01-01 00:00:00'")
+                checkAnswer(filtered, Row(micros.last))
+                assertJavaScan(filtered)
+                val instants = runAndCompare("SELECT unix_micros(ltz9) FROM nanos")
+                checkAnswer(
+                  instants,
+                  micros.map(
+                    t => Row(t.toEpochSecond(ZoneOffset.UTC) * 1000000L + t.getNano / 1000)))
+                assertJavaScan(instants)
+                val safe = runAndCompare("SELECT ts6 FROM nanos")
+                checkAnswer(safe, micros.map(Row(_)))
+                val inputs = files(safe)
+                assert(inputs.nonEmpty && inputs.forall(
+                  f => if (format == "parquet") f.hasParquet else f.getPaimon.hasSplitReadSpec))
+              }
             } finally {
-              writer.close()
-              commit.close()
+              catalog.close()
             }
-            withTempView("orc_nanos") {
-              val path = dir.toPath.resolve("default.db/wide_orc")
-              spark.read.format(
-                "paimon").load(path.toUri.toString).createOrReplaceTempView("orc_nanos")
-              val nanos = runAndCompare("SELECT ts9 FROM orc_nanos")
-              checkAnswer(nanos, micros.map(Row(_)))
-              assertJavaScan(nanos)
-              val safe = runAndCompare("SELECT ts6 FROM orc_nanos")
-              checkAnswer(safe, micros.map(Row(_)))
-              assert(files(safe).exists(_.getPaimon.hasSplitReadSpec))
-            }
-          } finally {
-            catalog.close()
-          }
+        }
       }
     }
   }
@@ -785,6 +867,44 @@ class VeloxPaimonSuite extends PaimonSuite {
           }
         }
       }
+  }
+
+  for (format <- Seq("parquet", "orc")) {
+    test(s"$format reads safe decimal precision increases on the default raw path") {
+      withSQLConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "false") {
+        withTable("paimon_widen_decimal") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql(s"""CREATE TABLE paimon_widen_decimal
+                   |(id INT, s DECIMAL(9,2), x DECIMAL(18,2), l DECIMAL(20,2), r DECIMAL(9,2))
+                   |USING paimon TBLPROPERTIES ('file.format'='$format','write-only'='true')""".stripMargin)
+            sql("""INSERT INTO paimon_widen_decimal VALUES
+                  |(1, -9999999.99, 9999999999999999.99, -999999999999999999.99, 12.34),
+                  |(2, NULL, NULL, NULL, NULL)""".stripMargin)
+            sql("ALTER TABLE paimon_widen_decimal ALTER COLUMN s TYPE DECIMAL(12,2)")
+            sql("ALTER TABLE paimon_widen_decimal ALTER COLUMN x TYPE DECIMAL(19,2)")
+            sql("ALTER TABLE paimon_widen_decimal ALTER COLUMN l TYPE DECIMAL(32,2)")
+            sql("ALTER TABLE paimon_widen_decimal ALTER COLUMN r TYPE DECIMAL(12,3)")
+            sql("""INSERT INTO paimon_widen_decimal VALUES
+                  |(3, 10000000.00, 10000000000000000.00, 1000000000000000000.00, 12.345)""".stripMargin)
+          }
+          val widened = runAndCompare("SELECT s, l FROM paimon_widen_decimal")
+          val raw = files(widened)
+          assert(raw.size >= 2 && raw.forall(
+            f => if (format == "parquet") f.hasParquet else f.hasOrc))
+          checkAnswer(
+            runAndCompare("SELECT id FROM paimon_widen_decimal WHERE s = -9999999.99"),
+            Row(1))
+          checkAnswer(
+            runAndCompare("SELECT id FROM paimon_widen_decimal WHERE l >= 1000000000000000000.00"),
+            Row(3))
+          val crosses =
+            runAndCompare("SELECT x FROM paimon_widen_decimal WHERE x >= 9999999999999999.99")
+          if (format == "parquet") assert(files(crosses).forall(_.hasParquet))
+          else assertJavaScan(crosses)
+          assertJavaScan(runAndCompare("SELECT r FROM paimon_widen_decimal"))
+        }
+      }
+    }
   }
 
   test("only historical append splits that require field ID mapping use paimon-cpp") {
