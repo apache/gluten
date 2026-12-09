@@ -297,8 +297,14 @@ public class LocalFilesNode implements SplitInfo {
         case TextReadFormat:
           String field_delimiter = fileReadProperties.getOrDefault("field_delimiter", ",");
           String quote = fileReadProperties.getOrDefault("quote", "");
+          if (quote == null) {
+            quote = "\"";
+          }
           String header = fileReadProperties.getOrDefault("header", "0");
           String escape = fileReadProperties.getOrDefault("escape", "");
+          if (escape == null) {
+            escape = "\\";
+          }
           String nullValue = fileReadProperties.getOrDefault("nullValue", "");
           GlutenConfig textConfig = GlutenConfig.get();
           ReadRel.LocalFiles.FileOrFiles.DelimiterSeparatedTextReadOptions.Builder
