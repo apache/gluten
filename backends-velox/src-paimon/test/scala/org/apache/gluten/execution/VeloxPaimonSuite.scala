@@ -20,6 +20,7 @@ import org.apache.gluten.config.VeloxConfig
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.catalyst.util.DateTimeTestUtils.withDefaultTimeZone
 
 import io.substrait.proto.ReadRel
 import org.apache.paimon.catalog.{CatalogContext, CatalogFactory, Identifier}
@@ -31,7 +32,7 @@ import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.types.DataTypes
 
 import java.nio.file.Files
-import java.time.{LocalDateTime, ZoneOffset}
+import java.time.{LocalDateTime, ZoneId, ZoneOffset}
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -203,11 +204,13 @@ class VeloxPaimonSuite extends PaimonSuite {
             // Reading this renamed field forces the SDK on files whose Paimon schema is older.
             sql("ALTER TABLE paimon_ordinary_filter RENAME COLUMN old_value TO renamed")
           }
-          def compare(where: String): DataFrame = {
+          def compare(where: String, expectSdk: Boolean = true): DataFrame = {
             val df = runAndCompare(
               s"SELECT count(*), sum(v), sum(renamed) FROM paimon_ordinary_filter WHERE $where")
-            val splits = files(df)
-            assert(splits.nonEmpty && splits.forall(_.getPaimon.hasSplitReadSpec), where)
+            if (expectSdk) {
+              val splits = files(df)
+              assert(splits.nonEmpty && splits.forall(_.getPaimon.hasSplitReadSpec), where)
+            } else assertJavaScan(df)
             df
           }
           val range = compare("v >= 16384 AND v < 16400")
@@ -238,7 +241,9 @@ class VeloxPaimonSuite extends PaimonSuite {
           compare("v BETWEEN 100 AND 199 AND a IS NOT NULL")
           compare("v NOT IN (1, 3, 5) AND tag <> 'beta'")
           compare("d < DATE '1970-01-01' AND amount > 100000000000000110.25BD")
-          compare("ts = TIMESTAMP_NTZ '1969-12-31 23:59:59.123456'")
+          compare(
+            "ts = TIMESTAMP_NTZ '1969-12-31 23:59:59.123456'",
+            expectSdk = format == "parquet")
           compare("instant = TIMESTAMP '2020-06-01 01:02:03.123456'")
           compare("x = CAST('-0.0' AS DOUBLE) OR x = CAST('NaN' AS DOUBLE)")
           val nanRows = Seq(Row(8192L, 134217728L, 268435456L))
@@ -322,24 +327,36 @@ class VeloxPaimonSuite extends PaimonSuite {
     }
   }
 
-  test("ORC wall-clock timestamps keep their value across session zones") {
+  test("historical ORC wall-clock timestamps use Java across writer and reader zones") {
     assume(PaimonReadJniWrapper.registeredFormats().contains("orc"), "requires the ORC SDK")
     withSQLConf(
       VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
       "spark.sql.adaptive.enabled" -> "false",
-      "spark.sql.session.timeZone" -> "America/Los_Angeles") {
+      "spark.sql.session.timeZone" -> "UTC") {
       withTable("paimon_wall_clock") {
-        withSQLConf("spark.gluten.enabled" -> "false") {
-          sql("""CREATE TABLE paimon_wall_clock (id INT, x TIMESTAMP_NTZ) USING paimon
-                |TBLPROPERTIES ('file.format'='orc')""".stripMargin)
-          sql(
-            "INSERT INTO paimon_wall_clock VALUES (1, TIMESTAMP_NTZ '2023-07-01 12:13:14.123456')")
+        withDefaultTimeZone(ZoneId.of("America/Los_Angeles")) {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql("""CREATE TABLE paimon_wall_clock (id INT, x TIMESTAMP_NTZ) USING paimon
+                  |TBLPROPERTIES ('file.format'='orc')""".stripMargin)
+            sql("""INSERT INTO paimon_wall_clock VALUES
+                  |(1, TIMESTAMP_NTZ '1600-01-02 03:04:05.123456'),
+                  |(2, TIMESTAMP_NTZ '2023-07-01 12:13:14.123456')""".stripMargin)
+          }
         }
-        val rows = runAndCompare(
-          "SELECT id, x FROM paimon_wall_clock WHERE x=TIMESTAMP_NTZ '2023-07-01 12:13:14.123456'")
-        checkAnswer(rows, Seq(Row(1, java.time.LocalDateTime.parse("2023-07-01T12:13:14.123456"))))
-        val splits = files(rows)
-        assert(splits.nonEmpty && splits.forall(_.getPaimon.hasSplitReadSpec))
+        val rows = runAndCompare("SELECT id, x FROM paimon_wall_clock")
+        checkAnswer(
+          rows,
+          Seq(
+            Row(1, LocalDateTime.parse("1600-01-02T03:04:05.123456")),
+            Row(2, LocalDateTime.parse("2023-07-01T12:13:14.123456"))))
+        assertJavaScan(rows)
+        val filtered = runAndCompare(
+          "SELECT id FROM paimon_wall_clock WHERE x = TIMESTAMP_NTZ '1600-01-02 03:04:05.123456'")
+        checkAnswer(filtered, Row(1))
+        assertJavaScan(filtered)
+        val ids = runAndCompare("SELECT id FROM paimon_wall_clock")
+        val splits = files(ids)
+        assert(splits.nonEmpty && splits.forall(_.hasOrc))
       }
     }
   }
@@ -629,7 +646,7 @@ class VeloxPaimonSuite extends PaimonSuite {
   }
 
   for (format <- Seq("parquet", "orc")) {
-    test(s"only projected high-precision $format timestamps require the Java reader") {
+    test(s"$format timestamp projections preserve the full Spark date range") {
       assume(PaimonReadJniWrapper.registeredFormats().contains(format), s"requires the $format SDK")
       withSQLConf(
         VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
@@ -643,6 +660,7 @@ class VeloxPaimonSuite extends PaimonSuite {
               val schema = Schema.newBuilder().column("ts9", DataTypes.TIMESTAMP(9))
                 .column("ts6", DataTypes.TIMESTAMP(6))
                 .column("ltz9", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(9))
+                .column("ltz6", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6))
                 .option("file.format", format).option("orc.timestamp-ltz.legacy.type", "false")
                 .option("write-only", "true").build()
               catalog.createTable(id, schema, false)
@@ -658,10 +676,10 @@ class VeloxPaimonSuite extends PaimonSuite {
               try {
                 dates.zip(micros).foreach {
                   case (nanoseconds, microseconds) =>
-                    writer.write(GenericRow.of(
-                      Timestamp.fromLocalDateTime(nanoseconds),
-                      Timestamp.fromLocalDateTime(microseconds),
-                      Timestamp.fromInstant(nanoseconds.toInstant(ZoneOffset.UTC))))
+                    // Use the same stored values for wall-clock times and instants at UTC.
+                    val ts9 = Timestamp.fromLocalDateTime(nanoseconds)
+                    val ts6 = Timestamp.fromLocalDateTime(microseconds)
+                    writer.write(GenericRow.of(ts9, ts6, ts9, ts6))
                 }
                 commit.commit(writer.prepareCommit())
               } finally {
@@ -679,15 +697,21 @@ class VeloxPaimonSuite extends PaimonSuite {
                   "SELECT ts6 FROM nanos WHERE ts9 >= TIMESTAMP_NTZ '3000-01-01 00:00:00'")
                 checkAnswer(filtered, Row(micros.last))
                 assertJavaScan(filtered)
+                val epochMicros = micros.map(
+                  t => Row(t.toEpochSecond(ZoneOffset.UTC) * 1000000L + t.getNano / 1000))
                 val instants = runAndCompare("SELECT unix_micros(ltz9) FROM nanos")
-                checkAnswer(
-                  instants,
-                  micros.map(
-                    t => Row(t.toEpochSecond(ZoneOffset.UTC) * 1000000L + t.getNano / 1000)))
+                checkAnswer(instants, epochMicros)
                 assertJavaScan(instants)
-                val safe = runAndCompare("SELECT ts6 FROM nanos")
-                checkAnswer(safe, micros.map(Row(_)))
-                val inputs = files(safe)
+                val wallClock = runAndCompare("SELECT ts6 FROM nanos")
+                checkAnswer(wallClock, micros.map(Row(_)))
+                if (format == "orc") assertJavaScan(wallClock)
+                else {
+                  val inputs = files(wallClock)
+                  assert(inputs.nonEmpty && inputs.forall(_.hasParquet))
+                }
+                val microInstants = runAndCompare("SELECT unix_micros(ltz6) FROM nanos")
+                checkAnswer(microInstants, epochMicros)
+                val inputs = files(microInstants)
                 assert(inputs.nonEmpty && inputs.forall(
                   f => if (format == "parquet") f.hasParquet else f.getPaimon.hasSplitReadSpec))
               }

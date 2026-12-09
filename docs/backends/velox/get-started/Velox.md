@@ -138,8 +138,11 @@ The SDK uses `spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the
 unless the table or query sets `read.batch-size` or `parquet.read.executor.thread-count`.
 
 Gluten uses the Java reader for ORC `TIME`, primary-key merges that read `TIME`, and legacy ORC
-`TIMESTAMP_LTZ` footers that SDK 0.4 cannot decode. When the SDK would read Parquet INT96 or
-ORC timestamps with precision above six, Gluten uses Java to cover Spark's full date range.
+`TIMESTAMP_LTZ` footers that SDK 0.4 cannot decode. ORC wall-clock timestamps (Spark
+`TIMESTAMP_NTZ`) also use Java because the native reader can apply a different historical offset
+for the writer's time zone. Non-legacy ORC `TIMESTAMP_LTZ` through microsecond precision can use
+the SDK. Parquet INT96 and ORC timestamps with precision above six use Java to cover Spark's full
+date range.
 Queries that need the contents of inline BLOB descriptors and primary-key merges that require
 an unsupported field aggregate use Java. Spark compares timestamps at microsecond
 precision. With Paimon Java 1.4.1, split pruning on sub-microsecond timestamps can omit matches
