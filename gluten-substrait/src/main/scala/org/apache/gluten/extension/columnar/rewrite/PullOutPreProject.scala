@@ -174,8 +174,10 @@ object PullOutPreProject extends RewriteSingleNode with PullOutProjectHelper {
           replaceExpressionWithAttribute(_, expressionMap).asInstanceOf[NamedExpression])
 
       // Handle aggregateExpressions.
+      val inputGuards = collectAggregateInputGuards(agg.aggregateExpressions)
       val newAggregateExpressions =
-        agg.aggregateExpressions.toIndexedSeq.map(rewriteAggregateExpression(_, expressionMap))
+        agg.aggregateExpressions.toIndexedSeq.map(
+          rewriteAggregateExpression(_, expressionMap, inputGuards))
 
       val newAgg = copyBaseAggregateExec(agg)(
         newGroupingExpressions = newGroupingExpressions,
