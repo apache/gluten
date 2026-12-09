@@ -393,7 +393,7 @@ Delta data files are Parquet, and Gluten reads them with Velox's Parquet reader.
 | Nested field names | On Spark 3.5 with `spark.sql.caseSensitive=false`, writes whose nested field names would change case use Delta's writer to preserve their spelling, including for empty files. Spark 4.x still lowercases names below the top level in native files; a case-sensitive reader can miss them. From code. |
 | Page index | Always written. From code. |
 | `spark.sql.parquet.writeLegacyFormat=true` | Applies to DECIMAL only. Arrays and maps keep the standard layout. On Spark 4.x, a write with array or map columns falls back when it is set. From code. |
-| File statistics | numRecords, min, max and nullCount are computed in Velox (checked on Spark 3.5). Gluten's tests check the values against the rows in each file on Spark 3.5 to 4.1. Most tests in Delta's data-skipping suites pass (seen on 4.1). Of the 34 that fail, 22 check statistics and expect specific rows in each file after `repartition(2)`. The other 12 hit the `_metadata.file_name` failure in [Read problems](#read-problems). |
+| File statistics | Velox computes `numRecords`, min, max and `nullCount` when it can run the full statistics plan. Otherwise, Spark computes the statistics and Velox still writes the data files. Gluten's tests check the values against the rows in each file on Spark 3.5 to 4.1. Most tests in Delta's data-skipping suites pass (seen on 4.1). Of the 34 that fail, 22 check statistics and expect specific rows in each file after `repartition(2)`. The other 12 hit the `_metadata.file_name` failure in [Read problems](#read-problems). |
 | Data file paths | Come from Delta's committer, so names and random prefixes follow Delta. File names seen on 4.1, random prefixes from code. |
 
 ## SQL
@@ -458,7 +458,6 @@ These need native write on, unless a row says otherwise. On Spark 4.x, many of t
 | The `compression` option or `spark.sql.parquet.compression.codec` set to lz4_raw writes Snappy data into a `.lz4raw.parquet` file. | ResultMismatch | 3.5, from code. Spark 4.x falls back | |
 | An unpartitioned write with a positive `maxRecordsPerFile` uses Delta's writer to enforce the file limit. Partitioned native writes split batches at file boundaries. | Fallback | 3.5 and 4.x, batch and streaming | |
 | An unpartitioned native write whose first task gets no rows, for example a write of an empty DataFrame, leaves a 0-byte file that is not valid Parquet. Reading the table directory as plain Parquet can then fail with `is not a Parquet file (length is too low: 0)`. With statistics on, the file stays on disk until `VACUUM`. With `spark.databricks.delta.stats.collect=false`, Delta commits it. The last two sentences are from code. | ResultMismatch | 3.5 and 4.x, seen on 4.1 | |
-| A statistics aggregation that Velox cannot offload fails the write with `ClassCastException`. With the default `spark.gluten.sql.columnar.backend.velox.enableTimestampNtzValidation=false`, the TIMESTAMP_NTZ case from the issue no longer fails on main. Tested on Spark 3.5, seen on 4.1, from code on 4.0. Spark 3.5 now sends TIMESTAMP_NTZ data columns to Delta's writer regardless of that option (from code). | Exception | 3.5 and 4.x, from code | [#12538](https://github.com/apache/gluten/issues/12538) |
 
 ### MERGE, UPDATE and DELETE problems
 
