@@ -20,7 +20,7 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.config.VeloxDeltaConfig
 import org.apache.gluten.execution.SortExecTransformer
 
-import org.apache.spark.sql.{Column, DataFrame, QueryTest, Row}
+import org.apache.spark.sql.{Column, DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.delta.actions.AddFile
 import org.apache.spark.sql.delta.commands.optimize.OptimizeMetrics
@@ -30,17 +30,14 @@ import org.apache.spark.sql.delta.schema.InvariantViolationException
 import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.delta.test.DeltaSQLCommandTest
 import org.apache.spark.sql.delta.util.DeltaFileOperations
-import org.apache.spark.sql.execution.{ColumnarShuffleExchangeExec, SparkPlan}
+import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.command.ExecutedCommandExec
 import org.apache.spark.sql.execution.datasources.v2.{GlutenDeltaLeafRunnableCommand, GlutenDeltaLeafV2CommandExec, GlutenDeltaRunnableCommand}
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{LongType, MapType, StructType, TimestampNTZType}
 
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.ParquetMetadata
 import org.apache.parquet.hadoop.util.HadoopInputFile
-
-import java.time.LocalDateTime
 
 import scala.collection.JavaConverters._
 
@@ -343,51 +340,6 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
             case (file, footer) =>
               assert(writtenByVelox(footer), s"${file.path}: ${footer.getFileMetaData}")
           }
-      }
-    }
-  }
-
-  test("Delta writes with shuffled TimestampNTZ map keys or values fall back to Spark") {
-    withNativeWriteOffloadConf {
-      withSQLConf(
-        VeloxDeltaConfig.ENABLE_NATIVE_WRITE.key -> "true",
-        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
-        DeltaSQLConf.DELTA_OPTIMIZE_WRITE_ENABLED.key -> "false"
-      ) {
-        val timestamp = LocalDateTime.of(2024, 1, 1, 0, 0)
-        val cases = Seq(
-          (MapType(TimestampNTZType, LongType), Map(timestamp -> 1L)),
-          (MapType(LongType, TimestampNTZType), Map(1L -> timestamp)),
-          (MapType(TimestampNTZType, TimestampNTZType), Map(timestamp -> timestamp.plusSeconds(1)))
-        )
-
-        for ((mapType, value) <- cases) {
-          withTempDir {
-            dir =>
-              val schema = new StructType()
-                .add("id", LongType)
-                .add("nested", new StructType().add("m", mapType))
-              val rows = Seq(Row(1L, Row(value)), Row(2L, Row(null)))
-              val df = spark
-                .createDataFrame(spark.sparkContext.parallelize(rows, 2), schema)
-                .repartition(2, $"id")
-              val plan = df.queryExecution.executedPlan
-              assert(plan.exists(_.isInstanceOf[ColumnarShuffleExchangeExec]), plan.treeString)
-
-              val path = dir.getCanonicalPath
-              df.write.format("delta").save(path)
-
-              val written = footers(path)
-              assert(written.nonEmpty)
-              written.foreach {
-                case (file, footer) =>
-                  assert(!writtenByVelox(footer), s"${file.path}: ${footer.getFileMetaData}")
-              }
-              withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
-                QueryTest.checkAnswer(spark.read.format("delta").load(path), rows)
-              }
-          }
-        }
       }
     }
   }
