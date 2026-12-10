@@ -18,6 +18,7 @@ package org.apache.spark.sql.delta
 
 import org.apache.gluten.backendsapi.velox.VeloxBatchType
 import org.apache.gluten.extension.columnar.transition.Transitions
+import org.apache.gluten.utils.VeloxFileSystemValidationJniWrapper
 
 import org.apache.spark.sql.{AnalysisException, Dataset}
 import org.apache.spark.sql.catalyst.types.DataTypeUtils
@@ -33,7 +34,7 @@ import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetUtils
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{BinaryType, DateType, StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{ArrayType, BinaryType, DateType, MapType, StructType, TimestampNTZType, TimestampType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
@@ -65,6 +66,26 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
           "falling back to the vanilla Delta write path.")
       return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
     }
+    val outputPath = deltaLog.dataPath
+    // Keep this in sync with VeloxRuntime::createDataSource. Hadoop filesystems such as viewfs
+    // are not native sinks, even when their underlying storage is local.
+    val writableSchemes =
+      Set("file", "hdfs", "s3", "s3a", "oss", "cos", "cosn", "gs", "abfs", "abfss")
+    val supportedPath = Option(outputPath.toUri.getScheme).exists(writableSchemes.contains) && {
+      try {
+        // A supported scheme also needs its connector compiled into the native library.
+        VeloxFileSystemValidationJniWrapper.allSupportedByRegisteredFileSystems(
+          Array(outputPath.toString))
+      } catch {
+        case e @ (_: LinkageError | NonFatal(_)) =>
+          logWarning(s"Could not check Velox filesystem registration for $outputPath", e)
+          false
+      }
+    }
+    if (!supportedPath) {
+      logInfo(s"Writing with vanilla Delta because the Velox writer cannot write to $outputPath.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     val spark = inputData.sparkSession
     // Check the current transaction metadata, including table properties added after stream startup.
     // Use the same effective configuration as Delta's writer and the Delta 4.x native write gate.
@@ -86,7 +107,6 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     hasWritten = true
 
     val (data, partitionSchema) = performCDCPartition(inputData)
-    val outputPath = deltaLog.dataPath
 
     val (queryExecution, output, generatedColumnConstraints, trackFromData) =
       normalizeData(deltaLog, writeOptions, data)
@@ -130,6 +150,12 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
     // write INT96 (using its separate int96RebaseModeInWrite policy) and TIMESTAMP_MILLIS.
     val unsupportedTimestampEncoding = hasTimestampData &&
       conf.parquetOutputTimestampType != SQLConf.ParquetOutputTimestampType.TIMESTAMP_MICROS
+    // Velox honors legacy decimal encoding, but always writes the standard array/map layout.
+    val needsLegacyCollections = conf.writeLegacyParquetFormat &&
+      SchemaUtils.typeExistsRecursively(fileSchema) {
+        case _: ArrayType | _: MapType => true
+        case _ => false
+      }
     val nativeUnsupportedReason = if (changesNestedFieldNames) {
       Some("preserve nested field names")
     } else if (hasTimestampNtzData || hasFieldIds) {
@@ -138,6 +164,8 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       Some("preserve Spark schema metadata for BINARY data")
     } else if (needsRebase || unsupportedTimestampEncoding) {
       Some("preserve datetime encoding and rebase policies")
+    } else if (needsLegacyCollections) {
+      Some("preserve the legacy Parquet layout of arrays and maps")
     } else {
       None
     }
