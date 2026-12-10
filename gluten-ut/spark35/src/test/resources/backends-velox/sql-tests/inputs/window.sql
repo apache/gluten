@@ -297,7 +297,7 @@ WINDOW w AS (
   ORDER BY salary DESC
   RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
 )
-ORDER BY department;
+ORDER BY department, salary DESC, employee_name;
 
 SELECT
     employee_name,

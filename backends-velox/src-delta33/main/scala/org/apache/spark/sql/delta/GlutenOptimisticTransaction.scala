@@ -31,6 +31,7 @@ import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.{MapType, TimestampNTZType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
@@ -67,6 +68,22 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
 
     val (queryExecution, output, generatedColumnConstraints, trackFromData) =
       normalizeData(deltaLog, writeOptions, data)
+    // Arrow drops the timestamp metadata on direct map keys and values when the native
+    // Parquet writer imports its schema. Fall back until the writer preserves it (#13512).
+    val hasTimestampNtzMap = output.exists {
+      attribute =>
+        attribute.dataType.existsRecursively {
+          case MapType(keyType, valueType, _) =>
+            keyType == TimestampNTZType || valueType == TimestampNTZType
+          case _ => false
+        }
+    }
+    if (hasTimestampNtzMap) {
+      logInfo(
+        "The Velox Parquet writer loses TimestampNTZ types on map keys and values. " +
+          "Falling back to the vanilla Delta write path.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     // Use the track set from the transaction if set,
     // otherwise use the track set from `normalizeData()`.
     val trackIdentityHighWaterMarks = trackHighWaterMarks.getOrElse(trackFromData)
