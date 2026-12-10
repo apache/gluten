@@ -428,8 +428,8 @@ class VeloxDeltaSuite extends DeltaSuite {
                 footer =>
                   val metadata = footer.getFileMetaData
                   assert(metadata.getCreatedBy.startsWith("parquet-mr") == legacy)
-                  val fields = if (shape == "generated") metadata.getSchema
-                  else metadata.getSchema.getType("payload").asGroupType()
+                  val fields = if (shape == "generated") metadata.getSchema.asGroupType()
+                  else metadata.getSchema.asGroupType().getType("payload").asGroupType()
                   if (shape != "map") {
                     val list = fields.getType("a").asGroupType()
                     assert(list.getOriginalType == OriginalType.LIST)
