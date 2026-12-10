@@ -44,7 +44,7 @@ compile and run the Lance tests:
 ```
 ./build/mvn test -pl gluten-lance,backends-velox -am -Pbackends-velox -Pspark-3.5 -Plance -Plance-test \
   -Dtest=none \
-  -DwildcardSuites=org.apache.gluten.execution.VeloxLance,org.apache.gluten.execution.LanceFixedSizeListsSuite,org.apache.gluten.connector.write.LanceColumnarBatchDataWriterSuite
+  -DwildcardSuites=org.apache.gluten.execution.VeloxLance,org.apache.gluten.execution.LanceFixedSizeListsSuite,org.apache.gluten.connector.write.LanceColumnarBatchDataWriterSuite,org.apache.gluten.connector.write.LanceNullSlotsSuite
 ```
 
 ## Reading
