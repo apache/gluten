@@ -48,6 +48,26 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
     assert(translated.getCause eq native)
   }
 
+  test("translates a raise_error error") {
+    Seq(("Reason: hello\n", "hello", "hello"), ("", null, "null")).foreach {
+      case (reasonLine, spark3Message, spark4ErrorMessage) =>
+        val native = new GlutenException(
+          "Exception: VeloxUserError\nError Source: USER\nError Code: INVALID_ARGUMENT\n" +
+            s"${reasonLine}Retriable: False\nContext: raise_error(s)\n")
+        val translated = NativeErrorTranslator.translate(native)
+        if (SparkVersionUtil.gteSpark40) {
+          assert(translated.isInstanceOf[SparkRuntimeException], native.getMessage)
+          val sparkError = translated.asInstanceOf[SparkRuntimeException]
+          assert(sparkError.getMessage.startsWith("[USER_RAISED_EXCEPTION]"), sparkError.getMessage)
+          assert(sparkError.getMessageParameters.get("errorMessage") == spark4ErrorMessage)
+        } else {
+          assert(translated.getClass == classOf[RuntimeException], native.getMessage)
+          assert(translated.getMessage == spark3Message)
+        }
+        assert(translated.getCause eq native)
+    }
+  }
+
   test("translates a duplicate map key error") {
     Seq("Duplicate map key was found: 1", "Duplicate map key 1 was found.").foreach {
       reason =>
@@ -94,6 +114,15 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
     } else {
       assert(translated == null)
     }
+  }
+
+  test("translates a long overflow error") {
+    val reason = "Reason: long overflow"
+    val native = new GlutenException(s"Exception: VeloxUserError\n$reason\nRetriable: False")
+    val translated = NativeErrorTranslator.translate(native)
+    assert(translated.getClass == classOf[ArithmeticException])
+    assert(translated.getMessage == "long overflow")
+    assert(translated.getCause eq native)
   }
 
   test("reads the first non-null message in the cause chain") {
