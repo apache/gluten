@@ -17,8 +17,12 @@
 LIBRDKAFKA_VERSION="v2.10.0"
 CPPKAFKA_VERSION="v0.4.1"
 PULSAR_CLIENT_VERSION="v3.3.0"
+# Binary distribution used by PulsarToHiveE2ETest (bin/pulsar standalone).
+PULSAR_VERSION="${PULSAR_VERSION:-3.2.0}"
 FROCKSDB_VERSION="FRocksDB-6.20.3"
 FROCKSDB_REPO="ververica/frocksdb"
+
+DEPENDENCY_DIR=${DEPENDENCY_DIR:-$(pwd)/deps-download}
 
 function wget_and_untar {
   local URL=$1
@@ -65,7 +69,9 @@ function github_checkout {
 }
 
 function cmake_install_dir {
-  pushd "./${DEPENDENCY_DIR}/$1"
+  # DEPENDENCY_DIR may be absolute; do not prefix with "./" or pushd resolves a
+  # relative path like ".//__w/.../librdkafka" and fails in CI.
+  pushd "${DEPENDENCY_DIR}/$1"
   # remove the directory argument
   shift
   cmake_install $@
@@ -128,10 +134,28 @@ function install_pulsarclient {
   cmake_install_dir pulsarclient -DBUILD_TESTS=OFF
 }
 
+function install_pulsar {
+  local DIRNAME="apache-pulsar-${PULSAR_VERSION}"
+  local URL="https://archive.apache.org/dist/pulsar/pulsar-${PULSAR_VERSION}/${DIRNAME}-bin.tar.gz"
+  wget_and_untar "${URL}" "${DIRNAME}"
+  export PULSAR_HOME="$(cd "${DEPENDENCY_DIR}/${DIRNAME}" && pwd)"
+  if [ ! -x "${PULSAR_HOME}/bin/pulsar" ] || [ ! -f "${PULSAR_HOME}/conf/standalone.conf" ]; then
+    echo "Pulsar distribution is incomplete under ${PULSAR_HOME}" >&2
+    exit 1
+  fi
+  chmod +x "${PULSAR_HOME}/bin/pulsar" || true
+  # Persist for later GitHub Actions steps when this script is not sourced.
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    echo "PULSAR_HOME=${PULSAR_HOME}" >> "${GITHUB_ENV}"
+  fi
+  echo "PULSAR_HOME=${PULSAR_HOME}"
+}
+
 function install_velox_deps {
   run_and_time install_librdkafka
   run_and_time install_cppkafka
   run_and_time install_pulsarclient
+  run_and_time install_pulsar
   run_and_time install_rocksdb
 }
 

@@ -167,12 +167,23 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
             })
         .ifPresent(value -> options.put("format", value));
     options.putIfAbsent("format", "raw");
+    firstField(tableSource, "deserializationSchemaFactory")
+        .flatMap(factory -> firstField(factory, "valueDecodingFormat"))
+        .flatMap(format -> firstField(format, "val$ignoreParseErrors"))
+        .ifPresent(value -> options.put("json.ignore-parse-errors", String.valueOf(value)));
     option(
             options,
             "scan.startup.mode",
             "startup.mode",
             "initial.position",
             "source.start.message-id")
+        .or(
+            () ->
+                firstField(tableSource, "startCursor")
+                    .flatMap(cursor -> firstField(cursor, "messageId"))
+                    .map(String::valueOf)
+                    .filter(id -> id.startsWith("-1:-1:"))
+                    .map(ignored -> "earliest"))
         .map(PulsarSourceSinkFactory::toInitialPosition)
         .ifPresent(value -> options.put("initial.position", value));
     options.putIfAbsent("initial.position", "latest");

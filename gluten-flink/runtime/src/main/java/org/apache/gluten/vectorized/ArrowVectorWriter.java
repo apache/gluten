@@ -55,6 +55,10 @@ public abstract class ArrowVectorWriter {
               (fieldType, allocator, vector) ->
                   new TinyIntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
+              SmallIntType.class,
+              (fieldType, allocator, vector) ->
+                  new SmallIntVectorWriter(fieldType, allocator, vector)),
+          Map.entry(
               BooleanType.class,
               (fieldType, allocator, vector) ->
                   new BooleanVectorWriter(fieldType, allocator, vector)),
@@ -63,6 +67,10 @@ public abstract class ArrowVectorWriter {
               (fieldType, allocator, vector) ->
                   new BigIntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
+              RealType.class,
+              (fieldType, allocator, vector) ->
+                  new Float4VectorWriter(fieldType, allocator, vector)),
+          Map.entry(
               DoubleType.class,
               (fieldType, allocator, vector) ->
                   new Float8VectorWriter(fieldType, allocator, vector)),
@@ -70,6 +78,10 @@ public abstract class ArrowVectorWriter {
               VarCharType.class,
               (fieldType, allocator, vector) ->
                   new VarCharVectorWriter(fieldType, allocator, vector)),
+          Map.entry(
+              VarbinaryType.class,
+              (fieldType, allocator, vector) ->
+                  new VarBinaryVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               TimestampType.class,
               (fieldType, allocator, vector) ->
@@ -163,11 +175,16 @@ class FieldVectorCreator {
           Map.entry(BooleanType.class, (dataType, timeZoneId) -> ArrowType.Bool.INSTANCE),
           Map.entry(IntegerType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 4, true)),
           Map.entry(TinyIntType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 1, true)),
+          Map.entry(SmallIntType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 2, true)),
           Map.entry(BigIntType.class, (dataType, timeZoneId) -> new ArrowType.Int(8 * 8, true)),
+          Map.entry(
+              RealType.class,
+              (dataType, timeZoneId) -> new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)),
           Map.entry(
               DoubleType.class,
               (dataType, timeZoneId) -> new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)),
           Map.entry(VarCharType.class, (dataType, timeZoneId) -> ArrowType.Utf8.INSTANCE),
+          Map.entry(VarbinaryType.class, (dataType, timeZoneId) -> ArrowType.Binary.INSTANCE),
           Map.entry(
               TimestampType.class,
               (dataType, timeZoneId) ->
@@ -324,6 +341,27 @@ class TinyIntVectorWriter extends BaseVectorWriter<TinyIntVector, Byte> {
   }
 }
 
+class SmallIntVectorWriter extends BaseVectorWriter<SmallIntVector, Short> {
+  public SmallIntVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Short getValue(RowData rowData, int fieldIndex) {
+    return rowData.getShort(fieldIndex);
+  }
+
+  @Override
+  protected Short getValue(ArrayData arrayData, int index) {
+    return arrayData.getShort(index);
+  }
+
+  @Override
+  protected void setValue(int index, Short value) {
+    this.typedVector.setSafe(index, value);
+  }
+}
+
 class BooleanVectorWriter extends BaseVectorWriter<BitVector, Boolean> {
   public BooleanVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
     super(vector);
@@ -363,6 +401,27 @@ class BigIntVectorWriter extends BaseVectorWriter<BigIntVector, Long> {
 
   @Override
   protected void setValue(int index, Long value) {
+    this.typedVector.setSafe(index, value);
+  }
+}
+
+class Float4VectorWriter extends BaseVectorWriter<Float4Vector, Float> {
+  public Float4VectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Float getValue(RowData rowData, int fieldIndex) {
+    return rowData.getFloat(fieldIndex);
+  }
+
+  @Override
+  protected Float getValue(ArrayData arrayData, int index) {
+    return arrayData.getFloat(index);
+  }
+
+  @Override
+  protected void setValue(int index, Float value) {
     this.typedVector.setSafe(index, value);
   }
 }
@@ -427,6 +486,27 @@ class VarCharVectorWriter extends BaseVectorWriter<VarCharVector, byte[]> {
   @Override
   protected byte[] getValue(ArrayData arrayData, int index) {
     return arrayData.getString(index).toBytes();
+  }
+
+  @Override
+  protected void setValue(int index, byte[] value) {
+    this.typedVector.setSafe(index, value);
+  }
+}
+
+class VarBinaryVectorWriter extends BaseVectorWriter<VarBinaryVector, byte[]> {
+  public VarBinaryVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected byte[] getValue(RowData rowData, int fieldIndex) {
+    return rowData.getBinary(fieldIndex);
+  }
+
+  @Override
+  protected byte[] getValue(ArrayData arrayData, int index) {
+    return arrayData.getBinary(index);
   }
 
   @Override

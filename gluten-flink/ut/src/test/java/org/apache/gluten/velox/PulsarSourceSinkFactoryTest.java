@@ -81,6 +81,54 @@ class PulsarSourceSinkFactoryTest {
     assertThat(PulsarSourceSinkFactory.isPulsarSource(new WrappedSource())).isTrue();
   }
 
+  @Test
+  void jsonParseErrorOptionIsPreservedForNativeSource() {
+    Map<String, String> options =
+        PulsarSourceSinkFactory.buildTableParameters(new JsonTableSource(true), new PulsarSource());
+
+    assertThat(options).containsEntry("json.ignore-parse-errors", "true");
+  }
+
+  @Test
+  void startCursorIsPreservedForNativeSource() {
+    Map<String, String> options =
+        PulsarSourceSinkFactory.buildTableParameters(new EarliestTableSource(), new PulsarSource());
+
+    assertThat(options).containsEntry("initial.position", "earliest");
+  }
+
+  private static class EarliestTableSource {
+    private final StartCursor startCursor = new StartCursor();
+  }
+
+  private static class StartCursor {
+    private final String messageId = "-1:-1:-1";
+  }
+
+  private static class JsonTableSource {
+    private final JsonSchemaFactory deserializationSchemaFactory;
+
+    private JsonTableSource(boolean ignoreParseErrors) {
+      this.deserializationSchemaFactory = new JsonSchemaFactory(ignoreParseErrors);
+    }
+  }
+
+  private static class JsonSchemaFactory {
+    private final JsonDecodingFormat valueDecodingFormat;
+
+    private JsonSchemaFactory(boolean ignoreParseErrors) {
+      this.valueDecodingFormat = new JsonDecodingFormat(ignoreParseErrors);
+    }
+  }
+
+  private static class JsonDecodingFormat {
+    private final boolean val$ignoreParseErrors;
+
+    private JsonDecodingFormat(boolean ignoreParseErrors) {
+      this.val$ignoreParseErrors = ignoreParseErrors;
+    }
+  }
+
   private static class PulsarSource {
     private final Map<String, String> options = new HashMap<>();
     private FakeSubscriptionType subscriptionType;

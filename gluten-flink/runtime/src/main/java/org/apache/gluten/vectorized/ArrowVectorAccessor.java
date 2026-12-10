@@ -28,10 +28,13 @@ import org.apache.arrow.vector.BitVector;
 import org.apache.arrow.vector.DateDayVector;
 import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
+import org.apache.arrow.vector.SmallIntVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
 import org.apache.arrow.vector.TinyIntVector;
+import org.apache.arrow.vector.VarBinaryVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.MapVector;
@@ -58,10 +61,13 @@ public abstract class ArrowVectorAccessor {
           Map.entry(BitVector.class, vector -> new BooleanVectorAccessor(vector)),
           Map.entry(IntVector.class, vector -> new IntVectorAccessor(vector)),
           Map.entry(TinyIntVector.class, vector -> new TinyIntVectorAccessor(vector)),
+          Map.entry(SmallIntVector.class, vector -> new SmallIntVectorAccessor(vector)),
           Map.entry(BigIntVector.class, vector -> new BigIntVectorAccessor(vector)),
           Map.entry(Float8Vector.class, vector -> new DoubleVectorAccessor(vector)),
+          Map.entry(Float4Vector.class, vector -> new FloatVectorAccessor(vector)),
           Map.entry(DecimalVector.class, vector -> new DecimalVectorAccessor(vector)),
           Map.entry(VarCharVector.class, vector -> new VarCharVectorAccessor(vector)),
+          Map.entry(VarBinaryVector.class, vector -> new VarBinaryVectorAccessor(vector)),
           Map.entry(StructVector.class, vector -> new StructVectorAccessor(vector)),
           Map.entry(ListVector.class, vector -> new ListVectorAccessor(vector)),
           Map.entry(DateDayVector.class, vector -> new DateDayVectorAccessor(vector)),
@@ -141,9 +147,31 @@ class TinyIntVectorAccessor extends BaseArrowVectorAccessor<TinyIntVector> {
   }
 }
 
+class SmallIntVectorAccessor extends BaseArrowVectorAccessor<SmallIntVector> {
+  public SmallIntVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Object getImpl(int rowIndex) {
+    return typedVector.get(rowIndex);
+  }
+}
+
 class BigIntVectorAccessor extends BaseArrowVectorAccessor<BigIntVector> {
 
   public BigIntVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Object getImpl(int rowIndex) {
+    return typedVector.get(rowIndex);
+  }
+}
+
+class FloatVectorAccessor extends BaseArrowVectorAccessor<Float4Vector> {
+  public FloatVectorAccessor(FieldVector vector) {
     super(vector);
   }
 
@@ -203,6 +231,17 @@ class VarCharVectorAccessor extends BaseArrowVectorAccessor<VarCharVector> {
   @Override
   protected Object getImpl(int rowIndex) {
     return BinaryStringData.fromBytes(typedVector.get(rowIndex));
+  }
+}
+
+class VarBinaryVectorAccessor extends BaseArrowVectorAccessor<VarBinaryVector> {
+  public VarBinaryVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Object getImpl(int rowIndex) {
+    return typedVector.get(rowIndex);
   }
 }
 
