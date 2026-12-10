@@ -84,6 +84,24 @@ df.write.format("lance").option("path", "/data/table.lance").save()
 df.write.format("lance").mode("append").option("path", "/data/table.lance").save()
 ```
 
+On Spark 4.x, `spark.sql.ansi.enabled` is on by default, and Gluten falls back every query in ANSI
+mode (`spark.gluten.sql.ansiFallback.enabled`), so the write stays on lance-spark's writer even
+with `enableNativeWrite` set. The Lance tests run with `spark.sql.ansi.enabled=false`. Turning ANSI
+off also changes Spark's SQL behavior: for example, an invalid cast returns null instead of failing
+the query.
+
+To check that a write runs natively, look at its plan in the Spark UI's SQL tab, or explain an
+`INSERT INTO`:
+
+```sql
+EXPLAIN INSERT INTO lance.default.t SELECT * FROM src
+```
+
+The physical plan starts with `VeloxLanceAppendData` when the append is offloaded, and with
+`AppendData` when it runs on lance-spark's writer. `CREATE TABLE AS SELECT` and saving to a new
+path run the append as a separate query, as does `REPLACE TABLE AS SELECT` on Spark 3.5, so look
+for it in the SQL tab rather than in the statement's `EXPLAIN`.
+
 Each task exports its Velox batches as an Arrow C stream and Lance writes them into fragments,
 with the settings lance-spark picks for the table, such as the file format version and file size
 limits. lance-spark's `LanceBatchWrite` then commits them on the driver, so the commit and its
