@@ -16,179 +16,53 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.spark.{QueryContext, SparkRuntimeException}
+import org.apache.gluten.exception.GlutenNativeException
+
+import org.apache.spark.{QueryContext, SparkArithmeticException}
 import org.apache.spark.internal.Logging
-import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
-import org.apache.spark.util.SparkVersionUtil
+import org.apache.spark.sql.internal.SQLConf
 
 /**
- * Translates native errors into the matching Spark exceptions. An error is recognized by the first
- * non-null message in its cause chain.
+ * Translates native errors into the matching Spark exceptions by their Spark error conditions.
  *
- * This is for the Velox backend only: the messages it recognizes are Velox's error messages.
+ * The JNI boundary raises a GlutenNativeException for a native error that its backend describes.
+ * Its error condition is the Spark error condition of the error, for example "DIVIDE_BY_ZERO". The
+ * mapping does not depend on the backend. Errors without a supported condition are left to the
+ * backend, see IteratorApi.translateNativeError.
  */
 object NativeErrorTranslator extends Logging {
 
-  // Velox's message when a char or varchar value is longer than its declared length.
-  private val CharVarcharLengthExceeded = "Exceeds allowed length limitation: (\\d+)".r
-
-  // Velox's message when raise_error fails, which assert_true also calls. The Context line names
-  // the expression that failed, and the Reason line, absent for an empty message, is the message.
-  private val RaiseErrorFailed =
-    ("(?m)^Error Code: INVALID_ARGUMENT\n(?:Reason: ([\\s\\S]*?)\n)?Retriable: False\n" +
-      "Context: (?:Top-level Expression: )?raise_error\\(").r
-
-  // Velox's messages when a map has a duplicate key: "Duplicate map key was found: <key>", and
-  // "Duplicate map key <key> was found." from map_concat.
-  private val DuplicatedMapKey =
-    "(?m)^Reason: Duplicate map key (?:was found: (.*)|(.*) was found\\.)$".r
-
-  // Velox's messages when getbit's position is negative or not below the bit width of its input,
-  // e.g. "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero.".
-  private val InvalidBitPosition =
-    ("\\((-?\\d+) vs\\. -?\\d+\\) The value of 'pos' argument must " +
-      "(be greater than or equal to zero|not exceed the number of bits in 'x' - 1)\\.").r
-
-  // Velox's message when assert_not_null finds a null in a non-nullable field.
-  private val NotNullAssertViolated = "(?m)^Reason: Null value appeared in non-nullable field$".r
-
   /**
-   * Returns the Spark exception for a native error, with the native error as its cause. Returns
-   * null if the error cannot be translated.
+   * Returns the Spark exception for a native error with a supported error condition, with the
+   * native error as its cause. Returns null for any other error.
    */
-  def translate(error: Throwable): RuntimeException = {
-    val translated = firstNonNullMessage(error).flatMap {
-      message =>
-        toSchemaException(message, error)
-          .orElse(toCharVarcharLengthException(message, error))
-          .orElse(toUserRaisedException(message, error))
-          .orElse(toDuplicatedMapKeyException(message, error))
-          .orElse(toInvalidBitPositionException(message, error))
-          .orElse(toNotNullAssertViolation(message, error))
-    }
-    translated.foreach {
-      e => logInfo(s"Translated native error by its message to ${e.getClass.getName}.")
-    }
-    translated.orNull
-  }
-
-  // Translates a Velox type conversion error into a SchemaColumnConvertNotSupportedException.
-  private def toSchemaException(message: String, error: Throwable): Option[RuntimeException] = {
-    if (
-      message.contains("not allowed for requested type") || message.contains("Not a valid type for")
-    ) {
-      val schemaError = new SchemaColumnConvertNotSupportedException("unknown", message, "unknown")
-      schemaError.initCause(error)
-      Some(schemaError)
-    } else {
-      None
-    }
-  }
-
-  // Translates a Velox char/varchar length check failure into the exception Spark throws for a
-  // value longer than its declared length.
-  private def toCharVarcharLengthException(
-      message: String,
-      error: Throwable): Option[RuntimeException] = {
-    CharVarcharLengthExceeded.findFirstMatchIn(message).map {
-      m =>
-        val limit = m.group(1)
-        if (!SparkVersionUtil.gteSpark35) {
-          // Spark 3.4 has no EXCEED_LIMIT_LENGTH error class and throws a plain RuntimeException.
-          new RuntimeException(s"Exceeds char/varchar type length limitation: $limit", error)
-        } else {
-          // Builds the exception QueryExecutionErrors.exceedMaxLimit builds, with the native error
-          // as its cause. SparkRuntimeException's cause can only be set through its constructor.
-          new SparkRuntimeException(
-            "EXCEED_LIMIT_LENGTH",
-            Map("limit" -> limit),
-            error,
-            Array.empty[QueryContext],
-            "")
-        }
-    }
-  }
-
-  // Translates a Velox raise_error failure into the exception Spark's raise_error throws.
-  private def toUserRaisedException(
-      message: String,
-      error: Throwable): Option[RuntimeException] = {
-    RaiseErrorFailed.findFirstMatchIn(message).map {
-      m =>
-        // raise_error(NULL) gives Velox an empty message, so no Reason line means a null message.
-        val errorMessage = m.group(1)
-        if (!SparkVersionUtil.gteSpark40) {
-          // Spark 3.x has no USER_RAISED_EXCEPTION error class and throws a plain RuntimeException.
-          new RuntimeException(errorMessage, error)
-        } else {
-          // Builds the exception QueryExecutionErrors.raiseError builds for USER_RAISED_EXCEPTION.
-          new SparkRuntimeException(
-            "USER_RAISED_EXCEPTION",
-            Map("errorMessage" -> Option(errorMessage).getOrElse("null")),
-            error,
-            Array.empty[QueryContext],
-            "")
-        }
-    }
-  }
-
-  // Translates a Velox duplicate map key error into the exception Spark throws for a duplicate map
-  // key.
-  private def toDuplicatedMapKeyException(
-      message: String,
-      error: Throwable): Option[RuntimeException] = {
-    DuplicatedMapKey.findFirstMatchIn(message).map {
-      m =>
-        val key = Option(m.group(1)).getOrElse(m.group(2))
-        // Builds the exception QueryExecutionErrors.duplicateMapKeyFoundError builds.
-        new SparkRuntimeException(
-          "DUPLICATED_MAP_KEY",
-          Map("key" -> key, "mapKeyDedupPolicy" -> "\"spark.sql.mapKeyDedupPolicy\""),
-          error,
-          Array.empty[QueryContext],
-          "")
-    }
-  }
-
-  // Translates a Velox getbit position check failure into the exception Spark 3.x throws for a
-  // position outside the bits of its input.
-  private def toInvalidBitPositionException(
-      message: String,
-      error: Throwable): Option[RuntimeException] = {
-    // Spark 4.x names the function, getbit or bit_get, in this error, and Velox's message does not.
-    if (SparkVersionUtil.gteSpark40) {
-      None
-    } else {
-      InvalidBitPosition.findFirstMatchIn(message).map {
-        m =>
-          val reason =
-            if (m.group(2).startsWith("be")) "is less than zero" else "exceeds the bit upper limit"
-          new IllegalArgumentException(s"Invalid bit position: ${m.group(1)} $reason", error)
+  def translate(error: Throwable): RuntimeException = error match {
+    case e: GlutenNativeException if !e.getErrorCondition.isEmpty =>
+      val condition = e.getErrorCondition
+      toSparkException(condition) match {
+        case Some(sparkError) =>
+          sparkError.initCause(e)
+          logInfo(
+            s"Translated native error with error condition $condition to " +
+              s"${sparkError.getClass.getName}.")
+          sparkError
+        case None =>
+          logWarning(s"Native error has error condition $condition, which is not supported yet.")
+          null
       }
-    }
+    case _ => null
   }
 
-  // Translates a Velox assert_not_null failure into the exception Spark throws for a null in a
-  // non-nullable field.
-  private def toNotNullAssertViolation(
-      message: String,
-      error: Throwable): Option[RuntimeException] = {
-    // Spark 3.x throws a NullPointerException whose message names the field instead.
-    if (!SparkVersionUtil.gteSpark40 || NotNullAssertViolated.findFirstIn(message).isEmpty) {
-      None
-    } else {
-      // Builds the exception QueryExecutionErrors.notNullAssertViolation builds. Velox's message
-      // does not name the field, so the path is "\n\n", the value Spark uses when it has none.
+  // The native error has no Spark query context. QueryExecutionErrors.divideByZeroError(null)
+  // would report a null context entry, which PySpark fails to read, so the context is left empty.
+  private def toSparkException(condition: String): Option[RuntimeException] = condition match {
+    case SparkErrorCodes.DivideByZero =>
       Some(
-        new SparkRuntimeException(
-          "NOT_NULL_ASSERT_VIOLATION",
-          Map("walkedTypePath" -> "\n\n"),
-          error,
+        new SparkArithmeticException(
+          SparkErrorCodes.DivideByZero,
+          Map("config" -> QueryExecutionErrors.toSQLConf(SQLConf.ANSI_ENABLED.key)),
           Array.empty[QueryContext],
           ""))
-    }
+    case _ => None
   }
-
-  private def firstNonNullMessage(error: Throwable): Option[String] =
-    Iterator.iterate(error)(_.getCause).takeWhile(_ != null).map(_.getMessage).find(_ != null)
 }
