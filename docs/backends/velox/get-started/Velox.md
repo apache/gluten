@@ -126,8 +126,10 @@ Set `spark.gluten.paimon.native.cpp.source.enabled=true` to enable the SDK for b
 Spark's Paimon connector selects the snapshot and plans the splits. Dynamic partition pruning
 filters those splits even if a new snapshot is committed during the query. Gluten prefers the
 existing Parquet or ORC reader for raw-convertible splits, including supported positional deletion
-vectors. Both readers can read an increase in decimal precision with the same scale. ORC also
-requires both precisions to use the same 64-bit or 128-bit representation.
+vectors. Both readers can read a column widened from bounded `VARCHAR` to `STRING`. With the
+SDK disabled, reading a widened column from older files uses Java if its target type is a bounded
+`CHAR` or `VARCHAR`. Both direct readers also support increasing decimal precision at the same
+scale. ORC requires both precisions to use the same 64-bit or 128-bit representation.
 Splits requiring primary-key merging or field-ID mapping use the SDK. If a required split cannot
 be read natively, Spark uses its Paimon reader for the scan. Gluten's ANSI fallback still applies.
 Disabling Velox ORC scanning also disables SDK reads of ORC splits.
@@ -144,9 +146,11 @@ for the writer's time zone. Non-legacy ORC `TIMESTAMP_LTZ` through microsecond p
 the SDK. Parquet INT96 and ORC timestamps with precision above six use Java to cover Spark's full
 date range.
 Queries that need the contents of inline BLOB descriptors and primary-key merges that require
-an unsupported field aggregate use Java. Spark compares timestamps at microsecond
-precision. With Paimon Java 1.4.1, split pruning on sub-microsecond timestamps can omit matches
-before Gluten opens a reader.
+an unsupported field aggregate use Java. Decimal `sum` uses Java to enforce the field precision.
+For integral fields, SDK 0.4 preserves the overflow behavior of `sum` with Paimon Java 1.4.1
+and `product` with 2.0.0. Other combinations of these integral aggregates and Java versions use
+the Java reader. Spark compares timestamps at microsecond precision. With Paimon Java 1.4.1,
+split pruning on sub-microsecond timestamps can omit matches before Gluten opens a reader.
 
 ## Build Gluten with Velox Enhanced Features
 
