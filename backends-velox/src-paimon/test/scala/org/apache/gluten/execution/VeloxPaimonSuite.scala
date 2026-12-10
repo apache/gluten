@@ -17,19 +17,24 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.utils.Arm
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.util.DateTimeTestUtils.withDefaultTimeZone
 
 import io.substrait.proto.ReadRel
+import org.apache.hadoop.fs.{Path => HadoopPath}
 import org.apache.paimon.catalog.{CatalogContext, CatalogFactory, Identifier}
 import org.apache.paimon.data.{BlobDescriptor, GenericRow, Timestamp}
 import org.apache.paimon.fs.Path
 import org.apache.paimon.io.DataInputDeserializer
+import org.apache.paimon.mergetree.compact.aggregate.FieldAggregator
 import org.apache.paimon.schema.Schema
 import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.types.DataTypes
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.util.HadoopInputFile
 
 import java.nio.file.Files
 import java.time.{LocalDateTime, ZoneId, ZoneOffset}
@@ -420,10 +425,11 @@ class VeloxPaimonSuite extends PaimonSuite {
         withSQLConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true") {
           withTable("paimon_merge_engine") {
             withSQLConf("spark.gluten.enabled" -> "false") {
-              val fieldOptions =
-                if (engine == "aggregation") ", 'fields.v.aggregate-function'='sum'" else ""
+              val (valueType, fieldOptions) = if (engine == "aggregation") {
+                ("DOUBLE", ", 'fields.v.aggregate-function'='sum'")
+              } else ("INT", "")
               sql(
-                s"""CREATE TABLE paimon_merge_engine (id INT, v INT) USING paimon
+                s"""CREATE TABLE paimon_merge_engine (id INT, v $valueType) USING paimon
                    |TBLPROPERTIES ('primary-key'='id', 'bucket'='1', 'file.format'='parquet',
                    |'merge-engine'='$engine', 'write-only'='${engine != "first-row"}' $fieldOptions)""".stripMargin)
               sql("INSERT INTO paimon_merge_engine VALUES (1, 10), (2, 5)")
@@ -511,6 +517,42 @@ class VeloxPaimonSuite extends PaimonSuite {
     }
   }
 
+  test("Parquet page indexes preserve non-null structs whose first child is null") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_struct_pages") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_struct_pages (old_id BIGINT, s STRUCT<a:INT,b:BIGINT>)
+                |USING paimon TBLPROPERTIES ('file.format'='parquet', 'write-only'='true',
+                |'parquet.read.enable-page-index-filter'='true')""".stripMargin)
+          sql("""INSERT INTO paimon_struct_pages SELECT id,
+                |IF(id = 0, NULL, named_struct('a', CAST(NULL AS INT), 'b', id))
+                |FROM range(0, 4, 1, 1)""".stripMargin)
+          sql("ALTER TABLE paimon_struct_pages RENAME COLUMN old_id TO id")
+        }
+        val path = files(sql("SELECT s FROM paimon_struct_pages")).head.getUriFile
+        val input =
+          HadoopInputFile.fromPath(new HadoopPath(path), spark.sparkContext.hadoopConfiguration)
+        Arm.withResource(ParquetFileReader.open(input)) {
+          reader =>
+            val columns = reader.getFooter.getBlocks.get(0).getColumns.asScala
+            val firstChild = columns.find(_.getPath.toDotString == "s.a").get
+            val index = reader.readColumnIndex(firstChild)
+            assert(index != null && index.getNullPages.contains(true))
+            assert(reader.readOffsetIndex(firstChild) != null)
+        }
+        val present = runAndCompare("SELECT id, s FROM paimon_struct_pages WHERE s IS NOT NULL")
+        checkAnswer(present, (1L to 3L).map(id => Row(id, Row(null, id))))
+        assert(files(present).exists(_.getPaimon.hasSplitReadSpec))
+        val absent = runAndCompare("SELECT id FROM paimon_struct_pages WHERE s IS NULL")
+        checkAnswer(absent, Row(0L))
+        assert(files(absent).exists(_.getPaimon.hasSplitReadSpec))
+      }
+    }
+  }
+
   test("only aggregates required by a merge affect SDK eligibility") {
     assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
     withSQLConf(
@@ -518,7 +560,7 @@ class VeloxPaimonSuite extends PaimonSuite {
       "spark.sql.adaptive.enabled" -> "false") {
       withTable("paimon_legacy_agg") {
         withSQLConf("spark.gluten.enabled" -> "false") {
-          sql("""CREATE TABLE paimon_legacy_agg (id INT, v INT, total INT) USING paimon
+          sql("""CREATE TABLE paimon_legacy_agg (id INT, v INT, total DOUBLE) USING paimon
                 |TBLPROPERTIES ('primary-key'='id', 'bucket'='1', 'write-only'='true',
                 |'file.format'='parquet', 'merge-engine'='aggregation',
                 |'fields.v.aggregate-function'='first_not_null_value',
@@ -535,8 +577,70 @@ class VeloxPaimonSuite extends PaimonSuite {
         checkAnswer(legacy, Seq(Row(1, 11), Row(2, 22)))
         assertJavaScan(legacy)
         val sum = runAndCompare("SELECT id, total FROM paimon_legacy_agg")
-        checkAnswer(sum, Seq(Row(1, 7), Row(2, 3)))
+        checkAnswer(sum, Seq(Row(1, 7.0), Row(2, 3.0)))
         assert(files(sum).exists(_.getPaimon.hasSplitReadSpec))
+      }
+    }
+  }
+
+  for (engine <- Seq("aggregation", "partial-update")) {
+    test(s"$engine field aggregates preserve Java overflow semantics on overlapping keys") {
+      assume(
+        PaimonReadJniWrapper.registeredFormats().contains("parquet"),
+        "requires the Parquet SDK")
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.adaptive.enabled" -> "false") {
+        withTable("paimon_overflow") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            val sequence = if (engine == "partial-update") {
+              "'fields.seq.sequence-group'='p,amount,factor,total'"
+            } else "'sequence.field'='seq'"
+            sql(
+              s"""CREATE TABLE paimon_overflow (id INT, seq INT, p INT, amount DECIMAL(5,2),
+                 |factor DOUBLE, total INT) USING paimon TBLPROPERTIES ('primary-key'='id',
+                 |'bucket'='1', 'write-only'='true', 'file.format'='parquet', 'merge-engine'='$engine',
+                 |$sequence, 'fields.default-aggregate-function'='product',
+                 |'fields.amount.aggregate-function'='sum', 'fields.total.aggregate-function'='sum')""".stripMargin)
+            sql("INSERT INTO paimon_overflow VALUES (1, 1, 50000, 900.00, 2.5, 2147483647)")
+          }
+          val raw = files(runAndCompare("SELECT p, amount FROM paimon_overflow"))
+          assert(raw.nonEmpty && raw.forall(_.hasParquet))
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql("INSERT INTO paimon_overflow VALUES (1, 2, 50000, 900.00, 2, 1)")
+          }
+          def rowsOrOverflow(df: DataFrame): Option[Seq[Row]] = {
+            try Some(df.collect().toSeq)
+            catch {
+              case e: Exception
+                  if Option(e.getMessage).exists(
+                    m => m.contains("int overflow:") || m.contains("int32 overflow:")) =>
+                None
+            }
+          }
+          def checkIntegral(column: String, wrapped: Int, sdkThrows: Boolean): Unit = {
+            val query = s"SELECT $column FROM paimon_overflow"
+            var expected = Option.empty[Seq[Row]]
+            withSQLConf("spark.gluten.enabled" -> "false") {
+              expected = rowsOrOverflow(sql(query))
+            }
+            assert(expected.forall(_ == Seq(Row(wrapped))))
+            val df = sql(query)
+            assert(rowsOrOverflow(df) == expected)
+            val version = classOf[FieldAggregator].getPackage.getImplementationVersion
+            if (Set("1.4.1", "2.0.0").contains(version) && sdkThrows == expected.isEmpty) {
+              assert(files(df).exists(_.getPaimon.hasSplitReadSpec))
+            } else assertJavaScan(df)
+          }
+          checkIntegral("p", -1794967296, sdkThrows = true)
+          checkIntegral("total", Int.MinValue, sdkThrows = false)
+          val sum = runAndCompare("SELECT amount FROM paimon_overflow")
+          checkAnswer(sum, Row(null))
+          assertJavaScan(sum)
+          val safe = runAndCompare("SELECT seq, factor FROM paimon_overflow")
+          checkAnswer(safe, Row(2, 5.0))
+          assert(files(safe).exists(_.getPaimon.hasSplitReadSpec))
+        }
       }
     }
   }
@@ -894,6 +998,27 @@ class VeloxPaimonSuite extends PaimonSuite {
   }
 
   for (format <- Seq("parquet", "orc")) {
+    test(s"$format reads VARCHAR widened to STRING on the default raw path") {
+      withSQLConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "false") {
+        withTable("paimon_widen_string") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql(s"""CREATE TABLE paimon_widen_string (id INT, v VARCHAR(8)) USING paimon
+                   |TBLPROPERTIES ('file.format'='$format', 'write-only'='true')""".stripMargin)
+            sql("INSERT INTO paimon_widen_string VALUES (1, 'before'), (2, NULL)")
+            sql("ALTER TABLE paimon_widen_string ALTER COLUMN v TYPE STRING")
+            sql("INSERT INTO paimon_widen_string VALUES (3, 'longer than eight')")
+          }
+          val rows = runAndCompare("SELECT id, v FROM paimon_widen_string")
+          checkAnswer(rows, Seq(Row(1, "before"), Row(2, null), Row(3, "longer than eight")))
+          val raw = files(rows)
+          assert(raw.size >= 2 && raw.forall(
+            f => if (format == "parquet") f.hasParquet else f.hasOrc))
+          val filtered = runAndCompare("SELECT id FROM paimon_widen_string WHERE v = 'before'")
+          checkAnswer(filtered, Row(1))
+        }
+      }
+    }
+
     test(s"$format reads safe decimal precision increases on the default raw path") {
       withSQLConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "false") {
         withTable("paimon_widen_decimal") {

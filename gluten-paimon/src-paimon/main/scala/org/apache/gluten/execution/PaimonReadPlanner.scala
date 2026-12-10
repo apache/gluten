@@ -20,15 +20,16 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
 import org.apache.spark.sql.types.{ArrayType => SparkArray, DataType => SparkType, MapType => SparkMap, StructType}
 
-import org.apache.paimon.CoreOptions.MergeEngine
+import org.apache.paimon.CoreOptions.{FIELDS_PREFIX, FIELDS_SEPARATOR, MergeEngine}
 import org.apache.paimon.format.OrcOptions.ORC_TIMESTAMP_LTZ_LEGACY_TYPE
 import org.apache.paimon.fs.Path
 import org.apache.paimon.io.DataFileMeta
 import org.apache.paimon.mergetree.compact.PartialUpdateMergeFunction
+import org.apache.paimon.mergetree.compact.aggregate.FieldAggregator
 import org.apache.paimon.spark.SparkTypeUtils
 import org.apache.paimon.table.{BucketMode, FileStoreTable}
 import org.apache.paimon.table.source.DataSplit
-import org.apache.paimon.types.{ArrayType, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, DecimalType, LocalZonedTimestampType, MapType, RowType, TimestampType}
+import org.apache.paimon.types.{ArrayType, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, DecimalType, LocalZonedTimestampType, MapType, RowType, TimestampType, VarCharType}
 
 import scala.collection.JavaConverters._
 import scala.collection.concurrent.TrieMap
@@ -70,10 +71,23 @@ private[execution] class PaimonReadPlanner(
 
   private lazy val unsupportedAggregate: Option[String] = options.mergeEngine() match {
     case MergeEngine.AGGREGATE | MergeEngine.PARTIAL_UPDATE if options.definedAggFunc() =>
-      val keys = (schema.primaryKeys().asScala ++ options.sequenceField().asScala).toSet
-      readNames.iterator.filterNot(keys.contains).flatMap {
-        name => Option(options.fieldAggFunc(name)).orElse(Option(options.fieldsDefaultFunc()))
-      }.find(f => !PaimonReadPlanner.sdkAggregates.contains(f))
+      val sequenceFields = if (options.mergeEngine() == MergeEngine.PARTIAL_UPDATE) {
+        // A sequence group's ordering fields have no aggregate, even when a default is set.
+        val prefix = s"$FIELDS_PREFIX."
+        val suffix = s".${PartialUpdateMergeFunction.SEQUENCE_GROUP}"
+        options.toMap.asScala.keysIterator.filter(k => k.startsWith(prefix) && k.endsWith(suffix))
+          .flatMap(_.stripPrefix(prefix).stripSuffix(suffix).split(FIELDS_SEPARATOR))
+      } else options.sequenceField().asScala.iterator
+      val keys = schema.primaryKeys().asScala.toSet ++ sequenceFields
+      mergeNames.iterator.filterNot(keys.contains).flatMap {
+        name =>
+          Option(options.fieldAggFunc(name)).orElse(Option(options.fieldsDefaultFunc()))
+            .map(function => (function, rowType.getField(name)))
+      }.collectFirst {
+        case (function, field)
+            if !PaimonReadPlanner.supportsSdkAggregate(function, field.`type`()) =>
+          s"$function on ${field.name()} (${field.`type`()})"
+      }
     case _ => None
   }
 
@@ -222,7 +236,7 @@ private[execution] class PaimonReadPlanner(
           direct)
       case _ =>
         (!direct || supportsRawType(current)) && SparkTypeUtils.fromPaimonType(current) == read &&
-        (old.equalsIgnoreNullable(current) || supportsNumericWidening(old, current))
+        (old.equalsIgnoreNullable(current) || supportsWidening(old, current))
     }
 
   private def supportsRawType(t: DataType): Boolean = t match {
@@ -235,9 +249,11 @@ private[execution] class PaimonReadPlanner(
       t.getTypeRoot != DataTypeRoot.TIME_WITHOUT_TIME_ZONE || format != ReadFileFormat.ParquetReadFormat
   }
 
-  private def supportsNumericWidening(from: DataType, to: DataType): Boolean = {
+  private def supportsWidening(from: DataType, to: DataType): Boolean = {
     import DataTypeRoot._
     (from.getTypeRoot, to.getTypeRoot) match {
+      // Both direct readers can expose a stored VARCHAR as Spark STRING.
+      case (VARCHAR, VARCHAR) => to.equalsIgnoreNullable(VarCharType.STRING_TYPE)
       case (DECIMAL, DECIMAL) =>
         val oldPrecision = DataTypeChecks.getPrecision(from)
         val newPrecision = DataTypeChecks.getPrecision(to)
@@ -260,8 +276,6 @@ private[execution] object PaimonReadPlanner {
     "last_value",
     "first_non_null_value",
     "last_non_null_value",
-    "sum",
-    "product",
     "min",
     "max",
     "bool_or",
@@ -273,6 +287,23 @@ private[execution] object PaimonReadPlanner {
     "hll_sketch",
     "theta_sketch"
   )
+
+  // SDK 0.4 wraps integral sums and checks integral products. Java 1.4.1 wraps both,
+  // while Java 2.0.0 checks both. Other Java builds keep these merges on their own reader.
+  private lazy val compatibleIntegralAggregate =
+    Option(classOf[FieldAggregator].getPackage.getImplementationVersion).collect {
+      case "1.4.1" => "sum"
+      case "2.0.0" => "product"
+    }
+
+  private def supportsSdkAggregate(function: String, t: DataType): Boolean = function match {
+    case "sum" | "product" if t.is(DataTypeFamily.INTEGER_NUMERIC) =>
+      compatibleIntegralAggregate.contains(function)
+    case "product" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC) || t.is(DataTypeRoot.DECIMAL)
+    // Java returns null when a sum exceeds the decimal precision.
+    case "sum" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC)
+    case _ => sdkAggregates.contains(function)
+  }
 
   // The SDK and Java ORC readers can apply different historical offsets for the writer's zone
   // to wall-clock timestamps. Spark's Paimon splits omit the statistics needed to bound the dates.
