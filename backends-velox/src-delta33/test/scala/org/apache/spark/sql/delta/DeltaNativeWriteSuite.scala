@@ -39,6 +39,9 @@ import org.apache.spark.sql.types.{LongType, MapType, StructType, TimestampNTZTy
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.ParquetMetadata
 import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.schema.LogicalTypeAnnotation
+import org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 
 import java.time.LocalDateTime
 
@@ -347,18 +350,18 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
     }
   }
 
-  test("Delta writes with shuffled TimestampNTZ map keys or values fall back to Spark") {
+  test("Delta writes shuffled TimestampNTZ map keys and values natively") {
     withNativeWriteOffloadConf {
       withSQLConf(
         VeloxDeltaConfig.ENABLE_NATIVE_WRITE.key -> "true",
         SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
         DeltaSQLConf.DELTA_OPTIMIZE_WRITE_ENABLED.key -> "false"
       ) {
-        val timestamp = LocalDateTime.of(2024, 1, 1, 0, 0)
+        val timestamp = LocalDateTime.of(1969, 12, 31, 23, 59, 59, 999999000)
         val cases = Seq(
           (MapType(TimestampNTZType, LongType), Map(timestamp -> 1L)),
           (MapType(LongType, TimestampNTZType), Map(1L -> timestamp)),
-          (MapType(TimestampNTZType, TimestampNTZType), Map(timestamp -> timestamp.plusSeconds(1)))
+          (MapType(TimestampNTZType, TimestampNTZType), Map(timestamp -> timestamp.plusNanos(1000)))
         )
 
         for ((mapType, value) <- cases) {
@@ -379,11 +382,28 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
 
               val written = footers(path)
               assert(written.nonEmpty)
+              val expectedNtz =
+                Seq("key" -> mapType.keyType, "value" -> mapType.valueType).collect {
+                  case (name, TimestampNTZType) => name
+                }.toSet
               written.foreach {
                 case (file, footer) =>
-                  assert(!writtenByVelox(footer), s"${file.path}: ${footer.getFileMetaData}")
+                  val metadata = footer.getFileMetaData
+                  assert(
+                    metadata.getCreatedBy.startsWith("parquet-cpp-velox"),
+                    s"${file.path}: $metadata")
+                  val ntz = metadata.getSchema.getColumns.asScala.filter {
+                    column =>
+                      val primitive = column.getPrimitiveType
+                      primitive.getPrimitiveTypeName == PrimitiveTypeName.INT64 &&
+                      primitive.getLogicalTypeAnnotation == LogicalTypeAnnotation.timestampType(
+                        false,
+                        TimeUnit.MICROS)
+                  }
+                  assert(ntz.map(_.getPath.last).toSet == expectedNtz, metadata.getSchema)
               }
               withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+                assert(spark.read.parquet(path).schema.sameType(schema))
                 QueryTest.checkAnswer(spark.read.format("delta").load(path), rows)
               }
           }

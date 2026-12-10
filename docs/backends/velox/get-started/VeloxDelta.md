@@ -205,7 +205,9 @@ native writes. This writer support does not change NTZ literal conversion or rea
 
 The regression suite compares native files and per-file statistics with independent
 Spark/Delta writes. It covers row-backed and native-scan inputs, nested and mixed schemas,
-pre-epoch values, nulls, microseconds, session timezones and NTZ partition values.
+pre-epoch values, nulls, microseconds, session timezones and NTZ partition values. On Spark 3.5
+with Delta 3.3, a native shuffle followed by a write supports maps with NTZ keys, values, or
+both, including maps inside structs; those tables no longer require a map-specific fallback.
 
 Before Arrow conversion, the writer materializes top-level columns that contain null structs
 and propagates those nulls to their child vectors. This prevents conversion of unspecified
