@@ -64,6 +64,7 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
+import org.apache.spark.util.SparkVersionUtil
 
 import io.substrait.proto.JoinRel
 import org.apache.commons.lang3.ClassUtils
@@ -86,6 +87,20 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       right: ExpressionTransformer,
       original: Expression): ExpressionTransformer = {
     GenericExpressionTransformer(substraitExprName, Seq(left, right), original)
+  }
+
+  override def genStringTranslateTransformer(
+      substraitExprName: String,
+      srcExpr: ExpressionTransformer,
+      matchingExpr: ExpressionTransformer,
+      replaceExpr: ExpressionTransformer,
+      original: StringTranslate): ExpressionTransformer = {
+    val functionName =
+      if (SparkVersionUtil.gteSpark43) substraitExprName else "translate_legacy"
+    GenericExpressionTransformer(
+      functionName,
+      Seq(srcExpr, matchingExpr, replaceExpr),
+      original)
   }
 
   /** Transform NaNvl to Substrait. */

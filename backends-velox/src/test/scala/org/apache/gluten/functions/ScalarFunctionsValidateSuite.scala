@@ -178,6 +178,25 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("translate U+0000 semantics") {
+    val eAcute = new String(Array(0x00e9.toChar))
+    withTempPath {
+      path =>
+        Seq(
+          ("A", "A", new String(Array(0.toChar))),
+          (eAcute, eAcute, new String(Array(0.toChar))),
+          ("A" + eAcute, "A" + eAcute, new String(Array(0.toChar, 'Z'))),
+          ("AB", "AB", "X")
+        ).toDF("input", "matching", "replacement").write.parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("translate_input")
+        runQueryAndCompare(
+          "SELECT hex(translate(input, matching, replacement)) FROM translate_input") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+    }
+  }
+
   test("chr") {
     val df = runQueryAndCompare("SELECT chr(l_orderkey + 64) from lineitem limit 1") {
       checkGlutenPlan[ProjectExecTransformer]
