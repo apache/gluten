@@ -25,7 +25,7 @@ RUN_SETUP_SCRIPT=ON
 ENABLE_ENHANCED_FEATURES=OFF
 
 # Developer use only for testing Velox PR.
-UPSTREAM_VELOX_PR_ID=""
+UPSTREAM_VELOX_PR_ID="21022"
 
 OS=`uname -s`
 
@@ -143,7 +143,7 @@ function apply_provided_velox_patch {
      local patch_name="$UPSTREAM_VELOX_PR_ID.patch"
      pushd $VELOX_HOME
      rm -f $patch_name
-     wget -nv "https://patch-diff.githubusercontent.com/raw/facebookincubator/velox/pull/$UPSTREAM_VELOX_PR_ID.patch" \
+     wget -nv "https://patch-diff.githubusercontent.com/raw/velox-foundation/velox/pull/$UPSTREAM_VELOX_PR_ID.diff" \
        -O "$patch_name" || {
        echo "Failed to download the Velox patch from GitHub"
        exit 1
