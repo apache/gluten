@@ -42,8 +42,9 @@ import java.util.concurrent.atomic.AtomicLong
  * Lance uses the stream and the batches on its own threads, so they live in [[lanceAllocator]],
  * which doesn't reserve task memory. A reservation there could make Spark spill the task's native
  * operators from a thread that isn't the task's. The exported batches are still the backend's
- * memory, so the backend counts them until Lance releases them. Only Arrow's own buffers, such as
- * the validity bitmaps it adds for columns without nulls, aren't counted.
+ * memory, so the backend counts them until Lance releases them. Only Arrow's own buffers aren't
+ * counted: the validity bitmaps it adds for columns without nulls, and the copies
+ * [[LanceNullSlots]] makes of columns with values under their nulls.
  */
 private[write] class LanceFragmentWriter(
     spec: FragmentWriteSpec,
@@ -246,6 +247,7 @@ private[write] class LanceFragmentWriter(
           false
         case batch: ExportedBatch =>
           batch.importInto(lanceAllocator, getVectorSchemaRoot)
+          LanceNullSlots.zero(getVectorSchemaRoot, lanceAllocator)
           true
       }
     }
