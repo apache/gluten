@@ -20,6 +20,7 @@ on:
     paths:
       - '.github/workflows/velox_backend_x86.yml'
       - '.github/workflows/util/parallel-ut/**'
+      - '.github/workflows/util/install-spark-deps.sh'
       - '.github/workflows/iceberg_spark_ut.yml'
       - '.github/workflows/iceberg_upstream_revision.yml'
       - '.github/workflows/velox_native_build.yml'
@@ -34,6 +35,7 @@ on:
       - 'gluten-arrow/**'
       - 'gluten-delta/**'
       - 'gluten-iceberg/**'
+      - 'gluten-lance/**'
       - 'gluten-hudi/**'
       - 'gluten-paimon/**'
       - 'gluten-ut/**'
@@ -121,8 +123,9 @@ jobs:
         if: github.repository_owner != 'apache'
         uses: ./.github/actions/squash-merge-upstream
         with:
-          # The `paths:` list above. Keep the two in sync.
-          paths: '^(\.github/workflows/(velox_backend_x86|iceberg_spark_ut|iceberg_upstream_revision|velox_native_build)\.yml$|\.github/workflows/util/(parallel-ut|iceberg-upstream)/|\.github/actions/|pom\.xml$|build/mvn$|(backends-velox|gluten-(uniffle|celeborn|core|substrait|arrow|delta|iceberg|hudi|paimon|ut)|package|shims|tools/gluten-it|ep/build-velox|cpp|dev)/)'
+          # The `paths:` list above. Keep the two in sync, and the `.github` part of the
+          # `java` regex in detect-changes below, which lists the same files in the same order.
+          paths: '^(\.github/workflows/(velox_backend_x86|iceberg_spark_ut|iceberg_upstream_revision|velox_native_build)\.yml$|\.github/workflows/util/((parallel-ut|iceberg-upstream)/|install-spark-deps\.sh$)|\.github/actions/|pom\.xml$|build/mvn$|(backends-velox|gluten-(uniffle|celeborn|core|substrait|arrow|delta|iceberg|lance|hudi|paimon|ut)|package|shims|tools/gluten-it|ep/build-velox|cpp|dev)/)'
           paths-ignore: '^cpp/bolt/|^cpp/bolt\.CMakeLists\.cmake$'
 
   # Detect which parts of the codebase were modified so downstream jobs can
@@ -132,7 +135,8 @@ jobs:
   #
   # Output flags:
   #   cpp      – C++ sources, Velox build scripts, or dev tooling changed
-  #   java     – any cross-version Java/Scala/Maven source changed
+  #   java     – any cross-version Java/Scala/Maven source changed, or a file under
+  #              .github that this workflow uses (the same ones as in `paths` above)
   #   jni_test – core JNI Java tests, their classes, or build wiring changed
   #   shims34/35/40/41 – version-specific shim layer changed
   #   tools_it – tools/gluten-it changed
@@ -224,7 +228,7 @@ jobs:
           match() { echo "$changed" | grep -qE "$1" && echo true || echo false; }
 
           echo "cpp=$(match      '^(cpp/|ep/build-velox/|dev/)')"                                            >> $GITHUB_OUTPUT
-          echo "java=$(match     '^(\.github/(workflows|actions)/|pom\.xml|backends-velox/|gluten-(uniffle|celeborn|ras|core|substrait|arrow|delta|iceberg|hudi|paimon)/|gluten-ut/(common/|test/|src-iceberg-upstream/|pom\.xml)|package/|build/mvn)')" >> $GITHUB_OUTPUT
+          echo "java=$(match     '^(\.github/workflows/(velox_backend_x86|iceberg_spark_ut|iceberg_upstream_revision|velox_native_build)\.yml$|\.github/workflows/util/((parallel-ut|iceberg-upstream)/|install-spark-deps\.sh$)|\.github/actions/|pom\.xml|backends-velox/|gluten-(uniffle|celeborn|ras|core|substrait|arrow|delta|iceberg|lance|hudi|paimon)/|gluten-ut/(common/|test/|src-iceberg-upstream/|pom\.xml)|package/|build/mvn)')" >> $GITHUB_OUTPUT
           echo "udf=$(match      '^(backends-velox/src/test/scala/org/apache/gluten/expression/VeloxUdfSuite\.scala|\.github/workflows/velox_backend_x86\.yml)$')" >> $GITHUB_OUTPUT
           echo "jni_test=$(match '^(\.github/workflows/velox_backend_x86\.yml|pom\.xml|gluten-(arrow|core)/pom\.xml|build/mvn|gluten-arrow/src/test/java/org/apache/gluten/jni/.*|gluten-arrow/src/main/java/org/apache/gluten/exception/JniExceptionDescriber\.java|gluten-core/src/main/java/org/apache/gluten/exception/GlutenException\.java)$')" >> $GITHUB_OUTPUT
           echo "shims34=$(match  '^(shims/(spark34|common)/|gluten-ut/spark34/)')"                           >> $GITHUB_OUTPUT
@@ -728,6 +732,7 @@ jobs:
           name: velox-native-lib-centos-8-${{github.sha}}
           path: ./cpp/build/releases/
       - name: Install Uniffle ${{ matrix.uniffle }}
+        # Both services share the 16 GB runner with Spark; Uniffle sets Xms equal to Xmx.
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk
           if [ ! -e "/opt/apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz" ]; then
@@ -740,10 +745,27 @@ jobs:
           mkdir /opt/uniffle && tar xzf apache-uniffle-${{ matrix.uniffle }}-bin.tar.gz -C /opt/uniffle --strip-components=1 && \
           tar xzf hadoop-${{ matrix.hadoop }}.tar.gz -C /opt/ && \
           cd /opt/uniffle && mkdir shuffle_data && \
-          bash -c "echo -e 'XMX_SIZE=16g\nHADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh" && \
+          bash -c "echo -e 'COORDINATOR_XMX_SIZE=512m\nSHUFFLE_SERVER_XMX_SIZE=1g\nMAX_DIRECT_MEMORY_SIZE=512m\nHADOOP_HOME=/opt/hadoop-${{ matrix.hadoop }}' > ./conf/rss-env.sh" && \
           bash -c "echo -e 'rss.coordinator.shuffle.nodes.max 1\nrss.rpc.server.port 19999' > ./conf/coordinator.conf" && \
           bash -c "echo -e 'rss.server.app.expired.withoutHeartbeat 7200000\nrss.server.heartbeat.delay 3000\nrss.rpc.server.port 19997\nrss.rpc.server.type GRPC_NETTY\nrss.jetty.http.port 19996\nrss.server.netty.port 19995\nrss.storage.basePath /opt/uniffle/shuffle_data\nrss.storage.type MEMORY_LOCALFILE\nrss.coordinator.quorum localhost:19999\nrss.server.flush.thread.alive 10\nrss.server.single.buffer.flush.threshold 64m' > ./conf/server.conf" && \
           bash ./bin/start-coordinator.sh && bash ./bin/start-shuffle-server.sh
+      - name: Wait for Uniffle registration
+        shell: bash
+        run: |
+          for attempt in $(seq 1 60); do
+            if ! kill -0 "$(cat /opt/uniffle/coordinator.pid)" 2>/dev/null || \
+              ! kill -0 "$(cat /opt/uniffle/shuffle-server.pid)" 2>/dev/null; then
+              break
+            fi
+            if curl --max-time 2 -fsS 'http://localhost:19998/api/server/nodes?status=ACTIVE' | grep -F '"status":"ACTIVE"' > /dev/null && \
+              (echo > /dev/tcp/localhost/19995) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Uniffle failed to register a healthy shuffle server.' >&2
+          tail -n 100 /opt/uniffle/logs/coordinator.out /opt/uniffle/logs/shuffle_server.out || true
+          exit 1
       - name: Build for Spark ${{ matrix.spark }}
         run: |
           cd $GITHUB_WORKSPACE/ && \
@@ -754,7 +776,15 @@ jobs:
           cd $GITHUB_WORKSPACE/tools/gluten-it && \
           $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }} -Puniffle  && \
           GLUTEN_IT_JVM_ARGS=-Xmx5G sbin/gluten-it.sh queries-compare \
-            --local --preset=velox-with-uniffle --benchmark-type=h --error-on-memleak --off-heap-size=10g -s=1.0 --threads=16 --iterations=1
+            --local --preset=velox-with-uniffle --benchmark-type=h --error-on-memleak --off-heap-size=4g -s=1.0 --threads=16 --iterations=1
+      - name: Upload Uniffle failure logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uniffle-${{ matrix.uniffle }}-${{ matrix.spark }}-logs
+          path: |
+            /opt/uniffle/logs/
+            /opt/uniffle/hs_err_pid*.log
 
   tpc-test-ubuntu-2204-celeborn:
     needs: [detect-changes, build-native-lib-centos-8]
@@ -996,6 +1026,8 @@ jobs:
           pip3 install setuptools==77.0.3 && \
           pip3 install pyspark==3.5.5 cython && \
           pip3 install pandas==2.2.3 pyarrow==20.0.0
+      # Group 3 runs Gluten's own suites in org.apache.spark.sql.delta by name. List new
+      # ones here and in spark-test-spark35-scala213/40/41/42, or they run on no PR job.
       - name: Build and Run unit test for Spark 3.5.5 (other tests, group ${{ matrix.group }})
         run: |
           cd $GITHUB_WORKSPACE/
@@ -1016,7 +1048,7 @@ jobs:
           else
             $PARALLEL_UT $MVN_CMD clean test -Pspark-3.5 -Pjava-17 -Pbackends-velox -Piceberg -Pdelta -Phudi -Ppaimon -Pspark-ut \
             -DargLine="-Dspark.test.home=/opt/shims/spark35/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
-            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats"
+            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats,org.apache.spark.sql.delta.GlutenDeltaColumnMappingSuite,org.apache.spark.sql.delta.DeltaNativeWriteSuite,org.apache.spark.sql.delta.constraints.GlutenDeltaInvariantCheckerSuite"
           fi
       - name: Upload test report
         if: always()
@@ -1091,7 +1123,7 @@ jobs:
           else
             $PARALLEL_UT $MVN_CMD clean test -Pspark-3.5 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Piceberg -Pdelta -Pspark-ut \
             -DargLine="-Dspark.test.home=/opt/shims/spark35-scala-2.13/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
-            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats"
+            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats,org.apache.spark.sql.delta.GlutenDeltaColumnMappingSuite,org.apache.spark.sql.delta.DeltaNativeWriteSuite,org.apache.spark.sql.delta.constraints.GlutenDeltaInvariantCheckerSuite"
           fi
       - name: Upload test report
         if: always()
@@ -1475,7 +1507,7 @@ jobs:
           else
             $PARALLEL_UT $MVN_CMD clean test -Pspark-4.0 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pdelta -Ppaimon -Pspark-ut \
             -DargLine="-Dspark.test.home=/opt/shims/spark40/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
-            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats"
+            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats,org.apache.spark.sql.delta.GlutenDeltaColumnMappingSuite,org.apache.spark.sql.delta.DeltaNativeWriteSuite,org.apache.spark.sql.delta.DeltaVariantWriteSuite,org.apache.spark.sql.delta.constraints.GlutenDeltaInvariantCheckerSuite"
           fi
       - name: Upload test report
         if: always()
@@ -1595,7 +1627,7 @@ jobs:
           TAGS_EXCLUDE="org.apache.spark.tags.ExtendedSQLTest,org.apache.spark.tags.SlowHiveTest,org.apache.gluten.tags.UDFTest,org.apache.gluten.tags.EnhancedFeaturesTest,org.apache.gluten.tags.CudfTest,org.apache.gluten.tags.SkipTest"
           if [ "${{ matrix.group }}" = "1" ]; then
             # Group 1: streaming + gluten utils + top-level spark tests (~55 classes)
-            $PARALLEL_UT $MVN_CMD clean test -Pspark-4.1 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta \
+            $PARALLEL_UT $MVN_CMD clean test -Pspark-4.1 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta -Plance -Plance-test \
             -DargLine="-Dspark.test.home=/opt/shims/spark41/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
             -DwildcardSuites="org.apache.spark.sql.streaming,org.apache.spark.GlutenSortShuffleSuite,org.apache.gluten"
           elif [ "${{ matrix.group }}" = "2" ]; then
@@ -1607,7 +1639,7 @@ jobs:
             # Group 3: top-level sql, connector, sources, hive and remaining tests (~205 classes)
             $PARALLEL_UT $MVN_CMD clean test -Pspark-4.1 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta \
             -DargLine="-Dspark.test.home=/opt/shims/spark41/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
-            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats"
+            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats,org.apache.spark.sql.delta.GlutenDeltaColumnMappingSuite,org.apache.spark.sql.delta.DeltaNativeWriteSuite,org.apache.spark.sql.delta.DeltaVariantWriteSuite,org.apache.spark.sql.delta.constraints.GlutenDeltaInvariantCheckerSuite"
           fi
       - name: Upload test report
         if: always()
@@ -1731,7 +1763,7 @@ jobs:
           $MVN_CMD clean install -Pspark-4.2 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta -DskipTests
           if [ "${{ matrix.group }}" = "1" ]; then
             # Group 1: streaming + gluten utils + top-level spark tests (~55 classes)
-            $PARALLEL_UT $MVN_CMD clean test -Pspark-4.2 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta \
+            $PARALLEL_UT $MVN_CMD clean test -Pspark-4.2 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta -Plance -Plance-test \
             -DargLine="-Dspark.test.home=/opt/shims/spark42/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
             -DwildcardSuites="org.apache.spark.sql.streaming,org.apache.spark.GlutenSortShuffleSuite,org.apache.gluten"
           elif [ "${{ matrix.group }}" = "2" ]; then
@@ -1743,7 +1775,7 @@ jobs:
             # Group 3: top-level sql, connector, sources, hive and remaining tests (~205 classes)
             $PARALLEL_UT $MVN_CMD clean test -Pspark-4.2 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pspark-ut -Pdelta \
             -DargLine="-Dspark.test.home=/opt/shims/spark42/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
-            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats"
+            -DwildcardSuites="org.apache.spark.sql.GlutenSQL,org.apache.spark.sql.Gluten,org.apache.spark.sql.connector,org.apache.spark.sql.sources,org.apache.spark.sql.hive,org.apache.spark.sql.gluten,org.apache.spark.sql.shim,org.apache.spark.sql.delta.GlutenDeltaStats,org.apache.spark.sql.delta.GlutenDeltaColumnMappingSuite,org.apache.spark.sql.delta.DeltaNativeWriteSuite,org.apache.spark.sql.delta.DeltaVariantWriteSuite,org.apache.spark.sql.delta.constraints.GlutenDeltaInvariantCheckerSuite"
           fi
       - name: Upload test report
         if: always()

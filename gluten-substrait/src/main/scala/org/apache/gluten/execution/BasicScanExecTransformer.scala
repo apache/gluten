@@ -31,6 +31,7 @@ import org.apache.spark.sql.catalyst.FileSourceOptions
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.execution.adaptive.InputStats
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.StructType
 
 import com.google.protobuf.StringValue
 import io.substrait.proto.NamedStruct
@@ -121,7 +122,34 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
   /** Returns the options given to this read, e.g. `spark.read.option(...)`. */
   def getReadOptions: Map[String, String] = Map.empty
 
+  /**
+   * Whether Spark's own scan would skip corrupt files. File sources do so when
+   * `spark.sql.files.ignoreCorruptFiles` or the `ignoreCorruptFiles` read option is set, and Hive
+   * tables by `spark.sql.files.ignoreCorruptFiles` since Spark 4.0, by the core conf
+   * `spark.files.ignoreCorruptFiles` before. Scans that honor neither, such as Iceberg's, keep the
+   * default.
+   */
+  protected def ignoreCorruptFiles: Boolean = false
+
   def getInputStats: Option[InputStats] = Option.empty
+
+  protected def validateExistenceDefaults(readSchema: StructType): ValidationResult = {
+    if (!GlutenConfig.get.scanFallbackOnExistenceDefaultsEnabled) {
+      return ValidationResult.succeeded
+    }
+
+    val columns = readSchema.fields
+      .zip(ResolveDefaultColumns.getExistenceDefaultValues(readSchema))
+      .collect { case (field, value) if value != null => field.name }
+    if (columns.nonEmpty) {
+      // Missing fields need their original default, while explicitly stored nulls must stay null.
+      ValidationResult.failed(
+        "Native file scans do not support non-null existence defaults (EXISTS_DEFAULT) " +
+          s"on columns: ${columns.mkString(", ")}.")
+    } else {
+      ValidationResult.succeeded
+    }
+  }
 
   protected def neededInputFileRelatedMetadataKeys: Seq[String] = {
     val inputFileRelatedMetadataKeys = Seq(
@@ -185,6 +213,17 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
       return ValidationResult.failed(
         s"The ignoreMissingFiles read option ($ignoreMissingFiles) is different from " +
           s"${SQLConf.IGNORE_MISSING_FILES.key} (${SQLConf.get.ignoreMissingFiles}).")
+    }
+
+    // The native scan fails on a corrupt file, where Spark skips it, so fall back. A MergeTree
+    // scan stays native, as Spark can't read MergeTree parts.
+    if (
+      ignoreCorruptFiles &&
+      fileFormat != ReadFileFormat.MergeTreeReadFormat &&
+      GlutenConfig.get.scanFallbackOnIgnoreCorruptFilesEnabled
+    ) {
+      return ValidationResult.failed(
+        "The native scan can't skip corrupt files, which ignoreCorruptFiles asks for.")
     }
 
     val validationResult = BackendsApiManager.getSettings
