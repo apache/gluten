@@ -1203,6 +1203,28 @@ abstract class DeltaSuite extends WholeStageTransformerSuite {
   private def flattenPlanInfo(info: SparkPlanInfo): Seq[SparkPlanInfo] =
     info +: info.children.flatMap(flattenPlanInfo)
 
+  /**
+   * The nodes from the probe side of a `BuildRight` hash join down to its scan, failing unless all
+   * of them are native operators in the join's own stage.
+   */
+  private def nativeProbePath(join: SparkPlanInfo): Seq[SparkPlanInfo] = {
+    val path = Iterator
+      .iterate(join.children.headOption)(_.flatMap(_.children.headOption))
+      .takeWhile(_.isDefined)
+      .map(_.get)
+      .toList
+    val stageBoundary = Seq("InputIteratorTransformer", "WholeStageCodegenTransformer")
+    assert(
+      path.nonEmpty && path.init.forall(
+        n =>
+          n.nodeName.endsWith("Transformer") && n.children.size == 1 &&
+            !stageBoundary.exists(n.nodeName.startsWith)) &&
+        path.last.nodeName.contains("ScanTransformer"),
+      path.map(n => s"${n.nodeName}: ${n.simpleString}")
+    )
+    path
+  }
+
   /** The nodes above every node matching `target`, nearest first, excluding the node itself. */
   private def ancestorsOf(
       info: SparkPlanInfo,
@@ -1340,15 +1362,22 @@ abstract class DeltaSuite extends WholeStageTransformerSuite {
         assert(metrics("numSourceRows") === "10000", metrics)
         assert(metrics("numTargetRowsUpdated") === "10", metrics)
 
-        // Only a native join that broadcasts the target can filter the source scan.
+        // Only a native join that broadcasts the target can filter the source scan, and only when
+        // the source counter runs natively between the two, in the join's own stage.
         val nodes = plans.flatMap(flattenPlanInfo)
+        val joins = nodes.filter(
+          n =>
+            n.nodeName == "BroadcastHashJoinExecTransformer" &&
+              n.simpleString.contains("Inner") && n.simpleString.contains("BuildRight"))
+        assert(joins.size == 1, nodes.filter(_.nodeName.contains("Join")).map(_.simpleString))
+        val probePath = nativeProbePath(joins.head)
+        // Gluten builds a DeltaProjectExecTransformer only for a projection that calls a counter.
         assert(
-          nodes.exists(
+          probePath.exists(
             n =>
-              n.nodeName == "BroadcastHashJoinExecTransformer" &&
-                n.simpleString.contains("Inner") && n.simpleString.contains("BuildRight")),
-          nodes.filter(_.nodeName.contains("Join")).map(_.simpleString)
-        )
+              n.nodeName == "DeltaProjectExecTransformer" &&
+                n.simpleString.contains("_source_row_present_")),
+          probePath.map(_.simpleString))
       }
     }
   }

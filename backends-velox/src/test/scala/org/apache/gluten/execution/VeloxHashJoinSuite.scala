@@ -831,14 +831,42 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
           spark.read.parquet(big).createOrReplaceTempView("big")
           spark.read.parquet(small).createOrReplaceTempView("small")
           withSQLConf("spark.sql.autoBroadcastJoinThreshold" -> "10MB") {
+            // The last two are deterministic controls: there the scan takes the join's filter.
             Seq(
-              "SELECT id, monotonically_increasing_id() AS m FROM big",
-              "SELECT id, rand(42) AS r FROM big",
-              "SELECT id FROM big WHERE rand(42) < 0.5"
+              "SELECT id, monotonically_increasing_id() AS m FROM big" -> false,
+              "SELECT id, rand(42) AS r FROM big" -> false,
+              "SELECT id FROM big WHERE rand(42) < 0.5" -> false,
+              "SELECT id, id * 2 AS r FROM big" -> true,
+              "SELECT id FROM big WHERE id % 3 < 2" -> true
             ).foreach {
-              subquery =>
+              case (subquery, deterministic) =>
                 runQueryAndCompare(s"SELECT b.* FROM ($subquery) b JOIN small s ON b.id = s.id") {
-                  df => checkGlutenPlan[BroadcastHashJoinExecTransformer](df)
+                  df =>
+                    val joins = getExecutedPlan(df).collect {
+                      case j: BroadcastHashJoinExecTransformer => j
+                    }
+                    assert(joins.size == 1, df.queryExecution.executedPlan)
+                    // The probe side down to the scan must stay native and in the join's stage,
+                    // else the expression runs before the join and no filter can reach the scan.
+                    val (path, rest) = Iterator
+                      .iterate(joins.head.streamedPlan)(_.children.headOption.orNull)
+                      .takeWhile(_ != null)
+                      .toList
+                      .span(!_.isInstanceOf[BasicScanExecTransformer])
+                    assert(
+                      rest.nonEmpty && path.forall(
+                        p =>
+                          p.isInstanceOf[TransformSupport] && p.children.size == 1 &&
+                            !p.isInstanceOf[InputIteratorTransformer] &&
+                            !p.isInstanceOf[WholeStageTransformer]),
+                      df.queryExecution.executedPlan
+                    )
+                    val scan = rest.head.asInstanceOf[BasicScanExecTransformer]
+                    // A filter evaluated inside the scan counts as part of the probe pipeline.
+                    val exprs = path.flatMap(_.expressions) ++ scan.filterExprs()
+                    assert(exprs.forall(_.deterministic) == deterministic, exprs)
+                    val accepted = scan.metrics("numDynamicFiltersAccepted").value
+                    assert((accepted > 0) == deterministic, s"filters accepted: $accepted")
                 }
             }
           }
