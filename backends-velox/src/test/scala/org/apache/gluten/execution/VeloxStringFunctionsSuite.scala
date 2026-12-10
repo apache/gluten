@@ -18,7 +18,7 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.expression.ExpressionNames
+import org.apache.gluten.expression.{ExpressionNames, ExpressionTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
@@ -783,7 +783,7 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
     val str = AttributeReference("s", StringType, nullable = true)()
     val len = AttributeReference("n", IntegerType, nullable = true)()
     val api = BackendsApiManager.getSparkPlanExecApiInstance
-    def convert(substringStr: Expression) = {
+    def convert(substringStr: Expression): Option[ExpressionTransformer] = {
       val replacement = If(
         IsNull(str),
         Literal.create(null, StringType),
