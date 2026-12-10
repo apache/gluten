@@ -132,6 +132,8 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
           case _ => false
         }
     }
+    // Arrow drops the timestamp metadata on direct map keys and values when the native
+    // Parquet writer imports its schema. Fall back until the writer preserves it (#13512).
     val hasTimestampNtzData = SchemaUtils.typeExistsRecursively(fileSchema)(_ == TimestampNTZType)
     // Velox writes NTZ timestamps with isAdjustedToUTC=true and drops explicit Parquet field IDs,
     // even when Delta column mapping is disabled. Neither is compatible with Spark's file readers.

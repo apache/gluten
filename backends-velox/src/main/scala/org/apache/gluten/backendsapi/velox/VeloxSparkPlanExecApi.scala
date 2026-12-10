@@ -54,7 +54,7 @@ import org.apache.spark.sql.execution.datasources.FileFormat
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SortMergeJoinExec, SparkHashJoinUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
-import org.apache.spark.sql.execution.python.ArrowEvalPythonExec
+import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, ArrowEvalPythonUDTFShim, ColumnarArrowEvalPythonUDTFExec}
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.execution.utils.ExecUtil
 import org.apache.spark.sql.expression.{UDFExpression, UDFResolver, UserDefinedAggregateFunction}
@@ -665,9 +665,18 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     }
 
     val conf = GlutenConfig.get
+    // Celeborn also auto-selects sort-based shuffle when the partitioning / output size crosses
+    // the same thresholds as the local columnar shuffle, so that wide / many-partition Celeborn
+    // jobs don't get stuck with the hash writer.
+    val preferSortShuffle = partitioning != SinglePartition &&
+      (partitioning.numPartitions >= GlutenConfig.get.columnarShuffleSortPartitionsThreshold ||
+        output.size >= GlutenConfig.get.columnarShuffleSortColumnsThreshold)
     // todo: remove isUseCelebornShuffleManager here
     if (conf.isUseCelebornShuffleManager) {
-      if (conf.celebornShuffleWriterType == ReservedKeys.GLUTEN_SORT_SHUFFLE_WRITER) {
+      if (
+        conf.celebornShuffleWriterType == ReservedKeys.GLUTEN_SORT_SHUFFLE_WRITER ||
+        preferSortShuffle
+      ) {
         if (conf.useCelebornRssSort) {
           RssSortShuffleWriterType
         } else if (partitioning != SinglePartition) {
@@ -680,11 +689,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         HashShuffleWriterType
       }
     } else {
-      if (
-        partitioning != SinglePartition &&
-        (partitioning.numPartitions >= GlutenConfig.get.columnarShuffleSortPartitionsThreshold ||
-          output.size >= GlutenConfig.get.columnarShuffleSortColumnsThreshold)
-      ) {
+      if (preferSortShuffle) {
         SortShuffleWriterType
       } else {
         HashShuffleWriterType
@@ -732,6 +737,12 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       child: SparkPlan,
       evalType: Int): SparkPlan = {
     ColumnarArrowEvalPythonExec(udfs, resultAttrs, child, evalType)
+  }
+
+  override def createColumnarArrowEvalPythonUDTFExec(plan: SparkPlan): SparkPlan = plan match {
+    case ArrowEvalPythonUDTFShim(udtf, requiredChildOutput, resultAttrs, child, evalType) =>
+      ColumnarArrowEvalPythonUDTFExec(udtf, requiredChildOutput, resultAttrs, child, evalType)
+    case other => other
   }
 
   /**
