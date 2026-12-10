@@ -31,6 +31,7 @@ import org.apache.spark.sql.util.QueryExecutionListener
 import org.apache.spark.task.TaskResources
 import org.apache.spark.utils.GlutenSuiteUtils
 
+import org.apache.arrow.vector.{BaseFixedWidthVector, BitVector, BitVectorHelper}
 import org.apache.commons.lang3.exception.ExceptionUtils
 import org.lance.Dataset
 import org.lance.spark.utils.{BlobUtils, JsonUtils}
@@ -159,6 +160,39 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
     val dataset = Dataset.open(uri)
     try f(dataset)
     finally dataset.close()
+  }
+
+  /**
+   * Null rows whose value Lance stored as non-zero, by column. Reads the value buffers directly,
+   * since the validity bitmap hides them from a SQL readback.
+   */
+  private def nonZeroNullSlots(uri: String): Map[String, Int] = withDataset(uri) {
+    dataset =>
+      val scanner = dataset.newScan()
+      try {
+        val reader = scanner.scanBatches()
+        try {
+          val counts = scala.collection.mutable.Map[String, Int]().withDefaultValue(0)
+          while (reader.loadNextBatch()) {
+            reader.getVectorSchemaRoot.getFieldVectors.asScala.foreach {
+              case v: BaseFixedWidthVector =>
+                (0 until v.getValueCount).filter(v.isNull).foreach {
+                  row =>
+                    val zero = v match {
+                      case _: BitVector => BitVectorHelper.get(v.getDataBuffer, row) == 0
+                      case _ =>
+                        val width = v.getTypeWidth
+                        (0 until width).forall(
+                          i => v.getDataBuffer.getByte(row.toLong * width + i) == 0)
+                    }
+                    if (!zero) counts(v.getName) += 1
+                }
+              case _ =>
+            }
+          }
+          counts.toMap
+        } finally reader.close()
+      } finally scanner.close()
   }
 
   private def assertOffloaded[T <: LanceWriteExec: scala.reflect.ClassTag](plans: Seq[SparkPlan])
@@ -475,7 +509,7 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
           .write
           .parquet(parquet)
         val uri = s"${dir.getCanonicalPath}/t.lance"
-        // Small batches, so each task writes many.
+        // Small batches, so the scan reuses its buffers and leaves old values under nulls.
         withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "256") {
           // Saving to a new path: Spark creates the table, then appends to it.
           val plans = executedPlans {
@@ -486,6 +520,7 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
           assertOffloaded[VeloxLanceAppendDataExec](plans)
         }
         checkAnswer(read(uri), spark.read.parquet(parquet))
+        assert(nonZeroNullSlots(uri).isEmpty)
     }
   }
 
