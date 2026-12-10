@@ -23,26 +23,12 @@ import org.apache.arrow.vector.complex.MapVector
 import org.apache.arrow.vector.types.{DateUnit, FloatingPointPrecision, IntervalUnit, TimeUnit}
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
 
-import java.util.{Collections, Locale}
+import java.util.Locale
 
 import scala.collection.JavaConverters._
 
 /** Originated from org.apache.spark.sql.util.ArrowUtils. */
 object SparkArrowUtil {
-
-  /**
-   * Field metadata key and value that make Velox import an Arrow timestamp as TIMESTAMP_UTC instead
-   * of TIMESTAMP. The Substrait plan maps Spark TimestampNTZType to TIMESTAMP_UTC, and the Arrow
-   * type alone can't tell the two apart, so NTZ fields carry this tag to match the plan.
-   */
-  val VeloxTimestampTypeMetadataKey: String = "velox.logical_timestamp"
-  val VeloxTimestampUtcMetadataValue: String = "utc"
-
-  private val timestampUtcMetadata: java.util.Map[String, String] =
-    Collections.singletonMap(VeloxTimestampTypeMetadataKey, VeloxTimestampUtcMetadataValue)
-
-  // TimestampNTZType is package-private before Spark 3.4, so match it by name.
-  private def isTimestampNTZ(dt: DataType): Boolean = dt.typeName == "timestamp_ntz"
 
   /** Maps data type from Spark to Arrow. NOTE: timeZoneId required for TimestampTypes */
   private[utils] def toArrowType(
@@ -69,7 +55,7 @@ object SparkArrowUtil {
       } else {
         new ArrowType.Timestamp(TimeUnit.MICROSECOND, "UTC")
       }
-    case dt if isTimestampNTZ(dt) =>
+    case dt if dt.typeName == "timestamp_ntz" =>
       new ArrowType.Timestamp(TimeUnit.MICROSECOND, null)
     case YearMonthIntervalType.DEFAULT =>
       new ArrowType.Interval(IntervalUnit.YEAR_MONTH)
@@ -164,9 +150,8 @@ object SparkArrowUtil {
       case udt: UserDefinedType[_] =>
         toArrowField(name, udt.sqlType, nullable, timeZoneId, largeVarTypes)
       case dataType =>
-        val metadata = if (isTimestampNTZ(dataType)) timestampUtcMetadata else null
         val fieldType =
-          new FieldType(nullable, toArrowType(dataType, timeZoneId, largeVarTypes), null, metadata)
+          new FieldType(nullable, toArrowType(dataType, timeZoneId, largeVarTypes), null)
         new Field(name, fieldType, Seq.empty[Field].asJava)
     }
   }
