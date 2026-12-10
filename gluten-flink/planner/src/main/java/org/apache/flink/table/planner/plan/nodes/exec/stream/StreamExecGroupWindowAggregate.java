@@ -17,20 +17,18 @@
 package org.apache.flink.table.planner.plan.nodes.exec.stream;
 
 import org.apache.gluten.rexnode.AggregateCallConverter;
-import org.apache.gluten.rexnode.Utils;
 import org.apache.gluten.table.runtime.operators.GlutenOneInputOperator;
 import org.apache.gluten.util.LogicalTypeConverter;
 import org.apache.gluten.util.PlanNodeIdGenerator;
 
 import io.github.zhztheplayer.velox4j.aggregate.Aggregate;
-import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
 import io.github.zhztheplayer.velox4j.plan.GroupWindowAggregationNode;
 import io.github.zhztheplayer.velox4j.plan.GroupWindowAggsHandlerNode;
-import io.github.zhztheplayer.velox4j.plan.HashPartitionFunctionSpec;
-import io.github.zhztheplayer.velox4j.plan.PartitionFunctionSpec;
 import io.github.zhztheplayer.velox4j.plan.PlanNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
-import io.github.zhztheplayer.velox4j.plan.StreamWindowPartitionFunctionSpec;
+import io.github.zhztheplayer.velox4j.stateful.GroupWindowType;
+import io.github.zhztheplayer.velox4j.stateful.StateKeySpec;
+import io.github.zhztheplayer.velox4j.type.Type;
 
 import org.apache.flink.FlinkVersion;
 import org.apache.flink.api.dag.Transformation;
@@ -42,6 +40,7 @@ import org.apache.flink.table.api.TableException;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.planner.delegation.PlannerBase;
 import org.apache.flink.table.planner.plan.logical.LogicalWindow;
+import org.apache.flink.table.planner.plan.logical.SessionGroupWindow;
 import org.apache.flink.table.planner.plan.logical.SlidingGroupWindow;
 import org.apache.flink.table.planner.plan.logical.TumblingGroupWindow;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;
@@ -51,17 +50,20 @@ import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeContext;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeMetadata;
 import org.apache.flink.table.planner.plan.nodes.exec.InputProperty;
 import org.apache.flink.table.planner.plan.nodes.exec.utils.ExecNodeUtil;
-import org.apache.flink.table.planner.plan.utils.KeySelectorUtil;
 import org.apache.flink.table.planner.plan.utils.WindowEmitStrategy;
 import org.apache.flink.table.runtime.groupwindow.NamedWindowProperty;
-import org.apache.flink.table.runtime.keyselector.RowDataKeySelector;
+import org.apache.flink.table.runtime.groupwindow.WindowEnd;
+import org.apache.flink.table.runtime.groupwindow.WindowStart;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.types.logical.LocalZonedTimestampType;
+import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.RowType;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.apache.calcite.rel.core.AggregateCall;
+import org.apache.calcite.sql.SqlKind;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,6 +75,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.flink.table.planner.plan.utils.AggregateUtil.hasRowIntervalType;
 import static org.apache.flink.table.planner.plan.utils.AggregateUtil.isRowtimeAttribute;
+import static org.apache.flink.table.planner.plan.utils.AggregateUtil.toDuration;
 import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
@@ -207,37 +210,89 @@ public class StreamExecGroupWindowAggregate extends StreamExecAggregateBase {
     WindowEmitStrategy emitStrategy = WindowEmitStrategy.apply(config, window);
 
     // --- Begin Gluten-specific code changes ---
-    // TODO: velox window not equal to flink window.
+    // Unsupported shapes fail loud instead of silently producing wrong
+    // results: non-SESSION windows, non-default EMIT strategies,
+    // processing-time windows, TIMESTAMP_LTZ time attributes, aggregate
+    // calls with a FILTER clause, and the RocksDB state backend.
+    checkArgument(
+        !emitStrategy.produceUpdates(),
+        "VELOX_UNSUPPORTED: group window aggregation does not support the produce-updates "
+            + "EMIT strategy (early-fire / late-fire with allowed lateness / update modes)");
+    checkArgument(
+        emitStrategy.getAllowLateness() <= 0,
+        "VELOX_UNSUPPORTED: group window aggregation does not support non-zero allowed "
+            + "lateness (table.exec.emit.allow-lateness)");
+    checkArgument(
+        isRowtimeAttribute(window.timeAttribute()),
+        "VELOX_UNSUPPORTED: group window aggregation requires a rowtime time attribute "
+            + "(processing-time windows are out of scope)");
+    checkArgument(
+        !(window.timeAttribute().getOutputDataType().getLogicalType()
+            instanceof LocalZonedTimestampType),
+        "VELOX_UNSUPPORTED: group window aggregation does not support TIMESTAMP_LTZ time "
+            + "attributes yet (the native operator aligns window boundaries on the UTC wall "
+            + "clock without the session-time-zone shift)");
+    checkArgument(
+        !config
+            .get(org.apache.flink.configuration.StateBackendOptions.STATE_BACKEND)
+            .equalsIgnoreCase("rocksdb"),
+        "VELOX_UNSUPPORTED: group window aggregation does not support the RocksDB state "
+            + "backend (configure the heap state backend: state.backend: hashmap); the job "
+            + "configuration is checked here, and the operator additionally rejects a "
+            + "materialized RocksDB keyed backend at runtime");
+    for (AggregateCall call : aggCalls) {
+      checkArgument(
+          !call.hasFilter(),
+          "VELOX_UNSUPPORTED: group window aggregation does not support aggregate calls with "
+              + "a FILTER clause yet (the filter would be silently dropped; AGG(x) FILTER "
+              + "(WHERE ...) is rejected instead of aggregating every row)");
+      checkArgument(
+          !call.isDistinct(),
+          "VELOX_UNSUPPORTED: group window aggregation does not support DISTINCT aggregates "
+              + "yet: "
+              + call.toString());
+      checkArgument(
+          call.getCollation().getFieldCollations().isEmpty(),
+          "VELOX_UNSUPPORTED: group window aggregation does not support aggregate calls with "
+              + "sort orders within the aggregate yet: "
+              + call.toString());
+    }
+    checkArgument(
+        window instanceof SessionGroupWindow,
+        "VELOX_UNSUPPORTED: group window aggregation supports SESSION windows in this "
+            + "PR batch (TUMBLE / HOP land in a follow-up), window was: "
+            + window.toString());
+
     io.github.zhztheplayer.velox4j.type.RowType inputType =
         (io.github.zhztheplayer.velox4j.type.RowType) LogicalTypeConverter.toVLType(inputRowType);
     io.github.zhztheplayer.velox4j.type.RowType outputType =
         (io.github.zhztheplayer.velox4j.type.RowType)
             LogicalTypeConverter.toVLType(getOutputType());
-    List<FieldAccessTypedExpr> groupingKeys = Utils.generateFieldAccesses(inputType, grouping);
     List<Aggregate> aggregates = AggregateCallConverter.toAggregates(aggCalls, inputType);
-    checkArgument(outputType.getNames().size() >= grouping.length + aggCalls.length);
-    List<String> aggNames =
-        outputType.getNames().stream()
-            .skip(grouping.length)
-            .limit(aggCalls.length)
-            .collect(Collectors.toList());
-    List<Integer> keyIndexes = Arrays.stream(grouping).boxed().collect(Collectors.toList());
-    PartitionFunctionSpec keySelectorSpec = new HashPartitionFunctionSpec(inputType, keyIndexes);
-    // TODO: support more window types.
-    PartitionFunctionSpec sliceAssignerSpec =
-        new StreamWindowPartitionFunctionSpec(inputType, inputTimeFieldIndex, 0L, 0L, 0L, 1);
-    PlanNode aggregation = new GroupWindowAggsHandlerNode(PlanNodeIdGenerator.newId(), outputType);
+    PlanNode aggregation =
+        new GroupWindowAggsHandlerNode(
+            PlanNodeIdGenerator.newId(), outputType, aggregates, countStarIndexOf(aggCalls));
+    StateKeySpec stateKeySpec = stateKeySpec(grouping, inputRowType);
+    // Only SESSION and its gap are supported; the other window kinds are
+    // rejected above. The legacy group window planner exposes no user
+    // offset, so it stays the fixed 0 on the velox side.
+    final int windowType = GroupWindowType.SESSION.toValue();
+    final long gap = toDuration(((SessionGroupWindow) window).gap()).toMillis();
+
     PlanNode windowAgg =
         new GroupWindowAggregationNode(
             PlanNodeIdGenerator.newId(),
             aggregation,
-            keySelectorSpec,
-            sliceAssignerSpec,
+            stateKeySpec,
+            inputType,
             emitStrategy.getAllowLateness(),
             emitStrategy.produceUpdates(),
             inputTimeFieldIndex,
-            true, // TODO: get from window attributes
-            1, // TODO: get from window attributes
+            true,
+            windowType,
+            gap,
+            windowStartIndex(namedWindowProperties, grouping.length, aggCalls.length),
+            windowEndIndex(namedWindowProperties, grouping.length, aggCalls.length),
             outputType);
     final OneInputStreamOperator windowOperator =
         new GlutenOneInputOperator(
@@ -259,15 +314,96 @@ public class StreamExecGroupWindowAggregate extends StreamExecAggregateBase {
             inputTransform.getParallelism(),
             false);
 
-    // set KeyType and Selector for state
-    final RowDataKeySelector selector =
-        KeySelectorUtil.getRowDataSelector(
-            planner.getFlinkContext().getClassLoader(),
-            grouping,
-            InternalTypeInfo.of(inputRowType));
-    transform.setStateKeySelector(selector);
-    transform.setStateKeyType(selector.getProducedType());
+    // The transformation stays non-keyed by design: the user key rides the
+    // plan's StateKeySpec into the velox keyed state backend, and a
+    // Flink-side state key selector would put the transformation into a
+    // keyed context the native backend does not share (routing through
+    // Flink keyed state fails with "Key group not in KeyGroupRange").
 
     return transform;
+  }
+
+  /** Index of the first no-argument COUNT(*) among the calls; -1 when absent. */
+  private static int countStarIndexOf(AggregateCall[] aggCalls) {
+    for (int i = 0; i < aggCalls.length; i++) {
+      AggregateCall call = aggCalls[i];
+      if (call.getAggregation().getKind() == SqlKind.COUNT
+          && call.getArgList().isEmpty()
+          && !call.hasFilter()) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * The user key as pure plan data: grouping channels and their input types, restricted to the
+   * fixed-width scalar and varchar/varbinary shapes the velox key equality supports.
+   */
+  private static StateKeySpec stateKeySpec(
+      int[] grouping, org.apache.flink.table.types.logical.RowType inputRowType) {
+    List<Integer> keyChannels = Arrays.stream(grouping).boxed().collect(Collectors.toList());
+    for (int channel : grouping) {
+      LogicalType keyType = inputRowType.getTypeAt(channel);
+      switch (keyType.getTypeRoot()) {
+        case BOOLEAN:
+        case TINYINT:
+        case SMALLINT:
+        case INTEGER:
+        case BIGINT:
+        case FLOAT:
+        case DOUBLE:
+        case TIMESTAMP_WITHOUT_TIME_ZONE:
+        case VARCHAR:
+        case VARBINARY:
+          break;
+        default:
+          throw new IllegalArgumentException(
+              "VELOX_UNSUPPORTED: group window aggregation does not support a group key of "
+                  + "type "
+                  + keyType.asSummaryString());
+      }
+    }
+    List<Type> keyTypes =
+        keyChannels.stream()
+            .map(channel -> LogicalTypeConverter.toVLType(inputRowType.getTypeAt(channel)))
+            .collect(Collectors.toList());
+    return new StateKeySpec(keyChannels, keyTypes);
+  }
+
+  /**
+   * Output index of the window-start property: keys, aggregates, then properties.
+   *
+   * <p>Cross-repo contract: the native emit loop fills the trailing time-attribute columns in the
+   * fixed planner order [start, end, rowtime, proctime] (rowtime = window maxTimestamp, proctime =
+   * NULL), so any change in the Flink window-property order must be synchronized with the velox
+   * emit loop in GroupWindowAggregator.
+   */
+  private static int windowStartIndex(
+      NamedWindowProperty[] namedWindowProperties, int numKeys, int numAggs) {
+    for (int i = 0; i < namedWindowProperties.length; i++) {
+      if (namedWindowProperties[i].getProperty() instanceof WindowStart) {
+        return numKeys + numAggs + i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Output index of the window-end property: keys, aggregates, then properties.
+   *
+   * <p>Cross-repo contract: the native emit loop fills the trailing time-attribute columns in the
+   * fixed planner order [start, end, rowtime, proctime] (rowtime = window maxTimestamp, proctime =
+   * NULL), so any change in the Flink window-property order must be synchronized with the velox
+   * emit loop in GroupWindowAggregator.
+   */
+  private static int windowEndIndex(
+      NamedWindowProperty[] namedWindowProperties, int numKeys, int numAggs) {
+    for (int i = 0; i < namedWindowProperties.length; i++) {
+      if (namedWindowProperties[i].getProperty() instanceof WindowEnd) {
+        return numKeys + numAggs + i;
+      }
+    }
+    return -1;
   }
 }
