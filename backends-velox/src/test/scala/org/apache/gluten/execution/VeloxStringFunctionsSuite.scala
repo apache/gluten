@@ -16,13 +16,19 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.spark.SparkConf
-import org.apache.spark.sql.catalyst.expressions.{Alias, Literal}
+import org.apache.gluten.backendsapi.BackendsApiManager
+import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.expression.ExpressionNames
+
+import org.apache.spark.{SparkConf, SparkException}
+import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.catalyst.expressions.{Alias, AttributeReference, Cast, Expression, If, IsNull, KnownNotNull, LessThanOrEqual, Literal, MonotonicallyIncreasingID, Right, Substring, UnaryMinus}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
 import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.execution.GlutenImplicits._
+import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.col
-import org.apache.spark.sql.types.StringType
+import org.apache.spark.sql.types.{IntegerType, StringType}
 
 class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
 
@@ -675,6 +681,45 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
         s"from $LINEITEM_TABLE limit $LENGTH")(checkGlutenPlan[ProjectExecTransformer])
   }
 
+  private def withRightTable(body: => Unit): Unit = {
+    withTempPath {
+      path =>
+        // scalastyle:off nonascii
+        spark
+          .sql("""
+                 |SELECT * FROM VALUES
+                 |  (1, 'Spark SQL', 3),
+                 |  (2, CAST(NULL AS STRING), 3),
+                 |  (3, 'abc', CAST(NULL AS INT)),
+                 |  (4, 'abc', -1),
+                 |  (5, 'abc', 0),
+                 |  (6, 'abc', 2),
+                 |  (7, 'abc', 4),
+                 |  (8, 'abc', -2147483648),
+                 |  (9, 'abc', 2147483647),
+                 |  (10, '', 2),
+                 |  (11, '\u00e9a\u4e2d', 1),
+                 |  (12, 'A\uD83D\uDE42B', 2),
+                 |  (13, 'e\u0301x', 2)
+                 |AS t(id, s, n)
+                 |""".stripMargin)
+          // scalastyle:on nonascii
+          .write
+          .parquet(path.getCanonicalPath)
+        withTempView("right_tbl") {
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("right_tbl")
+          body
+        }
+    }
+  }
+
+  private def checkNativeRight(expected: Boolean)(df: DataFrame): Unit = {
+    val plan = collectWithSubqueries(df.queryExecution.executedPlan) {
+      case stage: WholeStageTransformer => stage.substraitPlanJson
+    }.mkString("\n")
+    assert(plan.contains("\"right:") == expected, plan)
+  }
+
   test("right") {
     runQueryAndCompare(
       s"select l_orderkey, right(l_comment, 1) " +
@@ -687,6 +732,250 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
     runQueryAndCompare(
       s"select l_orderkey, right(l_comment, $NULL_STR_COL) " +
         s"from $LINEITEM_TABLE limit $LENGTH")(checkGlutenPlan[ProjectExecTransformer])
+
+    withRightTable {
+      // Spark replaces right with if/substring; Gluten converts that back to right.
+      Seq("right(s, n)", "right(s, CAST(n AS STRING))").foreach {
+        call =>
+          runQueryAndCompare(s"SELECT id, $call FROM right_tbl") {
+            df =>
+              checkGlutenPlan[ProjectExecTransformer](df)
+              checkNativeRight(expected = true)(df)
+          }
+      }
+    }
+  }
+
+  test("right is not converted when a function it uses is blacklisted") {
+    withRightTable {
+      Seq("right", "substring", "is_null", "if", "negative", "lte").foreach {
+        name =>
+          withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> name) {
+            runQueryAndCompare("SELECT id, right(s, n) FROM right_tbl", noFallBack = false) {
+              checkNativeRight(expected = false)
+            }
+          }
+      }
+    }
+  }
+
+  test("right respects the literal blacklist for nullable attribute operands") {
+    withRightTable {
+      val query = "SELECT id, right(s, n) FROM right_tbl"
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "") {
+        runQueryAndCompare(query) {
+          df =>
+            checkGlutenPlan[ProjectExecTransformer](df)
+            checkNativeRight(expected = true)(df)
+        }
+      }
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "literal") {
+        runQueryAndCompare(query, noFallBack = false) {
+          df =>
+            checkSparkPlan[ProjectExec](df)
+            checkNativeRight(expected = false)(df)
+        }
+      }
+    }
+  }
+
+  test("right respects blacklisting of stripped KnownNotNull wrappers") {
+    val str = AttributeReference("s", StringType, nullable = true)()
+    val len = AttributeReference("n", IntegerType, nullable = true)()
+    val api = BackendsApiManager.getSparkPlanExecApiInstance
+    def convert(substringStr: Expression) = {
+      val replacement = If(
+        IsNull(str),
+        Literal.create(null, StringType),
+        If(
+          LessThanOrEqual(len, Literal(0)),
+          Literal(""),
+          Substring(substringStr, UnaryMinus(len, failOnError = false), Literal(Int.MaxValue)))
+      )
+      api.extraExpressionConverter(ExpressionNames.IF, replacement, Seq(str, len))
+    }
+
+    Seq(
+      (str, true),
+      (KnownNotNull(str), false),
+      (KnownNotNull(KnownNotNull(str)), false)
+    ).foreach {
+      case (substringStr, expectedWhenBlacklisted) =>
+        withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "") {
+          val converted = convert(substringStr)
+          assert(converted.exists(_.children.last.substraitExprName == ExpressionNames.RIGHT))
+        }
+        withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> ExpressionNames.KNOWN_NOT_NULL) {
+          val converted = convert(substringStr)
+          if (expectedWhenBlacklisted) {
+            assert(converted.exists(_.children.last.substraitExprName == ExpressionNames.RIGHT))
+          } else {
+            assert(converted.isEmpty)
+          }
+        }
+    }
+  }
+
+  test("right does not evaluate a throwing length for a null string") {
+    withSQLConf(
+      "spark.sql.ansi.enabled" -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false") {
+      withRightTable {
+        // Only row 2 has a zero divisor, and its string is null.
+        val len = "CAST(n / (id - 2) AS INT)"
+        Seq(false, true).foreach {
+          enabled =>
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> enabled.toString) {
+              val df = spark.sql(s"SELECT $len FROM right_tbl WHERE id = 2")
+              if (enabled) {
+                checkGlutenPlan[ProjectExecTransformer](df)
+              }
+              val error = intercept[SparkException](df.collect())
+              assert(
+                error.getMessage.contains("DIVIDE_BY_ZERO") ||
+                  error.getMessage.contains("division by zero"),
+                error.getMessage)
+            }
+        }
+        runQueryAndCompare(s"SELECT id, right(s, $len) FROM right_tbl") {
+          df =>
+            checkGlutenPlan[ProjectExecTransformer](df)
+            checkNativeRight(expected = true)(df)
+        }
+      }
+    }
+  }
+
+  test("right preserves malformed UTF-8 bytes") {
+    withTempPath {
+      path =>
+        val bytes = Seq(
+          "",
+          "616263",
+          "C3A961F09F9982",
+          "610062",
+          "80",
+          "61FF62",
+          "C2",
+          "E282",
+          "F09F99",
+          "E228A1",
+          "C080",
+          "E08080",
+          "F0808080",
+          "EDA080",
+          "F4908080")
+          .map(hex => s"(X'$hex')")
+          .mkString(", ")
+        val lengths =
+          "(CAST(NULL AS INT)), (-2147483648), (-1), (0), (1), (2), (3), (16), (2147483647)"
+        // Store binary inputs so neither the fixture nor result comparison decodes invalid UTF-8.
+        spark
+          .sql(s"""
+                  |SELECT b, n FROM VALUES $bytes, (CAST(NULL AS BINARY)) AS strings(b)
+                  |CROSS JOIN VALUES $lengths AS lengths(n)
+                  |""".stripMargin)
+          .write
+          .parquet(path.getCanonicalPath)
+        withTempView("right_bytes_tbl") {
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("right_bytes_tbl")
+          runQueryAndCompare(
+            "SELECT hex(b), n, hex(CAST(right(CAST(b AS STRING), n) AS BINARY)) " +
+              "FROM right_bytes_tbl") {
+            df =>
+              checkGlutenPlan[ProjectExecTransformer](df)
+              checkNativeRight(expected = true)(df)
+          }
+        }
+    }
+  }
+
+  test("right is not converted for a nondeterministic string operand") {
+    val str = AttributeReference("s", StringType, nullable = true)()
+    val len = AttributeReference("n", IntegerType, nullable = true)()
+    val nondeterministicStr =
+      If(
+        IsNull(str),
+        Literal.create(null, StringType),
+        Cast(MonotonicallyIncreasingID(), StringType))
+    val api = BackendsApiManager.getSparkPlanExecApiInstance
+    withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "") {
+      Seq((str, true), (nondeterministicStr, false)).foreach {
+        case (operand, expected) =>
+          val converted = api.extraExpressionConverter(
+            ExpressionNames.IF,
+            Right(operand, len).replacement,
+            Seq(str, len))
+          if (expected) {
+            assert(converted.exists(_.children.last.substraitExprName == ExpressionNames.RIGHT))
+          } else {
+            assert(converted.isEmpty)
+          }
+      }
+      withRightTable {
+        // The suffix is stable even if partition-dependent IDs differ between Spark and Gluten.
+        runQueryAndCompare(
+          "SELECT id, right(IF(s IS NULL, NULL, " +
+            "concat(CAST(monotonically_increasing_id() AS STRING), 'abc')), 3) FROM right_tbl")(
+          checkNativeRight(expected = false))
+      }
+    }
+  }
+
+  testWithMinSparkVersion("right is not converted for non-default collations", "4.0") {
+    val api = BackendsApiManager.getSparkPlanExecApiInstance
+    withRightTable {
+      Seq("UTF8_LCASE", "UNICODE_CI").foreach {
+        collation =>
+          val dataType = spark.sql(s"SELECT collate('a', '$collation')").schema.head.dataType
+          val str = AttributeReference("s", dataType, nullable = true)()
+          val len = AttributeReference("n", IntegerType, nullable = true)()
+          assert(
+            api
+              .extraExpressionConverter(
+                ExpressionNames.IF,
+                Right(str, len).replacement,
+                Seq(str, len))
+              .isEmpty)
+          runQueryAndCompare(
+            s"SELECT id, right(collate(s, '$collation'), n) FROM right_tbl",
+            noFallBack = false) {
+            df =>
+              checkSparkPlan[ProjectExec](df)
+              checkNativeRight(expected = false)(df)
+          }
+      }
+    }
+  }
+
+  test("right is not converted from expressions that differ from Spark's replacement") {
+    // Fold the untyped NULL in the handwritten expressions into a string literal, as in Spark's
+    // replacement.
+    withSQLConf("spark.sql.optimizer.excludedRules" -> "") {
+      withRightTable {
+        val replacement = "IF(s IS NULL, NULL, IF(n <= 0, '', substring(s, -n, 2147483647)))"
+        runQueryAndCompare(s"SELECT id, $replacement FROM right_tbl")(
+          checkNativeRight(expected = true))
+
+        Seq(
+          "IF(s IS NULL, NULL, IF(n <= 1, '', substring(s, -n, 2147483647)))",
+          "IF(s IS NULL, NULL, IF(n <= 0, 'x', substring(s, -n, 2147483647)))",
+          "IF(s IS NULL, NULL, IF(n <= 0, '', substring(s, -n, 1)))",
+          "IF(s IS NULL, NULL, IF(n <= 0, '', substring(concat(s, 'x'), -n, 2147483647)))",
+          "IF(s IS NULL, NULL, IF(n <= 0, '', substring(s, -id, 2147483647)))"
+        ).foreach {
+          expr =>
+            runQueryAndCompare(s"SELECT id, $expr FROM right_tbl")(
+              checkNativeRight(expected = false))
+        }
+
+        // Nondeterministic expressions are never semantically equal, so they are not converted.
+        val df = spark.sql(
+          "SELECT right(s, CAST(monotonically_increasing_id() AS INT) + 1) FROM right_tbl")
+        df.collect()
+        checkNativeRight(expected = false)(df)
+      }
+    }
   }
 
   testWithMinSparkVersion("luhn_check", "3.5") {
