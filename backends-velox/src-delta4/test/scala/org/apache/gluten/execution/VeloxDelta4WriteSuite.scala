@@ -16,6 +16,8 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.config.VeloxConfig
+
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.delta.{DeltaLog, FakeFileSystem, GlutenDeltaNativeWriteGate}
@@ -384,6 +386,51 @@ class VeloxDelta4WriteSuite extends DeltaSQLCommandTest {
             assert(
               rows.collect().toSeq ==
                 (0L until 3L).map(i => Row(i, i * 10, i, Map(i.toString -> Row(i)))))
+          }
+      }
+    }
+  }
+
+  test("native Delta files round-trip nested dotted-I and final-sigma fields in both read modes") {
+    // Spark lower-cases U+0130 (I with a dot above) to U+0069 U+0307, and a final U+03A3 (sigma)
+    // to U+03C2. A case-insensitive read requests the fields by those names, so the native reader
+    // has to lower the names in the file the same way.
+    val dottedI = s"${0x0130.toChar}d"
+    val finalSigma = s"x${0x03a3.toChar}"
+    withSQLConf(
+      SQLConf.CASE_SENSITIVE.key -> "false",
+      VeloxConfig.PARQUET_USE_COLUMN_NAMES.key -> "true") {
+      withTempDir {
+        dir =>
+          val path = dir.getCanonicalPath
+          spark
+            .range(7, 8, 1, 1)
+            .selectExpr(s"named_struct('$dottedI', id, '$finalSigma', id + 1) AS payload")
+            .write
+            .format("delta")
+            .save(path)
+
+          val files = footers(path)
+          assert(files.nonEmpty)
+          files.foreach {
+            case (file, footer) =>
+              assert(writtenByVelox(footer), file.path)
+              val schema = footer.getFileMetaData.getSchema
+              assert(schema.containsPath(Array("payload", dottedI)), schema)
+              assert(schema.containsPath(Array("payload", finalSigma)), schema)
+          }
+
+          def readFields(): Seq[Row] =
+            spark.read
+              .format("delta")
+              .load(path)
+              .selectExpr(s"payload.`$dottedI`", s"payload.`$finalSigma`")
+              .collect()
+              .toSeq
+
+          assert(readFields() == Seq(Row(7L, 8L)))
+          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
+            assert(readFields() == Seq(Row(7L, 8L)))
           }
       }
     }
