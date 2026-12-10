@@ -19,6 +19,7 @@ package org.apache.gluten.backendsapi.velox
 import org.apache.gluten.backendsapi.{BackendsApiManager, ValidatorApi}
 import org.apache.gluten.config.VeloxConfig
 import org.apache.gluten.execution.ValidationResult
+import org.apache.gluten.sql.shims.SparkShimDescriptor
 import org.apache.gluten.substrait.`type`.TypeNode
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.ExpressionNode
@@ -27,7 +28,8 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal}
+import org.apache.spark.SPARK_VERSION
+import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, Attribute, Expression, FormatString, Literal}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -48,6 +50,11 @@ class VeloxValidatorApi extends ValidatorApi {
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
+      case distinct: ArrayDistinct if needsArrayDistinctSignedZeroFallback =>
+        distinct.child.dataType match {
+          case ArrayType(FloatType | DoubleType, _) => false
+          case _ => true
+        }
       case _ => true
     }
   }
@@ -111,6 +118,14 @@ class VeloxValidatorApi extends ValidatorApi {
 }
 
 object VeloxValidatorApi {
+  // SPARK-54918 and SPARK-59602 normalize signed zeros in Spark's array set operations.
+  private val needsArrayDistinctSignedZeroFallback: Boolean =
+    SparkShimDescriptor(SPARK_VERSION) match {
+      case SparkShimDescriptor(4, 0, patch) => patch < 5
+      case SparkShimDescriptor(4, 1, patch) => patch < 4
+      case SparkShimDescriptor(major, _, _) => major < 4
+    }
+
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20

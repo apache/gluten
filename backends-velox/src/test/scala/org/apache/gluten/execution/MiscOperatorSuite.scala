@@ -1569,6 +1569,19 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     }
   }
 
+  Seq("FLOAT", "DOUBLE").foreach {
+    dataType =>
+      testWithMaxSparkVersion(s"array_distinct preserves signed zeros in $dataType arrays", "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          runAndCompare(
+            s"""|SELECT id,
+                |  size(array_distinct(array(-CAST(id AS $dataType), CAST(id AS $dataType))))
+                |FROM range(0, 2)
+                |""".stripMargin)
+        }
+      }
+  }
+
   test("array_sort") {
     withTable("t") {
       sql("create table t (a array<string>) using parquet")
