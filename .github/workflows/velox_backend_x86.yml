@@ -768,7 +768,11 @@ jobs:
             # A dead shuffle server can remain ACTIVE until its last heartbeat expires.
             if [[ $(curl -fs --max-time 2 http://localhost:19998/api/server/nodes/summary |
                 jq -r 'select(.code == 0) | .data.ACTIVE') == 1 ]] &&
-                timeout 2 bash -ec 'for port in 19999 19997 19995; do : <"/dev/tcp/localhost/$port"; done' 2>/dev/null; then
+                timeout 2 bash -ec '
+                  : </dev/tcp/localhost/19999
+                  : </dev/tcp/localhost/19997
+                  : </dev/tcp/localhost/19995
+                ' 2>/dev/null; then
               echo "Uniffle RPC and Netty ports are accepting connections and the shuffle server is registered"
               exit 0
             fi
