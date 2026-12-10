@@ -273,16 +273,19 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     }
   }
 
-  test("NTZ map keys survive a native shuffle before the Delta write") {
+  test("NTZ map keys and values survive a native shuffle before the Delta write") {
     assume(BackendTestUtils.isVeloxBackendLoaded())
     withTempDir {
       dir =>
         val source = new File(dir, "source").getCanonicalPath
         val path = new File(dir, "table").getCanonicalPath
-        val schema =
-          new StructType().add("id", LongType).add("m", MapType(TimestampNTZType, LongType))
-        val expected =
-          times.take(6).zipWithIndex.map { case (ntz, i) => Row(i.toLong, Map(ntz -> i.toLong)) }
+        val schema = new StructType()
+          .add("id", LongType)
+          .add("by_time", MapType(TimestampNTZType, LongType))
+          .add("by_id", MapType(LongType, TimestampNTZType))
+        val expected = times.take(6).zipWithIndex.map {
+          case (ntz, i) => Row(i.toLong, Map(ntz -> i.toLong), Map(i.toLong -> ntz))
+        }
         withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
           dataFrame(expected, schema).write.parquet(source)
         }
@@ -293,10 +296,19 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
         withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
           checkFileFooters(path) {
             reader =>
-              val key = reader.getFooter.getFileMetaData.getSchema.getColumns.asScala.find(
-                _.getPath.last == "key").get
-              assert(key.getPrimitiveType.getLogicalTypeAnnotation ==
-                LogicalTypeAnnotation.timestampType(false, TimeUnit.MICROS))
+              val fileSchema = reader.getFooter.getFileMetaData.getSchema
+              val ntz = fileSchema.getColumns.asScala.filter {
+                column =>
+                  val primitive = column.getPrimitiveType
+                  primitive.getPrimitiveTypeName == PrimitiveTypeName.INT64 &&
+                  primitive.getLogicalTypeAnnotation == LogicalTypeAnnotation.timestampType(
+                    false,
+                    TimeUnit.MICROS)
+              }
+              assert(
+                ntz.map(c => (c.getPath.head, c.getPath.last)).toSet ==
+                  Set(("by_time", "key"), ("by_id", "value")),
+                fileSchema)
           }
           checkAnswer(spark.read.format("delta").load(path), expected)
         }
