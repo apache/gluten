@@ -37,7 +37,7 @@ static jmethodID registerRegistryUDAFMethod;
 
 jobject udfResolverInstance(JNIEnv* env) {
   return env->GetStaticObjectField(
-      udfResolverClass, env->GetStaticFieldID(udfResolverClass, "MODULE$", kUdfResolverClassPath.c_str()));
+      udfResolverClass, env->GetStaticFieldID(udfResolverClass, "MODULE$", kUdfResolverModuleSig.c_str()));
 }
 
 // Reads a serialized substrait Type holding a struct of argument types.
