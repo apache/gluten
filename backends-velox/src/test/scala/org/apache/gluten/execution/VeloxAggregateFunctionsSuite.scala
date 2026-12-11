@@ -1303,6 +1303,66 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
       }
     }
   }
+
+  test("GLUTEN-8184: keep local sort which orders rows within groups below sort aggregate") {
+    withTempView("t1") {
+      Seq((2, "d"), (2, "e"), (2, "f"), (1, "b"), (1, "a"), (1, "c"), (3, "i"), (3, "h"), (3, "g"))
+        .toDF("id", "value")
+        .createOrReplaceTempView("t1")
+      val queries = Seq(
+        """SELECT id, collect_list(value) FROM (
+          |  SELECT id, value FROM t1 DISTRIBUTE BY id SORT BY id, value
+          |) GROUP BY id""".stripMargin,
+        // A global aggregate has no grouping keys, so a local sort below it orders all rows.
+        """SELECT collect_list(value) FROM (
+          |  SELECT value FROM t1 DISTRIBUTE BY 1 SORT BY value
+          |)""".stripMargin
+      )
+      Seq("false", "true").foreach {
+        mergeTwoPhases =>
+          withSQLConf(GlutenConfig.MERGE_TWO_PHASES_ENABLED.key -> mergeTwoPhases) {
+            queries.foreach {
+              query =>
+                runQueryAndCompare(query) {
+                  df =>
+                    val executedPlan = getExecutedPlan(df)
+                    assert(executedPlan.exists(_.isInstanceOf[SortHashAggregateExecTransformer]))
+                    assert(executedPlan.exists(_.isInstanceOf[SortExecTransformer]))
+                }
+            }
+          }
+      }
+    }
+  }
+
+  test("GLUTEN-8184: eliminate local sort by duplicate grouping keys below sort aggregate") {
+    // A native sort is not stable, so keeping this sort would reorder the collected values.
+    runQueryAndCompare(
+      """SELECT k, collect_list(v) FROM (
+        |  SELECT id % 10 AS k, cast(id AS string) AS v FROM range(0, 10000, 1, 1) SORT BY k, k
+        |) GROUP BY k""".stripMargin) {
+      df =>
+        val executedPlan = getExecutedPlan(df)
+        assert(executedPlan.exists(_.isInstanceOf[SortHashAggregateExecTransformer]))
+        assert(!executedPlan.exists(_.isInstanceOf[SortExecTransformer]))
+    }
+  }
+
+  test("GLUTEN-8184: keep local sort below nondeterministic project") {
+    withTempView("t1") {
+      Seq((2, "d"), (2, "e"), (2, "f"), (1, "b"), (1, "a"), (1, "c"), (3, "i"), (3, "h"), (3, "g"))
+        .toDF("id", "value")
+        .createOrReplaceTempView("t1")
+      // monotonically_increasing_id() numbers the rows in the order of the inner sort.
+      val sorted =
+        """SELECT id, value, monotonically_increasing_id() AS pos FROM (
+          |  SELECT id, value FROM t1 DISTRIBUTE BY id SORT BY id, value
+          |) SORT BY id, pos""".stripMargin
+      Seq(s"SELECT id, collect_list(value) FROM ($sorted) GROUP BY id", sorted).foreach {
+        runQueryAndCompare(_)(checkGlutenPlan[SortExecTransformer])
+      }
+    }
+  }
 }
 
 class VeloxAggregateFunctionsDefaultSuite extends VeloxAggregateFunctionsSuite {
