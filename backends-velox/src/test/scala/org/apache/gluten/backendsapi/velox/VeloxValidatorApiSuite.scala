@@ -16,11 +16,32 @@
  */
 package org.apache.gluten.backendsapi.velox
 
+import org.apache.spark.sql.catalyst.expressions.{BoundReference, Cast, EvalMode}
 import org.apache.spark.sql.types._
 
 import org.scalatest.funsuite.AnyFunSuite
 
 class VeloxValidatorApiSuite extends AnyFunSuite {
+
+  test("ANSI collection casts fall back on narrowing but not widening") {
+    val validator = new VeloxValidatorApi
+    def supported(from: DataType, to: DataType, mode: EvalMode.Value): Boolean = {
+      val cast = Cast(BoundReference(0, from, nullable = true), to, None, mode)
+      validator.doExprValidate("cast", cast)
+    }
+
+    for (
+      (wide, narrow) <- Seq(
+        ArrayType(LongType) -> ArrayType(IntegerType),
+        MapType(StringType, LongType) -> MapType(StringType, IntegerType))
+    ) {
+      assert(!supported(wide, narrow, EvalMode.ANSI))
+      assert(supported(narrow, wide, EvalMode.ANSI))
+      assert(supported(wide, narrow, EvalMode.LEGACY))
+      assert(supported(wide, narrow, EvalMode.TRY))
+    }
+    assert(supported(LongType, IntegerType, EvalMode.ANSI))
+  }
 
   test("struct values with no fields, or whose fields are all VOID, are not supported") {
     val voidOnly = new StructType().add("v", NullType)
