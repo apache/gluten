@@ -21,6 +21,7 @@
 #include <limits>
 #include <string>
 #include "TypeUtils.h"
+#include "jni/VeloxJavaException.h"
 #include "udf/UdfLoader.h"
 #include "utils/Common.h"
 #include "velox/exec/Aggregate.h"
@@ -33,6 +34,12 @@ namespace {
 
 const char* extractFileName(const char* file) {
   return strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
+}
+
+void rethrowIfJavaException(const VeloxException& error) {
+  if (findJavaExceptionCause(error, unwrapVeloxException)) {
+    throw;
+  }
 }
 
 #define LOG_VALIDATION_MSG_FROM_EXCEPTION(err)                                                                                        \
@@ -1289,6 +1296,7 @@ bool SubstraitToVeloxPlanValidator::validateAggRelFunctionType(const ::substrait
           resolveType = binder.tryResolveType(
               exec::isPartialOutput(funcStep) ? signature->intermediateType() : signature->returnType());
         } catch (const VeloxException& e) {
+          rethrowIfJavaException(e);
           if (!exec::isPartialOutput(funcStep) && funcName.find("merge_extract") != std::string::npos) {
             // For the merge_extract companion function, result
             // types may not always be inferable from the intermediate types. As a
@@ -1584,6 +1592,7 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::Plan& plan) {
 
     return false;
   } catch (const VeloxException& err) {
+    rethrowIfJavaException(err);
     LOG_VALIDATION_MSG_FROM_EXCEPTION(err);
     return false;
   }
@@ -1607,6 +1616,7 @@ bool SubstraitToVeloxPlanValidator::validate(
     exec::ExprSet exprSet(std::move(expressions), execCtx_.get());
     return true;
   } catch (const VeloxException& err) {
+    rethrowIfJavaException(err);
     return false;
   }
 }

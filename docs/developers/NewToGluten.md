@@ -162,6 +162,11 @@ mechanism does not classify or translate native cast failures.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
 
+Velox also wraps Java `reserve` and `unreserve` failures at the JNI allocation
+listener for task and global memory managers. Velox plan and expression
+validation propagate Java reservation failures instead of treating the plan or
+expression as unsupported. Shared memory accounting is unchanged.
+
 `gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
 these cases through JUnit and Maven Surefire without starting Spark or a backend.
 After configuring the native core, build its test-only bridge with
