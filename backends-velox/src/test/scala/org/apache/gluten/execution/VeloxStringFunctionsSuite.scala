@@ -769,12 +769,21 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
             checkNativeRight(expected = true)(df)
         }
       }
-      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "literal") {
-        runQueryAndCompare(query, noFallBack = false) {
-          df =>
-            checkSparkPlan[ProjectExec](df)
-            checkNativeRight(expected = false)(df)
-        }
+      Seq(false, true).foreach {
+        partialProject =>
+          withSQLConf(
+            GlutenConfig.EXPRESSION_BLACK_LIST.key -> ExpressionNames.LITERAL,
+            GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> partialProject.toString) {
+            runQueryAndCompare(query, noFallBack = false) {
+              df =>
+                if (partialProject) {
+                  checkGlutenPlan[ColumnarPartialProjectExec](df)
+                } else {
+                  checkSparkPlan[ProjectExec](df)
+                }
+                checkNativeRight(expected = false)(df)
+            }
+          }
       }
     }
   }
