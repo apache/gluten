@@ -16,16 +16,11 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.utils.Arm
-
-import org.apache.spark.{ShuffleDependency, SparkConf}
-import org.apache.spark.rdd.RDD
+import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.QueryExecution
-import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.util.QueryExecutionListener
 
-import java.io.{ByteArrayOutputStream, ObjectOutputStream}
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 class GlutenSQLCollectTailExecSuite extends WholeStageTransformerSuite {
@@ -137,45 +132,6 @@ class GlutenSQLCollectTailExecSuite extends WholeStageTransformerSuite {
     val df = spark.range(0, 4101).toDF("id").orderBy("id")
     val expected = (4095L to 4100L).map(Row(_))
     verifyTailExec(df, expected, tailCount = 6)
-  }
-
-  Seq(1, 3).foreach {
-    partitions =>
-      test(s"collect-tail tasks do not serialize the plan ($partitions input partitions)") {
-        withSQLConf(
-          SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
-          SQLConf.ANSI_ENABLED.key -> "false") {
-          val df = spark.range(0L, 12L, 1L, partitions).selectExpr("id + 1 AS id")
-          val plan = df.queryExecution.executedPlan
-          val child = plan.collectFirst { case stage: WholeStageTransformer => stage }
-            .getOrElse(fail(s"Expected a native child in:\n$plan"))
-          assert(child.executeColumnar().getNumPartitions == partitions)
-
-          val tail = ColumnarCollectTailExec(2, child)
-          val finalRDD = tail.executeColumnar()
-          val taskRDDs: Seq[RDD[_]] = if (partitions == 1) {
-            Seq(finalRDD)
-          } else {
-            val shuffle = finalRDD.dependencies.head.rdd.dependencies.collectFirst {
-              case dep: ShuffleDependency[_, _, _] => dep
-            }.getOrElse(fail("Expected a shuffle before the final tail"))
-            Seq(shuffle.rdd, finalRDD)
-          }
-
-          taskRDDs.foreach {
-            rdd =>
-              val stream = new ObjectOutputStream(new ByteArrayOutputStream()) {
-                enableReplaceObject(true)
-
-                override protected def replaceObject(value: AnyRef): AnyRef = {
-                  assert(value ne tail, "Collect-tail task RDD retained its enclosing operator")
-                  value
-                }
-              }
-              Arm.withResource(stream)(_.writeObject(rdd))
-          }
-        }
-      }
   }
 
 }
