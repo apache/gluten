@@ -54,6 +54,7 @@ public class LocalFilesNode implements SplitInfo {
     TextReadFormat(),
     JsonReadFormat(),
     KafkaReadFormat(),
+    PaimonReadFormat(),
     UnknownFormat()
   }
 

@@ -256,6 +256,47 @@ message ReadRel {
           string table_path = 2;
           string branch = 3;
           map<string, string> read_options = 4;
+          // Schema selected by the planner; the branch may advance before the split opens.
+          string table_schema = 5;
+          repeated string read_fields = 6;
+          // Named branches resolve their schema through the filesystem in SDK 0.4.
+          string table_schema_path = 7;
+          reserved 8;
+          reserved "key_field_indices";
+          // Paimon logical types in read_fields order (Spark also represents TIME as an integer).
+          message PredicateField {
+            string type_root = 1;
+            int32 precision = 2;
+            int32 scale = 3;
+          }
+          repeated PredicateField predicate_fields = 9;
+
+          // Scalar predicates already translated by the Paimon Spark connector.
+          // Field indices address the projected read schema, as required by the C++ SDK.
+          message PredicateNode {
+            message TimestampValue {
+              sint64 epoch_millis = 1;
+              int32 nanos_of_millisecond = 2;
+            }
+            message Literal {
+              oneof value {
+                bool boolean = 1;
+                sint64 integer = 2;
+                float fp32 = 3;
+                double fp64 = 4;
+                // UTF-8, binary, or a decimal's big-endian two's-complement unscaled value.
+                bytes bytes_value = 5;
+                TimestampValue timestamp = 6;
+              }
+            }
+            string function = 1;
+            int32 field_index = 2;
+            repeated Literal literals = 3;
+            repeated PredicateNode children = 4;
+          }
+          repeated PredicateNode predicates = 10;
+          // SDK field names whose spelling differs in the Spark scan, including nested fields.
+          map<string, string> normalized_field_names = 11;
         }
         int32 bucket = 1;
         int64 first_row_id = 2;
@@ -270,6 +311,14 @@ message ReadRel {
         repeated string primary_keys = 9;
         // Native Paimon reader input.
         optional PaimonSplitReadSpec split_read_spec = 10;
+        // Positional deletes for a raw-convertible file. The byte range is in the index file.
+        message PaimonDeletionFile {
+          string path = 1;
+          int64 offset = 2;
+          int64 length = 3;
+          optional int64 cardinality = 4;
+        }
+        PaimonDeletionFile deletion_file = 11;
       }
 
       // File reading options

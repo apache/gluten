@@ -113,6 +113,45 @@ After the above build process, the jar file will be generated under `package/tar
 
 Alternatively you may refer to [build in docker](../developers/velox-backend-build-in-docker.md) to build the gluten jar in docker.
 
+## Paimon batch reads with the C++ SDK
+
+Build the JVM package with `-Ppaimon` and a Spark profile that already provides the Paimon
+connector. Install Apache Paimon C++ 0.4.0 with shared libraries and the Parquet, ORC and Avro
+plugins. The SDK uses Avro for manifest metadata even on Parquet and ORC tables.
+Build the Velox backend with
+`--enable_paimon_cpp=ON --paimon_dir=/path/to/lib/cmake/Paimon`, pointing to the directory
+containing `PaimonConfig.cmake`. Make the SDK libraries available to the driver and executors.
+
+Set `spark.gluten.paimon.native.cpp.source.enabled=true` to enable the SDK for batch reads.
+Spark's Paimon connector selects the snapshot and plans the splits. Dynamic partition pruning
+filters those splits even if a new snapshot is committed during the query. Gluten prefers the
+existing Parquet or ORC reader for raw-convertible splits, including supported positional deletion
+vectors. Both readers can read a column widened from bounded `VARCHAR` to `STRING`. With the
+SDK disabled, reading a widened column from older files uses Java if its target type is a bounded
+`CHAR` or `VARCHAR`. Both direct readers also support increasing decimal precision at the same
+scale. ORC requires both precisions to use the same 64-bit or 128-bit representation.
+Splits requiring primary-key merging or field-ID mapping use the SDK. If a required split cannot
+be read natively, Spark uses its Paimon reader for the scan. Gluten's ANSI fallback still applies.
+Disabling Velox ORC scanning also disables SDK reads of ORC splits.
+
+Gluten forwards representable predicates on projected columns, including non-key columns.
+Paimon decides where they can prune safely, and the query filters still apply after merging.
+The SDK uses `spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the task thread
+unless the table or query sets `read.batch-size` or `parquet.read.executor.thread-count`.
+
+Gluten uses the Java reader for ORC `TIME`, primary-key merges that read `TIME`, and legacy ORC
+`TIMESTAMP_LTZ` footers that SDK 0.4 cannot decode. ORC wall-clock timestamps (Spark
+`TIMESTAMP_NTZ`) also use Java because the native reader can apply a different historical offset
+for the writer's time zone. Non-legacy ORC `TIMESTAMP_LTZ` through microsecond precision can use
+the SDK. Parquet INT96 and ORC timestamps with precision above six use Java to cover Spark's full
+date range.
+Queries that need the contents of inline BLOB descriptors and primary-key merges that require
+an unsupported field aggregate use Java. Decimal `sum` uses Java to enforce the field precision.
+For integral fields, SDK 0.4 preserves the overflow behavior of `sum` with Paimon Java 1.4.1
+and `product` with 2.0.0. Other combinations of these integral aggregates and Java versions use
+the Java reader. Spark compares timestamps at microsecond precision. With Paimon Java 1.4.1,
+split pruning on sub-microsecond timestamps can omit matches before Gluten opens a reader.
+
 ## Build Gluten with Velox Enhanced Features
 
 There are several Velox PRs essential to Gluten that have not yet been merged upstream. Since upstream Velox lacks CI coverage for Gluten, any upstream PR could potentially break Gluten’s compilation or unit tests. As a result, Gluten cannot directly rely on upstream Velox. Instead, Gluten maintains its own fork of Velox at [ibm/velox](https://github.com/IBM/velox), which is rebased against upstream Velox on a per-PR basis. Due to the slow review process in upstream Velox, many features that would benefit Gluten remain unmerged. A typical example is [PR7066](https://github.com/facebookincubator/velox/pull/7066), which improves TPC-DS Q95 performance but has been pending for over two years. To address this, in addition to essential features, we selectively include pending upstream PRs in our fork and tag them with the format `ibm-yyyy_mm_dd`. The diagram below illustrates this relationship. To enable these additional features, we introduced a build option: `enable_enhanced_features`.

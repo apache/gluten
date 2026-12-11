@@ -37,6 +37,8 @@ ENABLE_S3=OFF
 ENABLE_HDFS=OFF
 ENABLE_ABFS=OFF
 ENABLE_KAFKA=OFF
+ENABLE_PAIMON_CPP=OFF
+PAIMON_DIR=""
 ENABLE_VCPKG=OFF
 ENABLE_GPU=OFF
 ENABLE_ENHANCED_FEATURES=OFF
@@ -105,6 +107,14 @@ do
         --enable_abfs=*)
         ENABLE_ABFS=("${arg#*=}")
         shift # Remove argument name from processing
+        ;;
+        --enable_paimon_cpp=*)
+        ENABLE_PAIMON_CPP="${arg#*=}"
+        shift
+        ;;
+        --paimon_dir=*)
+        PAIMON_DIR="${arg#*=}"
+        shift
         ;;
         --enable_kafka=*)
         ENABLE_KAFKA=("${arg#*=}")
@@ -299,12 +309,16 @@ function build_gluten_cpp {
     "-DENABLE_HDFS=$ENABLE_HDFS"
     "-DENABLE_ABFS=$ENABLE_ABFS"
     "-DENABLE_KAFKA=$ENABLE_KAFKA"
+    "-DENABLE_PAIMON_CPP=$ENABLE_PAIMON_CPP"
     "-DENABLE_GPU=$ENABLE_GPU"
     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
     "-DENABLE_ENHANCED_FEATURES=$ENABLE_ENHANCED_FEATURES"
     "-DENABLE_LTO=$ENABLE_LTO"
   )
 
+  if [ -n "$PAIMON_DIR" ]; then
+    GLUTEN_CMAKE_OPTIONS+=("-DPaimon_DIR=$PAIMON_DIR")
+  fi
   if [ -n "${INSTALL_PREFIX:-}" ]; then
     GLUTEN_CMAKE_OPTIONS+=("-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX")
     if [ -z "${GLUTEN_VCPKG_ENABLED:-}" ]; then
