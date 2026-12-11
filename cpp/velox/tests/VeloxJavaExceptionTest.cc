@@ -19,10 +19,12 @@
 
 #include "compute/ResultIterator.h"
 #include "compute/VeloxBackend.h"
+#include "compute/VeloxRuntime.h"
 #include "compute/WholeStageResultIterator.h"
 #include "config/GlutenConfig.h"
 #include "jni/JniError.h"
 #include "jni/VeloxJavaException.h"
+#include "operators/plannodes/RowVectorStream.h"
 #include "tests/utils/TestJniEnvironment.h"
 #include "velox/exec/Driver.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
@@ -270,6 +272,68 @@ TEST_F(VeloxJavaExceptionTest, lazyOutputRestoresOriginalOnlyAtJniBoundary) {
     EXPECT_FALSE(loadedInDriver);
     EXPECT_EQ(jni.createdGlobalRefs - jni.deletedGlobalRefs, refsBefore);
     jni.pending = nullptr;
+  }
+}
+
+TEST_F(VeloxJavaExceptionTest, inputCallbackLogsOperatorAndRestoresOriginalAtJniBoundary) {
+  auto* backend = VeloxBackend::get();
+  auto* memoryManager = backend->getGlobalMemoryManager();
+  auto* threadManager = ThreadManager::create(kVeloxBackendKind, ThreadInitializer::noop());
+  const std::unique_ptr<ThreadManager, decltype(&ThreadManager::release)> threads(
+      threadManager, ThreadManager::release);
+  VeloxRuntime runtime(kVeloxBackendKind, memoryManager, threadManager, {{kSessionTimezone, "UTC"}});
+  auto spillDir = exec::test::TempDirectoryPath::create();
+  const auto outputType = ROW({"value"}, {INTEGER()});
+  const auto& connectorIds = runtime.connectorIds();
+  auto plan = std::make_shared<core::TableScanNode>(
+      "java_input",
+      outputType,
+      std::make_shared<ValueStreamTableHandle>(connectorIds.iterator),
+      connector::ColumnHandleMap{{"value", std::make_shared<ValueStreamColumnHandle>("value", INTEGER())}});
+
+  for (const bool hasNext : {true, false}) {
+    SCOPED_TRACE(hasNext);
+    TestJniEnvironment jni;
+    static _jthrowable original;
+    auto functions = *jni.env()->functions;
+    functions.CallBooleanMethodV = [](JNIEnv* env, jobject, jmethodID, va_list) -> jboolean {
+      EXPECT_NE(exec::driverThreadContext(), nullptr);
+      env->Throw(&original);
+      return JNI_FALSE;
+    };
+    jni.env()->functions = &functions;
+    {
+      auto input = std::make_shared<ResultIterator>(createJniInputIterator(jni.env(), &original, &runtime, 0));
+      auto stage = std::make_unique<WholeStageResultIterator>(
+          memoryManager,
+          plan,
+          std::vector<core::PlanNodeId>{},
+          std::vector<std::shared_ptr<SplitInfo>>{},
+          std::vector<core::PlanNodeId>{plan->id()},
+          runtime.executor(),
+          runtime.spillExecutor(),
+          connectorIds,
+          spillDir->getPath(),
+          runtime.veloxCfg(),
+          SparkTaskInfo{});
+      stage->addIteratorSplits({input});
+      stage->noMoreSplits();
+      ResultIterator iterator(std::move(stage));
+      auto readAtBoundary = [&](JNIEnv* env) {
+        JNI_METHOD_START
+        return hasNext ? iterator.hasNext() : iterator.next() != nullptr;
+        JNI_METHOD_END(false)
+      };
+      testing::internal::CaptureStderr();
+      EXPECT_FALSE(readAtBoundary(jni.env()));
+      const auto log = testing::internal::GetCapturedStderr();
+      EXPECT_EQ(jni.pending, &original);
+      EXPECT_NE(log.find("Java exception in Velox task Gluten_Stage_"), std::string::npos) << log;
+      EXPECT_NE(log.find("TableScan"), std::string::npos) << log;
+      EXPECT_NE(log.find(plan->id()), std::string::npos) << log;
+      jni.pending = nullptr;
+    }
+    EXPECT_EQ(jni.createdGlobalRefs, jni.deletedGlobalRefs);
   }
 }
 

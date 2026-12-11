@@ -161,6 +161,9 @@ failed Java callbacks. Other native errors keep their existing handling; this
 mechanism does not classify or translate native cast failures.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
+When a wrapped Java exception ends a Velox task, `WholeStageResultIterator` logs
+the operator context Velox recorded in the wrapper, since the restored Java
+throwable does not carry it.
 
 `gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
 these cases through JUnit and Maven Surefire without starting Spark or a backend.
