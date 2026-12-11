@@ -867,6 +867,10 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartit
 }
 
 bool SubstraitToVeloxPlanValidator::validate(const ::substrait::WindowGroupLimitRel& windowGroupLimitRel) {
+  if (windowGroupLimitRel.generate_rank() && windowGroupLimitRel.partial()) {
+    LOG_VALIDATION_MSG("Partial WindowGroupLimitRel cannot produce a rank column.");
+    return false;
+  }
   if (windowGroupLimitRel.has_input() && !validate(windowGroupLimitRel.input())) {
     LOG_VALIDATION_MSG("WindowGroupLimitRel input fails to validate.");
     return false;
