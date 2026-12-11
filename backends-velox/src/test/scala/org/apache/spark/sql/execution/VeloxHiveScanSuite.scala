@@ -19,33 +19,18 @@ package org.apache.spark.sql.execution
 import org.apache.spark.SparkConf
 import org.apache.spark.internal.config.IGNORE_CORRUPT_FILES
 import org.apache.spark.internal.config.UI.UI_ENABLED
-import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row, SparkSession}
+import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
-import org.apache.spark.sql.classic.ClassicTypes._
 import org.apache.spark.sql.hive.{HiveTableScanExecTransformer, HiveUtils}
-import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
-import org.apache.spark.sql.test.SQLTestUtils
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.util.SparkVersionUtil
 
 import org.apache.hadoop.fs.Path
 
-class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
-  private var _spark: SparkSession = _
+class VeloxHiveScanSuite extends GlutenQueryTest with IsolatedHiveSession {
 
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-
-    if (_spark == null) {
-      _spark = SparkSession.builder().config(sparkConf).enableHiveSupport().getOrCreate()
-    }
-
-    _spark.sparkContext.setLogLevel("warn")
-  }
-
-  override protected def spark: ClassicSparkSession = _spark.asInstanceOf[ClassicSparkSession]
-
-  protected def sparkConf: SparkConf = {
-    val conf = new SparkConf()
+  override protected def sparkConf: SparkConf = {
+    new SparkConf()
       .set("spark.master", "local[1]")
       .set("spark.sql.test", "")
       .set(UI_ENABLED, false)
@@ -54,9 +39,6 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
       .set("spark.default.parallelism", "1")
       .set("spark.memory.offHeap.enabled", "true")
       .set("spark.memory.offHeap.size", "1024MB")
-    conf.set(
-      StaticSQLConf.WAREHOUSE_PATH,
-      conf.get(StaticSQLConf.WAREHOUSE_PATH) + "/" + getClass.getCanonicalName)
   }
 
   // Spark reads a Hive table with a HadoopRDD, which skips corrupt files by
