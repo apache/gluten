@@ -32,19 +32,43 @@ using namespace facebook::velox;
 
 namespace {
 
-enum class LiteralShape { kScalar, kList, kMap, kStruct };
+void validateDecimalType(int32_t precision, int32_t scale) {
+  GLUTEN_CHECK(
+      precision >= 1 && precision <= LongDecimalType::kMaxPrecision && scale >= 0 && scale <= precision,
+      "Decimal literals require precision in [1, 38] and scale in [0, precision]");
+}
 
-LiteralShape validateLiteral(const ::substrait::Expression::Literal& literal) {
+void validateLiteralType(const ::substrait::Type& type) {
+  if (type.has_decimal()) {
+    validateDecimalType(type.decimal().precision(), type.decimal().scale());
+  } else if (type.has_list()) {
+    validateLiteralType(type.list().type());
+  } else if (type.has_map()) {
+    validateLiteralType(type.map().key());
+    validateLiteralType(type.map().value());
+  } else if (type.has_struct_()) {
+    for (const auto& field : type.struct_().types()) {
+      validateLiteralType(field);
+    }
+  }
+}
+
+TypePtr parseLiteralType(const ::substrait::Type& type) {
+  validateLiteralType(type);
+  return SubstraitParser::parseType(type);
+}
+
+TypePtr validateLiteral(const ::substrait::Expression::Literal& literal) {
   switch (literal.literal_type_case()) {
     case ::substrait::Expression::Literal::kList: {
       const auto& values = literal.list().values();
       GLUTEN_CHECK(!values.empty(), "List literals must not be empty; use a typed empty_list");
-      const auto shape = validateLiteral(values.Get(0));
+      const auto type = validateLiteral(values.Get(0));
       for (int i = 1; i < values.size(); ++i) {
         GLUTEN_CHECK(
-            validateLiteral(values.Get(i)) == shape, "List literal elements must have consistent container shapes");
+            type->equivalent(*validateLiteral(values.Get(i))), "List literal elements must have consistent types");
       }
-      return LiteralShape::kList;
+      return ARRAY(type);
     }
     case ::substrait::Expression::Literal::kMap: {
       const auto& entries = literal.map().key_values();
@@ -53,40 +77,45 @@ LiteralShape validateLiteral(const ::substrait::Expression::Literal& literal) {
         GLUTEN_CHECK(entry.has_key() && entry.has_value(), "Map literal entries require both a key and a value");
         return std::make_pair(validateLiteral(entry.key()), validateLiteral(entry.value()));
       };
-      const auto shape = validateEntry(entries.Get(0));
+      const auto type = validateEntry(entries.Get(0));
       for (int i = 1; i < entries.size(); ++i) {
+        const auto other = validateEntry(entries.Get(i));
         GLUTEN_CHECK(
-            validateEntry(entries.Get(i)) == shape,
-            "Map literal keys and values must have consistent container shapes");
+            type.first->equivalent(*other.first) && type.second->equivalent(*other.second),
+            "Map literal keys and values must have consistent types");
       }
-      return LiteralShape::kMap;
+      return MAP(type.first, type.second);
     }
-    case ::substrait::Expression::Literal::kStruct:
+    case ::substrait::Expression::Literal::kStruct: {
       GLUTEN_CHECK(
           literal.struct_().names_size() >= literal.struct_().fields_size(),
           "Struct literals require a name for every field");
-      for (const auto& field : literal.struct_().fields()) {
-        validateLiteral(field);
+      std::vector<std::string> names;
+      std::vector<TypePtr> types;
+      for (int i = 0; i < literal.struct_().fields_size(); ++i) {
+        names.push_back(literal.struct_().names(i));
+        types.push_back(validateLiteral(literal.struct_().fields(i)));
       }
-      return LiteralShape::kStruct;
+      return ROW(std::move(names), std::move(types));
+    }
     case ::substrait::Expression::Literal::kEmptyList:
-      return LiteralShape::kList;
+      return ARRAY(parseLiteralType(literal.empty_list().type()));
     case ::substrait::Expression::Literal::kEmptyMap:
-      return LiteralShape::kMap;
+      return MAP(parseLiteralType(literal.empty_map().key()), parseLiteralType(literal.empty_map().value()));
     case ::substrait::Expression::Literal::kNull:
-      if (literal.null().has_list()) {
-        return LiteralShape::kList;
-      }
-      if (literal.null().has_map()) {
-        return LiteralShape::kMap;
-      }
-      if (literal.null().has_struct_()) {
-        return LiteralShape::kStruct;
-      }
-      return LiteralShape::kScalar;
+      return parseLiteralType(literal.null());
+    case ::substrait::Expression::Literal::kDecimal:
+      GLUTEN_CHECK(literal.decimal().value().size() == 16, "Decimal literal payload must contain exactly 16 bytes");
+      validateDecimalType(literal.decimal().precision(), literal.decimal().scale());
+      break;
+    case ::substrait::Expression::Literal::kIntervalDayToSecond:
+      return INTERVAL_DAY_TIME();
     default:
-      return LiteralShape::kScalar;
+      break;
   }
+  const auto type = SubstraitVeloxExprConverter::getScalarType(literal);
+  GLUTEN_CHECK(type != nullptr, "Unsupported scalar literal type");
+  return type;
 }
 
 void validateScalarExpression(

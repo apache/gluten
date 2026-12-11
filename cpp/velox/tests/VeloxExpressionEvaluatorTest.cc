@@ -101,6 +101,63 @@ class VeloxExpressionEvaluatorTest : public testing::TestWithParam<bool>, public
     return expression;
   }
 
+  void assertRejectedLiteral(const ::substrait::Expression::Literal& literal, const std::string& message) {
+    using Literal = ::substrait::Expression::Literal;
+    SCOPED_TRACE(literal.DebugString());
+    const auto assertRejected = [&](const Literal& candidate) {
+      assertGlutenError([&] { compile(literalExpression(candidate)); }, message);
+    };
+    assertRejected(literal);
+    Literal list;
+    list.mutable_list()->add_values()->CopyFrom(literal);
+    assertRejected(list);
+    Literal record;
+    record.mutable_struct_()->add_names("valid");
+    record.mutable_struct_()->add_fields()->set_i32(0);
+    record.mutable_struct_()->add_names("invalid");
+    record.mutable_struct_()->add_fields()->CopyFrom(literal);
+    assertRejected(record);
+    for (const bool asKey : {false, true}) {
+      Literal map;
+      auto* entry = map.mutable_map()->add_key_values();
+      (asKey ? entry->mutable_key() : entry->mutable_value())->CopyFrom(literal);
+      (asKey ? entry->mutable_value() : entry->mutable_key())->set_i32(1);
+      assertRejected(map);
+    }
+    auto expression = rtrimExpression();
+    expression.mutable_referred_expr(0)
+        ->mutable_expression()
+        ->mutable_scalar_function()
+        ->mutable_arguments(0)
+        ->mutable_value()
+        ->mutable_literal()
+        ->CopyFrom(literal);
+    assertGlutenError([&] { compile(expression); }, message);
+  }
+
+  void assertMismatchedLiteralTypes(
+      const ::substrait::Expression::Literal& left,
+      const ::substrait::Expression::Literal& right) {
+    for (const bool reverse : {false, true}) {
+      const auto& first = reverse ? right : left;
+      const auto& second = reverse ? left : right;
+      ::substrait::Expression::Literal list;
+      list.mutable_list()->add_values()->CopyFrom(first);
+      list.mutable_list()->add_values()->CopyFrom(second);
+      assertRejectedLiteral(list, "List literal elements must have consistent types");
+      for (const bool asKey : {false, true}) {
+        ::substrait::Expression::Literal map;
+        auto* entry = map.mutable_map()->add_key_values();
+        (asKey ? entry->mutable_key() : entry->mutable_value())->CopyFrom(first);
+        (asKey ? entry->mutable_value() : entry->mutable_key())->set_i32(1);
+        entry = map.mutable_map()->add_key_values();
+        (asKey ? entry->mutable_key() : entry->mutable_value())->CopyFrom(second);
+        (asKey ? entry->mutable_value() : entry->mutable_key())->set_i32(2);
+        assertRejectedLiteral(map, "Map literal keys and values must have consistent types");
+      }
+    }
+  }
+
   static void selectInput(::substrait::Expression* expression, int32_t index) {
     auto* selection = expression->mutable_selection();
     selection->mutable_direct_reference()->mutable_struct_field()->set_field(index);
@@ -410,6 +467,26 @@ TEST_P(VeloxExpressionEvaluatorTest, evaluatesWellFormedCompoundLiterals) {
   empty.mutable_empty_map()->mutable_key()->mutable_i32();
   empty.mutable_empty_map()->mutable_value()->mutable_i32();
   assertLiteral(empty, makeMapVectorFromJson<int32_t, int32_t>({"{}"}));
+
+  for (const bool nullFirst : {false, true}) {
+    ::substrait::Expression::Literal nullable;
+    auto* first = nullable.mutable_list()->add_values();
+    auto* second = nullable.mutable_list()->add_values();
+    (nullFirst ? first : second)
+        ->mutable_null()
+        ->mutable_i32()
+        ->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    (nullFirst ? second : first)->set_i32(7);
+    assertLiteral(nullable, makeArrayVectorFromJson<int32_t>({nullFirst ? "[null,7]" : "[7,null]"}));
+  }
+  ::substrait::Expression::Literal nullableMap;
+  auto* entry = nullableMap.mutable_map()->add_key_values();
+  entry->mutable_key()->set_i32(1);
+  entry->mutable_value()->mutable_null()->mutable_i32();
+  entry = nullableMap.mutable_map()->add_key_values();
+  entry->mutable_key()->set_i32(2);
+  entry->mutable_value()->set_i32(7);
+  assertLiteral(nullableMap, makeMapVectorFromJson<int32_t, int32_t>({"{1:null,2:7}"}));
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, truncatedInputChildrenDoNotExpandOutput) {
@@ -692,36 +769,7 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedCompoundLiterals) {
     cases.emplace_back(invalid, "Map literal entries require both a key and a value");
   }
   for (const auto& [literal, message] : cases) {
-    SCOPED_TRACE(literal.DebugString());
-    const auto assertRejected = [&](const Literal& candidate) {
-      assertGlutenError([&] { compile(literalExpression(candidate)); }, message);
-    };
-    assertRejected(literal);
-    Literal list;
-    list.mutable_list()->add_values()->CopyFrom(literal);
-    assertRejected(list);
-    Literal record;
-    record.mutable_struct_()->add_names("valid");
-    record.mutable_struct_()->add_fields()->set_i32(0);
-    record.mutable_struct_()->add_names("invalid");
-    record.mutable_struct_()->add_fields()->CopyFrom(literal);
-    assertRejected(record);
-    for (const bool asKey : {false, true}) {
-      Literal map;
-      auto* entry = map.mutable_map()->add_key_values();
-      (asKey ? entry->mutable_key() : entry->mutable_value())->CopyFrom(literal);
-      (asKey ? entry->mutable_value() : entry->mutable_key())->set_i32(1);
-      assertRejected(map);
-    }
-    auto expression = rtrimExpression();
-    expression.mutable_referred_expr(0)
-        ->mutable_expression()
-        ->mutable_scalar_function()
-        ->mutable_arguments(0)
-        ->mutable_value()
-        ->mutable_literal()
-        ->CopyFrom(literal);
-    assertGlutenError([&] { compile(expression); }, message);
+    assertRejectedLiteral(literal, message);
   }
 }
 
@@ -729,8 +777,7 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsIncompatibleCompoundLiteralShapes) {
   ::substrait::Expression::Literal list;
   list.mutable_list()->add_values()->mutable_empty_list()->mutable_type()->mutable_i32();
   list.mutable_list()->add_values()->set_i32(1);
-  assertGlutenError(
-      [&] { compile(literalExpression(list)); }, "List literal elements must have consistent container shapes");
+  assertGlutenError([&] { compile(literalExpression(list)); }, "List literal elements must have consistent types");
   for (const bool asKey : {false, true}) {
     ::substrait::Expression::Literal map;
     auto* first = map.mutable_map()->add_key_values();
@@ -740,7 +787,151 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsIncompatibleCompoundLiteralShapes) {
     second->mutable_key()->set_i32(2);
     second->mutable_value()->set_i32(3);
     assertGlutenError(
-        [&] { compile(literalExpression(map)); }, "Map literal keys and values must have consistent container shapes");
+        [&] { compile(literalExpression(map)); }, "Map literal keys and values must have consistent types");
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsMixedScalarLiteralTypes) {
+  using Literal = ::substrait::Expression::Literal;
+  std::vector<std::pair<Literal, Literal>> cases;
+  Literal left;
+  Literal right;
+  left.set_i32(1);
+  right.set_i64(2);
+  cases.emplace_back(left, right);
+  right.mutable_null()->mutable_i64();
+  cases.emplace_back(left, right);
+  left.mutable_null()->mutable_i32();
+  cases.emplace_back(left, right);
+  left.set_i8(1);
+  right.set_i16(2);
+  cases.emplace_back(left, right);
+  left.set_fp32(1);
+  right.set_fp64(2);
+  cases.emplace_back(left, right);
+  left.set_boolean(true);
+  right.set_i32(1);
+  cases.emplace_back(left, right);
+  left.set_date(1);
+  cases.emplace_back(left, right);
+  left.set_string("value");
+  right.set_binary("value");
+  cases.emplace_back(left, right);
+  left.set_timestamp(1);
+  right.set_timestamp_tz(1);
+  cases.emplace_back(left, right);
+  left.mutable_decimal()->set_value(std::string(16, '\0'));
+  left.mutable_decimal()->set_precision(10);
+  left.mutable_decimal()->set_scale(2);
+  right.set_i64(0);
+  cases.emplace_back(left, right);
+  right = left;
+  right.mutable_decimal()->set_precision(11);
+  cases.emplace_back(left, right);
+  right.mutable_decimal()->set_precision(10);
+  right.mutable_decimal()->set_scale(3);
+  cases.emplace_back(left, right);
+  right.mutable_null()->mutable_decimal()->set_precision(10);
+  right.mutable_null()->mutable_decimal()->set_scale(3);
+  cases.emplace_back(left, right);
+  for (const auto& [first, second] : cases) {
+    assertMismatchedLiteralTypes(first, second);
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsMixedNestedLiteralTypes) {
+  using Literal = ::substrait::Expression::Literal;
+  Literal integers;
+  integers.mutable_list()->add_values()->set_i32(1);
+  Literal longs;
+  longs.mutable_list()->add_values()->set_i64(2);
+  assertMismatchedLiteralTypes(integers, longs);
+  Literal empty;
+  empty.mutable_empty_list()->mutable_type()->mutable_i64();
+  assertMismatchedLiteralTypes(integers, empty);
+  empty.mutable_null()->mutable_list()->mutable_type()->mutable_i64();
+  assertMismatchedLiteralTypes(integers, empty);
+
+  Literal record;
+  record.mutable_struct_()->add_names("field");
+  record.mutable_struct_()->add_fields()->CopyFrom(integers);
+  auto other = record;
+  other.mutable_struct_()->mutable_fields(0)->CopyFrom(longs);
+  assertMismatchedLiteralTypes(record, other);
+  other = record;
+  other.mutable_struct_()->add_names("extra");
+  other.mutable_struct_()->add_fields()->set_i32(1);
+  assertMismatchedLiteralTypes(record, other);
+  other.mutable_null()->mutable_struct_()->add_types()->mutable_list()->mutable_type()->mutable_i64();
+  assertMismatchedLiteralTypes(record, other);
+
+  Literal map;
+  auto* entry = map.mutable_map()->add_key_values();
+  entry->mutable_key()->set_i32(1);
+  entry->mutable_value()->CopyFrom(integers);
+  other = map;
+  other.mutable_map()->mutable_key_values(0)->mutable_value()->CopyFrom(longs);
+  assertMismatchedLiteralTypes(map, other);
+  other = map;
+  other.mutable_map()->mutable_key_values(0)->mutable_key()->set_i64(1);
+  assertMismatchedLiteralTypes(map, other);
+  other.mutable_empty_map()->mutable_key()->mutable_i32();
+  other.mutable_empty_map()->mutable_value()->mutable_list()->mutable_type()->mutable_i64();
+  assertMismatchedLiteralTypes(map, other);
+  other.mutable_null()->mutable_map()->mutable_key()->mutable_i32();
+  other.mutable_null()->mutable_map()->mutable_value()->mutable_list()->mutable_type()->mutable_i64();
+  assertMismatchedLiteralTypes(map, other);
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, decimalLiteralsRequireExactPayloadAndValidTypes) {
+  using Literal = ::substrait::Expression::Literal;
+  auto input = batch(makeFlatVector<std::string>({"unused"}));
+  for (const int32_t precision : {10, 30}) {
+    Literal literal;
+    auto* decimal = literal.mutable_decimal();
+    decimal->set_precision(precision);
+    decimal->set_scale(2);
+    for (const size_t size : {0, 1, 15, 17, 32}) {
+      decimal->set_value(std::string(size, '\0'));
+      assertRejectedLiteral(literal, "Decimal literal payload must contain exactly 16 bytes");
+    }
+    std::string bytes(16, '\0');
+    bytes[0] = 42;
+    decimal->set_value(bytes);
+    auto output = compile(literalExpression(literal))->evaluate(input);
+    VectorPtr expected;
+    if (precision == 10) {
+      expected = makeFlatVector<int64_t>({42}, DECIMAL(precision, 2));
+    } else {
+      expected = makeFlatVector<int128_t>({42}, DECIMAL(precision, 2));
+    }
+    test::assertEqualVectors(expected, output->getRowVector()->childAt(0));
+    Literal nullable;
+    nullable.mutable_list()->add_values()->CopyFrom(literal);
+    auto* nullDecimal = nullable.mutable_list()->add_values()->mutable_null()->mutable_decimal();
+    nullDecimal->set_precision(precision);
+    nullDecimal->set_scale(2);
+    auto expectedValues = BaseVector::create(expected->type(), 2, pool_.get());
+    expectedValues->copy(expected.get(), 0, 0, 1);
+    expectedValues->setNull(1, true);
+    test::assertEqualVectors(
+        makeArrayVector({0}, expectedValues),
+        compile(literalExpression(nullable))->evaluate(input)->getRowVector()->childAt(0));
+  }
+  const std::string message = "Decimal literals require precision in [1, 38] and scale in [0, precision]";
+  for (const auto& [precision, scale] :
+       std::vector<std::pair<int32_t, int32_t>>{{0, 0}, {39, 2}, {266, 2}, {10, -1}, {10, 11}, {10, 258}}) {
+    Literal literal;
+    literal.mutable_decimal()->set_value(std::string(16, '\0'));
+    literal.mutable_decimal()->set_precision(precision);
+    literal.mutable_decimal()->set_scale(scale);
+    assertRejectedLiteral(literal, message);
+    literal.mutable_null()->mutable_decimal()->set_precision(precision);
+    literal.mutable_null()->mutable_decimal()->set_scale(scale);
+    assertRejectedLiteral(literal, message);
+    literal.mutable_empty_list()->mutable_type()->mutable_decimal()->set_precision(precision);
+    literal.mutable_empty_list()->mutable_type()->mutable_decimal()->set_scale(scale);
+    assertRejectedLiteral(literal, message);
   }
 }
 
