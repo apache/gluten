@@ -91,9 +91,9 @@ void logJavaExceptionContext(const std::string& queryId, const velox::VeloxExcep
     return;
   }
   try {
-    LOG(ERROR) << "Java exception in Velox task " << queryId << " raised from " << context
-               << (context.empty() || additionalContext.empty() ? "" : "; ") << additionalContext;
-  } catch (...) {
+    LOG(WARNING) << "Java exception in Velox task " << queryId << " raised from " << context
+                 << (context.empty() || additionalContext.empty() ? "" : "; ") << additionalContext;
+  } catch (...) { // NOLINT(bugprone-empty-catch)
     // Logging must not replace the Java throwable on its way to JNI.
   }
 }
