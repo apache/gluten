@@ -577,6 +577,7 @@ message WindowGroupLimitRel {
   repeated Expression partition_expressions = 3;
   repeated SortField sorts = 4;
   int32 limit = 5;
+  bool partial = 6;
   substrait.extensions.AdvancedExtension advanced_extension = 10;
 }
 
