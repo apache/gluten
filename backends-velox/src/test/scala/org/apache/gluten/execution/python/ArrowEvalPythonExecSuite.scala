@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.python
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{LoadArrowDataExec, OffloadArrowDataExec, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{ArrowColumnarToVeloxColumnarExec, LoadArrowDataExec, OffloadArrowDataExec, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.api.python.ColumnarArrowEvalPythonExec
@@ -199,6 +199,101 @@ class ArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
           assert(udfs.head.metrics("numOutputBatches").value > 1)
       }
     }
+  }
+
+  test("arrow_udf test: input columns of many types pass through natively") {
+    // Only the column the UDF reads is loaded to Java. The others stay in Velox and are merged
+    // with the UDF result natively, so check every type survives that unchanged.
+    withTempPath {
+      f =>
+        spark
+          .range(0, 300, 1, 2)
+          .selectExpr(
+            "id",
+            "cast(id as int) as i",
+            "if(id % 7 = 0, null, id * 1.25) as d",
+            "cast(id as decimal(20, 4)) as dec",
+            "if(id % 5 = 0, null, concat('s', cast(id as string))) as s",
+            "date_add(date'2020-01-01', cast(id as int)) as dt",
+            "array(id, if(id % 3 = 0, null, id + 1)) as arr",
+            "named_struct('a', id, 'b', cast(id as string)) as st",
+            "map(cast(id as string), id) as m",
+            "id % 2 = 0 as b"
+          )
+          .write
+          .parquet(f.getCanonicalPath)
+        val base = spark.read.parquet(f.getCanonicalPath)
+        def query(): DataFrame = base.withColumn("p_s", pyarrowTestUDFString(base("s")))
+        val df = assertMatchesVanilla(query())
+        assertNoArrowTransitions(df)
+    }
+  }
+
+  test("arrow_udf test: several UDFs reading columns out of order") {
+    withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "32") {
+      withTempPath {
+        f =>
+          spark
+            .range(0, 200, 1, 2)
+            .selectExpr("id", "cast(id * 2 as string) as s", "if(id % 4 = 0, null, id % 9) as n")
+            .write
+            .parquet(f.getCanonicalPath)
+          val base = spark.read.parquet(f.getCanonicalPath)
+          // The UDFs read the last and the first column, in that order, and one column twice.
+          def query(): DataFrame = base
+            .withColumn("p_n", pyarrowTestUDFLong(base("n")))
+            .withColumn("p_id", pyarrowTestUDFLong(base("id")))
+            .withColumn("p_n2", pyarrowTestUDFLong(base("n")))
+          val df = assertMatchesVanilla(query())
+          assertNoArrowTransitions(df)
+      }
+    }
+  }
+
+  test("arrow_udf test: filtered (dictionary encoded) input vectors") {
+    withSQLConf(GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "32") {
+      withTempPath {
+        f =>
+          spark
+            .range(0, 200, 1, 1)
+            .selectExpr("id", "concat('v', cast(id as string)) as s")
+            .write
+            .parquet(f.getCanonicalPath)
+          val base = spark.read.parquet(f.getCanonicalPath)
+          // The filter leaves Velox dictionary vectors, which the UDF input selection and the
+          // native merge must both handle.
+          def query(): DataFrame = {
+            val filtered = base.filter("id % 3 = 0")
+            filtered.withColumn("p_s", pyarrowTestUDFString(filtered("s")))
+          }
+          val df = assertMatchesVanilla(query())
+          assertNoArrowTransitions(df)
+      }
+    }
+  }
+
+  private def assertMatchesVanilla(query: => DataFrame): DataFrame = {
+    var expected: Seq[Row] = Seq.empty
+    withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+      expected = query.collect().toSeq
+    }
+    val df = query
+    checkAnswer(df, expected)
+    checkSparkPlan[ColumnarArrowEvalPythonExec](df)
+    df
+  }
+
+  /** The UDFs take and produce Velox batches, so no Arrow transitions are needed around them. */
+  private def assertNoArrowTransitions(df: DataFrame): Unit = {
+    val plan = getExecutedPlan(df)
+    assert(plan.exists(_.isInstanceOf[ColumnarArrowEvalPythonExec]), plan)
+    assert(
+      !plan.exists {
+        p =>
+          p.isInstanceOf[LoadArrowDataExec] || p.isInstanceOf[OffloadArrowDataExec] ||
+          p.isInstanceOf[ArrowColumnarToVeloxColumnarExec]
+      },
+      plan)
   }
 
   private def newTestArrowBatchedPythonUDF(
