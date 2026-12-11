@@ -19,7 +19,6 @@ package org.apache.gluten.backendsapi.velox
 import org.apache.gluten.backendsapi.{BackendsApiManager, ValidatorApi}
 import org.apache.gluten.config.VeloxConfig
 import org.apache.gluten.execution.ValidationResult
-import org.apache.gluten.sql.shims.SparkShimDescriptor
 import org.apache.gluten.substrait.`type`.TypeNode
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.ExpressionNode
@@ -28,13 +27,13 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.SPARK_VERSION
 import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, Attribute, Expression, FormatString, Literal}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
+import org.apache.spark.util.SparkVersionUtil
 
 import io.substrait.proto.SimpleExtensionDeclaration
 
@@ -118,13 +117,10 @@ class VeloxValidatorApi extends ValidatorApi {
 }
 
 object VeloxValidatorApi {
-  // SPARK-54918 and SPARK-59602 normalize signed zeros in Spark's array set operations.
-  private val needsArrayDistinctSignedZeroFallback: Boolean =
-    SparkShimDescriptor(SPARK_VERSION) match {
-      case SparkShimDescriptor(4, 0, patch) => patch < 5
-      case SparkShimDescriptor(4, 1, patch) => patch < 4
-      case SparkShimDescriptor(major, _, _) => major < 4
-    }
+  // Velox treats -0.0 and 0.0 as equal and keeps the first one. Before 4.2, Spark keeps both, or
+  // returns 0.0 since SPARK-59602 (4.0.5, 4.1.4). Spark 4.2 normalizes the elements in the
+  // optimizer instead (SPARK-54918), which Gluten tracks in GLUTEN-13439.
+  private val needsArrayDistinctSignedZeroFallback: Boolean = !SparkVersionUtil.gteSpark42
 
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
