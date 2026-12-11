@@ -25,6 +25,8 @@ import org.apache.spark.memory.MemoryMode;
 import org.apache.spark.memory.TaskMemoryManager;
 import org.apache.spark.task.TaskResource;
 import org.apache.spark.task.TaskResources;
+import org.apache.spark.util.SparkResourceUtil;
+import org.apache.spark.util.SparkResourceUtil.TaskOffHeapBudget;
 import org.apache.spark.util.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,7 +98,10 @@ public final class TreeMemoryConsumers {
      * <p>See <a href="https://github.com/oap-project/gluten/issues/3030">GLUTEN-3030</a>
      */
     public TreeMemoryTarget isolatedRoot() {
-      return ofCapacity(GlutenCoreConfig.get().conservativeTaskOffHeapMemorySize());
+      return ofCapacity(
+          SparkResourceUtil.currentTaskOffHeapBudget()
+              .map(TaskOffHeapBudget::conservativeBytes)
+              .getOrElse(() -> GlutenCoreConfig.get().conservativeTaskOffHeapMemorySize()));
     }
 
     @Override

@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.execution.{BatchScanExecTransformer, ProjectExecTransformer}
+import org.apache.gluten.execution.{BatchScanExecTransformer, FilterExecTransformer, ProjectExecTransformer}
 
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.types.Decimal
@@ -322,6 +322,23 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("time")
         runQueryAndCompare("select to_timestamp(t, 'yyyy-MM') from time") {
           checkGlutenPlan[ProjectExecTransformer]
+        }
+    }
+  }
+
+  test("to_timestamp with timestamp input in a non-root filter") {
+    withTempPath {
+      path =>
+        val t1 = Timestamp.valueOf("2015-07-22 10:00:00.012")
+        val t2 = Timestamp.valueOf("2014-12-31 23:59:59.012")
+        val t3 = Timestamp.valueOf("2014-12-31 23:59:59.001")
+        Seq(t1, t2, t3).toDF("t").write.parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("time")
+        // The project above keeps the filter from being the plan root.
+        runQueryAndCompare(
+          "select year(t) from time where to_timestamp(t, 'yyyy-MM') < '2015-01-01'") {
+          checkGlutenPlan[FilterExecTransformer]
         }
     }
   }

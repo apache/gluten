@@ -19,7 +19,7 @@ package org.apache.gluten.extension
 import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.sql.catalyst.rules.{Rule, RuleExecutor}
-import org.apache.spark.sql.execution.{GenerateExec, ProjectExec, SparkPlan}
+import org.apache.spark.sql.execution.{FilterExec, GenerateExec, ProjectExec, SparkPlan}
 import org.apache.spark.sql.internal.SQLConf
 
 case class PartialFallbackRules() extends Rule[SparkPlan] {
@@ -34,7 +34,12 @@ case class PartialFallbackRules() extends Rule[SparkPlan] {
         maxIterationsSetting = SQLConf.OPTIMIZER_MAX_ITERATIONS.key)
 
     override protected def batches: Seq[Batch] = Seq(
-      Batch("PartialFallback", fixedPoint, PartialProjectRule(), PartialGenerateRule()))
+      Batch(
+        "PartialFallback",
+        fixedPoint,
+        PartialFilterRule(),
+        PartialProjectRule(),
+        PartialGenerateRule()))
   }
 }
 
@@ -42,6 +47,8 @@ object PartialFallback {
   def supportPartialFallback(plan: SparkPlan): Boolean = plan match {
     case _: ProjectExec => GlutenConfig.get.enableColumnarPartialProject
     case _: GenerateExec => GlutenConfig.get.enableColumnarPartialGenerate
+    case f: FilterExec =>
+      GlutenConfig.get.enableColumnarPartialFilter && PartialFilterRule.isCandidate(f)
     case _ => false
   }
 }
