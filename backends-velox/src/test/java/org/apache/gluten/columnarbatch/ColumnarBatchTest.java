@@ -460,8 +460,7 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
           final SimpleMemoryUsageRecorder usage = TaskResources$.MODULE$.getSharedUsage();
           final long before = usage.current();
           final long size = 16L * 1024 * 1024;
-          try (ArrowBuf buf =
-              ArrowBufferAllocators.contextUntrackedInstance().buffer(size)) {
+          try (ArrowBuf buf = ArrowBufferAllocators.contextUntrackedInstance().buffer(size)) {
             Assert.assertEquals(before, usage.current());
             Assert.assertTrue(
                 ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory() >= size);
