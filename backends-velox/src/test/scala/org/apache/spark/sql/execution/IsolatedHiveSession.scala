@@ -16,7 +16,7 @@
  */
 package org.apache.spark.sql.execution
 
-import org.apache.spark.SparkConf
+import org.apache.spark.{SparkConf, SparkContext}
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.classic.ClassicTypes._
 import org.apache.spark.sql.internal.StaticSQLConf
@@ -26,10 +26,14 @@ import org.apache.commons.io.FileUtils
 
 import java.io.File
 import java.nio.file.Files
+import java.sql.{DriverManager, SQLException}
 
 private[execution] trait IsolatedHiveSession extends SQLTestUtils {
   private var baseDir: File = _
   private var session: SparkSession = _
+
+  private def metastoreDir: File = new File(baseDir, "metastore_db")
+  private def metastoreUrl: String = s"jdbc:derby:;databaseName=${metastoreDir.getAbsolutePath}"
 
   protected def sparkConf: SparkConf
 
@@ -38,33 +42,54 @@ private[execution] trait IsolatedHiveSession extends SQLTestUtils {
   override protected def beforeAll(): Unit = {
     super.beforeAll()
     if (session == null) {
+      require(SparkContext.getActive.isEmpty, s"$suiteName cannot reuse an active SparkContext")
       baseDir = Files.createTempDirectory(getClass.getSimpleName).toFile
       // Derby retains the default database location after Spark stops.
       val warehouseDir = new File(baseDir, "spark-warehouse").getAbsolutePath
-      val metastorePath = new File(baseDir, "metastore_db").getAbsolutePath
+      val urlKey = "javax.jdo.option.ConnectionURL"
+      val createUrl = s"$metastoreUrl;create=true"
       val conf = sparkConf
         .set(StaticSQLConf.WAREHOUSE_PATH, warehouseDir)
-        .set(
-          "javax.jdo.option.ConnectionURL",
-          s"jdbc:derby:;databaseName=$metastorePath;create=true")
-      session = SparkSession.builder().config(conf).enableHiveSupport().getOrCreate()
+        .set(urlKey, createUrl)
+      val candidate = SparkSession.builder().config(conf).enableHiveSupport().getOrCreate()
+      // Another context could have started since the check above. Never claim it for teardown.
+      require(
+        candidate.sparkContext.getConf.getOption(urlKey).contains(createUrl),
+        s"$suiteName did not create its own SparkContext")
+      session = candidate
       session.sparkContext.setLogLevel("warn")
+    }
+  }
+
+  private def shutdownMetastore(): Unit = {
+    if (new File(metastoreDir, "service.properties").isFile) {
+      try {
+        DriverManager.getConnection(s"$metastoreUrl;shutdown=true").close()
+        throw new IllegalStateException(s"Derby did not shut down $metastoreDir")
+      } catch {
+        case e: SQLException if e.getSQLState == "08006" => // Successful single-database shutdown.
+      }
     }
   }
 
   override def afterAll(): Unit = {
     try {
       if (session != null) {
+        if (SparkSession.getActiveSession.contains(session)) {
+          SparkSession.clearActiveSession()
+        }
+        if (SparkSession.getDefaultSession.contains(session)) {
+          SparkSession.clearDefaultSession()
+        }
         session.stop()
         session = null
       }
       if (baseDir != null) {
+        shutdownMetastore()
         FileUtils.deleteDirectory(baseDir)
         baseDir = null
       }
     } finally {
-      SparkSession.clearActiveSession()
-      SparkSession.clearDefaultSession()
       super.afterAll()
     }
   }
