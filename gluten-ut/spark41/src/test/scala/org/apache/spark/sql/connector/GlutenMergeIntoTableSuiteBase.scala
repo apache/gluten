@@ -16,14 +16,15 @@
  */
 package org.apache.spark.sql.connector
 
+import org.apache.spark.SparkThrowable
 import org.apache.spark.sql.GlutenSQLTestsTrait
 import org.apache.spark.sql.internal.SQLConf
 
 /**
- * A trait that provides Gluten-compatible cardinality error assertion for merge operations.
+ * A trait that provides Gluten-compatible error assertions for merge operations.
  *
  * In Gluten, SparkRuntimeException is wrapped inside GlutenException, so we need to check the
- * exception chain for the expected error message instead of matching the exact exception type.
+ * exception chain for the expected error instead of matching the top-level exception type.
  */
 trait GlutenMergeIntoTableSuiteBase extends MergeIntoTableSuiteBase with GlutenSQLTestsTrait {
 
@@ -52,6 +53,52 @@ trait GlutenMergeIntoTableSuiteBase extends MergeIntoTableSuiteBase with GlutenS
     assert(
       findInExceptionChain(e, "ON search condition of the MERGE statement"),
       s"Expected cardinality violation error but got: ${e.getMessage}")
+  }
+
+  testGluten("merge with NOT NULL checks") {
+    withTempView("source") {
+      createAndInitTable(
+        "pk INT NOT NULL, s STRUCT<n_i: INT NOT NULL, n_l: LONG>, dep STRING",
+        """{ "pk": 1, "s": { "n_i": 1, "n_l": 11 }, "dep": "hr" }
+          |{ "pk": 2, "s": { "n_i": 2, "n_l": 22 }, "dep": "software" }
+          |{ "pk": 3, "s": { "n_i": 3, "n_l": 33 }, "dep": "hr" }
+          |""".stripMargin
+      )
+
+      Seq(1, 4).toDF("pk").createOrReplaceTempView("source")
+
+      Seq(
+        """WHEN MATCHED THEN
+          | UPDATE SET s = named_struct('n_i', null, 'n_l', -1L)
+          |""".stripMargin,
+        """WHEN NOT MATCHED BY SOURCE THEN
+          | UPDATE SET s = named_struct('n_i', null, 'n_l', -1L)
+          |""".stripMargin,
+        """WHEN NOT MATCHED THEN
+          | INSERT (pk, s, dep) VALUES (s.pk, named_struct('n_i', null, 'n_l', -1L), 'invalid')
+          |""".stripMargin
+      ).foreach {
+        action =>
+          val e = intercept[Exception] {
+            sql(
+              s"""MERGE INTO $tableNameAsString t
+                 |USING source s
+                 |ON t.pk = s.pk
+                 |$action
+                 |""".stripMargin)
+          }
+          assert(
+            Iterator
+              .iterate[Throwable](e)(_.getCause)
+              .takeWhile(_ != null)
+              .exists {
+                case error: SparkThrowable => error.getCondition == "NOT_NULL_ASSERT_VIOLATION"
+                case _ => false
+              },
+            s"Expected NOT NULL violation for $action but got: ${e.getMessage}"
+          )
+      }
+    }
   }
 
   testGluten("merge cardinality check with conditional MATCHED clause (delete)") {
