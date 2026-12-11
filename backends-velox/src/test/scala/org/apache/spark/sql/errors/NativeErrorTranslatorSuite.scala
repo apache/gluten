@@ -18,7 +18,7 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.GlutenException
 
-import org.apache.spark.SparkRuntimeException
+import org.apache.spark.{SparkArrayIndexOutOfBoundsException, SparkRuntimeException}
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
@@ -97,6 +97,25 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
           assert(translated.isInstanceOf[IllegalArgumentException], reason)
           assert(translated.getMessage == expected)
           assert(translated.getCause eq native)
+        }
+    }
+  }
+
+  test("translates a bitmap position error on Spark 3.5 and later") {
+    Seq("32768 vs. 32768" -> "32768", "-1 vs. 0" -> "-1").foreach {
+      case (operands, position) =>
+        val native = new GlutenException(s"Reason: ($operands) Bitmap position out of bounds")
+        val translated = NativeErrorTranslator.translate(native)
+        if (SparkVersionUtil.gteSpark35) {
+          assert(translated.isInstanceOf[SparkArrayIndexOutOfBoundsException], operands)
+          val sparkError = translated.asInstanceOf[SparkArrayIndexOutOfBoundsException]
+          assert(
+            sparkError.getMessage.startsWith("[INVALID_BITMAP_POSITION]"),
+            sparkError.getMessage)
+          assert(sparkError.getMessageParameters.get("bitPosition") == position)
+          assert(translated.getCause eq native)
+        } else {
+          assert(translated == null, operands)
         }
     }
   }
