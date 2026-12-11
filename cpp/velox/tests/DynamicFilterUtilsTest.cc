@@ -87,10 +87,12 @@ TEST_F(DynamicFilterUtilsTest, deltaCounterOnProbeSide) {
 }
 
 TEST_F(DynamicFilterUtilsTest, nonDeterministicBelowAnotherJoinOnProbeSide) {
-  // The probe of the upper join reads the lower join, which reads the projection: one pipeline.
+  // The probe of the upper join reads the lower join, which reads the projection: one pipeline. The
+  // lower left outer join pushes no filter and passes c0 through, so only the upper inner join can
+  // trip the check, and only if rand() is carried up across the lower join.
   auto plan = probe()
                   .project({"c0", "rand() AS r"})
-                  .hashJoin({"c0"}, {"u0"}, build().planNode(), "", {"c0", "r"})
+                  .hashJoin({"c0"}, {"u0"}, build().planNode(), "", {"c0", "r"}, core::JoinType::kLeft)
                   .hashJoin({"c0"}, {"u0"}, build().planNode(), "", {"c0", "r"})
                   .planNode();
   ASSERT_TRUE(hasNonDeterministicExprBelowHashProbe(*plan));
