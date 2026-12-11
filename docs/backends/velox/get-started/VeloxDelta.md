@@ -163,8 +163,10 @@ On Spark 3.5, native write sends column-mapped tables, including UniForm tables,
 
 On Spark 4.x, native Delta write writes what Delta Lake's own writer would write: the same rows, schema, Parquet physical types, field IDs and partition columns, honoring the compression codec, `maxRecordsPerFile`, Parquet version and encryption. Row group and page sizes, encodings and other Parquet tuning are Velox's own. Settings are read where Delta Lake's writer reads them: the session, the writer options, and the job's Hadoop configuration, which includes the table properties. Writes the Velox writer cannot match fall back to Delta Lake's writer. These are:
 
-- partitioned tables whose data files store the partition columns, which is Delta Lake 4.4's default
-  (`delta.writePartitionColumnsToParquet`) and required by `materializePartitionColumns`;
+- `FLOAT` and `DOUBLE` partition columns, which the native partition splitter does not support;
+- `TIMESTAMP` partition columns, whether or not written into the data files. The native partition
+  splitter cannot represent sub-millisecond values, so all TIMESTAMP partition writes
+  conservatively fall back, including those whose values happen to have millisecond precision;
 - column mapping (`name` or `id`), and other columns with `parquet.field.id` metadata, since
   Delta Lake writes Parquet field IDs;
 - timestamps, unless `spark.sql.parquet.outputTimestampType` (and the writer option or table
@@ -186,6 +188,21 @@ On Spark 4.x, native Delta write writes what Delta Lake's own writer would write
 
 These checks are in `GlutenDeltaNativeWriteGate` (from code).
 
+Otherwise-supported partitioned writes can store partition columns in their Parquet files.
+On Spark 4.x, Gluten follows Delta's `delta.writePartitionColumnsToParquet` setting, which defaults
+to `true` in Delta Lake 4.4. The `materializePartitionColumns` writer feature requires those columns
+in every newly added data file, even when the property is `false`. File-level Delta statistics
+still exclude partition columns, and readers continue to obtain partition values from `AddFile`
+metadata. Enabling the feature does not rewrite older files. Column mapping and Iceberg compatibility
+still fall back as described above.
+
+Materialization does not bypass constraint checks, and rejected writes commit nothing.
+Java exceptions from native input iterators retain their original throwable across JNI.
+Errors originating in native code have separate translation requirements (see
+[Error types](#error-types)).
+On Spark 4.x, unsupported filesystems and connectors unavailable in the native build fall back to
+Delta's writer, including materialized writes and OPTIMIZE.
+
 ### Checking the plan
 
 A command that Gluten wraps for native write shows a `GlutenDelta` node, for example `Execute GlutenDelta UpdateCommand` or `GlutenDelta AtomicCreateTableAsSelect`. Without the prefix, Delta's writer wrote the files.
@@ -199,9 +216,23 @@ The node also shows when Velox writes no data files. This happens for a DELETE t
 
 ### Write commands
 
-The Status column assumes Spark 3.5 or 4.x with native write on and ANSI mode off. On Spark 4.x, an Offload write still falls back in the cases in [Native write on Spark 4.x](#native-write-on-spark-4x). Otherwise every row is at best PartialOffload. In PartialOffload rows, Delta writes the files and the query that feeds the write can run in Velox.
+The Status column assumes Spark 3.5 or 4.x with native write on and ANSI mode off.
+On Spark 4.x, an Offload write still falls back in the cases in
+[Native write on Spark 4.x](#native-write-on-spark-4x). Otherwise every row is at best
+PartialOffload. In PartialOffload rows, Delta writes the files and the query that feeds
+the write can run in Velox.
 
-Gluten's CI checks that a partitioned `save(path)` on 3.5 to 4.1 and OPTIMIZE on 3.5 run as Gluten native write commands. It also checks on 3.5 and 4.0 that a DELETE that rewrites a file runs in Gluten's transaction and that its scan runs in Velox. On 3.5 and 4.0, the copied Delta Lake suites also run UPDATE, DELETE, `save(path)` and `CREATE TABLE ... AS SELECT` with native write on. They check results only. On 4.1, the nightly job shows every Offload row except DELETE going through Velox's writer. The other Offload cases are from code.
+Gluten's CI checks that partitioned `save(path)` and `OPTIMIZE` run as Gluten native write
+commands on Spark 3.5, 4.0, 4.1 and 4.2. The Spark 4.x jobs explicitly select
+`DeltaNativeWriteSuite`. CI also checks on 3.5 and 4.0 that a DELETE that rewrites a file
+runs in Gluten's transaction and that its scan runs in Velox. On 3.5 and 4.0, the copied
+Delta Lake suites also run UPDATE, DELETE, `save(path)` and `CREATE TABLE ... AS SELECT`
+with native write on. They check results only. On 4.1, the nightly job shows every Offload
+row except DELETE going through Velox's writer. The other Offload cases are from code.
+
+`VeloxDelta4WriteSuite` checks the physical files produced by materialized UPDATE, DELETE,
+CDF DML and OPTIMIZE, including writer identity and stored partition values rather than only
+the command plan or values reconstructed from the Delta log.
 
 | SQL | DataFrame API | Status | Notes |
 |---|---|---|---|
@@ -289,6 +320,11 @@ The fallback reasons show in [Gluten UI](GlutenUI.md).
 ### Change data feed
 Offload
 
+On Spark 4.x, CDF UPDATE and DELETE use a virtual `__is_cdc` partition to route data and change
+rows, even when the table itself is unpartitioned. Supporting partition-column materialization
+therefore enables eligible CDF writes to use the native writer on both partitioned and
+unpartitioned tables. This does not change change-data-feed reader semantics.
+
 ```sql
 CREATE TABLE c (id INT, name STRING) USING delta
   TBLPROPERTIES ('delta.enableChangeDataFeed' = true);
@@ -350,7 +386,7 @@ The Read column covers Spark 3.5 to 4.2. It covers Spark 3.4 only where the row 
 | TIMESTAMP_NTZ | PartialOffload, also on Spark 3.4 | Offload on Spark 3.5, Exception for some writes. Fallback on Spark 4.x. Both are from code. | See [DataType](#datatype). |
 | Variant, including shredding | Fallback | Fallback | Spark 4.x. From code. See [DataType](#datatype). |
 | Collations | Fallback | | Spark 4.x. From code. See [DataType](#datatype). |
-| materializePartitionColumns | | Fallback | Spark 4.x. The feature makes the data files store partition columns, and those partitioned writes fall back (from code). |
+| materializePartitionColumns | | Offload | Spark 4.x. Supported partition columns are stored in the Parquet data files, even when `delta.writePartitionColumnsToParquet=false`. Other native-write restrictions still apply; see [Native write on Spark 4.x](#native-write-on-spark-4x). |
 
 ## DataType
 
@@ -360,13 +396,13 @@ The Read column applies to Spark 3.4 to 4.1. On all of them, Gluten's tests read
 |---|---|---|---|---|
 | BOOLEAN | Offload | Offload | Offload | |
 | TINYINT, SMALLINT, INT, BIGINT | Offload | Offload | Offload | |
-| FLOAT, DOUBLE | Offload | Offload | Exception on Spark 3.5. On Spark 4.x only with `delta.writePartitionColumnsToParquet=false`; otherwise the write falls back (from code). | See [Write problems](#write-problems). |
+| FLOAT, DOUBLE | Offload | Offload | Exception on Spark 3.5. Fallback on Spark 4.x (from code). | See [Write problems](#write-problems). |
 | DECIMAL | Offload | Offload | Offload | Precision above 18 included. |
 | STRING | Offload | Offload | Offload | |
 | CHAR, VARCHAR | Offload | Offload | | Stored as STRING. Delta checks the length on the JVM before the native write. Both statuses are from code. Reads return correct results (seen on 4.1). |
 | BINARY | Offload | Offload | Not tested | The read status is from code. One Delta Lake test writes a table with only a BINARY column, checks its file statistics and runs a DELETE that filters on that column (seen on 4.1). |
 | DATE | Offload | Offload | Offload | |
-| TIMESTAMP | Offload, ResultMismatch for sub-millisecond partition values (seen on 4.1) | Offload on Spark 3.5. On Spark 4.x only with `spark.sql.parquet.outputTimestampType=TIMESTAMP_MICROS`; otherwise the write falls back (from code). | Offload, Exception for sub-millisecond values | The partition column status is from code. On Spark 4.x, partitioned writes also fall back unless `delta.writePartitionColumnsToParquet=false` (from code). See [Known problems](#known-problems). |
+| TIMESTAMP | Offload, ResultMismatch for sub-millisecond partition values (seen on 4.1) | Offload on Spark 3.5. On Spark 4.x only with `spark.sql.parquet.outputTimestampType=TIMESTAMP_MICROS`; otherwise the write falls back (from code). | Offload on Spark 3.5, Exception for sub-millisecond values. Fallback on Spark 4.x. | On Spark 4.x, TIMESTAMP partition columns fall back regardless of materialization or actual value precision. Timestamp data columns still follow the encoding checks. See [Known problems](#known-problems). |
 | TIMESTAMP_NTZ | PartialOffload | Offload on Spark 3.5, Exception for some writes. Fallback on Spark 4.x. Both are from code. | Offload on Spark 3.5, Exception for sub-millisecond values. Fallback on Spark 4.x. Both are from code. | Filters, sorts, joins and other operators whose input or output includes a TIMESTAMP_NTZ column fall back, even when they do not use that column. Scans, aggregates, shuffles and some projections can run in Velox. A scan whose pushed filter has a TIMESTAMP_NTZ literal falls back (from code). Gluten's tests check on Spark 3.4 to 4.1 that a scan of the column runs in Velox, and that a filter on the column and a sort on another column cause a fallback. The other operator rules are from code. |
 | STRUCT, ARRAY, MAP | Offload | Offload | | |
 | VARIANT | Fallback | Fallback | | Spark 4.x. Shredded variant reads fall back too. Both statuses are from code. |
@@ -446,11 +482,11 @@ These need native write on, unless a row says otherwise. On Spark 4.x, many of t
 
 | Problem | Status | Versions | Issue |
 |---|---|---|---|
-| A write partitioned by a FLOAT or DOUBLE column fails with `Unsupported partition type`. | Exception | 3.5, from code. Spark 4.x only with `delta.writePartitionColumnsToParquet=false` (from code) | [#13138](https://github.com/apache/gluten/issues/13138) |
+| A write partitioned by a FLOAT or DOUBLE column fails with `Unsupported partition type`. | Exception | 3.5, from code. Spark 4.x falls back (from code). | [#13138](https://github.com/apache/gluten/issues/13138) |
 | A write to a path scheme the native library cannot write fails at task time. This covers custom Hadoop file systems, and S3, GCS, HDFS or ABFS in a build without that connector. | Exception | 3.5, from code. Spark 4.x falls back: seen on 4.1 for custom file systems, from code for a missing connector | [#4963](https://github.com/apache/gluten/issues/4963) |
 | Spark's reader fails on id-mode files written natively on Spark 3.5 before [#13383](https://github.com/apache/gluten/pull/13383), which have no Parquet field IDs, with `Spark read schema expects field Ids, but Parquet file schema doesn't contain any field Ids`. Id-mode scans now always fall back, so this error occurs with Gluten enabled too, including for files previously read natively by physical name. New writes fall back to Delta's writer, which does not repair these files. With `spark.sql.parquet.fieldId.read.ignoreMissing=true`, Spark skips this check and returns NULL for the data columns of these files (from code, not tested with these files). It does not restore the stored values and is not a correctness-preserving workaround. | Exception | Files written natively on Spark 3.5 before #13383, from code | [#13383](https://github.com/apache/gluten/pull/13383) |
 | Some writes of a TIMESTAMP_NTZ data column fail with `The file schema type should be equal with the input rowvector type`. Delta Lake's type widening tests fail this way when they write `CAST(value AS TIMESTAMP_NTZ)`. Delta Lake's data skipping tests also write that cast and pass. | Exception | Seen on 4.1, from code on 3.5. Spark 4.x now falls back | |
-| A partitioned write fails in Velox's `PartitionIdGenerator` when a TIMESTAMP or TIMESTAMP_NTZ partition value has sub-millisecond digits. | Exception | 3.5, from code. On Spark 4.x, TIMESTAMP_NTZ writes fall back, and TIMESTAMP only with `outputTimestampType=TIMESTAMP_MICROS` and `delta.writePartitionColumnsToParquet=false` (from code) | |
+| A partitioned write fails in Velox's `PartitionIdGenerator` when a TIMESTAMP or TIMESTAMP_NTZ partition value has sub-millisecond digits. | Exception | 3.5, from code. Spark 4.x falls back for both types of partition column. | |
 | A generated partition column such as `DATE_FORMAT(ts, 'yyyy-MM')` stores `12345-07` for the year 12345. Spark stores `+12345-07`. Not checked with native write off. | ResultMismatch | Seen on 4.1 | |
 | The `compression` option set to brotli or lzo fails the write. So does `spark.sql.parquet.compression.codec` when the option is unset. The write fails even with the Hadoop codec class on the classpath. Without that class, Delta's writer fails too, and Spark does not ship it. | Exception | 3.5, from code. Spark 4.x falls back | |
 | The `compression` option or `spark.sql.parquet.compression.codec` set to lz4_raw writes Snappy data into a `.lz4raw.parquet` file. | ResultMismatch | 3.5, from code. Spark 4.x falls back | |
@@ -474,13 +510,15 @@ These operations fail as in Delta Lake, with a different exception type or error
 
 | Failure | Delta Lake raises | Gluten raises |
 |---|---|---|
-| CHECK or generated-column violation on a partitioned native write or an optimized write of several input partitions. The CHECK case is from code. | `DeltaInvariantViolationException` | `SparkException` wrapping `GlutenException` (`TASK_WRITE_FAILED` on partitioned writes) |
-| `replaceWhere` violation on a partitioned native write | `DeltaAnalysisException` (`DELTA_REPLACE_WHERE_MISMATCH`) | `SparkException` (`TASK_WRITE_FAILED`) wrapping `GlutenException` |
 | Store-assignment cast overflow in a MERGE `WHEN MATCHED THEN UPDATE` clause | `DeltaArithmeticException` (`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`) | `SparkException` wrapping `GlutenException` |
 | ANSI cast overflow evaluated in Velox. A MERGE that casts overflowing ARRAY or MAP values can complete without an error (see [MERGE, UPDATE and DELETE problems](#merge-update-and-delete-problems)). | `SparkArithmeticException` | `SparkException` wrapping `GlutenException` (`VeloxUserError`) |
 | Missing data file | `SparkException` (`FAILED_READ_FILE.FILE_NOT_EXIST`) on Spark 4.x | `SparkException` wrapping `GlutenException` (`FILE_NOT_FOUND`) |
 
-For errors raised on the JVM, the message of the exception raised in the task stays in the `GlutenException` message. For a `replaceWhere` violation, that is the CHECK constraint message. The `DELTA_REPLACE_WHERE_MISMATCH` line that Delta Lake puts before it, `Written data does not conform to partial table overwrite condition or constraint`, is missing. The lost exception types are tracked in [#11912](https://github.com/apache/gluten/issues/11912). On unpartitioned `save(path)` writes without optimized write, CHECK and NOT NULL violations keep Delta Lake's exception types. NOT NULL violations keep it on partitioned and optimized writes too: Gluten finds the violation's text in the `GlutenException` message and raises Delta Lake's exception. Gluten's tests check this when Gluten checks the Velox batches (Spark 3.5 to 4.2). When Delta checks the rows, it was seen on 4.1. Gluten's tests check NOT NULL on Spark 3.5 and 4.0, and Delta Lake's NOT NULL tests pass (seen on 4.1). The CHECK case is from code.
+Java exceptions raised while supplying input to native execution are preserved by
+[#13561](https://github.com/apache/gluten/pull/13561), allowing Delta to recover CHECK, NOT NULL,
+and `replaceWhere` invariant violations. The eight upstream `replaceWhere` and backtick cases
+pass with materialized partition writes on Spark 4.1. This does not translate errors originating
+inside Velox; those remain tracked separately in [#11912](https://github.com/apache/gluten/issues/11912).
 
 ## Configuration
 ### Gluten Options
@@ -578,7 +616,7 @@ A blank cell means unknown.
 | compression | spark.sql.parquet.compression.codec | Native writes support the codecs in [Natively written files](#natively-written-files). On Spark 4.x, other codecs make the write fall back (from code). | ⚠️ |
 | maxRecordsPerFile | spark.sql.files.maxRecordsPerFile | Exact on partitioned native writes. On unpartitioned tables, Spark 4.x falls back (from code); for Spark 3.5, see [Write problems](#write-problems). | ⚠️ |
 | partitionOverwriteMode | spark.sql.sources.partitionOverwriteMode | `dynamic` works through `save(path)`. `INSERT OVERWRITE` and `insertInto` use Delta's writer (from code). | ✅ |
-| replaceWhere | (none) | A violating partitioned native write fails with a different error type (seen on 4.1) and commits nothing (from code). See [Error types](#error-types). | ⚠️ |
+| replaceWhere | (none) | A violating partitioned native write raises `DELTA_REPLACE_WHERE_MISMATCH` (seen on 4.1) and commits nothing (from code). See [Error types](#error-types). | ✅ |
 | mergeSchema | spark.databricks.delta.schema.autoMerge.enabled | Delta applies the schema change before the write. With native write on, Velox writes the evolved schema through `save(path)` (see [Schema evolution](#schema-evolution)). | ✅ |
 | overwriteSchema | false | Delta applies the schema change before the write. With native write on, Velox writes the files of `save(path)` (see [Schema evolution](#schema-evolution)). | ✅ |
 | optimizeWrite | (unset) | Runs the rebalancing shuffle in Velox before the native write. From code. | ✅ |
