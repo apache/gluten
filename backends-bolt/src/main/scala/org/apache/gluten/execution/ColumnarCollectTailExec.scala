@@ -30,7 +30,16 @@ case class ColumnarCollectTailExec(
     child: SparkPlan
 ) extends ColumnarCollectTailBaseExec(limit, child) {
 
-  override protected def collectTailRows(
+  override protected def tailCollector(
+      limit: Int): Iterator[ColumnarBatch] => Iterator[ColumnarBatch] =
+    ColumnarCollectTailExec.collectTailRows(_, limit)
+
+  override protected def withNewChildInternal(newChild: SparkPlan): SparkPlan =
+    copy(child = newChild)
+}
+
+object ColumnarCollectTailExec {
+  private def collectTailRows(
       partitionIter: Iterator[ColumnarBatch],
       limit: Int
   ): Iterator[ColumnarBatch] = {
@@ -76,6 +85,4 @@ case class ColumnarCollectTailExec(
     tailQueue.iterator
   }
 
-  override protected def withNewChildInternal(newChild: SparkPlan): SparkPlan =
-    copy(child = newChild)
 }
