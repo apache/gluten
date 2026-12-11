@@ -28,7 +28,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, Cast, EvalMode, Expression, FormatString, Literal}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -46,6 +46,13 @@ class VeloxValidatorApi extends ValidatorApi {
   /** For velox backend, key validation is on native side. */
   override def doExprValidate(substraitExprName: String, expr: Expression): Boolean = {
     expr match {
+      case cast: Cast if cast.evalMode == EvalMode.ANSI =>
+        (cast.child.dataType, cast.dataType) match {
+          case (_: ArrayType, _: ArrayType) | (_: MapType, _: MapType) =>
+            // Velox uses a legacy cast for the whole collection and can wrap overflowing values.
+            Cast.canUpCast(cast.child.dataType, cast.dataType)
+          case _ => true
+        }
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
