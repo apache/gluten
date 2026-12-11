@@ -483,28 +483,36 @@ case class ColumnarArrowEvalPythonExec(
           outputColumnarBatchIterator.map {
             outputCb =>
               val inputCb = inputCbCache.poll()
-              try {
-                require(
-                  outputCb.numRows == inputCb.numRows,
-                  s"Python UDF returned ${outputCb.numRows} rows for an input batch of " +
-                    s"${inputCb.numRows} rows")
-              } catch {
-                case NonFatal(e) =>
-                  // The output batch hasn't reached its consumer, which would close it.
-                  outputCb.close()
-                  ColumnarBatches.release(inputCb)
-                  throw e
-              }
-              val resultCb = VeloxColumnarBatches.toVeloxBatch(
-                ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), outputCb))
-              // Merge the results natively, so the input columns pass through without leaving
-              // Velox.
+              // Polled from the cache, so it's released here whatever happens.
               val batch =
                 try {
-                  VeloxColumnarBatches.compose(inputCb, resultCb)
+                  try {
+                    require(
+                      inputCb != null,
+                      "Python UDF returned more result batches than input batches")
+                    require(
+                      outputCb.numRows == inputCb.numRows,
+                      s"Python UDF returned ${outputCb.numRows} rows for an input batch of " +
+                        s"${inputCb.numRows} rows")
+                  } catch {
+                    case NonFatal(e) =>
+                      // The output batch hasn't reached its consumer, which would close it.
+                      outputCb.close()
+                      throw e
+                  }
+                  val resultCb = VeloxColumnarBatches.toVeloxBatch(
+                    ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), outputCb))
+                  // Merge the results natively, so the input columns pass through without
+                  // leaving Velox.
+                  try {
+                    VeloxColumnarBatches.compose(inputCb, resultCb)
+                  } finally {
+                    resultCb.close()
+                  }
                 } finally {
-                  resultCb.close()
-                  ColumnarBatches.release(inputCb)
+                  if (inputCb != null) {
+                    ColumnarBatches.release(inputCb)
+                  }
                 }
               numOutputBatches += 1
               numOutputRows += batch.numRows
