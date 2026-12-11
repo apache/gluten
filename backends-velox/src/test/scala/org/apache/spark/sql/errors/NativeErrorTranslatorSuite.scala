@@ -16,15 +16,51 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 
-import org.apache.spark.SparkRuntimeException
+import org.apache.spark.{SparkArithmeticException, SparkRuntimeException}
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
 import org.scalatest.funsuite.AnyFunSuite
 
+import java.util.concurrent.{CompletionException, ExecutionException}
+
 class NativeErrorTranslatorSuite extends AnyFunSuite {
+
+  test("cast metadata is not reinterpreted as a message-based error") {
+    val diagnostic = "Reason: Duplicate map key was found: 1"
+    val reason = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
+    val native = new GlutenNativeException("cast", reason, diagnostic)
+    val translated = NativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkArithmeticException])
+    assert(translated.getCause eq native)
+
+    val unknown = new GlutenNativeException("cast", "unrecognized cast reason", diagnostic)
+    assert(NativeErrorTranslator.translate(unknown) == null)
+  }
+
+  test("future wrappers do not turn cast input into another native error") {
+    val diagnostic = "Exception: VeloxUserError\nReason: Duplicate map key was found: 1\n"
+    val reason = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
+    val native = new GlutenNativeException("cast", reason, diagnostic)
+    val translated =
+      NativeErrorTranslator.translate(new ExecutionException(new CompletionException(native)))
+    assert(translated.isInstanceOf[SparkArithmeticException])
+    assert(translated.getCause eq native)
+
+    val unknown = new GlutenNativeException("cast", "unrecognized cast reason", diagnostic)
+    assert(NativeErrorTranslator.translate(new CompletionException(unknown)) eq unknown)
+    assert(NativeErrorTranslator.translate(new RuntimeException(null, unknown)) eq unknown)
+    assert(NativeErrorTranslator.translate(new RuntimeException(
+      "unrelated failure",
+      native)) == null)
+
+    val mapError = new ExecutionException(new GlutenException(diagnostic))
+    val duplicate = NativeErrorTranslator.translate(mapError).asInstanceOf[SparkRuntimeException]
+    assert(duplicate.getErrorClass == "DUPLICATED_MAP_KEY")
+    assert(duplicate.getCause eq mapError)
+  }
 
   test("translates a type conversion error") {
     Seq("not allowed for requested type", "Not a valid type for INTEGER").foreach {

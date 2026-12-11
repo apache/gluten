@@ -16,14 +16,20 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.spark.{QueryContext, SparkRuntimeException}
+import org.apache.gluten.exception.GlutenNativeException
+
+import org.apache.spark.{QueryContext, SparkRuntimeException, SparkThrowable}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
+import java.util.concurrent.{CompletionException, ExecutionException}
+
+import scala.annotation.tailrec
+
 /**
- * Translates native errors into the matching Spark exceptions. An error is recognized by the first
- * non-null message in its cause chain.
+ * Translates native errors into the matching Spark exceptions. Described cast errors are matched by
+ * their native reason; other errors are matched by the first non-null message in their cause chain.
  *
  * This is for the Velox backend only: the messages it recognizes are Velox's error messages.
  */
@@ -57,10 +63,28 @@ object NativeErrorTranslator extends Logging {
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
   /**
-   * Returns the Spark exception for a native error, with the native error as its cause. Returns
-   * null if the error cannot be translated.
+   * Returns a translated or preserved exception, or null to leave the original error unchanged.
    */
   def translate(error: Throwable): RuntimeException = {
+    @tailrec
+    def translateCause(cause: Throwable, wrappers: Set[Throwable]): RuntimeException = cause match {
+      case null => null
+      case spark: RuntimeException with SparkThrowable => spark
+      case native: GlutenNativeException if native.getFunctionName == "cast" =>
+        // Cast diagnostics can contain user data. Never apply unrelated message rules to them.
+        val translated = GlutenCastErrors.fromNativeReason(native.getReason, native)
+        if (translated == null && wrappers.nonEmpty) native else translated
+      case e
+          if e.getCause != null && (e.isInstanceOf[ExecutionException] ||
+            e.isInstanceOf[CompletionException] || e.getMessage == null) =>
+        // A Future includes its cause's message; a message-less wrapper borrows it below.
+        if (wrappers.contains(e)) null else translateCause(e.getCause, wrappers + e)
+      case _ => translateByMessage(error)
+    }
+    translateCause(error, Set.empty)
+  }
+
+  private def translateByMessage(error: Throwable): RuntimeException = {
     val translated = firstNonNullMessage(error).flatMap {
       message =>
         toSchemaException(message, error)

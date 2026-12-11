@@ -18,7 +18,7 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 import org.apache.gluten.substrait.`type`.TypeBuilder
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.plan.PlanBuilder
@@ -33,6 +33,7 @@ import org.apache.spark.task.TaskResources
 
 import java.io.PrintWriter
 import java.util.{Collections, Iterator => JIterator}
+import java.util.concurrent.CompletableFuture
 
 class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
   override protected def sparkConf: SparkConf = {
@@ -171,6 +172,48 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
                   assert(actual eq translated)
                 }
             }
+        }
+    }
+  }
+
+  test("nested native iterators return a Spark throwable unchanged") {
+    val original = new SparkArithmeticException(
+      "CAST_OVERFLOW",
+      Map(
+        "value" -> "128",
+        "sourceType" -> "\"INT\"",
+        "targetType" -> "\"TINYINT\"",
+        "ansiConfig" -> "\"spark.sql.ansi.enabled\""),
+      Array.empty[QueryContext],
+      ""
+    )
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      inner =>
+        withNativeIterator(inner) {
+          outer =>
+            val actual = intercept[SparkArithmeticException] {
+              outer.hasNext()
+            }
+            assert(actual eq original)
+        }
+    }
+  }
+
+  test("a cast exception delivered by a future survives a second native iterator") {
+    val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. Invalid input"
+    val original = new GlutenNativeException("cast", reason, reason)
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      inner =>
+        val cast = intercept[SparkNumberFormatException](inner.hasNext())
+        assert(cast.getCause eq original)
+        val result = new CompletableFuture[Boolean]()
+        result.completeExceptionally(cast)
+        val input = new JIterator[ColumnarBatch] {
+          override def hasNext: Boolean = result.get()
+          override def next(): ColumnarBatch = throw new NoSuchElementException
+        }
+        withNativeIterator(input) {
+          outer => assert(intercept[SparkNumberFormatException](outer.hasNext()) eq cast)
         }
     }
   }
