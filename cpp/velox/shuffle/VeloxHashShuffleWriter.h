@@ -286,8 +286,7 @@ class VeloxHashShuffleWriter : public VeloxShuffleWriter {
       : VeloxShuffleWriter(numPartitions, partitionWriter, options, memoryManager),
         splitBufferSize_(options->splitBufferSize),
         splitBufferReallocThreshold_(options->splitBufferReallocThreshold),
-        partitionBufferEvictThreshold_(options->partitionBufferEvictThreshold),
-        rowBasedChecksumEnabled_(options->rowBasedChecksumEnabled) {
+        partitionBufferEvictThreshold_(options->partitionBufferEvictThreshold) {
     arenas_.resize(numPartitions);
   }
 
@@ -508,7 +507,6 @@ class VeloxHashShuffleWriter : public VeloxShuffleWriter {
   // Used by complex types.
   // Partition id -> Serialized complex data.
   std::vector<std::unique_ptr<facebook::velox::IterativeVectorSerializer>> complexTypeData_;
-  std::vector<std::shared_ptr<arrow::ResizableBuffer>> complexTypeFlushBuffer_;
   std::shared_ptr<const facebook::velox::RowType> complexWriteType_;
 
   facebook::velox::serializer::presto::PrestoVectorSerde serde_;
@@ -525,10 +523,7 @@ class VeloxHashShuffleWriter : public VeloxShuffleWriter {
   // See inputEncodingSkippedBatches() above.
   int64_t inputEncodingSkippedBatches_{0};
 
-  // Row-based checksum state (per-partition XOR + SUM aggregation).
-  bool rowBasedChecksumEnabled_{false};
-  std::vector<int64_t> checksumXor_;
-  std::vector<int64_t> checksumSum_;
+  // Holds a serialized row while its row-based checksum is computed.
   std::vector<char> checksumBuffer_;
 
   void computeRowBasedChecksums(const facebook::velox::RowVector& rv);

@@ -106,6 +106,9 @@ if(ENABLE_GPU)
   add_velox_gpu_test(velox_gpu_shuffle_writer_test SOURCES
                      VeloxGpuShuffleWriterTest.cc)
   add_velox_gpu_test(velox_gpu_lock_test SOURCES GpuLockTest.cc)
+  add_velox_gpu_test(velox_gpu_cudf_functions_test SOURCES CudfFunctionsTest.cc)
+  add_velox_gpu_test(velox_cudf_value_stream_test SOURCES
+                     CudfValueStreamTest.cc)
 endif()
 
 set(VELOX_TEST_COMMON_SRCS JsonToProtoConverter.cc FilePathGenerator.cc)
@@ -151,9 +154,11 @@ add_velox_test(
   VeloxSubstraitSignatureTest.cc
   VeloxToSubstraitTypeTest.cc)
 add_velox_test(spark_functions_test SOURCES SparkFunctionTest.cc
-               FunctionTest.cc)
+               FunctionTest.cc IncrementMetricFunctionTest.cc)
 add_velox_test(runtime_test SOURCES RuntimeTest.cc)
 add_velox_test(velox_backend_test SOURCES VeloxBackendTest.cc)
+add_velox_test(config_extractor_test SOURCES ConfigExtractorTest.cc)
+add_velox_test(velox_java_exception_test SOURCES VeloxJavaExceptionTest.cc)
 add_velox_test(velox_memory_test SOURCES MemoryManagerTest.cc)
 add_velox_test(buffer_outputstream_test SOURCES BufferOutputStreamTest.cc)
 add_velox_test(velox_whole_stage_dumper_test SOURCES
@@ -164,6 +169,7 @@ endif()
 add_velox_test(scoped_timer_test SOURCES ScopedTimerTest.cc)
 add_velox_test(tls_trust_store_test SOURCES TlsTrustStoreTest.cc)
 add_velox_test(row_based_checksum_test SOURCES RowBasedChecksumTest.cc)
+add_velox_test(jni_hash_table_test SOURCES JniHashTableTest.cc)
 if(BUILD_EXAMPLES)
   add_velox_test(my_udf_test SOURCES MyUdfTest.cc)
   # UDF loading exercises the production shared library, so use the same
@@ -179,5 +185,10 @@ if(ENABLE_ENHANCED_FEATURES)
 endif()
 
 if(ENABLE_KAFKA)
-  add_velox_test(velox_kafka_connector_test SOURCES KafkaConnectorTest.cc)
+  add_velox_test(
+    velox_kafka_connector_test
+    SOURCES
+    KafkaConnectorTest.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../gluten-ut/native/KafkaPollTimeoutTest.cc
+  )
 endif()

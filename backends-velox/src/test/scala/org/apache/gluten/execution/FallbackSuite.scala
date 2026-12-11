@@ -19,12 +19,15 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarShuffleExchangeExec, SortExec, SparkPlan}
+import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarShuffleExchangeExec, ProjectExec, SortExec, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanHelper, AQEShuffleReadExec}
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, BroadcastNestedLoopJoinExec, SortMergeJoinExec}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.utils.GlutenSuiteUtils
+
+import java.util.Locale
 
 class FallbackSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
   protected val rootPath: String = getClass.getResource("/").getPath
@@ -566,5 +569,250 @@ class FallbackSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPl
           "tmp5_wide.c2 AS 5c2, tmp5_wide.c3 AS 5c3 " +
           "FROM tmp4_wide JOIN tmp5_wide ON tmp4_wide.c1 = tmp5_wide.c1")
     )
+  }
+
+  private def hasNativeScan(df: DataFrame): Boolean =
+    find(df.queryExecution.executedPlan)(_.isInstanceOf[FileSourceScanExecTransformer]).nonEmpty
+
+  // Regression tests for the input_file_name() / user-column collision fix.
+  //
+  // A table with a column named `Input_File_Name` creates a naming conflict with the
+  // input_file_name() metadata function.  Under caseSensitive=false the two names normalise to
+  // the same string; Velox cannot produce both simultaneously so the scan must fall back.
+  // Under caseSensitive=true the names are distinct and the scan stays native.
+  test("input_file_name() with a user column named Input_File_Name") {
+    withTempPath {
+      dir =>
+        import testImplicits._
+        Seq((1, "user-a"), (2, "user-b"))
+          .toDF("id", "Input_File_Name")
+          .write
+          .parquet(dir.getCanonicalPath)
+        withTempView("t") {
+          spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("t")
+
+          def checkValues(df: DataFrame): Unit = {
+            val rows = df.collect().sortBy(_.getInt(0))
+            // User column must contain the original data values, never a file path.
+            assert(rows.map(_.getString(1)).toSeq == Seq("user-a", "user-b"))
+            // input_file_name() must return the actual file path.
+            assert(rows.forall(r => r.getString(2).endsWith(".parquet")))
+          }
+
+          // caseSensitive=true: "Input_File_Name" != "input_file_name" -- scan stays native.
+          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
+            runQueryAndCompare(
+              "SELECT id, Input_File_Name, input_file_name() AS fname FROM t",
+              noFallBack = false) {
+              df =>
+                checkValues(df)
+                assert(hasNativeScan(df))
+            }
+          }
+
+          // caseSensitive=false: names collide -- scan falls back, results still correct.
+          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "false") {
+            runQueryAndCompare(
+              "SELECT id, Input_File_Name, input_file_name() AS fname FROM t",
+              noFallBack = false) {
+              df =>
+                checkValues(df)
+                assert(!hasNativeScan(df))
+            }
+          }
+        }
+    }
+  }
+
+  // Selecting only the user column (no input_file_name() call) must never trigger a fallback
+  // and must return the original data values regardless of case-sensitivity setting.
+  test("user column named like input_file_name is not replaced by the file path") {
+    Seq("input_file_name", "Input_File_Name").foreach {
+      colName =>
+        Seq("true", "false").foreach {
+          caseSensitive =>
+            withTempPath {
+              dir =>
+                import testImplicits._
+                Seq((1, "val1"), (2, "val2"))
+                  .toDF("id", colName)
+                  .write
+                  .parquet(dir.getCanonicalPath)
+                withTempView("t") {
+                  spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("t")
+                  withSQLConf(SQLConf.CASE_SENSITIVE.key -> caseSensitive) {
+                    runQueryAndCompare(
+                      s"SELECT id, `$colName` FROM t ORDER BY id",
+                      noFallBack = false) {
+                      df =>
+                        assert(
+                          df.collect().map(_.getString(1)).toSeq == Seq("val1", "val2"),
+                          s"col=$colName caseSensitive=$caseSensitive\n" +
+                            df.queryExecution.executedPlan)
+                        assert(hasNativeScan(df), df.queryExecution.executedPlan.toString)
+                    }
+                  }
+                }
+            }
+        }
+    }
+  }
+
+  test("input_file_name() next to an expression that stays on Spark") {
+    withUserDefinedFunction("upper_on_spark" -> true) {
+      spark.udf.register(
+        "upper_on_spark",
+        (s: String) => if (s == null) null else s.toUpperCase(Locale.ROOT))
+      withTempPath {
+        dir =>
+          import testImplicits._
+          Seq(("a", 1), ("b", 2)).toDF("name", "id").write.parquet(dir.getCanonicalPath)
+          withTempView("t") {
+            spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("t")
+            // The Scala UDF, or a disabled project offload, keeps the project on Spark over the
+            // offloaded scan, which can't produce the project's computed columns.
+            Seq(
+              "true" -> "SELECT input_file_name() AS f, upper_on_spark(name) AS u FROM t",
+              "false" -> "SELECT input_file_name() AS f, name, id + 1 AS i FROM t",
+              "false" -> "SELECT concat(input_file_name(), name) AS f FROM t"
+            ).foreach {
+              case (projectEnabled, query) =>
+                withSQLConf(GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> projectEnabled) {
+                  runQueryAndCompare(query, noFallBack = false) {
+                    df =>
+                      val plan = df.queryExecution.executedPlan
+                      assert(hasNativeScan(df), plan)
+                      assert(find(plan)(_.isInstanceOf[ProjectExec]).nonEmpty, plan)
+                  }
+                }
+            }
+          }
+      }
+    }
+  }
+
+  // The project that gives the scan's repeated columns their values follows project offload.
+  private def assertNoNativeProjectIfDisabled(plan: SparkPlan, projectEnabled: String): Unit = {
+    if (projectEnabled == "false") {
+      assert(find(plan)(_.isInstanceOf[ProjectExecTransformer]).isEmpty, plan)
+    }
+  }
+
+  test("input_file_name() used through a column of an earlier projection") {
+    withTempPath {
+      dir =>
+        import testImplicits._
+        Seq(("a", 1), ("b", 2)).toDF("name", "id").write.parquet(dir.getCanonicalPath)
+        withTempView("t") {
+          // input_file_name() is nondeterministic, so Spark keeps both projections.
+          val queries = Seq(
+            "SELECT concat(f, name) AS g FROM (SELECT input_file_name() AS f, name FROM t)",
+            "SELECT concat(input_file_name, '#') AS g FROM " +
+              "(SELECT input_file_name() AS input_file_name, name FROM t)",
+            "SELECT concat(input_file_name, '#') AS g FROM " +
+              "(SELECT input_file_name() AS input_file_name, name FROM t) " +
+              "WHERE input_file_name LIKE '%.parquet'",
+            // Both projections call an input file function, another one or the same one.
+            "SELECT concat(input_file_name, input_file_block_length()) AS g FROM " +
+              "(SELECT input_file_name() AS input_file_name FROM t)",
+            "SELECT concat(input_file_name, input_file_name()) AS g FROM " +
+              "(SELECT input_file_name() AS input_file_name FROM t)",
+            "SELECT input_file_name() AS f, name FROM t WHERE input_file_name() LIKE '%.parquet'",
+            "SELECT concat(f, input_file_name()) AS g FROM (SELECT input_file_name() AS f " +
+              "FROM t UNION ALL SELECT input_file_name() AS f FROM t)",
+            "SELECT input_file_name() AS g, f FROM (SELECT input_file_name() AS f FROM t " +
+              "UNION ALL SELECT input_file_name() AS f FROM t) " +
+              "WHERE input_file_name() LIKE '%.parquet'",
+            "SELECT input_file_name() AS g, a.f FROM " +
+              "(SELECT input_file_name() AS f, id FROM t) a " +
+              "JOIN (VALUES (1), (2)) s(id) ON a.id = s.id"
+          )
+          for {
+            // Parquet read through DataSource V1 and V2.
+            v1Sources <- Seq(SQLConf.USE_V1_SOURCE_LIST.defaultValueString, "")
+            projectEnabled <- Seq("true", "false")
+            query <- queries
+          } {
+            withSQLConf(
+              SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+              GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> projectEnabled) {
+              spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("t")
+              runQueryAndCompare(query, noFallBack = false) {
+                df =>
+                  val plan = df.queryExecution.executedPlan
+                  val nativeScan = find(plan) {
+                    case _: BatchScanExecTransformerBase => v1Sources.isEmpty
+                    case _: FileSourceScanExecTransformer => v1Sources.nonEmpty
+                    case _ => false
+                  }
+                  assert(nativeScan.nonEmpty, s"$v1Sources/$projectEnabled: $query\n$plan")
+                  assertNoNativeProjectIfDisabled(plan, projectEnabled)
+                  df.collect().foreach(row => assert(row.getString(0).contains(".parquet")))
+              }
+            }
+          }
+          // A project over the scan that repeats a column: the native scan reads the column once.
+          // Above a Sort, vanilla Spark returns an empty file name, so only the other columns are
+          // compared.
+          for {
+            v1Sources <- Seq(SQLConf.USE_V1_SOURCE_LIST.defaultValueString, "")
+            projectEnabled <- Seq("true", "false")
+          } {
+            withSQLConf(
+              SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+              GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> projectEnabled) {
+              spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("t")
+              val df =
+                spark.sql(
+                  "SELECT input_file_name() AS g, a.* FROM (SELECT id, id FROM t SORT BY id) a")
+              val plan = df.queryExecution.executedPlan
+              assert(find(plan)(_.isInstanceOf[BasicScanExecTransformer]).nonEmpty, plan)
+              assertNoNativeProjectIfDisabled(plan, projectEnabled)
+              val rows = df.collect()
+              assert(rows.map(r => (r.getInt(1), r.getInt(2))).sorted.toSeq === Seq((1, 1), (2, 2)))
+            }
+          }
+          // A join in one stage with input_file_name() called on one or both sides. Spark rejects
+          // that over two DSv1 relations, so only DSv2 runs it.
+          val crossJoins = Seq(
+            "SELECT input_file_name() AS h, a.f, b.g FROM " +
+              "(SELECT input_file_name() AS f FROM t) a " +
+              "CROSS JOIN (SELECT input_file_name() AS g FROM t) b",
+            "SELECT input_file_name() AS h, a.f, b.g, b.id FROM " +
+              "(SELECT input_file_name() AS f FROM t) a CROSS JOIN " +
+              "(SELECT input_file_name() AS g, id FROM " +
+              "(SELECT id FROM t UNION ALL SELECT id FROM t)) b",
+            "SELECT input_file_name() AS h, a.id, b.g FROM t a " +
+              "CROSS JOIN (SELECT input_file_name() AS g FROM t2) b"
+          )
+          withTempPath {
+            dir2 =>
+              Seq(("c", 3)).toDF("name", "id").write.parquet(dir2.getCanonicalPath)
+              withTempView("t2") {
+                for {
+                  projectEnabled <- Seq("true", "false")
+                  query <- crossJoins
+                } {
+                  withSQLConf(
+                    SQLConf.USE_V1_SOURCE_LIST.key -> "",
+                    SQLConf.AUTO_BROADCASTJOIN_THRESHOLD.key -> "-1",
+                    GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> projectEnabled) {
+                    spark.read.parquet(dir.getCanonicalPath).createOrReplaceTempView("t")
+                    spark.read.parquet(dir2.getCanonicalPath).createOrReplaceTempView("t2")
+                    runQueryAndCompare(query, noFallBack = false) {
+                      df =>
+                        val plan = df.queryExecution.executedPlan
+                        assert(
+                          find(plan)(_.isInstanceOf[BatchScanExecTransformerBase]).nonEmpty,
+                          plan)
+                        assertNoNativeProjectIfDisabled(plan, projectEnabled)
+                        df.collect().foreach(row => assert(row.getString(0).contains(".parquet")))
+                    }
+                  }
+                }
+              }
+          }
+        }
+    }
   }
 }

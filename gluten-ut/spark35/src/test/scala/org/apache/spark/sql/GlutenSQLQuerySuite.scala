@@ -16,12 +16,66 @@
  */
 package org.apache.spark.sql
 
+import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.execution.{BroadcastHashJoinExecTransformerBase, TakeOrderedAndProjectExecTransformer}
+import org.apache.gluten.utils.BackendTestUtils
+
 import org.apache.spark.SparkException
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.internal.SQLConf
 
+import scala.concurrent.duration._
+
 class GlutenSQLQuerySuite extends SQLQuerySuite with GlutenSQLTestsTrait {
   import testImplicits._
+
+  testGluten("broadcast expression join followed by aggregate and top N") {
+    withTempPath {
+      dir =>
+        val leftPath = s"${dir.getCanonicalPath}/left"
+        val rightPath = s"${dir.getCanonicalPath}/right"
+        Seq((1, 10), (2, 20), (3, 30), (4, 40), (2, 5))
+          .toDF("id", "value")
+          .repartition(2)
+          .write
+          .parquet(leftPath)
+        Seq(0, 1, 2).toDF("id").write.parquet(rightPath)
+
+        withTempView("top_n_left", "top_n_right") {
+          spark.read.parquet(leftPath).createOrReplaceTempView("top_n_left")
+          spark.read.parquet(rightPath).createOrReplaceTempView("top_n_right")
+
+          val isVelox = BackendTestUtils.isVeloxBackendLoaded()
+          val cudfModes = if (isVelox) Seq(false, true) else Seq(false)
+          for (cudfEnabled <- cudfModes; buildOnce <- Seq(true, false)) {
+            withClue(s"cuDF=$cudfEnabled, buildOnce=$buildOnce: ") {
+              withSQLConf(
+                // Exercise CPU execution with both cuDF broadcast settings on CPU CI.
+                SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+                SQLConf.SHUFFLE_PARTITIONS.key -> "2",
+                SQLConf.FILES_OPEN_COST_IN_BYTES.key -> "134217728",
+                GlutenConfig.COLUMNAR_CUDF_ENABLED.key -> cudfEnabled.toString,
+                "spark.gluten.velox.buildHashTableOncePerExecutor.enabled" -> buildOnce.toString,
+                "spark.gluten.velox.offHeapBroadcastBuildRelation.enabled" -> "false"
+              ) {
+                // Exercise both broadcast expression-key projection and the exchange before TopN.
+                val df = sql("""
+                               |SELECT /*+ BROADCAST(r) */ l.id, SUM(l.value) AS total
+                               |FROM top_n_left l JOIN top_n_right r ON l.id = r.id + 1
+                               |GROUP BY l.id
+                               |ORDER BY total DESC, l.id
+                               |LIMIT 2
+                               |""".stripMargin)
+                val plan = getExecutedPlan(df)
+                assert(plan.exists(_.isInstanceOf[BroadcastHashJoinExecTransformerBase]))
+                assert(plan.exists(_.isInstanceOf[TakeOrderedAndProjectExecTransformer]))
+                checkAnswer(df, Seq(Row(3, 30L), Row(2, 25L)))
+              }
+            }
+          }
+        }
+    }
+  }
 
   testGluten("SPARK-28156: self-join should not miss cached view") {
     withTable("table1") {
@@ -129,6 +183,33 @@ class GlutenSQLQuerySuite extends SQLQuerySuite with GlutenSQLTestsTrait {
     }
   }
 
+  testGluten("rate source writes to console in append mode and reports sink rows") {
+    withTempDir {
+      checkpoint =>
+        val query = spark.readStream
+          .format("rate")
+          .option("rowsPerSecond", 10)
+          .load()
+          .writeStream
+          .format("console")
+          .outputMode("append")
+          .option("checkpointLocation", checkpoint.getCanonicalPath)
+          .start()
+        try {
+          val deadline = 30.seconds.fromNow
+          while (!query.recentProgress.exists(_.sink.numOutputRows > 0) && deadline.hasTimeLeft()) {
+            assert(!query.awaitTermination(100), "Rate query terminated before producing rows")
+          }
+          val progress = query.recentProgress.filter(_.durationMs.containsKey("addBatch"))
+          assert(progress.exists(_.sink.numOutputRows > 0), "Console sink reported no rows")
+          assert(progress.forall(_.sink.numOutputRows >= 0))
+          assert(query.exception.isEmpty)
+        } finally {
+          query.stop()
+        }
+    }
+  }
+
   ignoreGluten("StreamingQueryProgress.numInputRows should be correct") {
     withTempDir {
       dir =>
@@ -152,6 +233,24 @@ class GlutenSQLQuerySuite extends SQLQuerySuite with GlutenSQLTestsTrait {
 
         // Sum of numInputRows must match the total number of rows of the input
         assert(inputOutputPairs.map(_._1).sum == numRows)
+    }
+  }
+
+  testGluten("rebalance a union that implicitly casts non-nullable map values") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "true",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      GlutenConfig.COLUMNAR_UNION_ENABLED.key -> "true",
+      GlutenConfig.COLUMNAR_SHUFFLE_ENABLED.key -> "true"
+    ) {
+      val df = sql(
+        """SELECT /*+ REBALANCE(1) */ *
+          |FROM (
+          |  SELECT map('k', id) AS m FROM range(0, 1, 1, 1)
+          |  UNION ALL
+          |  SELECT map('k', '0')
+          |) u""".stripMargin)
+      checkAnswer(df, Seq.fill(2)(Row(Map("k" -> "0"))))
     }
   }
 }

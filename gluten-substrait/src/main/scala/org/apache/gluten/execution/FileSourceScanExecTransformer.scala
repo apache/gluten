@@ -23,7 +23,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.utils.FileIndexUtil
 
 import org.apache.spark.Partition
-import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.catalyst.{FileSourceOptions, TableIdentifier}
 import org.apache.spark.sql.catalyst.csv.CSVExprUtils
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression, PlanExpression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
@@ -145,6 +145,13 @@ abstract class FileSourceScanExecTransformerBase(
 
   override def getMetadataColumns(): Seq[AttributeReference] = metadataColumns
 
+  // An output named like an input file function is the injected attribute unless the scan reads
+  // a real column of that name, in which case it is user data and must not get the file path.
+  override protected def neededInputFileRelatedMetadataKeys: Seq[String] = {
+    val readColumnNames = requiredSchema.fieldNames.toSet
+    super.neededInputFileRelatedMetadataKeys.filterNot(readColumnNames.contains)
+  }
+
   override def getPartitions: Seq[Partition] = {
     if (SparkVersionUtil.gteSpark40) {
       getPartitionsSeq()
@@ -176,6 +183,11 @@ abstract class FileSourceScanExecTransformerBase(
   }
 
   override protected def doValidateInternal(): ValidationResult = {
+    val defaultsValidation = validateExistenceDefaults(requiredSchema)
+    if (!defaultsValidation.ok()) {
+      return defaultsValidation
+    }
+
     if (
       !metadataColumns.isEmpty && !BackendsApiManager.getSettings.supportNativeMetadataColumns()
     ) {
@@ -234,6 +246,11 @@ abstract class FileSourceScanExecTransformerBase(
   override val nodeName: String = {
     s"${getClass.getSimpleName} $relation ${tableIdentifier.map(_.unquotedString).getOrElse("")}"
   }
+
+  override def getReadOptions: Map[String, String] = relation.options
+
+  override protected def ignoreCorruptFiles: Boolean =
+    new FileSourceOptions(getReadOptions).ignoreCorruptFiles
 
   override def getProperties: Map[String, String] = {
     this.fileFormat match {

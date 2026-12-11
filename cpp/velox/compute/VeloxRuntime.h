@@ -97,6 +97,9 @@ class VeloxRuntime final : public Runtime {
   std::shared_ptr<ShuffleReader> createShuffleReader(
       std::shared_ptr<arrow::Schema> schema,
       const std::shared_ptr<ShuffleReaderOptions>& options) override;
+  std::shared_ptr<ShuffleReader> createShuffleReader(
+      ArrowSchema* schema,
+      const std::shared_ptr<ShuffleReaderOptions>& options) override;
 
   std::unique_ptr<ColumnarBatchSerializer> createColumnarBatchSerializer(struct ArrowSchema* cSchema) override;
 
@@ -153,6 +156,8 @@ class VeloxRuntime final : public Runtime {
   std::unique_ptr<folly::Executor> spillExecutor_;
   std::unique_ptr<folly::Executor> ioExecutor_;
   VeloxConnectorIds connectorIds_;
+  // File SplitInfo and KafkaSplitInfo objects in JVM scan traversal order.
+  std::vector<std::shared_ptr<SplitInfo>> scanSplitInfos_;
 
   std::unordered_map<int32_t, std::shared_ptr<VeloxColumnarBatch>> emptySchemaBatchLoopUp_;
 };

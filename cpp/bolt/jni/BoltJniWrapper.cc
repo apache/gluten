@@ -91,21 +91,20 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   initBoltJniUDF(env);
   gluten::OnHeapMemUsedHookSetter::init(vm);
 
-  infoCls = createGlobalClassReferenceOrError(env, "Lorg/apache/gluten/validate/NativePlanValidationInfo;");
+  infoCls = createGlobalClassReferenceOrError(env, "org/apache/gluten/validate/NativePlanValidationInfo");
   infoClsInitMethod = getMethodIdOrError(env, infoCls, "<init>", "(ILjava/lang/String;)V");
 
-  blockStripesClass =
-      createGlobalClassReferenceOrError(env, "Lorg/apache/spark/sql/execution/datasources/BlockStripes;");
+  blockStripesClass = createGlobalClassReferenceOrError(env, "org/apache/spark/sql/execution/datasources/BlockStripes");
   blockStripesConstructor = getMethodIdOrError(env, blockStripesClass, "<init>", "(J[J[II[[B)V");
 
   shuffleReaderMetricsClass =
-      createGlobalClassReferenceOrError(env, "Lorg/apache/gluten/shuffle/BoltShuffleReaderMetrics;");
+      createGlobalClassReferenceOrError(env, "org/apache/gluten/shuffle/BoltShuffleReaderMetrics");
   shuffleReaderMetricsSetDecompressTime =
       getMethodIdOrError(env, shuffleReaderMetricsClass, "setDecompressTime", "(J)V");
   shuffleReaderMetricsSetDeserializeTime =
       getMethodIdOrError(env, shuffleReaderMetricsClass, "setDeserializeTime", "(J)V");
 
-  splitResultClass = createGlobalClassReferenceOrError(env, "Lorg/apache/gluten/shuffle/BoltSplitResult;");
+  splitResultClass = createGlobalClassReferenceOrError(env, "org/apache/gluten/shuffle/BoltSplitResult");
   splitResultConstructor = getMethodIdOrError(env, splitResultClass, "<init>", "(JJJJJJJJJJJJJJJJJ[J[J)V");
 
   DLOG(INFO) << "Loaded Bolt backend.";
@@ -479,9 +478,8 @@ static inline std::vector<std::string> FromByteArrToStringVector(JNIEnv* env, jo
   for (int i = 0; i < length; i++) {
     jbyteArray byte_array = reinterpret_cast<jbyteArray>(env->GetObjectArrayElement(str_array, i));
     int bytes_len = env->GetArrayLength(byte_array);
-    signed char array[bytes_len];
-    env->GetByteArrayRegion(byte_array, 0, bytes_len, array);
-    std::string j_string(reinterpret_cast<char*>(array), sizeof(array));
+    std::string j_string(bytes_len, '\0');
+    env->GetByteArrayRegion(byte_array, 0, bytes_len, reinterpret_cast<jbyte*>(j_string.data()));
     vector.push_back(j_string);
   }
   return vector;
@@ -771,7 +769,7 @@ Java_org_apache_gluten_vectorized_CelebornPartitionWriterJniWrapper_createPartit
   const auto ctx = getRuntime(env, wrapper);
 
   jclass celebornPartitionPusherClass =
-      createGlobalClassReferenceOrError(env, "Lorg/apache/spark/shuffle/CelebornPartitionPusher;");
+      createGlobalClassReferenceOrError(env, "org/apache/spark/shuffle/CelebornPartitionPusher");
   jmethodID celebornPushPartitionDataMethod =
       getMethodIdOrError(env, celebornPartitionPusherClass, "pushPartitionData", "(I[BI)I");
   std::shared_ptr<JavaRssClient> celebornClient =
@@ -815,7 +813,7 @@ Java_org_apache_gluten_vectorized_UnifflePartitionWriterJniWrapper_createPartiti
   const auto ctx = getRuntime(env, wrapper);
 
   jclass unifflePartitionPusherClass =
-      createGlobalClassReferenceOrError(env, "Lorg/apache/spark/shuffle/writer/PartitionPusher;");
+      createGlobalClassReferenceOrError(env, "org/apache/spark/shuffle/writer/PartitionPusher");
   jmethodID unifflePushPartitionDataMethod =
       getMethodIdOrError(env, unifflePartitionPusherClass, "pushPartitionData", "(I[BI)I");
   std::shared_ptr<JavaRssClient> uniffleClient =
@@ -941,20 +939,21 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_shuffle_BoltShuffleWriterJniWrapp
   auto batch = ObjectStore::retrieve<ColumnarBatch>(firstBatchHandle);
 
   ShuffleWriterInfo shuffleWriterInfo;
-  shuffleWriterInfo.ParseFromArray(
-      (void*)env->GetByteArrayElements(shuffleWriterInfoProto, nullptr), env->GetArrayLength(shuffleWriterInfoProto));
+  {
+    auto safeArray = gluten::getByteArrayElementsSafe(env, shuffleWriterInfoProto);
+    shuffleWriterInfo.ParseFromArray(safeArray.elems(), safeArray.length());
+  }
 
   std::shared_ptr<RssClient> rssClient = nullptr;
   if (partitionPusher != nullptr) {
-    jclass celebornPartitionPusherClass =
-        createGlobalClassReferenceOrError(env, "Lorg/apache/spark/shuffle/CelebornPartitionPusher;");
-    jmethodID celebornPushPartitionDataMethod =
-        getMethodIdOrError(env, celebornPartitionPusherClass, "pushPartitionData", "(I[BI)I");
+    jclass partitionPusherClass = env->GetObjectClass(partitionPusher);
+    jmethodID pushPartitionDataMethod = getMethodIdOrError(env, partitionPusherClass, "pushPartitionData", "(I[BI)I");
+    env->DeleteLocalRef(partitionPusherClass);
     JavaVM* vm;
     if (env->GetJavaVM(&vm) != JNI_OK) {
       throw gluten::GlutenException("Unable to get JavaVM instance");
     }
-    rssClient = std::make_shared<JavaRssClient>(vm, partitionPusher, celebornPushPartitionDataMethod);
+    rssClient = std::make_shared<JavaRssClient>(vm, partitionPusher, pushPartitionDataMethod);
   }
 
   if (gluten::BoltGlutenMemoryManager::enabled()) {
@@ -1086,7 +1085,7 @@ JNIEXPORT void JNICALL Java_org_apache_gluten_shuffle_BoltShuffleWriterJniWrappe
     // Celeborn client use Celeborn Java API, so we need to pass the client to the C++ side.
     GLUTEN_CHECK(celebornPusher != nullptr, "Celeborn pusher cannot be null");
     jclass celebornPartitionPusherClass =
-        createGlobalClassReferenceOrError(env, "Lorg/apache/spark/shuffle/CelebornPartitionPusher;");
+        createGlobalClassReferenceOrError(env, "org/apache/spark/shuffle/CelebornPartitionPusher");
     jmethodID celebornPushPartitionDataMethod =
         getMethodIdOrError(env, celebornPartitionPusherClass, "pushPartitionData", "(I[BI)I");
     JavaVM* vm;
@@ -1097,8 +1096,10 @@ JNIEXPORT void JNICALL Java_org_apache_gluten_shuffle_BoltShuffleWriterJniWrappe
   }
 
   ShuffleWriterInfo shuffleWriterInfo;
-  shuffleWriterInfo.ParseFromArray(
-      (void*)env->GetByteArrayElements(shuffleWriterInfoProto, nullptr), env->GetArrayLength(shuffleWriterInfoProto));
+  {
+    auto safeArray = gluten::getByteArrayElementsSafe(env, shuffleWriterInfoProto);
+    shuffleWriterInfo.ParseFromArray(safeArray.elems(), safeArray.length());
+  }
   auto options = BoltShuffleWriterWrapper::getOptionsFromInfo(shuffleWriterInfo, rssClient);
   wholeStageIterator->addShuffleWriter(
       options, [ctx](const bytedance::bolt::shuffle::sparksql::ShuffleWriterMetrics& metrics) {
@@ -1134,8 +1135,10 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_shuffle_BoltShuffleReaderJniWrapp
 
   ShuffleReaderInfo shuffleReaderInfo;
 
-  shuffleReaderInfo.ParseFromArray(
-      (void*)env->GetByteArrayElements(shuffleReaderInfoProto, nullptr), env->GetArrayLength(shuffleReaderInfoProto));
+  {
+    auto safeArray = gluten::getByteArrayElementsSafe(env, shuffleReaderInfoProto);
+    shuffleReaderInfo.ParseFromArray(safeArray.elems(), safeArray.length());
+  }
 
   // TODO: Add coalesce option and maximum coalesced size.
   std::shared_ptr<arrow::Schema> schema =

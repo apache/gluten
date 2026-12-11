@@ -62,14 +62,14 @@ void BoltColumnarBatch::ensureFlattened() {
   flattened_ = true;
 }
 
-std::shared_ptr<ArrowSchema> BoltColumnarBatch::exportArrowSchema() {
+std::shared_ptr<ArrowSchema> BoltColumnarBatch::exportArrowSchema(bool) {
   auto out = std::make_shared<ArrowSchema>();
   ensureFlattened();
   bolt::exportToArrow(rowVector_, *out, ArrowUtils::getBridgeOptions());
   return out;
 }
 
-std::shared_ptr<ArrowArray> BoltColumnarBatch::exportArrowArray() {
+std::shared_ptr<ArrowArray> BoltColumnarBatch::exportArrowArray(bool) {
   auto out = std::make_shared<ArrowArray>();
   ensureFlattened();
   bolt::exportToArrow(rowVector_, *out, rowVector_->pool(), ArrowUtils::getBridgeOptions());
@@ -96,8 +96,13 @@ std::shared_ptr<BoltColumnarBatch> BoltColumnarBatch::from(
   if (cb->getType() == "bolt") {
     return std::dynamic_pointer_cast<BoltColumnarBatch>(cb);
   }
-  auto vp = bolt::importFromArrowAsOwner(
-      *cb->exportArrowSchema(), *cb->exportArrowArray(), ArrowUtils::getBridgeOptions(), pool);
+  auto options = ArrowUtils::getBridgeOptions();
+  // Arrow NullType columns contain no buffers. In Bolt's Arrow importer this option
+  // only changes UNKNOWN handling (including nested children): it materializes null
+  // constants before inspecting a validity buffer. Buffer layouts for other imported
+  // types are unchanged; the other IPC option branches belong to Arrow export.
+  options.exportToArrowIPC = true;
+  auto vp = bolt::importFromArrowAsOwner(*cb->exportArrowSchema(), *cb->exportArrowArray(), options, pool);
   return std::make_shared<BoltColumnarBatch>(std::dynamic_pointer_cast<bolt::RowVector>(vp));
 }
 

@@ -21,7 +21,7 @@ import org.apache.gluten.extension.columnar.transition.Transitions
 
 import org.apache.spark.sql.{AnalysisException, Dataset}
 import org.apache.spark.sql.delta.actions.{AddFile, FileAction}
-import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec}
+import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
 import org.apache.spark.sql.delta.files.{GlutenDeltaFileFormatWriter, TransactionalWrite}
 import org.apache.spark.sql.delta.hooks.AutoCompact
 import org.apache.spark.sql.delta.perf.{DeltaOptimizedWriterExec, GlutenDeltaOptimizedWriterExec}
@@ -31,10 +31,12 @@ import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.{MapType, TimestampNTZType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
 import scala.collection.mutable.ListBuffer
+import scala.util.control.NonFatal
 
 class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
   extends OptimisticTransaction(
@@ -48,6 +50,15 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       writeOptions: Option[DeltaOptions],
       isOptimize: Boolean,
       additionalConstraints: Seq[Constraint]): Seq[FileAction] = {
+    // Delta writes Parquet field IDs for both name and id column mapping, and Iceberg
+    // compatibility requires column mapping. The Velox writer drops field metadata, so its files
+    // would carry no field IDs, which Spark's reader rejects under id mapping.
+    if (metadata.columnMappingMode != NoMapping) {
+      logInfo(
+        "Parquet field IDs for column mapping are not written by the Velox writer; " +
+          "falling back to the vanilla Delta write path.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     hasWritten = true
 
     val spark = inputData.sparkSession
@@ -57,6 +68,22 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
 
     val (queryExecution, output, generatedColumnConstraints, trackFromData) =
       normalizeData(deltaLog, writeOptions, data)
+    // Arrow drops the timestamp metadata on direct map keys and values when the native
+    // Parquet writer imports its schema. Fall back until the writer preserves it (#13512).
+    val hasTimestampNtzMap = output.exists {
+      attribute =>
+        attribute.dataType.existsRecursively {
+          case MapType(keyType, valueType, _) =>
+            keyType == TimestampNTZType || valueType == TimestampNTZType
+          case _ => false
+        }
+    }
+    if (hasTimestampNtzMap) {
+      logInfo(
+        "The Velox Parquet writer loses TimestampNTZ types on map keys and values. " +
+          "Falling back to the vanilla Delta write path.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     // Use the track set from the transaction if set,
     // otherwise use the track set from `normalizeData()`.
     val trackIdentityHighWaterMarks = trackHighWaterMarks.getOrElse(trackFromData)
@@ -103,7 +130,14 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
         case aqe: AdaptiveSparkPlanExec =>
           assert(!aqe.isFinalPlan)
           aqe.copy(supportsColumnar = true)
-        case _ => Transitions.toBatchPlan(maybeCheckInvariants, VeloxBatchType)
+        case _ => Transitions.toBatchPlan(plan, VeloxBatchType)
+      }
+      // When every constraint is a top-level NOT NULL, check them on the Velox batches.
+      val nativeInvariantChecker =
+        GlutenDeltaInvariantChecker.create(empty2NullPlan.output, constraints)
+      val veloxPlan = nativeInvariantChecker match {
+        case Some(checker) => GlutenDeltaInvariantCheckerExec(toVeloxPlan(empty2NullPlan), checker)
+        case None => toVeloxPlan(maybeCheckInvariants)
       }
       // No need to plan optimized write if the write command is OPTIMIZE, which aims to produce
       // evenly-balanced data files already.
@@ -115,7 +149,6 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
           // We uniformly convert the query plan to a columnar plan. If
           // the further write operation turns out to be non-offload-able, the
           // columnar plan will be converted back to a row-based plan.
-          val veloxPlan = toVeloxPlan(maybeCheckInvariants)
           try {
             val glutenWriterExec =
               GlutenDeltaOptimizedWriterExec(veloxPlan, metadata.partitionColumns, deltaLog)
@@ -136,7 +169,6 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
               DeltaOptimizedWriterExec(maybeCheckInvariants, metadata.partitionColumns, deltaLog)
           }
         } else {
-          val veloxPlan = toVeloxPlan(maybeCheckInvariants)
           veloxPlan
         }
 
@@ -191,6 +223,9 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
         case InnerInvariantViolationException(violationException) =>
           // Pull an InvariantViolationException up to the top level if it was the root cause.
           throw violationException
+        // Native code that pulls the checked batches keeps only a violation's text.
+        case NonFatal(e) =>
+          throw GlutenDeltaInvariantChecker.findViolation(e).getOrElse(e)
       }
       statsTrackers.foreach {
         case tracker: BasicWriteJobStatsTracker =>

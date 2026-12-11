@@ -28,6 +28,7 @@ import org.apache.gluten.extension.columnar.rewrite.PullOutPreProject
 import org.apache.gluten.extension.columnar.transition.Convention
 import org.apache.gluten.extension.columnar.validator.{Validator, Validators}
 import org.apache.gluten.iterator.Iterators
+import org.apache.gluten.logging.LogLevelUtil
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.plan.PlanBuilder
 import org.apache.gluten.vectorized.{ColumnarBatchInIterator, ColumnarBatchOutIterator, NativePlanEvaluator}
@@ -39,26 +40,29 @@ import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Attribute, EmptyRow, Expression, Projection, SortOrder, SpecificInternalRow, UnsafeProjection}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, Complete, DeclarativeAggregate}
 import org.apache.spark.sql.catalyst.expressions.codegen.GenerateMutableProjection
-import org.apache.spark.sql.execution.{ColumnarCollapseTransformStages, LeafExecNode, ProjectExec, SparkPlan}
+import org.apache.spark.sql.execution.{ColumnarCollapseTransformStages, ColumnarInputAdapter, LeafExecNode, ProjectExec, SparkPlan}
 import org.apache.spark.sql.execution.aggregate.SortAggregateExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, WriteJobStatsTracker, WriteTaskStats, WriteTaskStatsTracker}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.vectorized.ColumnarBatch
-import org.apache.spark.util.{SerializableConfiguration, SparkDirectoryUtil, Utils}
+import org.apache.spark.task.TaskResources
+import org.apache.spark.util.{SparkDirectoryUtil, Utils}
 
 import com.google.common.collect.Lists
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 
 import java.util.UUID
-import java.util.concurrent.{Callable, Executors, Future, SynchronousQueue}
+import java.util.concurrent.{Callable, Executors, Future, SynchronousQueue, TimeUnit}
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable
 
 /** Gluten's stats tracker with vectorized aggregation inside to produce statistics efficiently. */
 private[stats] class GlutenDeltaJobStatsTracker(val delegate: DeltaJobStatisticsTracker)
-  extends WriteJobStatsTracker {
+  extends WriteJobStatsTracker
+  with Logging
+  with LogLevelUtil {
   import GlutenDeltaJobStatsTracker._
 
   @transient private val hadoopConf: Configuration = {
@@ -71,13 +75,27 @@ private[stats] class GlutenDeltaJobStatsTracker(val delegate: DeltaJobStatistics
   private val dataCols = delegate.dataCols
   private val statsColExpr = delegate.statsColExpr
 
-  private val srlHadoopConf = new SerializableConfiguration(hadoopConf)
   private val rootUri = path.getFileSystem(hadoopConf).makeQualified(path).toUri
 
   override def newTaskInstance(): WriteTaskStatsTracker = {
-    val rootPath = new Path(rootUri)
-    val hadoopConf = srlHadoopConf.value
-    new GlutenDeltaTaskStatsTracker(dataCols, statsColExpr, rootPath, hadoopConf)
+    val aggregates = statsColExpr.collect {
+      case ae: AggregateExpression if ae.aggregateFunction.isInstanceOf[DeclarativeAggregate] =>
+        assert(ae.mode == Complete)
+        ae
+    }
+    val plan = createStatsPlan(dataCols, aggregates)
+    plan match {
+      case WholeStageTransformer(child: TransformSupport, _) if supportsNativeStats(child) =>
+        if (Utils.isTesting) {
+          statsPlanObserver.foreach(_(new Path(rootUri), child))
+        }
+        new GlutenDeltaTaskStatsTracker(statsColExpr, aggregates, child)
+      case _ =>
+        logOnLevel(
+          GlutenConfig.get.validationLogLevel,
+          GlutenDeltaJobStatsFallbackTracker.fallbackMessage(plan))
+        new GlutenDeltaJobStatsFallbackTracker(delegate).newTaskInstance()
+    }
   }
 
   override def processStats(stats: Seq[WriteTaskStats], jobCommitTime: Long): Unit = {
@@ -89,7 +107,9 @@ object GlutenDeltaJobStatsTracker extends Logging {
   private val statsPlanObserverLock = new Object
   @volatile private var statsPlanObserver: Option[(Path, SparkPlan) => Unit] = None
 
-  /** Observes task-local statistics plans in local-mode tests; callbacks run on task threads. */
+  /**
+   * Observes task-local native statistics plans in local-mode tests; callbacks run on task threads.
+   */
   private[delta] def withStatsPlanObserver[T](observer: (Path, SparkPlan) => Unit)(f: => T): T =
     statsPlanObserverLock.synchronized {
       require(Utils.isTesting, "Statistics plan observation is only available in tests")
@@ -115,12 +135,46 @@ object GlutenDeltaJobStatsTracker extends Logging {
       new GlutenDeltaJobStatsFallbackTracker(tracker)
   }
 
+  private def createStatsPlan(
+      dataCols: Seq[Attribute],
+      aggregates: Seq[AggregateExpression]): SparkPlan = {
+    val statsAttrs = aggregates.flatMap(_.aggregateFunction.aggBufferAttributes)
+    val statsResultAttrs = aggregates.flatMap(_.aggregateFunction.inputAggBufferAttributes)
+    val aggOp = SortAggregateExec(
+      None,
+      isStreaming = false,
+      None,
+      Seq.empty,
+      aggregates,
+      statsAttrs,
+      0,
+      statsResultAttrs,
+      StatisticsInputNode(dataCols)
+    )
+    val projOp = ProjectExec(statsResultAttrs, aggOp)
+    val offloads = Seq(OffloadOthers()).map(_.toStrcitRule())
+    val validatorBuilder: GlutenConfig => Validator = conf =>
+      Validators.newValidator(conf, offloads)
+    val config = GlutenConfig.get
+    val transformRule =
+      HeuristicTransform.WithRewrites(validatorBuilder(config), Seq(PullOutPreProject), offloads)
+    ColumnarCollapseTransformStages(config)(transformRule(projOp))
+  }
+
+  private def supportsNativeStats(plan: SparkPlan): Boolean = {
+    // A native root can still have a Spark aggregate behind an input adapter. The local
+    // evaluator consumes the original data batches, not the output of such a Spark subtree.
+    !plan.exists {
+      case _: TransformSupport | _: ColumnarInputAdapter | _: StatisticsInputNode => false
+      case _ => true
+    }
+  }
+
   /** A columnar-based statistics collection for Gluten + Delta Lake. */
   private class GlutenDeltaTaskStatsTracker(
-      dataCols: Seq[Attribute],
       statsColExpr: Expression,
-      rootPath: Path,
-      hadoopConf: Configuration)
+      aggregates: Seq[AggregateExpression],
+      wholeStageTransformer: TransformSupport)
     extends WriteTaskStatsTracker {
     // We use one single thread to ensure the statistic files are written in serial.
     // Do not increase the thread number, otherwise sanity will not be guaranteed.
@@ -130,11 +184,6 @@ object GlutenDeltaJobStatsTracker extends Logging {
       Map.empty[String, String].asJava)
     private val c2r = new VeloxColumnarToRowExec.Converter(new SQLMetric("convertTime"))
     private val inputBatchQueue = new SynchronousQueue[Option[ColumnarBatch]]()
-    private val aggregates: Seq[AggregateExpression] = statsColExpr.collect {
-      case ae: AggregateExpression if ae.aggregateFunction.isInstanceOf[DeclarativeAggregate] =>
-        assert(ae.mode == Complete)
-        ae
-    }
     private val declarativeAggregates: Seq[DeclarativeAggregate] = aggregates.map {
       ae => ae.aggregateFunction.asInstanceOf[DeclarativeAggregate]
     }
@@ -158,38 +207,7 @@ object GlutenDeltaJobStatsTracker extends Logging {
       inputSchema = aggBufferAttrs
     )
     private val taskContext = TaskContext.get()
-    private val statsAttrs = aggregates.flatMap(_.aggregateFunction.aggBufferAttributes)
-    private val statsResultAttrs = aggregates.flatMap(_.aggregateFunction.inputAggBufferAttributes)
     private val veloxAggTask: ColumnarBatchOutIterator = {
-      val inputNode = StatisticsInputNode(dataCols)
-      val aggOp = SortAggregateExec(
-        None,
-        isStreaming = false,
-        None,
-        Seq.empty,
-        aggregates,
-        statsAttrs,
-        0,
-        statsResultAttrs,
-        inputNode
-      )
-      val projOp = ProjectExec(statsResultAttrs, aggOp)
-      // Invoke the legacy transform rule to get a local Velox aggregation query plan.
-      val offloads = Seq(OffloadOthers()).map(_.toStrcitRule())
-      val validatorBuilder: GlutenConfig => Validator = conf =>
-        Validators.newValidator(conf, offloads)
-      val rewrites = Seq(PullOutPreProject)
-      val config = GlutenConfig.get
-      val transformRule =
-        HeuristicTransform.WithRewrites(validatorBuilder(config), rewrites, offloads)
-      val veloxTransformer = transformRule(projOp)
-      val wholeStageTransformer = ColumnarCollapseTransformStages(config)(veloxTransformer)
-        .asInstanceOf[WholeStageTransformer]
-        .child
-        .asInstanceOf[TransformSupport]
-      if (Utils.isTesting) {
-        statsPlanObserver.foreach(_(rootPath, wholeStageTransformer))
-      }
       val substraitContext = new SubstraitContext
       TransformerState.enterValidation
       val transformedNode =
@@ -223,6 +241,33 @@ object GlutenDeltaJobStatsTracker extends Logging {
     private var currentPath: String = _
     private var currentJsonFuture: Future[String] = _
 
+    // Registered after TaskResources, so Spark's reverse listener order stops the worker first.
+    // A recycler holds the registry lock, which the worker may need to wrap its output batch.
+    taskContext.addTaskCompletionListener[Unit] {
+      _ =>
+        Option(currentJsonFuture).foreach(_.cancel(true))
+        resultThreadRunner.shutdownNow()
+        var interrupted = false
+        try {
+          while (!resultThreadRunner.isTerminated) {
+            try {
+              resultThreadRunner.awaitTermination(Long.MaxValue, TimeUnit.NANOSECONDS)
+            } catch {
+              case _: InterruptedException => interrupted = true
+            }
+          }
+          try {
+            veloxAggTask.close()
+          } finally {
+            c2r.close()
+          }
+        } finally {
+          if (interrupted) {
+            Thread.currentThread().interrupt()
+          }
+        }
+    }
+
     override def newPartition(partitionValues: InternalRow): Unit = {}
 
     override def newFile(filePath: String): Unit = {
@@ -235,44 +280,48 @@ object GlutenDeltaJobStatsTracker extends Logging {
         override def call(): String = {
           Thread.currentThread().setName(resultThreadName)
           TaskContext.setTaskContext(taskContext)
-          val outBatches = veloxAggTask.asScala.toSeq
-          val row: InternalRow = if (outBatches.isEmpty) {
-            // No input was received. Returns the default aggregation values.
-            emptyRow
-          } else {
-            assert(outBatches.size == 1)
-            val batch = outBatches.head
-            val rows = c2r.toRowIterator(batch).toSeq
-            assert(
-              rows.size == 1,
-              "Only one single output row is expected from the global aggregation.")
-            batch.close()
-            rows.head
+          try {
+            val batch = if (veloxAggTask.hasNext) Some(veloxAggTask.next()) else None
+            try {
+              val row: InternalRow = batch match {
+                case None =>
+                  // No input was received. Returns the default aggregation values.
+                  emptyRow
+                case Some(output) =>
+                  assert(!veloxAggTask.hasNext)
+                  val rows = c2r.toRowIterator(output).toSeq
+                  assert(
+                    rows.size == 1,
+                    "Only one single output row is expected from the global aggregation.")
+                  rows.head
+              }
+              getStats(row).getString(0)
+            } finally {
+              batch.foreach(_.close())
+            }
+          } finally {
+            TaskContext.unset()
           }
-          val jsonStats = getStats(row).getString(0)
-          jsonStats
         }
         currentPath = filePath
       })
     }
 
-    override def closeFile(filePath: String): Unit = {
-      def signalEoS(): Unit = {
-        while (true) {
-          if (currentJsonFuture.isDone) {
-            currentJsonFuture.get()
-            // The future should be an error since we haven't signaled EoS yet.
-            throw new IllegalStateException("Unreachable code.")
-          }
-          val queued = inputBatchQueue.offer(None, 500, java.util.concurrent.TimeUnit.MILLISECONDS)
-          if (queued) {
-            // The future should be done after we signal EoS.
-            return
-          }
+    private def enqueueInput(batch: Option[ColumnarBatch]): Unit = {
+      while (true) {
+        if (currentJsonFuture.isDone) {
+          currentJsonFuture.get()
+          throw new IllegalStateException("Statistics worker finished before receiving all input.")
+        }
+        if (inputBatchQueue.offer(batch, 500, TimeUnit.MILLISECONDS)) {
+          return
         }
       }
+    }
+
+    override def closeFile(filePath: String): Unit = {
       assert(filePath == currentPath)
-      signalEoS()
+      enqueueInput(None)
       val fileName = new Path(filePath).getName
       val json = currentJsonFuture.get()
       resultJsonMap(fileName) = json
@@ -288,7 +337,15 @@ object GlutenDeltaJobStatsTracker extends Logging {
           // Counts up the reference count for the batch since it
           // will be consumed by Velox aggregation task asynchronously.
           ColumnarBatches.retain(batch)
-          inputBatchQueue.put(Some(batch))
+          var transferred = false
+          try {
+            enqueueInput(Some(batch))
+            transferred = true
+          } finally {
+            if (!transferred) {
+              batch.close()
+            }
+          }
       }
     }
 
@@ -299,12 +356,17 @@ object GlutenDeltaJobStatsTracker extends Logging {
     }
 
     private def newIteratorFromInputQueue(): ColumnarBatchInIterator = {
+      var batch: ColumnarBatch = null
+      TaskResources.addRecycler("GlutenDeltaStatsBufferedInput", 100) {
+        if (batch != null) {
+          batch.close()
+          batch = null
+        }
+      }
       val itr = new ColumnarBatchInIterator(
         BackendsApiManager.getBackendName,
         Iterators
           .wrap(new Iterator[ColumnarBatch] {
-            private var batch: ColumnarBatch = _
-
             override def hasNext: Boolean = {
               assert(batch == null)
               while (!Thread.currentThread().isInterrupted) {

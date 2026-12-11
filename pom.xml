@@ -24,7 +24,7 @@
   </parent>
   <groupId>org.apache.gluten</groupId>
   <artifactId>gluten-parent</artifactId>
-  <version>1.8.0-SNAPSHOT</version>
+  <version>1.9.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Gluten Parent Pom</name>
@@ -131,8 +131,9 @@
     <fasterxml.version>2.22.3</fasterxml.version>
     <fasterxml.annotations.version>${fasterxml.version}</fasterxml.annotations.version>
     <junit.version>4.13.1</junit.version>
-    <!-- Maven version for build/mvn wrapper script -->
+    <!-- Update both build/mvn pins together using Apache's published -bin.tar.gz.sha512. -->
     <maven.version>3.9.16</maven.version>
+    <maven.dist.sha512>831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6</maven.dist.sha512>
     <junit5.version>5.11.4</junit5.version>
     <flexmark.version>0.62.2</flexmark.version>
 
@@ -201,6 +202,9 @@
       -Dfile.encoding=UTF-8
     </extraJavaTestArgs>
     <log4j.conf>file:src/test/resources/log4j2.properties</log4j.conf>
+    <!-- Java executable for ScalaTest forks; empty means the JDK running Maven. CI points
+         it at .github/workflows/util/parallel-ut/record-fork.sh to run suites in parallel. -->
+    <scalatest.jvm/>
   </properties>
 
   <dependencyManagement>
@@ -209,6 +213,11 @@
         <groupId>com.github.ben-manes.caffeine</groupId>
         <artifactId>caffeine</artifactId>
         <version>${caffeine.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.google.guava</groupId>
+        <artifactId>guava</artifactId>
+        <version>${guava.version}</version>
       </dependency>
       <dependency>
         <groupId>org.apache.spark</groupId>
@@ -623,6 +632,7 @@
             <testFailureIgnore>${maven.test.failure.ignore}</testFailureIgnore>
             <junitxml>.</junitxml>
             <argLine>${argLine} ${extraJavaTestArgs}</argLine>
+            <jvm>${scalatest.jvm}</jvm>
             <systemProperties>
               <log4j.configurationFile>${log4j.conf}</log4j.configurationFile>
             </systemProperties>
@@ -1972,6 +1982,9 @@
       <activation>
         <activeByDefault>false</activeByDefault>
       </activation>
+      <modules>
+        <module>gluten-lance</module>
+      </modules>
       <build>
         <plugins>
           <plugin>

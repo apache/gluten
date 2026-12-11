@@ -170,6 +170,7 @@ set(VELOX_SRCS
     jni/JniFileSystem.cc
     jni/JniUdf.cc
     jni/JniHashTable.cc
+    jni/VeloxInputIterator.cc
     memory/BufferOutputStream.cc
     memory/VeloxColumnarBatch.cc
     memory/VeloxMemoryManager.cc
@@ -177,10 +178,11 @@ set(VELOX_SRCS
     operators/functions/delta/DeltaBitmapAggregator.cc
     operators/functions/overlay/GetMapValue.cc
     operators/functions/overlay/RegisterFunctionOverlay.cc
+    operators/functions/IncrementMetricFunction.cc
     operators/functions/RowConstructorWithNull.cc
     operators/functions/SparkExprToSubfieldFilterParser.cc
     operators/plannodes/RowVectorStream.cc
-    operators/hashjoin/HashTableBuilder.cc
+    operators/hashjoin/HashTableTaskBuilder.cc
     operators/hashjoin/HashTableSerializer.cc
     operators/reader/FileReaderIterator.cc
     operators/reader/ParquetReaderIterator.cc
@@ -230,6 +232,7 @@ if(ENABLE_GPU)
     APPEND
     VELOX_SRCS
     cudf/CudfPlanValidator.cc
+    cudf/CudfFunctions.cc
     cudf/GpuLock.cc
     operators/plannodes/CudfVectorStream.cc
     shuffle/VeloxGpuAsyncShuffleReader.cc
@@ -277,6 +280,14 @@ if(ENABLE_GLUTEN_VCPKG AND NOT CMAKE_SYSTEM_NAME MATCHES "Darwin")
   # Hide some symbols to avoid conflict.
   target_link_options(
     velox PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/symbols.map)
+endif()
+if(NOT CMAKE_SYSTEM_NAME MATCHES "Darwin")
+  # Bind intra-library function references locally. libvelox exports every
+  # facebook::velox::* / gluten::* symbol, so without this each call from one
+  # Velox function to another exported (non-inlined) one goes through a PLT stub
+  # (e.g. DecodedVector::isNullAt@plt). Functions only: data symbols (static
+  # locals, STB_GNU_UNIQUE) keep normal interposition semantics.
+  target_link_options(velox PRIVATE -Wl,-Bsymbolic-functions)
 endif()
 if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
   # Make libvelox.dylib own the Velox mono archive. Test utilities can then
@@ -377,11 +388,16 @@ if(BUILD_TESTS)
     INTERFACE facebook::velox::vector_fuzzer_util
               facebook::velox::constrained_vector_generator)
   import_library(
+    facebook::velox::local_exchange_source
+    ${VELOX_BUILD_PATH}/velox/exec/tests/utils/libvelox_local_exchange_source.a)
+  import_library(
     facebook::velox::exec_test_lib
     ${VELOX_BUILD_PATH}/velox/exec/tests/utils/libvelox_exec_test_lib.a)
   target_link_libraries(
     facebook::velox::exec_test_lib
-    INTERFACE facebook::velox::vector_test_lib facebook::velox::vector_fuzzer
+    INTERFACE facebook::velox::local_exchange_source
+              facebook::velox::vector_test_lib
+              facebook::velox::vector_fuzzer
               facebook::velox::dwio_common_test
               facebook::velox::file_test_utils)
   set(GLUTEN_VELOX_TEST_LIBRARIES facebook::velox::exec_test_lib)

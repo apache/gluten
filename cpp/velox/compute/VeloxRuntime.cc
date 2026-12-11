@@ -17,6 +17,8 @@
 
 #include "VeloxRuntime.h"
 
+#include <arrow/c/bridge.h>
+#include <arrow/c/helpers.h>
 #include <operators/plannodes/RowVectorStream.h>
 
 #include <algorithm>
@@ -41,6 +43,7 @@
 #include "utils/VeloxArrowUtils.h"
 #include "utils/VeloxWholeStageDumper.h"
 #include "velox/common/process/StackTrace.h"
+#include "velox/vector/arrow/Bridge.h"
 
 DECLARE_bool(velox_exception_user_stacktrace_enabled);
 DECLARE_bool(velox_memory_use_hugepages);
@@ -64,6 +67,10 @@ DECLARE_bool(velox_memory_pool_capacity_transfer_across_tasks);
 
 #ifdef GLUTEN_ENABLE_GPU
 #include "operators/serializer/VeloxGpuColumnarBatchSerializer.h"
+#endif
+
+#ifdef ENABLE_KAFKA
+#include "operators/reader/KafkaSplitInfo.h"
 #endif
 
 using namespace facebook;
@@ -391,22 +398,27 @@ void VeloxRuntime::parsePlan(const uint8_t* data, int32_t size) {
 }
 
 void VeloxRuntime::parseSplitInfo(const uint8_t* data, int32_t size, int32_t splitIndex) {
+  auto splitInfo = VeloxPlanConverter::parseSplitInfo(veloxCfg_.get(), data, size);
   if (debugModeEnabled_ || dumper_ != nullptr) {
+    std::string_view splitType = "ReadRel.LocalFiles";
+#ifdef ENABLE_KAFKA
+    if (std::dynamic_pointer_cast<KafkaSplitInfo>(splitInfo)) {
+      splitType = "ReadRel.ExtensionTable";
+    }
+#endif
     try {
-      auto splitJson = substraitFromPbToJson("ReadRel.LocalFiles", data, size);
+      auto splitJson = substraitFromPbToJson(splitType, data, size);
       if (dumper_ != nullptr) {
         dumper_->dumpInputSplit(splitIndex, splitJson);
       }
       LOG_IF(INFO, debugModeEnabled_ && taskInfo_.has_value())
-          << std::string(50, '#') << " received substrait::ReadRel.LocalFiles: " << taskInfo_.value() << std::endl
+          << std::string(50, '#') << " received substrait::" << splitType << ": " << taskInfo_.value() << std::endl
           << splitJson;
     } catch (const std::exception& e) {
-      LOG(WARNING) << "Error converting substrait::ReadRel.LocalFiles to JSON: " << e.what();
+      LOG(WARNING) << "Error converting substrait::" << splitType << " to JSON: " << e.what();
     }
   }
-  ::substrait::ReadRel_LocalFiles localFile;
-  GLUTEN_CHECK(parseProtobuf(data, size, &localFile) == true, "Parse substrait plan failed");
-  localFiles_.push_back(localFile);
+  scanSplitInfos_.emplace_back(std::move(splitInfo));
 }
 
 void VeloxRuntime::getInfoAndIds(
@@ -444,7 +456,7 @@ std::string VeloxRuntime::planString(bool details, const std::unordered_map<std:
   auto veloxMemoryPool = gluten::defaultLeafVeloxMemoryPool();
   VeloxPlanConverter veloxPlanConverter(
       veloxMemoryPool.get(), veloxCfg_.get(), {}, connectorIds_, std::nullopt, std::nullopt, true);
-  auto veloxPlan = veloxPlanConverter.toVeloxPlan(substraitPlan_, localFiles_);
+  auto veloxPlan = veloxPlanConverter.toVeloxPlan(substraitPlan_, {});
   return veloxPlan->toString(details, true);
 }
 
@@ -466,7 +478,7 @@ std::shared_ptr<ResultIterator> VeloxRuntime::createResultIterator(
       connectorIds_,
       *localWriteFilesTempPath(),
       *localWriteFileName());
-  veloxPlan_ = veloxPlanConverter.toVeloxPlan(substraitPlan_, std::move(localFiles_));
+  veloxPlan_ = veloxPlanConverter.toVeloxPlanWithSplitInfos(substraitPlan_, std::move(scanSplitInfos_));
   LOG_IF(INFO, debugModeEnabled_ && taskInfo_.has_value())
       << "############### Velox plan for task " << taskInfo_.value() << " ###############" << std::endl
       << veloxPlan_->toString(true, true);
@@ -630,6 +642,16 @@ std::shared_ptr<ShuffleReader> VeloxRuntime::createShuffleReader(
     std::shared_ptr<arrow::Schema> schema,
     const std::shared_ptr<ShuffleReaderOptions>& options) {
   return std::make_shared<gluten::VeloxShuffleReader>(schema, memoryManager(), options);
+}
+
+std::shared_ptr<ShuffleReader> VeloxRuntime::createShuffleReader(
+    ArrowSchema* schema,
+    const std::shared_ptr<ShuffleReaderOptions>& options) {
+  // Arrow C++ drops field metadata on map keys and values during schema import.
+  const auto release = folly::makeGuard([&] { ArrowSchemaRelease(schema); });
+  auto rowType = velox::asRowType(velox::importFromArrow(*schema));
+  GLUTEN_ASSIGN_OR_THROW(auto imported, arrow::ImportSchema(schema));
+  return std::make_shared<VeloxShuffleReader>(imported, memoryManager(), options, std::move(rowType));
 }
 
 std::unique_ptr<ColumnarBatchSerializer> VeloxRuntime::createColumnarBatchSerializer(struct ArrowSchema* cSchema) {

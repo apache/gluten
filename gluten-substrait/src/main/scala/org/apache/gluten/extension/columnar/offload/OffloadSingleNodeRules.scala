@@ -33,7 +33,7 @@ import org.apache.spark.sql.execution.datasources.WriteFilesExec
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.exchange.{BroadcastExchangeExec, ShuffleExchangeExec}
 import org.apache.spark.sql.execution.joins._
-import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, BatchEvalPythonExec, EvalPythonExecTransformer}
+import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, ArrowEvalPythonUDTFShim, BatchEvalPythonExec, EvalPythonExecTransformer}
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer
 
@@ -75,17 +75,7 @@ case class OffloadJoin() extends OffloadSingleNode with LogLevelUtil {
             right,
             plan.isSkewJoin)
       case plan: SortMergeJoinExec =>
-        val left = plan.left
-        val right = plan.right
-        BackendsApiManager.getSparkPlanExecApiInstance
-          .genSortMergeJoinExecTransformer(
-            plan.leftKeys,
-            plan.rightKeys,
-            plan.joinType,
-            plan.condition,
-            left,
-            right,
-            plan.isSkewJoin)
+        BackendsApiManager.getSparkPlanExecApiInstance.genSortMergeJoinExecTransformer(plan)
       case plan: BroadcastHashJoinExec =>
         val left = plan.left
         val right = plan.right
@@ -311,8 +301,14 @@ object OffloadOthers {
               child,
               plan.evalType)
           }
+        case plan @ ArrowEvalPythonUDTFShim(_, _, _, _, _)
+            if BackendsApiManager.getSettings.supportColumnarArrowUdf() &&
+              GlutenConfig.get.enableColumnarArrowUDF =>
+          BackendsApiManager.getSparkPlanExecApiInstance.createColumnarArrowEvalPythonUDTFExec(plan)
         case plan: RangeExec =>
           ColumnarRangeBaseExec.from(plan)
+        case plan if SparkShimLoader.getSparkShims.isOneRowRelationExec(plan) =>
+          BackendsApiManager.getSparkPlanExecApiInstance.genOneRowRelationExecTransformer(plan)
         case plan: SampleExec =>
           val child = plan.child
           BackendsApiManager.getSparkPlanExecApiInstance.genSampleExecTransformer(
