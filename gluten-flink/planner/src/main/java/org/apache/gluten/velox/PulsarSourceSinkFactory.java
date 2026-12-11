@@ -24,12 +24,17 @@ import org.apache.gluten.util.ReflectUtils;
 
 import io.github.zhztheplayer.velox4j.connector.PulsarConnectorSplit;
 import io.github.zhztheplayer.velox4j.connector.PulsarTableHandle;
+import io.github.zhztheplayer.velox4j.plan.PlanNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
 import io.github.zhztheplayer.velox4j.plan.TableScanNode;
+import io.github.zhztheplayer.velox4j.plan.TableScanWithWatermarkNode;
+import io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec;
 import io.github.zhztheplayer.velox4j.type.RowType;
 
+import org.apache.flink.api.connector.source.Boundedness;
 import org.apache.flink.api.connector.source.Source;
 import org.apache.flink.api.dag.Transformation;
+import org.apache.flink.streaming.api.operators.StreamSource;
 import org.apache.flink.streaming.api.transformations.LegacySourceTransformation;
 import org.apache.flink.streaming.api.transformations.SourceTransformation;
 import org.apache.flink.table.connector.format.DecodingFormat;
@@ -52,12 +57,20 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
 
   private static final String CONNECTOR_ID = "connector-pulsar";
 
-  @SuppressWarnings("rawtypes")
+  @SuppressWarnings({"rawtypes", "unchecked"})
   @Override
   public boolean match(Transformation<RowData> transformation) {
+    // Official / FLIP-27 PulsarSource uses SourceTransformation.
     if (transformation instanceof SourceTransformation) {
       Source source = ((SourceTransformation) transformation).getSource();
       return isPulsarSource(source);
+    }
+    // flink-connector-pulsar-sn uses SourceFunctionProvider -> LegacySourceTransformation with
+    // FlinkPulsarSource (and SupportsWatermarkPushDown on PulsarDynamicTableSource).
+    if (transformation instanceof LegacySourceTransformation) {
+      StreamSource<?, ?> streamSource =
+          ((LegacySourceTransformation<RowData>) transformation).getOperator();
+      return isPulsarSource(streamSource.getUserFunction());
     }
     return false;
   }
@@ -71,11 +84,11 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
             LogicalTypeConverter.toVLType(
                 ((InternalTypeInfo<?>) transformation.getOutputType()).toLogicalType());
     try {
-      ScanTableSource tableSource =
-          (ScanTableSource) parameters.get(ScanTableSource.class.getName());
-      SourceTransformation sourceTransformation = (SourceTransformation) transformation;
-      Source source = sourceTransformation.getSource();
-      Map<String, String> pulsarTableParameters = buildTableParameters(tableSource, source);
+      Object tableSource = parameters.get(ScanTableSource.class.getName());
+      Optional<WatermarkPushDownSpec> watermarkPushDownSpec =
+          (Optional<WatermarkPushDownSpec>) parameters.get("watermarkPushDownSpec");
+      Object runtimeSource = resolveRuntimeSource(transformation);
+      Map<String, String> pulsarTableParameters = buildTableParameters(tableSource, runtimeSource);
       String topic = required(pulsarTableParameters, "topic");
       String serviceUrl = required(pulsarTableParameters, "service.url");
       String subscriptionName = required(pulsarTableParameters, "subscription.name");
@@ -86,8 +99,13 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
           new PulsarTableHandle(CONNECTOR_ID, topic, outputType, pulsarTableParameters);
       PulsarConnectorSplit connectorSplit =
           new PulsarConnectorSplit(CONNECTOR_ID, serviceUrl, topic, subscriptionName, format);
-      TableScanNode pulsarScan =
-          new TableScanNode(planId, outputType, pulsarTableHandle, List.of());
+      // Mirror KafkaSourceSinkFactory: when Flink pushed WatermarkPushDownSpec (e.g. pulsar-sn),
+      // emit TableScanWithWatermarkNode so Velox WatermarkSource owns watermark / idle status.
+      PlanNode pulsarScan =
+          watermarkPushDownSpec != null && watermarkPushDownSpec.isPresent()
+              ? new TableScanWithWatermarkNode(
+                  planId, outputType, pulsarTableHandle, List.of(), watermarkPushDownSpec.get())
+              : new TableScanNode(planId, outputType, pulsarTableHandle, List.of());
       GlutenStreamSource sourceOp =
           new GlutenStreamSource(
               new GlutenSourceFunction(
@@ -98,11 +116,11 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
                   RowData.class),
               "PulsarSource");
       return new LegacySourceTransformation<RowData>(
-          sourceTransformation.getName(),
+          transformation.getName(),
           sourceOp,
           transformation.getOutputType(),
-          sourceTransformation.getParallelism(),
-          sourceTransformation.getBoundedness(),
+          transformation.getParallelism(),
+          resolveBoundedness(transformation),
           false);
     } catch (Exception e) {
       throw new FlinkRuntimeException(e);
@@ -183,11 +201,36 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
     return isPulsarSource(source, 0);
   }
 
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static Object resolveRuntimeSource(Transformation<RowData> transformation) {
+    if (transformation instanceof SourceTransformation) {
+      return ((SourceTransformation) transformation).getSource();
+    }
+    if (transformation instanceof LegacySourceTransformation) {
+      return ((LegacySourceTransformation<RowData>) transformation).getOperator().getUserFunction();
+    }
+    throw new FlinkRuntimeException(
+        "Unsupported Pulsar transformation: " + transformation.getClass().getName());
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static Boundedness resolveBoundedness(Transformation<RowData> transformation) {
+    if (transformation instanceof SourceTransformation) {
+      return ((SourceTransformation) transformation).getBoundedness();
+    }
+    if (transformation instanceof LegacySourceTransformation) {
+      return ((LegacySourceTransformation<RowData>) transformation).getBoundedness();
+    }
+    return Boundedness.CONTINUOUS_UNBOUNDED;
+  }
+
   private static boolean isPulsarSource(Object source, int depth) {
     if (source == null || depth > 3) {
       return false;
     }
-    if (source.getClass().getSimpleName().equals("PulsarSource")) {
+    String simpleName = source.getClass().getSimpleName();
+    // FLIP-27 PulsarSource, or pulsar-sn FlinkPulsarSource (SourceFunction).
+    if (simpleName.equals("PulsarSource") || simpleName.equals("FlinkPulsarSource")) {
       return true;
     }
     // Check wrapped source fields (e.g. Flink wraps PulsarSource in a SourceReaderContext wrapper)
