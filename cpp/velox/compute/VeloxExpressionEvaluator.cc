@@ -25,13 +25,16 @@
 #include "substrait/SubstraitToVeloxExpr.h"
 #include "substrait/extended_expression.pb.h"
 #include "utils/Exception.h"
+#include "velox/vector/LazyVector.h"
 
 namespace gluten {
 using namespace facebook::velox;
 
 namespace {
 
-void validateScalarExpression(const ::substrait::Expression& expression) {
+void validateScalarExpression(
+    const ::substrait::Expression& expression,
+    const std::unordered_map<uint64_t, std::string>& functions) {
   switch (expression.rex_type_case()) {
     case ::substrait::Expression::kLiteral:
       return;
@@ -49,30 +52,50 @@ void validateScalarExpression(const ::substrait::Expression& expression) {
         segment = &segment->struct_field().child();
       }
     }
-    case ::substrait::Expression::kScalarFunction:
-      GLUTEN_CHECK(expression.scalar_function().args_size() == 0, "Deprecated scalar function args are not supported");
-      GLUTEN_CHECK(expression.scalar_function().options_size() == 0, "Scalar function options are not supported");
-      for (const auto& argument : expression.scalar_function().arguments()) {
+    case ::substrait::Expression::kScalarFunction: {
+      const auto& function = expression.scalar_function();
+      GLUTEN_CHECK(function.args_size() == 0, "Deprecated scalar function args are not supported");
+      GLUTEN_CHECK(function.options_size() == 0, "Scalar function options are not supported");
+      for (const auto& argument : function.arguments()) {
         GLUTEN_CHECK(argument.has_value(), "Only scalar value arguments are supported");
-        validateScalarExpression(argument.value());
+        validateScalarExpression(argument.value(), functions);
+      }
+      // These converter-only forms assume trusted argument shapes.
+      const auto name = SubstraitParser::findVeloxFunction(functions, function.function_reference());
+      if (name == "lambdafunction") {
+        GLUTEN_CHECK(function.arguments_size() > 1, "Lambda functions require a body and at least one parameter");
+        for (int i = 1; i < function.arguments_size(); ++i) {
+          const auto& parameter = function.arguments(i).value();
+          GLUTEN_CHECK(
+              parameter.has_scalar_function() &&
+                  SubstraitParser::findVeloxFunction(functions, parameter.scalar_function().function_reference()) ==
+                      "namedlambdavariable",
+              "Lambda parameters must be named lambda variables");
+        }
+      } else if (name == "namedlambdavariable") {
+        GLUTEN_CHECK(
+            function.arguments_size() == 1 && function.arguments(0).value().has_literal() &&
+                function.arguments(0).value().literal().has_string(),
+            "Named lambda variables require exactly one string literal");
       }
       return;
+    }
     case ::substrait::Expression::kCast:
-      validateScalarExpression(expression.cast().input());
+      validateScalarExpression(expression.cast().input(), functions);
       return;
     case ::substrait::Expression::kIfThen:
       for (const auto& branch : expression.if_then().ifs()) {
-        validateScalarExpression(branch.if_());
-        validateScalarExpression(branch.then());
+        validateScalarExpression(branch.if_(), functions);
+        validateScalarExpression(branch.then(), functions);
       }
       if (expression.if_then().has_else_()) {
-        validateScalarExpression(expression.if_then().else_());
+        validateScalarExpression(expression.if_then().else_(), functions);
       }
       return;
     case ::substrait::Expression::kSingularOrList:
-      validateScalarExpression(expression.singular_or_list().value());
+      validateScalarExpression(expression.singular_or_list().value(), functions);
       for (const auto& option : expression.singular_or_list().options()) {
-        validateScalarExpression(option);
+        validateScalarExpression(option, functions);
       }
       return;
     default:
@@ -109,8 +132,6 @@ VeloxExpressionEvaluator::VeloxExpressionEvaluator(
   GLUTEN_CHECK(!reference.output_names(0).empty(), "Output name must not be empty");
   GLUTEN_CHECK(
       !expression.advanced_extensions().has_enhancement(), "ExtendedExpression enhancements are not supported");
-  validateScalarExpression(reference.expression());
-
   std::unordered_map<uint64_t, std::string> functions;
   for (const auto& extension : expression.extensions()) {
     GLUTEN_CHECK(extension.has_extension_function(), "Only scalar function extensions are supported");
@@ -122,6 +143,7 @@ VeloxExpressionEvaluator::VeloxExpressionEvaluator(
         functions.emplace(function.function_anchor(), function.name()).second,
         fmt::format("Duplicate function extension anchor: {}", function.function_anchor()));
   }
+  validateScalarExpression(reference.expression(), functions);
   auto inputTypes = SubstraitParser::parseNamedStruct(expression.base_schema());
   auto inputNames = SubstraitParser::makeNames("input", inputTypes.size());
   inputType_ = ROW(std::move(inputNames), std::move(inputTypes));
@@ -171,6 +193,9 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     GLUTEN_CHECK(
         column->size() >= row->size(),
         fmt::format("Input column {} contains too few rows: expected {}, got {}", i, row->size(), column->size()));
+    if (row->size() > 0 && isLazyNotLoaded(*column)) {
+      LazyVector::ensureLoadedRows(column, SelectivityVector(row->size()));
+    }
     if (row->size() > 0 && *column->type() != *type) {
       if (columns.empty()) {
         columns = row->children();

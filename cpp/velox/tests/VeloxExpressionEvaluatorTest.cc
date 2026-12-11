@@ -63,6 +63,35 @@ class VeloxExpressionEvaluatorTest : public testing::TestWithParam<bool>, public
     return expression;
   }
 
+  static ::substrait::ExtendedExpression identityTransformExpression() {
+    auto expression = rtrimExpression();
+    expression.mutable_base_schema()
+        ->mutable_struct_()
+        ->mutable_types(0)
+        ->mutable_list()
+        ->mutable_type()
+        ->mutable_i32();
+    expression.mutable_extensions(0)->mutable_extension_function()->set_name("transform:list");
+    auto* lambdaMapping = expression.add_extensions()->mutable_extension_function();
+    lambdaMapping->set_function_anchor(2);
+    lambdaMapping->set_name("lambdafunction:i32_i32");
+    auto* variableMapping = expression.add_extensions()->mutable_extension_function();
+    variableMapping->set_function_anchor(3);
+    variableMapping->set_name("namedlambdavariable:str");
+    auto* transform = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+    transform->mutable_output_type()->mutable_list()->mutable_type()->mutable_i32();
+    auto* lambda = transform->add_arguments()->mutable_value()->mutable_scalar_function();
+    lambda->set_function_reference(2);
+    lambda->mutable_output_type()->mutable_i32();
+    auto* variable = lambda->add_arguments()->mutable_value()->mutable_scalar_function();
+    variable->set_function_reference(3);
+    variable->mutable_output_type()->mutable_i32();
+    variable->add_arguments()->mutable_value()->mutable_literal()->set_string("x");
+    const auto body = lambda->arguments(0).value();
+    lambda->add_arguments()->mutable_value()->CopyFrom(body);
+    return expression;
+  }
+
   static void selectInput(::substrait::Expression* expression, int32_t index) {
     auto* selection = expression->mutable_selection();
     selection->mutable_direct_reference()->mutable_struct_field()->set_field(index);
@@ -132,6 +161,60 @@ TEST_P(VeloxExpressionEvaluatorTest, dictionaryConstantAndNullInputs) {
     const auto expected = index == 1 ? std::vector<std::optional<std::string>>(9, std::nullopt)
                                      : std::vector<std::optional<std::string>>(9, index == 0 ? " x" : "keep");
     test::assertEqualVectors(makeNullableFlatVector<std::string>(expected), result->getRowVector()->childAt(0));
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, preparesSelectiveLazyInputsForReuse) {
+  auto expression = rtrimExpression();
+  expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_bool_();
+  expression.mutable_base_schema()->add_names("other");
+  expression.mutable_base_schema()->mutable_struct_()->add_types()->mutable_bool_();
+  expression.mutable_extensions(0)->mutable_extension_function()->set_name("and:bool_bool");
+  auto* function = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+  function->mutable_output_type()->mutable_bool_();
+  selectInput(function->add_arguments()->mutable_value(), 1);
+  auto selection = expression;
+  selection.clear_extensions();
+  selectInput(selection.mutable_referred_expr(0)->mutable_expression(), 1);
+  for (const bool dictionary : {false, true}) {
+    SCOPED_TRACE(dictionary);
+    auto values = makeFlatVector<bool>({true, true, false, false, true});
+    std::vector<vector_size_t> loadedRows;
+    int loads = 0;
+    auto lazy = std::make_shared<LazyVector>(
+        pool(), BOOLEAN(), values->size(), std::make_unique<test::SimpleVectorLoader>([&, values](RowSet rows) {
+          ++loads;
+          loadedRows.assign(rows.begin(), rows.end());
+          auto loaded = makeNullableFlatVector<bool>(std::vector<std::optional<bool>>(values->size(), std::nullopt));
+          for (const auto row : rows) {
+            loaded->setNull(row, false);
+            loaded->set(row, values->valueAt(row));
+          }
+          return loaded;
+        }));
+    VectorPtr column = dictionary ? wrapInDictionary(makeIndices({4, 0, 2, 1}), 4, lazy) : lazy;
+    auto input = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
+        pool(),
+        ROW({"predicate", "lazy"}, {BOOLEAN(), BOOLEAN()}),
+        nullptr,
+        4,
+        std::vector<VectorPtr>{makeFlatVector<bool>({false, true, false, true}), column}));
+    auto evaluator = compile(expression);
+    auto prepared = evaluator->prepareInput(input);
+    EXPECT_EQ(prepared, input);
+    EXPECT_EQ(evaluator->prepareInput(prepared), prepared);
+    EXPECT_EQ(loads, 1);
+    const std::vector<vector_size_t> expectedRows =
+        dictionary ? std::vector<vector_size_t>{0, 1, 2, 4} : std::vector<vector_size_t>{0, 1, 2, 3};
+    EXPECT_EQ(loadedRows, expectedRows);
+    test::assertEqualVectors(
+        makeFlatVector<bool>({false, true, false, dictionary}),
+        evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+    auto expected = makeFlatVector<bool>({true, true, false, dictionary});
+    test::assertEqualVectors(expected, compile(selection)->evaluate(prepared)->getRowVector()->childAt(0));
+    test::assertEqualVectors(expected, compile(selection)->evaluate(input)->getRowVector()->childAt(0));
+    EXPECT_EQ(loads, 1);
+    EXPECT_EQ(lazy->size(), 5);
   }
 }
 
@@ -360,6 +443,12 @@ TEST_P(VeloxExpressionEvaluatorTest, evaluatesConditionalAndMembershipExpression
       compile(expression)->evaluate(input)->getRowVector()->childAt(0));
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, evaluatesWellFormedLambdaExpressions) {
+  auto values = makeArrayVectorFromJson<int32_t>({"[1,2]", "[]", "[3]"});
+  auto output = compile(identityTransformExpression())->evaluate(batch(values));
+  test::assertEqualVectors(values, output->getRowVector()->childAt(0));
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, nestedReferencesBindByOrdinal) {
   auto expression = rtrimExpression();
   expression.clear_extensions();
@@ -491,6 +580,50 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsInvalidFunctionExtensions) {
   invalid = rtrimExpression();
   invalid.mutable_extensions(0)->mutable_extension_function()->set_name("missing_function:str");
   VELOX_ASSERT_THROW(compile(invalid), "missing_function");
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedLambdaFunctions) {
+  auto expression = identityTransformExpression();
+  auto* lambda = expression.mutable_referred_expr(0)
+                     ->mutable_expression()
+                     ->mutable_scalar_function()
+                     ->mutable_arguments(1)
+                     ->mutable_value()
+                     ->mutable_scalar_function();
+  const auto parameter = lambda->arguments(1).value().scalar_function();
+  lambda->clear_arguments();
+  assertGlutenError([&] { compile(expression); }, "Lambda functions require a body and at least one parameter");
+  lambda->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+  assertGlutenError([&] { compile(expression); }, "Lambda functions require a body and at least one parameter");
+  lambda->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+  assertGlutenError([&] { compile(expression); }, "Lambda parameters must be named lambda variables");
+  auto* invalidParameter = lambda->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+  invalidParameter->CopyFrom(parameter);
+  invalidParameter->set_function_reference(1);
+  assertGlutenError([&] { compile(expression); }, "Lambda parameters must be named lambda variables");
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedNamedLambdaVariables) {
+  auto expression = identityTransformExpression();
+  auto* variable = expression.mutable_referred_expr(0)
+                       ->mutable_expression()
+                       ->mutable_scalar_function()
+                       ->mutable_arguments(1)
+                       ->mutable_value()
+                       ->mutable_scalar_function()
+                       ->mutable_arguments(1)
+                       ->mutable_value()
+                       ->mutable_scalar_function();
+  const auto name = variable->arguments(0);
+  variable->clear_arguments();
+  assertGlutenError([&] { compile(expression); }, "Named lambda variables require exactly one string literal");
+  variable->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+  assertGlutenError([&] { compile(expression); }, "Named lambda variables require exactly one string literal");
+  selectInput(variable->mutable_arguments(0)->mutable_value(), 0);
+  assertGlutenError([&] { compile(expression); }, "Named lambda variables require exactly one string literal");
+  variable->mutable_arguments(0)->CopyFrom(name);
+  variable->add_arguments()->CopyFrom(name);
+  assertGlutenError([&] { compile(expression); }, "Named lambda variables require exactly one string literal");
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, rejectsUnsupportedExpressionsAndReferences) {

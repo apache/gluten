@@ -40,14 +40,16 @@ class VeloxExpressionEvaluator final {
       int32_t size);
 
   // Accepts CPU VeloxColumnarBatch inputs and binds equivalent schemas by ordinal.
+  // Loads all logical rows of lazy columns, including wrapped lazy inputs.
+  // Prepare before any expression consumes the batch to preserve lazy values for reuse.
   // Copies nonempty columns with differing nested names into the expected type,
   // which may flatten encodings. Other columns are shared; empty batches are not copied.
   // Call once per input batch outside benchmark timing and reuse the returned batch
-  // to avoid repeating normalization. The caller's input values/types are unchanged.
+  // to avoid repeating preparation. The caller's logical input values/types are unchanged.
   std::shared_ptr<VeloxColumnarBatch> prepareInput(const std::shared_ptr<ColumnarBatch>& input);
 
   // Prepares inputs on demand for compatibility; preparation is then part of the cost.
-  // Pass prepareInput()'s result to exclude normalization from repeated evaluations.
+  // Pass prepareInput()'s result to exclude loading and normalization from repeated evaluations.
   // Top-level null rows are not supported; nullable columns and nested rows are.
   // Outputs remain valid across evaluations and after evaluator/input release,
   // subject to the pool lifetime requirement above.
