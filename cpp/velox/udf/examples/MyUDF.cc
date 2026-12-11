@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+#include <velox/expression/DecodedArgs.h>
 #include <velox/expression/VectorFunction.h>
 #include <velox/functions/Macros.h>
 #include <velox/functions/Registerer.h>
@@ -295,22 +296,31 @@ namespace mydecimalreturn {
 // name: myudf_decimal_return
 // signatures:
 //    bigint -> decimal(10, 2)
-// type: RegistryUdfEntry, unencodable return
+// type: RegistryUdfEntry, decimal return
 //
-// VeloxToSubstraitType has no decimal case, so a short decimal would reach the JVM as its
-// TypeKind, BIGINT, and the call would be taken for a long-returning one. Resolution has to
-// decline instead. Only the signature matters here -- the call site is never executed, because
-// binding refuses it before a plan is built.
+// Returns its argument as a decimal with two places, so 3 becomes 3.00. A short decimal is
+// physically a BIGINT, so the return type has to reach the JVM as decimal(10, 2) rather than as
+// its TypeKind, or the call would be taken for a long-returning one and read 300 for 3.00.
 class MyDecimalReturnFunction : public exec::VectorFunction {
  public:
   void apply(
       const SelectivityVector& rows,
-      std::vector<VectorPtr>& /*args*/,
+      std::vector<VectorPtr>& args,
       const TypePtr& outputType,
       exec::EvalCtx& context,
       VectorPtr& result) const override {
+    exec::DecodedArgs decodedArgs(rows, args, context);
+    const auto* input = decodedArgs.at(0);
     context.ensureWritable(rows, outputType, result);
-    result->addNulls(rows);
+    auto* flatResult = result->asFlatVector<int64_t>();
+    rows.applyToSelected([&](vector_size_t row) {
+      if (input->isNullAt(row)) {
+        flatResult->setNull(row, true);
+      } else {
+        // decimal(10, 2) holds the unscaled value.
+        flatResult->set(row, input->valueAt<int64_t>(row) * 100);
+      }
+    });
   }
 
   static std::vector<std::shared_ptr<exec::FunctionSignature>> signatures() {
@@ -326,6 +336,41 @@ void registerMyDecimalReturn() {
 }
 
 } // namespace mydecimalreturn
+
+namespace mydecimalidentity {
+
+// name: myudf_decimal_identity
+// signatures:
+//    decimal(12, 2) -> decimal(12, 2)
+// type: RegistryUdfEntry, decimal argument
+//
+// A concrete decimal argument is a coercion target in its own right. Hive widens an integer into
+// it when the decimal has room for every value, int needing ten integral digits and bigint
+// nineteen: an int reaches decimal(12, 2), with exactly ten, and a bigint does not.
+class MyDecimalIdentityFunction : public exec::VectorFunction {
+ public:
+  void apply(
+      const SelectivityVector& rows,
+      std::vector<VectorPtr>& args,
+      const TypePtr& /*outputType*/,
+      exec::EvalCtx& context,
+      VectorPtr& result) const override {
+    context.moveOrCopyResult(args[0], rows, result);
+  }
+
+  static std::vector<std::shared_ptr<exec::FunctionSignature>> signatures() {
+    return {exec::FunctionSignatureBuilder().returnType("decimal(12, 2)").argumentType("decimal(12, 2)").build()};
+  }
+};
+
+const std::string kMyDecimalIdentityName = "myudf_decimal_identity";
+
+void registerMyDecimalIdentity() {
+  exec::registerVectorFunction(
+      kMyDecimalIdentityName, MyDecimalIdentityFunction::signatures(), std::make_unique<MyDecimalIdentityFunction>());
+}
+
+} // namespace mydecimalidentity
 
 namespace myambiguous {
 
@@ -432,10 +477,11 @@ DEFINE_REGISTER_UDF {
   mygenericpair::registerMyGenericPair();
   myambiguous::registerMyAmbiguous();
   mydecimalreturn::registerMyDecimalReturn();
+  mydecimalidentity::registerMyDecimalIdentity();
 }
 
 DEFINE_GET_NUM_REGISTRY_UDF {
-  return 8;
+  return 9;
 }
 
 DEFINE_GET_REGISTRY_UDF_ENTRIES {
@@ -447,4 +493,5 @@ DEFINE_GET_REGISTRY_UDF_ENTRIES {
   registryUdfEntries[5] = {mygenericpair::kMyGenericPairName.c_str()};
   registryUdfEntries[6] = {myambiguous::kMyAmbiguousName.c_str()};
   registryUdfEntries[7] = {mydecimalreturn::kMyDecimalReturnName.c_str()};
+  registryUdfEntries[8] = {mydecimalidentity::kMyDecimalIdentityName.c_str()};
 }

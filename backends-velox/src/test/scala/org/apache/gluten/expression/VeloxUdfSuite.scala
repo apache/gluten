@@ -33,7 +33,7 @@ import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.expression.UDFResolver
-import org.apache.spark.sql.types.{ArrayType, DataType, DoubleType, FloatType, IntegerType, LongType, MapType, StringType}
+import org.apache.spark.sql.types.{ArrayType, DataType, DecimalType, DoubleType, FloatType, IntegerType, LongType, MapType, StringType}
 
 import org.scalactic.source.Position
 
@@ -389,7 +389,8 @@ abstract class VeloxUdfSuite extends GlutenQueryTest with SQLHelper {
   // libmyudf declares myudf_map_cardinality as a RegistryUdfEntry: a name and nothing else. Its
   // signature, map(K,V) -> bigint, was never restated for Gluten, so the argument and return
   // types come from binding each call against what Velox holds for the name.
-  testBypassRegistration("native udf declared by name resolves its signature from the velox registry") {
+  testBypassRegistration(
+    "native udf declared by name resolves its signature from the velox registry") {
     assert(UDFResolver.UDFNames.contains("myudf_map_cardinality"))
 
     val df = spark.sql(
@@ -400,7 +401,8 @@ abstract class VeloxUdfSuite extends GlutenQueryTest with SQLHelper {
     checkAnswer(df, Seq(Row(2L), Row(2L)))
   }
 
-  testBypassRegistration("native udf declared by name binds a type combination no entry would list") {
+  testBypassRegistration(
+    "native udf declared by name binds a type combination no entry would list") {
     // A nested value type: the kind of shape that a UdfEntry grid would have to spell out.
     val df = spark.sql(
       "SELECT myudf_map_cardinality(map(col1, array(col2, col2))) " +
@@ -571,24 +573,50 @@ abstract class VeloxUdfSuite extends GlutenQueryTest with SQLHelper {
     }
   }
 
-  // VeloxToSubstraitType has no decimal case, so a short decimal would be reported over the wire
-  // as its TypeKind, BIGINT -- the JVM would take this decimal-returning call for a
-  // long-returning one and read the result as a long. Silently wrong is worse than not offloaded,
-  // so a decimal in the reply has to decline instead.
-  test("a decimal return type declines rather than reporting a long") {
+  // A short decimal is physically a BIGINT, so a decimal in the reply has to arrive as a decimal
+  // with its precision and scale, not as its TypeKind -- otherwise the JVM would take this call
+  // for a long-returning one and read 3.00 as 300.
+  test("a decimal return type is reported with its precision and scale") {
+    val call = UDFResolver.getUdfExpression("myudf_decimal_return", "d", allowHiveCoercion = true)(
+      Seq(AttributeReference("a", LongType)()))
+    assert(call.dataType == DecimalType(10, 2))
+  }
+
+  testBypassRegistration("native udf declared by name returns a decimal") {
+    val df = spark.sql("SELECT myudf_decimal_return(col1) FROM VALUES (3L), (-7L) AS t(col1)")
+    checkGlutenPlan[ProjectExecTransformer](df)
+    assert(df.schema.head.dataType == DecimalType(10, 2))
+    checkAnswer(df, Seq(Row(BigDecimal("3.00")), Row(BigDecimal("-7.00"))))
+  }
+
+  // Hive ranks decimal between long and float, so an integer widens into a decimal argument --
+  // provided the decimal has room for every value of the integer. Ten integral digits hold any
+  // int, and decimal(12, 2) has exactly ten.
+  test("hive coercion widens an integer into a decimal wide enough to hold it") {
+    val call =
+      UDFResolver.getUdfExpression("myudf_decimal_identity", "d", allowHiveCoercion = true)(
+        Seq(AttributeReference("a", IntegerType)()))
+    assert(call.dataType == DecimalType(12, 2))
+    assert(call.children.head.isInstanceOf[Cast])
+    assert(call.children.head.dataType == DecimalType(12, 2))
+  }
+
+  // A bigint needs nineteen integral digits and decimal(12, 2) has ten, so the cast could
+  // overflow. Nothing else reaches the argument either, so the call does not bind.
+  test("hive coercion does not narrow an integer into a decimal too small for it") {
     intercept[GlutenNotSupportException] {
-      UDFResolver.getUdfExpression("myudf_decimal_return", "d", allowHiveCoercion = true)(
+      UDFResolver.getUdfExpression("myudf_decimal_identity", "d", allowHiveCoercion = true)(
         Seq(AttributeReference("a", LongType)()))
     }
   }
 
-  // The same limit applies to a coercion target, which travels in the same reply. Decimal is
-  // therefore left out of the Hive rule table, so a decimal position binds nothing at all.
-  test("a decimal argument is not a coercion target") {
-    intercept[GlutenNotSupportException] {
-      UDFResolver.getUdfExpression("myudf_decimal_return", "d", allowHiveCoercion = true)(
-        Seq(AttributeReference("a", IntegerType)()))
-    }
+  // Decimals now take part in coercion, but a call that already matches still binds exactly.
+  test("a decimal argument of the declared type binds without a cast") {
+    val call =
+      UDFResolver.getUdfExpression("myudf_decimal_identity", "d", allowHiveCoercion = true)(
+        Seq(AttributeReference("a", DecimalType(12, 2))()))
+    assert(call.dataType == DecimalType(12, 2))
+    assert(!call.children.head.isInstanceOf[Cast])
   }
 
   // Binding is exact first: a call that matches a signature as it stands must not pick up a cast

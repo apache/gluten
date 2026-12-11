@@ -227,11 +227,10 @@ std::unordered_set<std::string> UdfLoader::getRegisteredUdafNames() {
 }
 
 namespace {
-// Types VeloxToSubstraitType cannot encode. UNKNOWN emits a user-defined type the JVM rejects; a
-// decimal has no case at all, so a short one silently degrades to its TypeKind, BIGINT, and would
-// be read as a long. A stated UdfEntry is unaffected -- it names its types as substrait strings.
+// Types VeloxToSubstraitType cannot encode: UNKNOWN emits a user-defined type the JVM rejects. A
+// stated UdfEntry is unaffected -- it names its types as substrait strings.
 bool containsUnencodableType(const facebook::velox::TypePtr& type) {
-  if (type == nullptr || type->kind() == facebook::velox::TypeKind::UNKNOWN || type->isDecimal()) {
+  if (type == nullptr || type->kind() == facebook::velox::TypeKind::UNKNOWN) {
     return true;
   }
   for (auto i = 0; i < type->size(); ++i) {
@@ -294,13 +293,18 @@ const facebook::velox::TypeCoercer& hiveTypeCoercer() {
       }
     };
 
-    // Hive's ordering runs byte < short < int < long < decimal < float < double < string. Decimal
-    // is left out of it here -- see containsUnencodableType -- which drops a step from the ladder
-    // without reordering what remains.
-    add(TINYINT(), {SMALLINT(), INTEGER(), BIGINT(), REAL(), DOUBLE(), VARCHAR()});
-    add(SMALLINT(), {INTEGER(), BIGINT(), REAL(), DOUBLE(), VARCHAR()});
-    add(INTEGER(), {BIGINT(), REAL(), DOUBLE(), VARCHAR()});
-    add(BIGINT(), {REAL(), DOUBLE(), VARCHAR()});
+    // Hive's ordering runs byte < short < int < long < decimal < float < double < string.
+    //
+    // A decimal target is stored as the narrowest decimal that holds every value of the source --
+    // the precisions Hive's HiveDecimalUtils.getPrecisionForType gives, 3/5/10/19 at scale 0.
+    // TypeCoercer widens it to whatever decimal(p, s) the signature asks for, and refuses one too
+    // narrow to hold the source, so an integer is never cast into a decimal that would overflow.
+    // A decimal source is keyed by the placeholder decimal(1, 0) and covers every (p, s).
+    add(TINYINT(), {SMALLINT(), INTEGER(), BIGINT(), DECIMAL(3, 0), REAL(), DOUBLE(), VARCHAR()});
+    add(SMALLINT(), {INTEGER(), BIGINT(), DECIMAL(5, 0), REAL(), DOUBLE(), VARCHAR()});
+    add(INTEGER(), {BIGINT(), DECIMAL(10, 0), REAL(), DOUBLE(), VARCHAR()});
+    add(BIGINT(), {DECIMAL(19, 0), REAL(), DOUBLE(), VARCHAR()});
+    add(DECIMAL(1, 0), {REAL(), DOUBLE(), VARCHAR()});
     add(REAL(), {DOUBLE(), VARCHAR()});
     add(DOUBLE(), {VARCHAR()});
 

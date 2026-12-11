@@ -167,12 +167,12 @@ Notes:
   `ObjectInspector`s and decides for itself, so there is no conversion of Hive's to reproduce — and
   a function called by its own name stands in for nothing at all. Like Hive, only primitives are
   widened; `array(int)` will not bind `array(bigint)`.
-- Decimals are out of scope. A resolution whose return type, intermediate type or coercion target
-  is a decimal is declined and the call falls back, because the type cannot be carried back to the
-  JVM: `VeloxToSubstraitType` has no decimal case, so a short decimal would arrive as its
-  `TypeKind`, `BIGINT`, and be read as a long. A decimal-typed function can still be declared with
-  a stated `UdfEntry`, which names its types as substrait strings and does not go through that
-  conversion.
+- Decimals are carried back to the JVM with their precision and scale, as a return type, an
+  intermediate type or a coercion target. Hive ranks decimal between `bigint` and `float`, so an
+  integer widens into a decimal argument when the decimal has room for every value of it: `int`
+  needs ten integral digits and `bigint` nineteen, so an `int` binds `decimal(12, 2)` and a
+  `bigint` does not. A decimal widens on to `float`, `double` and `string`. Hive's `string` to
+  `decimal` is not one of its implicit conversions, so it is not one here either.
 - `udfAllowTypeConversion` does not apply here. It gates a stated `UdfEntry`, which the library
   opted into by writing a signature down; a by-name declaration states none, so the rules follow
   from what the call is standing in for.
