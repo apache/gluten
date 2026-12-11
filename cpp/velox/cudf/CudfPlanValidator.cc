@@ -68,8 +68,21 @@ bool CudfPlanValidator::validate(const ::substrait::Plan& substraitPlan) {
       0,
       std::move(queryCtx),
       velox::exec::Task::ExecutionMode::kSerial);
+  const bool supported = allOperatorsSupported(*task);
+  task->requestCancel().wait();
+  if (supported) {
+    LOG(INFO) << "Cudf Operator validation success";
+  }
+  return supported;
+}
+
+bool CudfPlanValidator::allOperatorsSupported(velox::exec::Task& task) {
+  // A serial task has one driver per pipeline, e.g. a join has a build and a probe pipeline.
   std::vector<velox::exec::Operator*> operators;
-  task->testingVisitDrivers([&](velox::exec::Driver* driver) { operators = driver->operators(); });
+  task.testingVisitDrivers([&](velox::exec::Driver* driver) {
+    auto driverOperators = driver->operators();
+    operators.insert(operators.end(), driverOperators.begin(), driverOperators.end());
+  });
   for (const auto* op : operators) {
     if (dynamic_cast<const velox::exec::TableScan*>(op) != nullptr) {
       continue;
@@ -78,11 +91,8 @@ bool CudfPlanValidator::validate(const ::substrait::Plan& substraitPlan) {
       continue;
     }
     LOG(INFO) << "Operator " << op->operatorType() << " is not supported in cudf";
-    task->requestCancel().wait();
     return false;
   }
-  task->requestCancel().wait();
-  LOG(INFO) << "Cudf Operator validation success";
   return true;
 }
 
