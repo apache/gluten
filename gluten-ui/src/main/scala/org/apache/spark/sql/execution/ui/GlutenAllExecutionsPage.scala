@@ -214,8 +214,7 @@ private[ui] class GlutenExecutionPagedTable(
       val fallbackSummary = execution.fallbackNodeToReason
         .map {
           case (name, reason) =>
-            val id = name.substring(0, 3)
-            val nodeName = name.substring(4)
+            val Array(id, nodeName) = name.split(" ", 2)
             s"(${id.toInt}) $nodeName: $reason"
         }
         .mkString("\n")

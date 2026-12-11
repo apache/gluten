@@ -215,7 +215,8 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-33933",
       "SPARK-31220",
       "SPARK-35874",
-      "SPARK-39551"
+      "SPARK-39551",
+      "SPARK-39915"
     )
     .include(
       "Union/Except/Intersect queries",
@@ -648,11 +649,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("char/varchar type values length check: partitioned columns of other types")
   enableSuite[GlutenDSV2CharVarcharTestSuite]
   enableSuite[GlutenColumnExpressionSuite]
-    // Velox raise_error('errMsg') throws a velox_user_error exception with the message 'errMsg'.
-    // The final caught Spark exception's getCause().getMessage() contains 'errMsg' but does not
-    // equal 'errMsg' exactly. The following two tests will be skipped and overridden in Gluten.
-    .exclude("raise_error")
-    .exclude("assert_true")
   enableSuite[GlutenComplexTypeSuite]
   enableSuite[GlutenConfigBehaviorSuite]
     // Will be fixed by cleaning up ColumnarShuffleExchangeExec.

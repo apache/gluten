@@ -24,14 +24,18 @@ import org.apache.gluten.test.VeloxBackendTestBase;
 import org.apache.gluten.utils.ArrowUtil;
 import org.apache.gluten.vectorized.ArrowColumnVectors;
 
+import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow;
 import org.apache.spark.sql.internal.SQLConf;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
+import org.apache.spark.sql.utils.SparkArrowUtil;
+import org.apache.spark.sql.vectorized.ArrowColumnVector;
 import org.apache.spark.sql.vectorized.ColumnVector;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 import org.apache.spark.task.TaskResources$;
@@ -290,49 +294,206 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
   }
 
   @Test
+  public void testTimestampTypesSurviveOffloadAndLoad() {
+    // Velox exports TIMESTAMP without a timezone and tags TIMESTAMP_UTC with field metadata, so
+    // both arrive in Java as a timestamp with no timezone. Loading must keep the tag only on the
+    // columns Velox exported as TIMESTAMP_UTC.
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final int numRows = 10;
+          final String schema = "a timestamp, b timestamp_ntz, c struct<x: timestamp_ntz>";
+          final ColumnarBatch batch =
+              newArrowBatch(
+                  schema,
+                  numRows,
+                  j ->
+                      new Object[] {
+                        j * 1000L, j * 2000L, new GenericInternalRow(new Object[] {j * 3000L})
+                      });
+          final ColumnarBatch offloaded =
+              ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), batch);
+          // Import into a Velox RowVector so the types come from Velox's Arrow bridge rather than
+          // from the original Java schema.
+          final ColumnarBatch veloxBatch = VeloxColumnarBatches.toVeloxBatch(offloaded);
+          final ColumnarBatch loaded =
+              ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), veloxBatch);
+          try {
+            assertTimestampTags(loaded);
+            for (int j = 0; j < numRows; j++) {
+              Assert.assertEquals(j * 1000L, loaded.column(0).getLong(j));
+              Assert.assertEquals(j * 2000L, loaded.column(1).getLong(j));
+              Assert.assertEquals(j * 3000L, loaded.column(2).getChild(0).getLong(j));
+            }
+          } finally {
+            loaded.close();
+          }
+          return null;
+        });
+  }
+
+  @Test
+  public void testRowToColumnarTagsTimestampNTZ() {
+    // The Velox plan declares Spark TimestampNTZType as TIMESTAMP_UTC, so the row-to-columnar
+    // converter must produce TIMESTAMP_UTC vectors, including nested ones.
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final int numRows = 10;
+          final StructType schema =
+              StructType.fromDDL("a timestamp, b timestamp_ntz, c struct<x: timestamp_ntz>");
+          final List<InternalRow> rows = new ArrayList<>();
+          for (int j = 0; j < numRows; j++) {
+            rows.add(
+                new GenericInternalRow(
+                    new Object[] {
+                      j * 1000L, j * 2000L, new GenericInternalRow(new Object[] {j * 3000L})
+                    }));
+          }
+          final ColumnarBatch veloxBatch =
+              RowToVeloxColumnarExec.toColumnarBatchIterator(
+                      JavaConverters.asScalaIterator(rows.iterator()),
+                      schema,
+                      numRows,
+                      Integer.MAX_VALUE)
+                  .next();
+          final ColumnarBatch loaded =
+              ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), veloxBatch);
+          try {
+            assertTimestampTags(loaded);
+          } finally {
+            loaded.close();
+          }
+          return null;
+        });
+  }
+
+  private static void assertTimestampTags(ColumnarBatch batch) {
+    Assert.assertFalse(isTaggedTimestampUtc(fieldOf(batch.column(0))));
+    Assert.assertTrue(isTaggedTimestampUtc(fieldOf(batch.column(1))));
+    Assert.assertTrue(isTaggedTimestampUtc(fieldOf(batch.column(2)).getChildren().get(0)));
+  }
+
+  private static Field fieldOf(ColumnVector column) {
+    return ((ArrowColumnVector) column).getValueVector().getField();
+  }
+
+  private static boolean isTaggedTimestampUtc(Field field) {
+    return SparkArrowUtil.VeloxTimestampUtcMetadataValue()
+        .equals(field.getMetadata().get(SparkArrowUtil.VeloxTimestampTypeMetadataKey()));
+  }
+
+  @Test
   public void testUntrackedLoadDoesNotReserveNativeMemoryTwice() {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final int numRows = 4 * 1024 * 1024;
           final long dataBytes = numRows * 8L;
-          final Iterator<InternalRow> rows =
-              new Iterator<InternalRow>() {
-                private int rowId = 0;
+          final SimpleMemoryUsageRecorder usage = TaskResources$.MODULE$.getSharedUsage();
 
-                @Override
-                public boolean hasNext() {
-                  return rowId < numRows;
-                }
-
-                @Override
-                public InternalRow next() {
-                  return new GenericInternalRow(new Object[] {(long) rowId++});
-                }
-              };
-          final ColumnarBatch veloxBatch =
-              RowToVeloxColumnarExec.toColumnarBatchIterator(
-                      JavaConverters.asScalaIterator(rows),
-                      StructType.fromDDL("a bigint"),
-                      numRows,
-                      Integer.MAX_VALUE)
-                  .next();
-          Assert.assertEquals(numRows, veloxBatch.numRows());
           // The buffers of the loaded batch are still allocated from (and reserved by) the Velox
           // memory pool, so loading them into the untracked allocator (as operators do for the
           // batches they only read) must not reserve Spark memory for them again.
-          final SimpleMemoryUsageRecorder usage = TaskResources$.MODULE$.getSharedUsage();
-          final long beforeLoad = usage.current();
-          final ColumnarBatch loaded =
-              ColumnarBatches.load(ArrowBufferAllocators.contextUntrackedInstance(), veloxBatch);
-          final long reservedByLoad = usage.current() - beforeLoad;
-          loaded.close();
+          final ColumnarBatch untrackedSource = newNativeBigintBatch(numRows);
+          final long beforeUntrackedLoad = usage.current();
+          final ColumnarBatch untracked =
+              ColumnarBatches.load(
+                  ArrowBufferAllocators.contextUntrackedInstance(), untrackedSource);
+          final long reservedByUntrackedLoad = usage.current() - beforeUntrackedLoad;
+          Assert.assertEquals(numRows, untracked.numRows());
+          Assert.assertEquals(numRows - 1, untracked.column(0).getLong(numRows - 1));
           Assert.assertTrue(
               String.format(
-                  "Loading %d bytes of native data reserved %d more bytes",
-                  dataBytes, reservedByLoad),
-              reservedByLoad < dataBytes / 2);
+                  "Loading %d bytes of native data into the untracked allocator reserved %d more"
+                      + " bytes",
+                  dataBytes, reservedByUntrackedLoad),
+              reservedByUntrackedLoad < dataBytes / 2);
+          Assert.assertTrue(
+              "The untracked allocator should hold the imported buffers",
+              ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory() >= dataBytes);
+          untracked.close();
+          Assert.assertEquals(
+              0L, ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory());
+
+          // Control: the same load into the task allocator does reserve the imported buffers
+          // again. This keeps the check above meaningful: if the shared usage stopped seeing
+          // Arrow reservations, this would fail instead of the check above passing vacuously.
+          final ColumnarBatch trackedSource = newNativeBigintBatch(numRows);
+          final long beforeTrackedLoad = usage.current();
+          final ColumnarBatch tracked =
+              ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), trackedSource);
+          final long reservedByTrackedLoad = usage.current() - beforeTrackedLoad;
+          tracked.close();
+          Assert.assertTrue(
+              String.format(
+                  "Loading %d bytes of native data into the task allocator reserved only %d more"
+                      + " bytes",
+                  dataBytes, reservedByTrackedLoad),
+              reservedByTrackedLoad >= dataBytes);
           return null;
         });
+  }
+
+  @Test
+  public void testUntrackedAllocatorIsPerTaskAndSeparateFromTaskAllocator() {
+    final BufferAllocator[] first = new BufferAllocator[1];
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final BufferAllocator untracked = ArrowBufferAllocators.contextUntrackedInstance();
+          Assert.assertSame(untracked, ArrowBufferAllocators.contextUntrackedInstance());
+          Assert.assertNotSame(untracked, ArrowBufferAllocators.contextInstance());
+          // A separate root, so Arrow never moves the balance of a shared buffer between the
+          // tracked and the untracked listener.
+          Assert.assertNull(untracked.getParentAllocator());
+          first[0] = untracked;
+          return null;
+        });
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          Assert.assertNotSame(first[0], ArrowBufferAllocators.contextUntrackedInstance());
+          return null;
+        });
+  }
+
+  @Test
+  public void testUntrackedAllocatorDoesNotReserveForJavaAllocations() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final SimpleMemoryUsageRecorder usage = TaskResources$.MODULE$.getSharedUsage();
+          final long before = usage.current();
+          final long size = 16L * 1024 * 1024;
+          try (ArrowBuf buf =
+              ArrowBufferAllocators.contextUntrackedInstance().buffer(size)) {
+            Assert.assertEquals(before, usage.current());
+            Assert.assertTrue(
+                ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory() >= size);
+          }
+          return null;
+        });
+  }
+
+  private static ColumnarBatch newNativeBigintBatch(int numRows) {
+    final Iterator<InternalRow> rows =
+        new Iterator<InternalRow>() {
+          private int rowId = 0;
+
+          @Override
+          public boolean hasNext() {
+            return rowId < numRows;
+          }
+
+          @Override
+          public InternalRow next() {
+            return new GenericInternalRow(new Object[] {(long) rowId++});
+          }
+        };
+    final ColumnarBatch veloxBatch =
+        RowToVeloxColumnarExec.toColumnarBatchIterator(
+                JavaConverters.asScalaIterator(rows),
+                StructType.fromDDL("a bigint"),
+                numRows,
+                Integer.MAX_VALUE)
+            .next();
+    Assert.assertEquals(numRows, veloxBatch.numRows());
+    return veloxBatch;
   }
 
   private static ColumnarBatch newArrowBatch(
