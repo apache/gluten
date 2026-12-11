@@ -24,6 +24,8 @@ import org.apache.spark.SparkException
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.internal.SQLConf
 
+import scala.concurrent.duration._
+
 class GlutenSQLQuerySuite extends SQLQuerySuite with GlutenSQLTestsTrait {
   import testImplicits._
 
@@ -181,6 +183,33 @@ class GlutenSQLQuerySuite extends SQLQuerySuite with GlutenSQLTestsTrait {
     }
   }
 
+  testGluten("rate source writes to console in append mode and reports sink rows") {
+    withTempDir {
+      checkpoint =>
+        val query = spark.readStream
+          .format("rate")
+          .option("rowsPerSecond", 10)
+          .load()
+          .writeStream
+          .format("console")
+          .outputMode("append")
+          .option("checkpointLocation", checkpoint.getCanonicalPath)
+          .start()
+        try {
+          val deadline = 30.seconds.fromNow
+          while (!query.recentProgress.exists(_.sink.numOutputRows > 0) && deadline.hasTimeLeft()) {
+            assert(!query.awaitTermination(100), "Rate query terminated before producing rows")
+          }
+          val progress = query.recentProgress.filter(_.durationMs.containsKey("addBatch"))
+          assert(progress.exists(_.sink.numOutputRows > 0), "Console sink reported no rows")
+          assert(progress.forall(_.sink.numOutputRows >= 0))
+          assert(query.exception.isEmpty)
+        } finally {
+          query.stop()
+        }
+    }
+  }
+
   ignoreGluten("StreamingQueryProgress.numInputRows should be correct") {
     withTempDir {
       dir =>
@@ -204,6 +233,24 @@ class GlutenSQLQuerySuite extends SQLQuerySuite with GlutenSQLTestsTrait {
 
         // Sum of numInputRows must match the total number of rows of the input
         assert(inputOutputPairs.map(_._1).sum == numRows)
+    }
+  }
+
+  testGluten("rebalance a union that implicitly casts non-nullable map values") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "true",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      GlutenConfig.COLUMNAR_UNION_ENABLED.key -> "true",
+      GlutenConfig.COLUMNAR_SHUFFLE_ENABLED.key -> "true"
+    ) {
+      val df = sql(
+        """SELECT /*+ REBALANCE(1) */ *
+          |FROM (
+          |  SELECT map('k', id) AS m FROM range(0, 1, 1, 1)
+          |  UNION ALL
+          |  SELECT map('k', '0')
+          |) u""".stripMargin)
+      checkAnswer(df, Seq.fill(2)(Row(Map("k" -> "0"))))
     }
   }
 }

@@ -121,6 +121,7 @@ class VeloxCelebornColumnarShuffleWriter[K, V](
         dep.metrics("c2rTime").add(splitResult.getC2RTime)
     }
     dep.metrics("dataSize").add(splitResult.getRawPartitionLengths.sum)
+    dep.metrics("compressTime").add(splitResult.getTotalCompressTime)
     writeMetrics.incBytesWritten(splitResult.getBytesWritten)
     writeMetrics.incWriteTime(splitResult.getTotalWriteTime + splitResult.getTotalPushTime)
 
@@ -162,7 +163,8 @@ class VeloxCelebornColumnarShuffleWriter[K, V](
           conf.get(SHUFFLE_DISK_WRITE_BUFFER_SIZE).toInt,
           conf.get(SHUFFLE_SORT_INIT_BUFFER_SIZE).toInt,
           conf.get(SHUFFLE_SORT_USE_RADIXSORT),
-          partitionWriterHandle
+          partitionWriterHandle,
+          false
         )
       case RssSortShuffleWriterType =>
         shuffleWriterJniWrapper.createRssSortShuffleWriter(

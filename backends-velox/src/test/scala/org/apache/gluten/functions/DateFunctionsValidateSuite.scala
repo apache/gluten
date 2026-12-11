@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.execution.{BatchScanExecTransformer, ProjectExecTransformer}
+import org.apache.gluten.execution.{BatchScanExecTransformer, FilterExecTransformer, ProjectExecTransformer}
 
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.types.Decimal
@@ -326,6 +326,23 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("to_timestamp with timestamp input in a non-root filter") {
+    withTempPath {
+      path =>
+        val t1 = Timestamp.valueOf("2015-07-22 10:00:00.012")
+        val t2 = Timestamp.valueOf("2014-12-31 23:59:59.012")
+        val t3 = Timestamp.valueOf("2014-12-31 23:59:59.001")
+        Seq(t1, t2, t3).toDF("t").write.parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("time")
+        // The project above keeps the filter from being the plan root.
+        runQueryAndCompare(
+          "select year(t) from time where to_timestamp(t, 'yyyy-MM') < '2015-01-01'") {
+          checkGlutenPlan[FilterExecTransformer]
+        }
+    }
+  }
+
   test("to_utc_timestamp") {
     withTempPath {
       path =>
@@ -623,6 +640,14 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
           "select convert_timezone('America/Los_Angeles', 'Asia/Shanghai', ts) from view") {
           checkGlutenPlan[ProjectExecTransformer]
         }
+        // unix_timestamp/to_unix_timestamp(timestamp_ntz) run natively; output is long
+        // (no NTZ propagation).
+        runQueryAndCompare("select unix_timestamp(ts) from view") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+        runQueryAndCompare("select to_unix_timestamp(ts) from view") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
         // make_timestamp_ntz runs natively; output stays timestamp_ntz.
         runQueryAndCompare(
           "select make_timestamp_ntz(2021, 7, 11, 6, 30, 45.678) from view") {
@@ -751,6 +776,40 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
         // Ensure native execution works under a non-UTC session timezone.
         withSQLConf("spark.sql.session.timeZone" -> "America/Los_Angeles") {
           runQueryAndCompare("select cast(d as timestamp_ntz) from date_view") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
+        }
+    }
+
+    withTempPath {
+      dir =>
+        val path = dir.getAbsolutePath
+        // A negative epoch second with a fractional part truncates toward zero:
+        // 1969-12-31 23:59:59.5 is 0, not -1, and 23:59:58.5 is -1. Plus a NULL row.
+        // Values come from a table, since literals would be constant-folded before
+        // reaching native execution.
+        Seq(
+          Some("1969-12-31 23:59:59.5"),
+          Some("1969-12-31 23:59:58.5"),
+          None
+        ).toDF("input")
+          .selectExpr("cast(input as timestamp_ntz) as ts")
+          .coalesce(1)
+          .write
+          .mode("overwrite")
+          .parquet(path)
+        spark.read.parquet(path).createOrReplaceTempView("unix_timestamp_ntz_view")
+
+        runQueryAndCompare("select unix_timestamp(ts) from unix_timestamp_ntz_view") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+        runQueryAndCompare("select to_unix_timestamp(ts) from unix_timestamp_ntz_view") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+
+        // Ensure native execution works under a non-UTC session timezone.
+        withSQLConf("spark.sql.session.timeZone" -> "America/Los_Angeles") {
+          runQueryAndCompare("select unix_timestamp(ts) from unix_timestamp_ntz_view") {
             checkGlutenPlan[ProjectExecTransformer]
           }
         }

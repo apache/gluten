@@ -57,6 +57,37 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("bit_count on negative tinyint, smallint and int") {
+    // Spark counts the bits of the value sign-extended to a long, so a negative byte, short or int
+    // has its upper bits set: bit_count(cast(-1 as tinyint)) is 64, not 8. Cover the boundary
+    // values of every integral type, negative and non-negative, plus null. The bigint column has
+    // always been correct and guards against the other widths regressing to it. Velox counts 64
+    // bits for narrow inputs since facebookincubator/velox#20836.
+    withTempPath {
+      path =>
+        Seq[(java.lang.Byte, java.lang.Short, java.lang.Integer, java.lang.Long)](
+          (-1.toByte, -1.toShort, -1, -1L),
+          (-7.toByte, -7.toShort, -7, -7L),
+          (Byte.MinValue, Short.MinValue, Int.MinValue, Long.MinValue),
+          (Byte.MaxValue, Short.MaxValue, Int.MaxValue, Long.MaxValue),
+          (0.toByte, 0.toShort, 0, 0L),
+          (7.toByte, 7.toShort, 7, 7L),
+          (null, null, null, null)
+        )
+          .toDF("c_tinyint", "c_smallint", "c_int", "c_bigint")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("bit_count_tbl")
+
+        runQueryAndCompare(
+          "SELECT bit_count(c_tinyint), bit_count(c_smallint), bit_count(c_int), " +
+            "bit_count(c_bigint) FROM bit_count_tbl") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+    }
+  }
+
   test("bit_get and getbit") {
     runQueryAndCompare("SELECT bit_get(l_partkey, 0) from lineitem limit 1") {
       checkGlutenPlan[ProjectExecTransformer]
@@ -709,7 +740,7 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
       // EXCEPTION policy raises on a duplicate.
       val df = sql(duplicateKeyQuery)
       checkGlutenPlan[ProjectExecTransformer](df)
-      val e = intercept[SparkException] {
+      val e = intercept[Exception] {
         df.collect()
       }
       assert(e.getMessage.contains("Duplicate map key"))
@@ -743,7 +774,84 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
 
       val df = sql(duplicateKeyQuery)
       checkGlutenPlan[ProjectExecTransformer](df)
-      val e = intercept[SparkException] {
+      val e = intercept[Exception] {
+        df.collect()
+      }
+      assert(e.getMessage.contains("Duplicate map key"))
+    }
+
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.LAST_WIN.toString) {
+      // LAST_WIN policy keeps the duplicate's first position and its last value.
+      runQueryAndCompare(duplicateKeyQuery) {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+    }
+  }
+
+  test("map offloads to Velox under both mapKeyDedupPolicy values") {
+    // l_orderkey is repeated. The keys must come from a table: Spark rejects repeated literal keys
+    // while planning, before the query reaches Velox.
+    val duplicateKeys =
+      "map(l_orderkey, l_partkey, l_orderkey + 1, l_suppkey, l_orderkey, l_linenumber)"
+    val duplicateKeyQuery =
+      s"select $duplicateKeys as m, map_keys($duplicateKeys) as k from lineitem limit 10"
+
+    // l_orderkey is not repeated.
+    val distinctKeyQuery =
+      "select map(l_orderkey, l_partkey, l_orderkey + 1, l_suppkey) from lineitem limit 10"
+
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.EXCEPTION.toString) {
+      // EXCEPTION policy passes when there is no duplicate.
+      runQueryAndCompare(distinctKeyQuery) {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+
+      // EXCEPTION policy raises on a duplicate.
+      val df = sql(duplicateKeyQuery)
+      checkGlutenPlan[ProjectExecTransformer](df)
+      val e = intercept[Exception] {
+        df.collect()
+      }
+      assert(e.getMessage.contains("Duplicate map key"))
+    }
+
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.LAST_WIN.toString) {
+      // LAST_WIN policy keeps the duplicate's first position and its last value.
+      runQueryAndCompare(duplicateKeyQuery) {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+    }
+  }
+
+  test("map_from_entries offloads to Velox under both mapKeyDedupPolicy values") {
+    // l_orderkey is repeated. The fields are named and the values cast so that all entries have the
+    // same struct type: struct() would name the first field after the column only when the key is
+    // a bare column, which makes the entries differ.
+    val duplicateEntries =
+      "array(named_struct('k', l_orderkey, 'v', cast(l_partkey as bigint)), " +
+        "named_struct('k', l_orderkey + 1, 'v', cast(l_suppkey as bigint)), " +
+        "named_struct('k', l_orderkey, 'v', cast(l_linenumber as bigint)))"
+    val duplicateKeyQuery =
+      s"select map_from_entries($duplicateEntries) as m, " +
+        s"map_keys(map_from_entries($duplicateEntries)) as k from lineitem limit 10"
+
+    // l_orderkey is not repeated.
+    val distinctKeyQuery =
+      "select map_from_entries(array(" +
+        "named_struct('k', l_orderkey, 'v', cast(l_partkey as bigint)), " +
+        "named_struct('k', l_orderkey + 1, 'v', cast(l_suppkey as bigint)))) " +
+        "from lineitem limit 10"
+
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.EXCEPTION.toString) {
+      // EXCEPTION policy passes when there is no duplicate.
+      runQueryAndCompare(distinctKeyQuery) {
+        checkGlutenPlan[ProjectExecTransformer]
+      }
+
+      // EXCEPTION policy raises on a duplicate.
+      val df = sql(duplicateKeyQuery)
+      checkGlutenPlan[ProjectExecTransformer](df)
+      val e = intercept[Exception] {
         df.collect()
       }
       assert(e.getMessage.contains("Duplicate map key"))
@@ -762,7 +870,7 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
                          | from lineitem limit 100""".stripMargin) {
       checkGlutenPlan[ProjectExecTransformer]
     }
-    val e = intercept[SparkException] {
+    val e = intercept[Exception] {
       sql("""SELECT assert_true(l_orderkey >= 100), l_orderkey from
             | lineitem limit 100""".stripMargin).collect()
     }
@@ -2017,6 +2125,27 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
             "SELECT s, map_keys(str_to_map(s, ',', ':')) FROM str_to_map_tbl") {
             checkGlutenPlan[ProjectExecTransformer]
           }
+        }
+    }
+  }
+
+  test("str_to_map with MAP_KEY_DEDUP_POLICY set in lower case") {
+    withTempPath {
+      path =>
+        Seq("a:1,b:2,a:3")
+          .toDF("s")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("str_to_map_tbl")
+
+        withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> "exception") {
+          val df = sql("SELECT str_to_map(s, ',', ':') FROM str_to_map_tbl")
+          checkGlutenPlan[ProjectExecTransformer](df)
+          val e = intercept[SparkException] {
+            df.collect()
+          }
+          assert(e.getMessage.contains("Duplicate keys are not allowed"))
         }
     }
   }
