@@ -32,11 +32,69 @@ using namespace facebook::velox;
 
 namespace {
 
+enum class LiteralShape { kScalar, kList, kMap, kStruct };
+
+LiteralShape validateLiteral(const ::substrait::Expression::Literal& literal) {
+  switch (literal.literal_type_case()) {
+    case ::substrait::Expression::Literal::kList: {
+      const auto& values = literal.list().values();
+      GLUTEN_CHECK(!values.empty(), "List literals must not be empty; use a typed empty_list");
+      const auto shape = validateLiteral(values.Get(0));
+      for (int i = 1; i < values.size(); ++i) {
+        GLUTEN_CHECK(
+            validateLiteral(values.Get(i)) == shape, "List literal elements must have consistent container shapes");
+      }
+      return LiteralShape::kList;
+    }
+    case ::substrait::Expression::Literal::kMap: {
+      const auto& entries = literal.map().key_values();
+      GLUTEN_CHECK(!entries.empty(), "Map literals must not be empty; use a typed empty_map");
+      const auto validateEntry = [](const auto& entry) {
+        GLUTEN_CHECK(entry.has_key() && entry.has_value(), "Map literal entries require both a key and a value");
+        return std::make_pair(validateLiteral(entry.key()), validateLiteral(entry.value()));
+      };
+      const auto shape = validateEntry(entries.Get(0));
+      for (int i = 1; i < entries.size(); ++i) {
+        GLUTEN_CHECK(
+            validateEntry(entries.Get(i)) == shape,
+            "Map literal keys and values must have consistent container shapes");
+      }
+      return LiteralShape::kMap;
+    }
+    case ::substrait::Expression::Literal::kStruct:
+      GLUTEN_CHECK(
+          literal.struct_().names_size() >= literal.struct_().fields_size(),
+          "Struct literals require a name for every field");
+      for (const auto& field : literal.struct_().fields()) {
+        validateLiteral(field);
+      }
+      return LiteralShape::kStruct;
+    case ::substrait::Expression::Literal::kEmptyList:
+      return LiteralShape::kList;
+    case ::substrait::Expression::Literal::kEmptyMap:
+      return LiteralShape::kMap;
+    case ::substrait::Expression::Literal::kNull:
+      if (literal.null().has_list()) {
+        return LiteralShape::kList;
+      }
+      if (literal.null().has_map()) {
+        return LiteralShape::kMap;
+      }
+      if (literal.null().has_struct_()) {
+        return LiteralShape::kStruct;
+      }
+      return LiteralShape::kScalar;
+    default:
+      return LiteralShape::kScalar;
+  }
+}
+
 void validateScalarExpression(
     const ::substrait::Expression& expression,
     const std::unordered_map<uint64_t, std::string>& functions) {
   switch (expression.rex_type_case()) {
     case ::substrait::Expression::kLiteral:
+      validateLiteral(expression.literal());
       return;
     case ::substrait::Expression::kSelection: {
       const auto& selection = expression.selection();

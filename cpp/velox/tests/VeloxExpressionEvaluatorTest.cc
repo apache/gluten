@@ -16,6 +16,8 @@
  */
 #include "compute/VeloxExpressionEvaluator.h"
 
+#include <utility>
+
 #include "config/VeloxConfig.h"
 #include "operators/functions/RegistrationAllFunctions.h"
 #include "substrait/extended_expression.pb.h"
@@ -89,6 +91,13 @@ class VeloxExpressionEvaluatorTest : public testing::TestWithParam<bool>, public
     variable->add_arguments()->mutable_value()->mutable_literal()->set_string("x");
     const auto body = lambda->arguments(0).value();
     lambda->add_arguments()->mutable_value()->CopyFrom(body);
+    return expression;
+  }
+
+  static ::substrait::ExtendedExpression literalExpression(const ::substrait::Expression::Literal& literal) {
+    auto expression = rtrimExpression();
+    expression.clear_extensions();
+    expression.mutable_referred_expr(0)->mutable_expression()->mutable_literal()->CopyFrom(literal);
     return expression;
   }
 
@@ -367,6 +376,42 @@ TEST_P(VeloxExpressionEvaluatorTest, constantExpressionWithNoInputColumns) {
   EXPECT_EQ(empty->getRowVector()->childAt(0)->size(), 0);
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, evaluatesWellFormedCompoundLiterals) {
+  auto input = batch(makeFlatVector<std::string>({"unused"}));
+  const auto assertLiteral = [&](const ::substrait::Expression::Literal& literal, const VectorPtr& expected) {
+    auto output = compile(literalExpression(literal))->evaluate(input);
+    test::assertEqualVectors(expected, output->getRowVector()->childAt(0));
+  };
+  ::substrait::Expression::Literal arrays;
+  arrays.mutable_list()->add_values()->mutable_empty_list()->mutable_type()->mutable_i32();
+  arrays.mutable_list()->add_values()->mutable_list()->add_values()->set_i32(7);
+  arrays.mutable_list()->add_values()->mutable_null()->mutable_list()->mutable_type()->mutable_i32();
+  auto expectedArrays = makeNestedArrayVectorFromJson<int32_t>({"[[],[7],null]"});
+  assertLiteral(arrays, expectedArrays);
+
+  ::substrait::Expression::Literal record;
+  auto* fields = record.mutable_struct_();
+  fields->add_names("arrays");
+  fields->add_fields()->CopyFrom(arrays);
+  fields->add_names("lookup");
+  auto* lookup = fields->add_fields()->mutable_map();
+  for (const int32_t key : {1, 3}) {
+    auto* entry = lookup->add_key_values();
+    entry->mutable_key()->set_i32(key);
+    entry->mutable_value()->set_i32(key + 1);
+  }
+  assertLiteral(
+      record,
+      makeRowVector({"arrays", "lookup"}, {expectedArrays, makeMapVectorFromJson<int32_t, int32_t>({"{1:2,3:4}"})}));
+
+  ::substrait::Expression::Literal empty;
+  empty.mutable_empty_list()->mutable_type()->mutable_i32();
+  assertLiteral(empty, makeArrayVectorFromJson<int32_t>({"[]"}));
+  empty.mutable_empty_map()->mutable_key()->mutable_i32();
+  empty.mutable_empty_map()->mutable_value()->mutable_i32();
+  assertLiteral(empty, makeMapVectorFromJson<int32_t, int32_t>({"{}"}));
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, truncatedInputChildrenDoNotExpandOutput) {
   auto expression = rtrimExpression();
   expression.clear_extensions();
@@ -624,6 +669,79 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedNamedLambdaVariables) {
   variable->mutable_arguments(0)->CopyFrom(name);
   variable->add_arguments()->CopyFrom(name);
   assertGlutenError([&] { compile(expression); }, "Named lambda variables require exactly one string literal");
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedCompoundLiterals) {
+  using Literal = ::substrait::Expression::Literal;
+  std::vector<std::pair<Literal, std::string>> cases;
+  Literal invalid;
+  invalid.mutable_list();
+  cases.emplace_back(invalid, "List literals must not be empty");
+  invalid.Clear();
+  invalid.mutable_struct_()->add_fields()->set_i32(1);
+  invalid.mutable_struct_()->add_fields()->set_i32(2);
+  invalid.mutable_struct_()->add_names("first");
+  cases.emplace_back(invalid, "Struct literals require a name for every field");
+  invalid.Clear();
+  invalid.mutable_map();
+  cases.emplace_back(invalid, "Map literals must not be empty");
+  for (const bool missingKey : {false, true}) {
+    invalid.Clear();
+    auto* entry = invalid.mutable_map()->add_key_values();
+    (missingKey ? entry->mutable_value() : entry->mutable_key())->set_i32(1);
+    cases.emplace_back(invalid, "Map literal entries require both a key and a value");
+  }
+  for (const auto& [literal, message] : cases) {
+    SCOPED_TRACE(literal.DebugString());
+    const auto assertRejected = [&](const Literal& candidate) {
+      assertGlutenError([&] { compile(literalExpression(candidate)); }, message);
+    };
+    assertRejected(literal);
+    Literal list;
+    list.mutable_list()->add_values()->CopyFrom(literal);
+    assertRejected(list);
+    Literal record;
+    record.mutable_struct_()->add_names("valid");
+    record.mutable_struct_()->add_fields()->set_i32(0);
+    record.mutable_struct_()->add_names("invalid");
+    record.mutable_struct_()->add_fields()->CopyFrom(literal);
+    assertRejected(record);
+    for (const bool asKey : {false, true}) {
+      Literal map;
+      auto* entry = map.mutable_map()->add_key_values();
+      (asKey ? entry->mutable_key() : entry->mutable_value())->CopyFrom(literal);
+      (asKey ? entry->mutable_value() : entry->mutable_key())->set_i32(1);
+      assertRejected(map);
+    }
+    auto expression = rtrimExpression();
+    expression.mutable_referred_expr(0)
+        ->mutable_expression()
+        ->mutable_scalar_function()
+        ->mutable_arguments(0)
+        ->mutable_value()
+        ->mutable_literal()
+        ->CopyFrom(literal);
+    assertGlutenError([&] { compile(expression); }, message);
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsIncompatibleCompoundLiteralShapes) {
+  ::substrait::Expression::Literal list;
+  list.mutable_list()->add_values()->mutable_empty_list()->mutable_type()->mutable_i32();
+  list.mutable_list()->add_values()->set_i32(1);
+  assertGlutenError(
+      [&] { compile(literalExpression(list)); }, "List literal elements must have consistent container shapes");
+  for (const bool asKey : {false, true}) {
+    ::substrait::Expression::Literal map;
+    auto* first = map.mutable_map()->add_key_values();
+    (asKey ? first->mutable_key() : first->mutable_value())->mutable_empty_list()->mutable_type()->mutable_i32();
+    (asKey ? first->mutable_value() : first->mutable_key())->set_i32(1);
+    auto* second = map.mutable_map()->add_key_values();
+    second->mutable_key()->set_i32(2);
+    second->mutable_value()->set_i32(3);
+    assertGlutenError(
+        [&] { compile(literalExpression(map)); }, "Map literal keys and values must have consistent container shapes");
+  }
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, rejectsUnsupportedExpressionsAndReferences) {
