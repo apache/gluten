@@ -17,6 +17,9 @@
 package org.apache.gluten.execution
 
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.execution.GenerateExec
+import org.apache.spark.sql.functions.json_tuple
+import org.apache.spark.util.SparkVersionUtil
 
 class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
   protected val rootPath: String = getClass.getResource("/").getPath
@@ -68,6 +71,26 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
           Seq(Row("v", null), Row("v2", null), Row(null, null))
         )
       }
+    }
+  }
+
+  test("Test json_tuple with field names that JSON paths cannot quote") {
+    val df = Seq(
+      """{"": "empty", "a'b": "quote", "a?b": "mark", "*": "star", " a": "space", "a": "decoy"}"""
+    ).toDF("json_field")
+    Seq("" -> "empty", "a'b" -> "quote", "a?b" -> "mark", "*" -> "star", " a" -> "space").foreach {
+      case (field, value) =>
+        val query = df.select(json_tuple($"json_field", field))
+        checkAnswer(query, Row(value))
+        withSQLConf("spark.gluten.expression.blacklist" -> "get_json_object") {
+          checkAnswer(df.select(json_tuple($"json_field", field)), Row(value))
+        }
+        // Spark 4.0 reads ? in quoted JSON path names (SPARK-46761), so a?b can stay native.
+        if (field == "a?b" && SparkVersionUtil.gteSpark40) {
+          checkGlutenPlan[GenerateExecTransformer](query)
+        } else {
+          checkSparkPlan[GenerateExec](query)
+        }
     }
   }
 }

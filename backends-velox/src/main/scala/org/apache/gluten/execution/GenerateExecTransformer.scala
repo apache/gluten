@@ -28,6 +28,7 @@ import org.apache.gluten.utils.PullOutProjectHelper
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.execution.{GenerateExec, ProjectExec, SparkPlan}
 import org.apache.spark.sql.types.{BooleanType, IntegerType, LongType}
+import org.apache.spark.util.SparkVersionUtil
 
 import com.google.protobuf.StringValue
 
@@ -159,10 +160,24 @@ case class GenerateExecTransformer(
 object GenerateExecTransformer {
   def supportsGenerate(generator: Generator): Boolean = {
     generator match {
-      case _: Inline | _: ExplodeBase | _: JsonTuple | _: Stack =>
+      case JsonTuple(Seq(_, fields @ _*)) =>
+        fields.forall(isQuotableJsonTupleField)
+      case _: Inline | _: ExplodeBase | _: Stack =>
         true
       case _ =>
         false
+    }
+  }
+
+  // json_tuple fields are read with the get_json_object path $['field'], but Spark's JSON path
+  // parser rejects empty names, names containing ' and, before Spark 4.0, names containing ?. It
+  // also skips leading whitespace and reads ['*'] as a wildcard. Fall back for such constant
+  // fields; others are only known at runtime.
+  private def isQuotableJsonTupleField(field: Expression): Boolean = {
+    !field.foldable || Option(field.eval()).map(_.toString).forall {
+      name =>
+        name.nonEmpty && !name.head.isWhitespace && name != "*" && !name.contains('\'') &&
+        (SparkVersionUtil.gteSpark40 || !name.contains('?'))
     }
   }
 }
