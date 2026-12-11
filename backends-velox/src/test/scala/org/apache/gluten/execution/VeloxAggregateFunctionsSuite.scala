@@ -21,7 +21,7 @@ import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
-import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial, PartialMerge, RegrR2}
+import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial, PartialMerge, RegrR2, RegrReplacement}
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.internal.SQLConf
@@ -1333,6 +1333,34 @@ class VeloxAggregateFunctionsFlushSuite extends VeloxAggregateFunctionsSuite {
       .set(VeloxConfig.VELOX_FLUSHABLE_PARTIAL_AGGREGATION_ENABLED.key, "true")
       .set(VeloxConfig.ABANDON_PARTIAL_AGGREGATION_MIN_PCT.key, "1")
       .set(VeloxConfig.ABANDON_PARTIAL_AGGREGATION_MIN_ROWS.key, "10")
+  }
+
+  test("flushable aggregate rule - keep regression moment partials regular") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      SQLConf.SHUFFLE_PARTITIONS.key -> "2") {
+      runQueryAndCompare("""
+                           |SELECT sxx, syy, count(*)
+                           |FROM (
+                           |  SELECT regr_sxx(-1.5E154D, 1.5E154D) AS sxx,
+                           |         regr_syy(-1.5E154D, 1.5E154D) AS syy
+                           |  FROM range(0, 40000, 1, 2)
+                           |  GROUP BY id % 10000
+                           |) t
+                           |GROUP BY sxx, syy
+                           |""".stripMargin) {
+        df =>
+          val regressionAggs = getExecutedPlan(df).collect {
+            case agg: HashAggregateExecTransformer
+                if agg.aggregateExpressions.exists(
+                  _.aggregateFunction.isInstanceOf[RegrReplacement]) =>
+              agg
+          }
+          assert(regressionAggs.size == 2)
+          assert(regressionAggs.forall(!_.isInstanceOf[FlushableHashAggregateExecTransformer]))
+      }
+    }
   }
 
   test("flushable aggregate rule") {
