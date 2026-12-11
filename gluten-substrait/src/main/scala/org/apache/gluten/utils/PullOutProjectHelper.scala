@@ -30,6 +30,14 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import scala.collection.mutable
 
+/**
+ * Builds the OR of many filters as a balanced tree, so the depth the OR adds grows logarithmically
+ * with the number of filters.
+ */
+private object BalancedPredicate extends PredicateHelper {
+  def or(predicates: Seq[Expression]): Expression = buildBalancedPredicate(predicates, Or)
+}
+
 trait PullOutProjectHelper {
 
   private val generatedNameIndex = new AtomicInteger(0)
@@ -140,14 +148,64 @@ trait PullOutProjectHelper {
       throw new GlutenNotSupportException(s"Unsupported agg $agg")
   }
 
+  /**
+   * Spark evaluates the inputs of an aggregate with a FILTER clause only on the rows the filter
+   * keeps, but the pre-project evaluates them on every row. An input that fails on a row the filter
+   * drops (e.g. `1 / x` with x = 0 in ANSI mode) would fail the query.
+   *
+   * For every deterministic input that has to be pulled out, this returns the rows it is needed on:
+   *   - `None` when an aggregate without a FILTER reads it, so it is needed on every row.
+   *   - `Some(f1 OR f2 ...)` when only aggregates with a FILTER read it. The input is computed once
+   *     on the rows at least one of them keeps, and each aggregate still reads it through its own
+   *     filter mask, so the shared column is never read on a row where it was not computed.
+   *
+   * Keys are canonicalized inputs. Non-deterministic inputs are left out on purpose, so each of
+   * them is guarded by its own aggregate's filter, as Spark evaluates them per aggregate.
+   */
+  protected def collectAggregateInputGuards(
+      aggregateExpressions: Seq[AggregateExpression]): Map[Expression, Option[Expression]] = {
+    val filtersByInput =
+      mutable.LinkedHashMap[Expression, mutable.LinkedHashMap[Expression, Expression]]()
+    val neededOnAllRows = mutable.HashSet[Expression]()
+    for {
+      ae <- aggregateExpressions
+      if ae.mode == Partial || ae.mode == Complete
+      input <- ae.aggregateFunction.children
+      if isNotAttributeAndLiteral(input) && input.deterministic
+    } {
+      val key = input.canonicalized
+      val filters = filtersByInput.getOrElseUpdate(
+        key,
+        mutable.LinkedHashMap.empty[Expression, Expression])
+      ae.filter match {
+        case Some(filter) => filters.put(filter.canonicalized, filter)
+        case None => neededOnAllRows.add(key)
+      }
+    }
+    filtersByInput.map {
+      case (key, filters) =>
+        val guard: Option[Expression] =
+          if (neededOnAllRows.contains(key)) {
+            None
+          } else {
+            Some(BalancedPredicate.or(filters.values.toSeq))
+          }
+        key -> guard
+    }.toMap
+  }
+
   protected def rewriteAggregateExpression(
       ae: AggregateExpression,
-      expressionMap: mutable.HashMap[Expression, NamedExpression]): AggregateExpression = {
+      expressionMap: mutable.HashMap[Expression, NamedExpression],
+      inputGuards: Map[Expression, Option[Expression]] = Map.empty): AggregateExpression = {
     ae.mode match {
       case Partial | Complete =>
         val newAggFuncChildren = ae.aggregateFunction.children.map {
           case literal: Literal => literal
-          case other => replaceExpressionWithAttribute(other, expressionMap)
+          case other =>
+            replaceExpressionWithAttribute(
+              guardInput(other, ae.filter, inputGuards),
+              expressionMap)
         }
         val newAggFunc = ae.aggregateFunction
           .withNewChildren(newAggFuncChildren)
@@ -158,6 +216,28 @@ trait PullOutProjectHelper {
         newAe.copyTagsFrom(ae)
         newAe
       case _ => ae
+    }
+  }
+
+  /**
+   * Evaluate a pulled-out aggregate input only on the rows it is needed on (see
+   * [[collectAggregateInputGuards]]); the aggregate never reads the NULL of the other rows. Inputs
+   * not in `inputGuards` use the aggregate's own filter.
+   */
+  private def guardInput(
+      input: Expression,
+      filter: Option[Expression],
+      inputGuards: Map[Expression, Option[Expression]]): Expression = {
+    if (!isNotAttribute(input)) {
+      input
+    } else {
+      val condition = inputGuards.get(input.canonicalized) match {
+        case Some(shared) => shared
+        case None => filter
+      }
+      condition
+        .map(If(_, input, Literal.create(null, input.dataType)))
+        .getOrElse(input)
     }
   }
 

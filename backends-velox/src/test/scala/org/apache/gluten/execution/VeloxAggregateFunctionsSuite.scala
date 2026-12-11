@@ -21,7 +21,9 @@ import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.catalyst.expressions.{Alias, If}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial, PartialMerge, RegrR2}
+import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.internal.SQLConf
@@ -1177,6 +1179,85 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
                          |from values (1L, 5), (1L, -10), (2L, 15) AS tab(sum, c) group by sum;
                          |""".stripMargin)(
       df => assert(getExecutedPlan(df).count(_.isInstanceOf[HashAggregateExecTransformer]) == 2))
+  }
+
+  test("aggregate with a FILTER clause evaluates its input only on the rows the filter keeps") {
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false") {
+      // Group 3 has only rows both filters reject: it must stay, with the full count(*).
+      runQueryAndCompare(
+        """
+          |select b, sum(1 / a) filter (where a > 0), count(10 div a) filter (where a <> 0),
+          |  count(*)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2), (0, 3), (null, 3) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        assertAggregatesNative
+      }
+    }
+  }
+
+  test("aggregate FILTER guard computes an input shared by several aggregates once") {
+    def guardedInputs(df: DataFrame): Int =
+      getExecutedPlan(df)
+        .collect { case p: ProjectExecTransformer => p.projectList }
+        .flatten
+        .count {
+          case Alias(_: If, _) => true
+          case _ => false
+        }
+
+    // Vanilla whole-stage codegen computes the shared `10 div a` before it checks the filters,
+    // so it fails with DIVIDE_BY_ZERO on a = 0 while its interpreted path returns rows. Compare
+    // with whole-stage codegen and subexpression elimination off.
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false",
+      SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
+      SQLConf.SUBEXPRESSION_ELIMINATION_ENABLED.key -> "false"
+    ) {
+      // Only aggregates with a FILTER read `10 div a`: one column guarded by (a > 0 OR a < 0),
+      // which also keeps the a = 0 rows from dividing by zero.
+      runQueryAndCompare(
+        """
+          |select b, min(10 div a) filter (where a > 0),
+          |  max(10 div a) filter (where a < 0)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        df =>
+          assertAggregatesNative(df)
+          assert(guardedInputs(df) == 1)
+      }
+      // An aggregate without a FILTER needs `a + b` on every row, so it is not guarded.
+      runQueryAndCompare(
+        """
+          |select b, min(a + b), max(a + b) filter (where a > 0)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        df =>
+          assertAggregatesNative(df)
+          assert(guardedInputs(df) == 0)
+      }
+    }
+  }
+
+  private def assertAggregatesNative(df: DataFrame): Unit = {
+    val nodes = getExecutedPlan(df)
+    // The pre-project that computes the guarded inputs and the aggregates must all be native.
+    assert(
+      !nodes.exists(
+        node =>
+          node.isInstanceOf[ProjectExec] || (node.isInstanceOf[BaseAggregateExec] &&
+            !node.isInstanceOf[HashAggregateExecBaseTransformer])))
+    // The Partial aggregate is the one that reads the guarded inputs.
+    assert(nodes.exists {
+      case agg: HashAggregateExecTransformer =>
+        agg.aggregateExpressions.exists(ae => ae.mode == Partial && ae.filter.isDefined)
+      case _ => false
+    })
   }
 
   test("collect_list null inputs") {
