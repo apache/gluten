@@ -1580,6 +1580,24 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
                 |""".stripMargin)
         }
       }
+
+      testWithMaxSparkVersion(
+        s"array_union, array_intersect and array_except preserve signed zeros in $dataType arrays",
+        "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // One query per function, since a fallback of one would also cover the others.
+          Seq(
+            "array_union(array(-x), array(x))",
+            "array_intersect(array(-x, 5), array(x, 5))",
+            "array_except(array(-x, 5), array(x))").foreach {
+            setOp =>
+              runAndCompare(
+                s"""|SELECT id, size($setOp)
+                    |FROM (SELECT id, CAST(id AS $dataType) AS x FROM range(0, 2))
+                    |""".stripMargin)
+          }
+        }
+      }
   }
 
   test("array_sort") {

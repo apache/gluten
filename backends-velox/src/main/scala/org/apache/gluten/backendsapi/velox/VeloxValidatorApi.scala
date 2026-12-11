@@ -27,7 +27,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, Expression, FormatString, Literal}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -49,8 +49,9 @@ class VeloxValidatorApi extends ValidatorApi {
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
-      case distinct: ArrayDistinct if needsArrayDistinctSignedZeroFallback =>
-        distinct.child.dataType match {
+      case setOp @ (_: ArrayDistinct | _: ArrayUnion | _: ArrayIntersect | _: ArrayExcept)
+          if needsArraySetOpSignedZeroFallback =>
+        setOp.dataType match {
           case ArrayType(FloatType | DoubleType, _) => false
           case _ => true
         }
@@ -120,7 +121,7 @@ object VeloxValidatorApi {
   // Velox treats -0.0 and 0.0 as equal and keeps the first one. Before 4.2, Spark keeps both, or
   // returns 0.0 since SPARK-59602 (4.0.5, 4.1.4). Spark 4.2 normalizes the elements in the
   // optimizer instead (SPARK-54918), which Gluten tracks in GLUTEN-13439.
-  private val needsArrayDistinctSignedZeroFallback: Boolean = !SparkVersionUtil.gteSpark42
+  private val needsArraySetOpSignedZeroFallback: Boolean = !SparkVersionUtil.gteSpark42
 
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
