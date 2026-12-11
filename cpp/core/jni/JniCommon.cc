@@ -194,6 +194,18 @@ void gluten::JniCommonState::close() {
   closed_ = true;
 }
 
+JNIEnv* gluten::envForCurrentJniEntry() {
+  if (!JniEntryGuard::isActive()) {
+    return nullptr;
+  }
+  auto* vm = getJniCommonState()->getJavaVM();
+  JNIEnv* env = nullptr;
+  GLUTEN_CHECK(
+      vm != nullptr && vm->GetEnv(reinterpret_cast<void**>(&env), jniVersion) == JNI_OK,
+      "Unable to get the current JNI entry's environment");
+  return env;
+}
+
 gluten::Runtime* gluten::getRuntime(JNIEnv* env, jobject runtimeAware) {
   int64_t ctxHandle = env->CallLongMethod(runtimeAware, getJniCommonState()->runtimeAwareCtxHandle());
   checkException(env);
@@ -333,6 +345,13 @@ std::shared_ptr<gluten::ColumnarBatch> gluten::JniColumnarBatchIterator::next() 
 std::shared_ptr<gluten::ColumnarBatch> gluten::JniColumnarBatchIterator::nextInternal() const {
   JNIEnv* env = nullptr;
   attachCurrentThreadAsDaemonOrThrow(vm_, &env);
+  if (env->ExceptionCheck()) {
+    if (JniEntryGuard::isActive()) {
+      // Optional growth may have failed to capture this throwable. Leave it pending for JNI return.
+      throw GlutenException("Cannot pull Java input while an exception is pending");
+    }
+    checkException(env);
+  }
   if (!env->CallBooleanMethod(jColumnarBatchItr_, serializedColumnarBatchIteratorHasNext_)) {
     checkException(env);
     return nullptr; // stream ended
