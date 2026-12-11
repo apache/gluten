@@ -27,6 +27,7 @@
 #include "compute/delta/DeltaSplit.h"
 #include "compute/delta/DeltaSplitInfo.h"
 #include "config/VeloxConfig.h"
+#include "jni/VeloxJavaException.h"
 #include "operators/functions/IncrementMetricFunction.h"
 #include "utils/ConfigExtractor.h"
 #include "velox/connectors/hive/HiveConfig.h"
@@ -80,6 +81,21 @@ std::string connectorIdForScanNode(
     return "";
   }
   return tableScanNode->tableHandle()->connectorId();
+}
+
+// JNI restores the original Java throwable, which cannot say which Velox operator raised it.
+void logJavaExceptionContext(const std::string& queryId, const velox::VeloxException& error) noexcept {
+  const auto& context = error.context();
+  const auto& additionalContext = error.additionalContext();
+  if ((context.empty() && additionalContext.empty()) || !findJavaExceptionCause(error, unwrapVeloxException)) {
+    return;
+  }
+  try {
+    LOG(WARNING) << "Java exception in Velox task " << queryId << " raised from " << context
+                 << (context.empty() || additionalContext.empty() ? "" : "; ") << additionalContext;
+  } catch (...) { // NOLINT(bugprone-empty-catch)
+    // Logging must not replace the Java throwable on its way to JNI.
+  }
 }
 
 } // namespace
@@ -303,7 +319,14 @@ std::shared_ptr<velox::core::QueryCtx> WholeStageResultIterator::createNewVeloxQ
 
 std::shared_ptr<ColumnarBatch> WholeStageResultIterator::next() {
   while (true) {
-    if (!cursor_->moveNext()) {
+    bool hasNext;
+    try {
+      hasNext = cursor_->moveNext();
+    } catch (const velox::VeloxException& error) {
+      logJavaExceptionContext(task_->queryCtx()->queryId(), error);
+      throw;
+    }
+    if (!hasNext) {
       return nullptr;
     }
     RowVectorPtr vector = cursor_->current();
