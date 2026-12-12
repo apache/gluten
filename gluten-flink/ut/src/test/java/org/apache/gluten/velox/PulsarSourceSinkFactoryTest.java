@@ -16,7 +16,27 @@
  */
 package org.apache.gluten.velox;
 
+import org.apache.gluten.streaming.api.operators.GlutenStreamSource;
 import org.apache.gluten.table.runtime.config.VeloxConnectorConfig;
+
+import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
+import io.github.zhztheplayer.velox4j.plan.EmptyNode;
+import io.github.zhztheplayer.velox4j.plan.PlanNode;
+import io.github.zhztheplayer.velox4j.plan.ProjectNode;
+import io.github.zhztheplayer.velox4j.plan.TableScanNode;
+import io.github.zhztheplayer.velox4j.plan.TableScanWithWatermarkNode;
+import io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec;
+import io.github.zhztheplayer.velox4j.type.IntegerType;
+
+import org.apache.flink.api.connector.source.Boundedness;
+import org.apache.flink.streaming.api.functions.source.SourceFunction;
+import org.apache.flink.streaming.api.operators.StreamSource;
+import org.apache.flink.streaming.api.transformations.LegacySourceTransformation;
+import org.apache.flink.table.api.DataTypes;
+import org.apache.flink.table.connector.source.ScanTableSource;
+import org.apache.flink.table.data.RowData;
+import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.types.logical.RowType;
 
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +44,7 @@ import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -31,6 +52,8 @@ import java.util.stream.StreamSupport;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PulsarSourceSinkFactoryTest {
+
+  private final PulsarSourceSinkFactory factory = new PulsarSourceSinkFactory();
 
   @Test
   void serviceLoaderDiscoversPulsarFactory() {
@@ -81,9 +104,113 @@ class PulsarSourceSinkFactoryTest {
     assertThat(PulsarSourceSinkFactory.isPulsarSource(new WrappedSource())).isTrue();
   }
 
+  @Test
+  void detectsFlinkPulsarSourceFromPulsarSn() {
+    assertThat(PulsarSourceSinkFactory.isPulsarSource(new FlinkPulsarSource())).isTrue();
+  }
+
+  @Test
+  void matchAcceptsLegacyFlinkPulsarSourceTransformation() {
+    RowType rowType =
+        (RowType)
+            DataTypes.ROW(
+                    DataTypes.FIELD("id", DataTypes.INT()),
+                    DataTypes.FIELD("name", DataTypes.STRING()))
+                .getLogicalType();
+    LegacySourceTransformation<RowData> transformation =
+        new LegacySourceTransformation<>(
+            "PulsarSource",
+            new StreamSource<>(new FlinkPulsarSource()),
+            InternalTypeInfo.of(rowType),
+            1,
+            Boundedness.CONTINUOUS_UNBOUNDED,
+            false);
+
+    assertThat(factory.match(transformation)).isTrue();
+  }
+
+  @Test
+  void buildVeloxSourceWithoutWatermarkPushDownUsesTableScan() {
+    PlanNode scan = buildScanNode(Optional.empty());
+
+    assertThat(scan).isInstanceOf(TableScanNode.class);
+    assertThat(scan).isNotInstanceOf(TableScanWithWatermarkNode.class);
+  }
+
+  @Test
+  void buildVeloxSourceWithWatermarkPushDownUsesTableScanWithWatermark() {
+    WatermarkPushDownSpec watermarkPushDownSpec = createWatermarkPushDownSpec();
+
+    PlanNode scan = buildScanNode(Optional.of(watermarkPushDownSpec));
+
+    assertThat(scan).isInstanceOf(TableScanWithWatermarkNode.class);
+    assertThat(((TableScanWithWatermarkNode) scan).getWatermarkPushDownSpec())
+        .isSameAs(watermarkPushDownSpec);
+  }
+
+  private PlanNode buildScanNode(Optional<WatermarkPushDownSpec> watermarkPushDownSpec) {
+    Map<String, Object> parameters = new HashMap<>();
+    parameters.put(ScanTableSource.class.getName(), null);
+    parameters.put("checkpoint.enabled", false);
+    parameters.put("watermarkPushDownSpec", watermarkPushDownSpec);
+    LegacySourceTransformation<RowData> transformation =
+        (LegacySourceTransformation<RowData>)
+            factory.buildVeloxSource(createLegacyPulsarTransformation(), parameters);
+
+    GlutenStreamSource source = (GlutenStreamSource) transformation.getOperator();
+    return source.getPlanNode().getNode();
+  }
+
+  private static LegacySourceTransformation<RowData> createLegacyPulsarTransformation() {
+    RowType rowType =
+        (RowType)
+            DataTypes.ROW(
+                    DataTypes.FIELD("id", DataTypes.INT()),
+                    DataTypes.FIELD("name", DataTypes.STRING()))
+                .getLogicalType();
+    return new LegacySourceTransformation<>(
+        "PulsarSource",
+        new StreamSource<>(new FlinkPulsarSource()),
+        InternalTypeInfo.of(rowType),
+        1,
+        Boundedness.CONTINUOUS_UNBOUNDED,
+        false);
+  }
+
+  private static WatermarkPushDownSpec createWatermarkPushDownSpec() {
+    IntegerType integerType = new IntegerType();
+    io.github.zhztheplayer.velox4j.type.RowType rowType =
+        new io.github.zhztheplayer.velox4j.type.RowType(List.of("id"), List.of(integerType));
+    ProjectNode project =
+        new ProjectNode(
+            "watermark_project",
+            List.of(new EmptyNode(rowType)),
+            List.of("watermark"),
+            List.of(FieldAccessTypedExpr.create(integerType, "id")));
+    return new WatermarkPushDownSpec(project, 1000L, 200L, -1);
+  }
+
   private static class PulsarSource {
     private final Map<String, String> options = new HashMap<>();
     private FakeSubscriptionType subscriptionType;
+  }
+
+  /** Name matches flink-connector-pulsar-sn SourceFunction. */
+  private static class FlinkPulsarSource implements SourceFunction<RowData> {
+    private final Map<String, String> options = new HashMap<>();
+
+    FlinkPulsarSource() {
+      options.put("service.url", "pulsar://127.0.0.1:6650");
+      options.put("topic", "persistent://public/default/test");
+      options.put("subscription.name", "gluten-test");
+      options.put("format", "json");
+    }
+
+    @Override
+    public void run(SourceContext<RowData> ctx) {}
+
+    @Override
+    public void cancel() {}
   }
 
   private static class WrappedSource {

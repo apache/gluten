@@ -197,11 +197,15 @@ public class GlutenTwoInputOperator<IN, OUT> extends GlutenAbstractStreamOperato
   }
 
   private void drainTaskOutput() {
-    if (closing) {
+    drainTaskOutput(false);
+  }
+
+  private void drainTaskOutput(boolean drainWhileClosing) {
+    if (closing && !drainWhileClosing) {
       return;
     }
     while (true) {
-      if (closing) {
+      if (closing && !drainWhileClosing) {
         return;
       }
       UpIterator.State state = task.advance();
@@ -284,6 +288,7 @@ public class GlutenTwoInputOperator<IN, OUT> extends GlutenAbstractStreamOperato
   @Override
   public void close() throws Exception {
     closing = true;
+    // Match Flink end-of-input: drain final MAX_WATERMARK before tearing down.
     GlutenCloseables.runWithCleanup(
         () -> {
           if (leftInputQueue != null) {
@@ -293,6 +298,13 @@ public class GlutenTwoInputOperator<IN, OUT> extends GlutenAbstractStreamOperato
         () -> {
           if (rightInputQueue != null) {
             rightInputQueue.noMoreInput();
+          }
+        },
+        () -> {
+          if (task != null) {
+            // Match Flink close(): emit end-of-event-time then drain to Flink.
+            task.notifyWatermark(Long.MAX_VALUE);
+            drainTaskOutput(true);
           }
         },
         () -> {
