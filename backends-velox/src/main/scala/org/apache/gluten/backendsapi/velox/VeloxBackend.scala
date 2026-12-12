@@ -307,6 +307,11 @@ object VeloxBackendSettings extends BackendSettingsApi {
     def isSupportedField(field: StructField): Boolean =
       isSupportedType(field.dataType) &&
         !CharVarcharUtils.getRawType(field.metadata).exists(CharVarcharUtils.hasCharVarchar)
+    def hasBoolean(dataType: DataType): Boolean = dataType match {
+      case BooleanType => true
+      case ArrayType(elementType, _) => hasBoolean(elementType)
+      case _ => false
+    }
 
     serdeProperty("serialization.lib") match {
       case Some("org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe") =>
@@ -324,6 +329,23 @@ object VeloxBackendSettings extends BackendSettingsApi {
           case (key, default)
               if serdeProperty(key).exists(v => v.nonEmpty && !v.equalsIgnoreCase(default)) =>
             s"Unsupported Hive text table property $key=${serdeProperty(key).get}."
+        }.orElse {
+          // Session Hadoop settings that Velox's text reader doesn't implement. Velox splits
+          // records at line ends only, and reads only true and false as BOOLEAN values.
+          if (properties.contains("textinputformat.record.delimiter")) {
+            Some("Unsupported setting textinputformat.record.delimiter for Hive text tables.")
+          } else if (
+            properties
+              .get("hive.lazysimple.extended_boolean_literal")
+              .exists(_.trim.equalsIgnoreCase("true")) &&
+            dataFields.exists(f => hasBoolean(f.dataType))
+          ) {
+            Some(
+              "Unsupported setting hive.lazysimple.extended_boolean_literal=true for Hive text " +
+                "tables with BOOLEAN columns.")
+          } else {
+            None
+          }
         }.orElse(dataFields.find(!isSupportedField(_)).map {
           f =>
             val typeName = CharVarcharUtils.getRawTypeString(f.metadata)
