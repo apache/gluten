@@ -191,3 +191,116 @@ if(ENABLE_KAFKA)
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../gluten-ut/native/KafkaPollTimeoutTest.cc
   )
 endif()
+
+# Velox's demo RPC functions, compiled from its test sources (Velox builds them
+# only with VELOX_BUILD_TESTING).
+set(VELOX_RPC_DEMO_SRCS
+    ${VELOX_HOME}/velox/exec/rpc/tests/DemoRPCFunction.cpp
+    ${VELOX_HOME}/velox/exec/rpc/tests/DemoBatchRPCFunction.cpp
+    ${VELOX_HOME}/velox/exec/rpc/tests/ResponseSimulator.cpp)
+add_velox_test(
+  velox_rpc_serial_execution_test SOURCES RpcSerialExecutionTest.cc
+  ${VELOX_RPC_DEMO_SRCS}
+  ${VELOX_HOME}/velox/exec/rpc/tests/DemoRPCFunctionRegistration.cpp)
+add_velox_test(velox_rpc_whole_stage_test SOURCES RpcWholeStageTest.cc
+               ${VELOX_RPC_DEMO_SRCS})
+
+# The tests below build and load shared libraries with GNU ld options and check
+# glibc's dlopen() errors.
+if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
+  return()
+endif()
+
+# A plugin built the way an RPC function library is: against libvelox.so's
+# exported symbols (Velox and folly), never Velox's static libraries, whose
+# registries would be separate copies the operator never sees.
+add_library(
+  rpc_demo_plugin SHARED
+  ${VELOX_RPC_DEMO_SRCS}
+  ${VELOX_HOME}/velox/exec/rpc/tests/DemoRPCFunctionRegistration.cpp
+  RpcDemoPluginRegistration.cc)
+target_include_directories(
+  rpc_demo_plugin
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(
+  rpc_demo_plugin
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_COMPILE_DEFINITIONS>)
+# fmt and glog are linked privately: vcpkg builds them with hidden visibility,
+# so libvelox.so cannot export them.
+find_package(fmt CONFIG REQUIRED)
+target_link_libraries(rpc_demo_plugin $<TARGET_FILE:velox> fmt::fmt glog::glog)
+target_link_options(rpc_demo_plugin PRIVATE "-Wl,--exclude-libs,ALL")
+add_dependencies(rpc_demo_plugin velox)
+
+# Libraries the loader must refuse: one with a symbol nothing defines (linked
+# with undefined symbols allowed), one whose registerExtensions() throws.
+add_library(rpc_unresolved_plugin SHARED RpcUnresolvedPlugin.cc)
+target_link_options(rpc_unresolved_plugin PRIVATE "-Wl,--allow-shlib-undefined"
+                    "-Wl,-z,undefs")
+add_library(rpc_failing_plugin SHARED RpcFailingPlugin.cc)
+# Depends on rpc_failing_plugin and has no registerExtensions() of its own.
+add_library(rpc_failing_dependent_plugin SHARED RpcFailingDependentPlugin.cc)
+target_link_libraries(rpc_failing_dependent_plugin rpc_failing_plugin)
+# A library whose registerExtensions() counts its calls, and one that depends on
+# it and has none of its own.
+add_library(rpc_counting_plugin SHARED RpcCountingPlugin.cc)
+add_library(rpc_dependent_plugin SHARED RpcDependentPlugin.cc)
+target_link_libraries(rpc_dependent_plugin rpc_counting_plugin)
+
+# Loads plugins into a process that holds libvelox.so, as a Spark executor does.
+add_executable(velox_rpc_plugin_load_test RpcPluginLoadTest.cc)
+target_include_directories(
+  velox_rpc_plugin_load_test
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(
+  velox_rpc_plugin_load_test
+  PRIVATE
+    $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_COMPILE_DEFINITIONS>
+    RPC_DEMO_PLUGIN_PATH="$<TARGET_FILE:rpc_demo_plugin>"
+    RPC_UNRESOLVED_PLUGIN_PATH="$<TARGET_FILE:rpc_unresolved_plugin>"
+    RPC_FAILING_PLUGIN_PATH="$<TARGET_FILE:rpc_failing_plugin>"
+    RPC_COUNTING_PLUGIN_PATH="$<TARGET_FILE:rpc_counting_plugin>"
+    RPC_DEPENDENT_PLUGIN_PATH="$<TARGET_FILE:rpc_dependent_plugin>"
+    RPC_FAILING_DEPENDENT_PLUGIN_PATH="$<TARGET_FILE:rpc_failing_dependent_plugin>"
+)
+target_link_libraries(
+  velox_rpc_plugin_load_test $<TARGET_FILE:velox> $<TARGET_FILE:gluten>
+  fmt::fmt GTest::gtest ${CMAKE_DL_LIBS})
+add_dependencies(
+  velox_rpc_plugin_load_test
+  velox
+  rpc_demo_plugin
+  rpc_unresolved_plugin
+  rpc_failing_plugin
+  rpc_failing_dependent_plugin
+  rpc_counting_plugin
+  rpc_dependent_plugin)
+gtest_discover_tests(velox_rpc_plugin_load_test DISCOVERY_MODE PRE_TEST)
+
+# Substrait RPCRel conversion, validation and execution, in a process that holds
+# libvelox.so as a Spark executor does, so that RPC function libraries loaded at
+# runtime share its registries.
+add_executable(velox_rpc_substrait_test RpcSubstraitTest.cc)
+target_include_directories(
+  velox_rpc_substrait_test
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(
+  velox_rpc_substrait_test
+  PRIVATE $<TARGET_PROPERTY:gluten_velox_impl,INTERFACE_COMPILE_DEFINITIONS>
+          RPC_DEMO_PLUGIN_PATH="$<TARGET_FILE:rpc_demo_plugin>"
+          GLUTEN_VELOX_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+target_link_libraries(
+  velox_rpc_substrait_test $<TARGET_FILE:velox> $<TARGET_FILE:gluten> fmt::fmt
+  GTest::gtest ${CMAKE_DL_LIBS})
+add_dependencies(velox_rpc_substrait_test velox rpc_demo_plugin)
+gtest_discover_tests(velox_rpc_substrait_test DISCOVERY_MODE PRE_TEST)
+
+# A shared folly (a build without vcpkg) is not part of libvelox.so: the
+# executables link it, and the one copy in the process is still shared with
+# libvelox.so. A static folly is exported by libvelox.so (symbols.map), and
+# linking it here would add a second copy.
+get_target_property(GLUTEN_FOLLY_TYPE Folly::folly TYPE)
+if(GLUTEN_FOLLY_TYPE STREQUAL "SHARED_LIBRARY")
+  target_link_libraries(velox_rpc_plugin_load_test Folly::folly)
+  target_link_libraries(velox_rpc_substrait_test Folly::folly)
+endif()

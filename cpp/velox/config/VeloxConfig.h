@@ -183,6 +183,9 @@ const std::string kBroadcastHashTableBuildThreads =
 // udf
 const std::string kVeloxUdfLibraryPaths = "spark.gluten.sql.columnar.backend.velox.internal.udfLibraryPaths";
 
+// rpc
+const std::string kVeloxRpcLibraryPaths = "spark.gluten.sql.columnar.backend.velox.internal.rpcLibraryPaths";
+
 // VeloxShuffleReader print flag.
 const std::string kVeloxShuffleReaderPrintFlag = "spark.gluten.velox.shuffleReaderPrintFlag";
 

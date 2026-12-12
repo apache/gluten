@@ -580,6 +580,26 @@ message WindowGroupLimitRel {
   substrait.extensions.AdvancedExtension advanced_extension = 10;
 }
 
+// Calls an asynchronous RPC function once per input row and appends its result as the last column.
+// The output is the input columns followed by the result column.
+message RPCRel {
+  RelCommon common = 1;
+  Rel input = 2;
+  string function_name = 3;
+  // FieldReference or Literal only.
+  repeated Expression arguments = 4;
+  // Type of the appended result column.
+  Type output_type = 5;
+  enum StreamingMode {
+    STREAMING_MODE_UNSPECIFIED = 0;
+    PER_ROW = 1;
+    BATCH = 2;
+  }
+  StreamingMode streaming_mode = 6;
+  int32 dispatch_batch_size = 7;
+  substrait.extensions.AdvancedExtension advanced_extension = 10;
+}
+
 // The relational operator capturing simple FILTERs (as in the WHERE clause of SQL)
 message FilterRel {
   RelCommon common = 1;
@@ -756,6 +776,7 @@ message Rel {
     // cannot collide with them.
     GenerateRel generate = 1000;
     WindowGroupLimitRel windowGroupLimit = 1001;
+    RPCRel rpc = 1002;
   }
 }
 

@@ -26,6 +26,7 @@
 #include "velox/exec/Aggregate.h"
 #include "velox/expression/Expr.h"
 #include "velox/expression/SignatureBinder.h"
+#include "velox/expression/rpc/AsyncRPCFunctionRegistry.h"
 #include "velox/type/TypeCoercer.h"
 
 namespace gluten {
@@ -1510,6 +1511,101 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ReadRel& readRel
   return true;
 }
 
+bool SubstraitToVeloxPlanValidator::validate(const ::substrait::RPCRel& rpcRel) {
+  if (rpcRel.has_input() && !validate(rpcRel.input())) {
+    LOG_VALIDATION_MSG("RPCRel input fails to validate.");
+    return false;
+  }
+
+  const auto& functionName = rpcRel.function_name();
+  if (rpcRel.dispatch_batch_size() < 0) {
+    LOG_VALIDATION_MSG(fmt::format(
+        "RPCRel dispatch_batch_size must not be negative, got {} for {}.", rpcRel.dispatch_batch_size(), functionName));
+    return false;
+  }
+  if (const auto mode = rpcRel.streaming_mode(); mode != ::substrait::RPCRel::STREAMING_MODE_UNSPECIFIED &&
+      mode != ::substrait::RPCRel::PER_ROW && mode != ::substrait::RPCRel::BATCH) {
+    LOG_VALIDATION_MSG(
+        fmt::format("RPCRel streaming_mode {} is not supported for {}.", static_cast<int>(mode), functionName));
+    return false;
+  }
+  const auto entry = exec::rpc::AsyncRPCFunctionRegistry::find(functionName);
+  if (!entry.has_value()) {
+    LOG_VALIDATION_MSG("RPC function is not registered: " + functionName);
+    return false;
+  }
+
+  // Get and validate the input types from extension.
+  if (!rpcRel.has_advanced_extension()) {
+    LOG_VALIDATION_MSG("Input types are expected in RPCRel.");
+    return false;
+  }
+  TypePtr inputRowType;
+  std::vector<TypePtr> types;
+  if (!parseVeloxType(rpcRel.advanced_extension(), inputRowType) || !flattenSingleLevel(inputRowType, types)) {
+    LOG_VALIDATION_MSG("Validation failed for input types in RPCRel.");
+    return false;
+  }
+  int32_t inputPlanNodeId = 0;
+  std::vector<std::string> names;
+  names.reserve(types.size());
+  for (auto colIdx = 0; colIdx < types.size(); colIdx++) {
+    names.emplace_back(SubstraitParser::makeNodeName(inputPlanNodeId, colIdx));
+  }
+  auto rowType = std::make_shared<RowType>(std::move(names), std::move(types));
+
+  // RPCNode reads its arguments; it does not evaluate them.
+  std::vector<TypePtr> argTypes;
+  argTypes.reserve(rpcRel.arguments_size());
+  for (const auto& arg : rpcRel.arguments()) {
+    auto expr = exprConverter_->toVeloxExpr(arg, rowType);
+    const auto* field = dynamic_cast<const core::FieldAccessTypedExpr*>(expr.get());
+    if (!(field != nullptr && field->isInputColumn()) && !expr->isConstantKind()) {
+      LOG_VALIDATION_MSG(fmt::format(
+          "RPCRel argument of {} must be an input column or a literal, got {}.", functionName, expr->toString()));
+      return false;
+    }
+    argTypes.emplace_back(expr->type());
+  }
+
+  if (!rpcRel.has_output_type()) {
+    LOG_VALIDATION_MSG("Output type is expected in RPCRel.");
+    return false;
+  }
+  const auto outputType = SubstraitParser::parseType(rpcRel.output_type());
+
+  // Signatures may use type variables; the binder resolves them from the
+  // argument types and then the return type.
+  for (const auto& signature : entry->signatures) {
+    exec::SignatureBinder binder(*signature, argTypes, facebook::velox::TypeCoercer::defaults());
+    if (!binder.tryBind()) {
+      continue;
+    }
+    const auto returnType = binder.tryResolveReturnType();
+    if (returnType != nullptr && returnType->equivalent(*outputType)) {
+      return true;
+    }
+  }
+
+  std::vector<std::string> argTypeNames;
+  argTypeNames.reserve(argTypes.size());
+  for (const auto& type : argTypes) {
+    argTypeNames.emplace_back(type->toString());
+  }
+  std::vector<std::string> signatureNames;
+  signatureNames.reserve(entry->signatures.size());
+  for (const auto& signature : entry->signatures) {
+    signatureNames.emplace_back(signature->toString());
+  }
+  LOG_VALIDATION_MSG(fmt::format(
+      "No signature of RPC function {} binds arguments ({}) with result type {}. Signatures: {}",
+      functionName,
+      folly::join(", ", argTypeNames),
+      outputType->toString(),
+      folly::join("; ", signatureNames)));
+  return false;
+}
+
 bool SubstraitToVeloxPlanValidator::validate(const ::substrait::Rel& rel) {
   if (rel.has_aggregate()) {
     return validate(rel.aggregate());
@@ -1552,6 +1648,9 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::Rel& rel) {
   }
   if (rel.has_windowgrouplimit()) {
     return validate(rel.windowgrouplimit());
+  }
+  if (rel.has_rpc()) {
+    return validate(rel.rpc());
   }
   if (rel.has_set()) {
     return validate(rel.set());

@@ -191,6 +191,8 @@ set(VELOX_SRCS
     operators/serializer/VeloxRowToColumnarConverter.cc
     operators/writer/VeloxColumnarBatchWriter.cc
     operators/writer/VeloxParquetDataSource.cc
+    rpc/RpcLibraryLoader.cc
+    rpc/RpcRegistration.cc
     shuffle/ArrowShuffleDictionaryWriter.cc
     shuffle/ReaderThreadPool.cc
     shuffle/VeloxHashShuffleWriter.cc
