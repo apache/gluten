@@ -35,6 +35,9 @@ public interface VeloxSourceSinkFactory {
 
   String FACTORY_CLASS_LOADER_KEY = "velox.source-sink.factory.classloader";
 
+  String FACTORY_SERVICE_RESOURCE =
+      "META-INF/services/org.apache.gluten.velox.VeloxSourceSinkFactory";
+
   List<String> FACTORY_CLASS_NAMES =
       List.of(
           "org.apache.gluten.velox.FromElementsSourceFactory",
@@ -70,6 +73,14 @@ public interface VeloxSourceSinkFactory {
     } catch (ServiceConfigurationError e) {
       LOG.warn("Failed to load Velox source/sink factory", e);
     }
+    // If the context ClassLoader intentionally hides the SPI resource (used by
+    // tests to force the Flink path), do not fall back to hardcoded class names.
+    // StreamExecTableSourceScan always passes FACTORY_CLASS_LOADER_KEY, so that
+    // key must not bypass this check or the ClassLoader filter is ineffective.
+    ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
+    if (!isFactoryServiceVisible(contextClassLoader)) {
+      return Optional.empty();
+    }
     for (String factoryClassName : FACTORY_CLASS_NAMES) {
       Optional<VeloxSourceSinkFactory> factory = loadFactory(factoryClassName, parameters);
       if (factory.isPresent() && factory.get().match(transformation)) {
@@ -77,6 +88,13 @@ public interface VeloxSourceSinkFactory {
       }
     }
     return Optional.empty();
+  }
+
+  private static boolean isFactoryServiceVisible(ClassLoader classLoader) {
+    if (classLoader == null) {
+      return true;
+    }
+    return classLoader.getResource(FACTORY_SERVICE_RESOURCE) != null;
   }
 
   private static Optional<VeloxSourceSinkFactory> loadFactory(

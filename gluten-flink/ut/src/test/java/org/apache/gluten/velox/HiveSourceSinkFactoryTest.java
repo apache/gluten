@@ -115,4 +115,26 @@ class HiveSourceSinkFactoryTest {
         .containsEntry("format", "parquet")
         .doesNotContainKey("sink.file.compression");
   }
+
+  @Test
+  void addHiveParquetTimestampParamsEnablesInt96ForParquet() {
+    Map<String, String> tableParams = new HashMap<>();
+    tableParams.put("format", "parquet");
+    HiveSourceSinkFactory.addHiveParquetTimestampParams(tableParams);
+
+    assertThat(tableParams)
+        .containsEntry(HiveSourceSinkFactory.PARQUET_WRITE_INT96_TIMESTAMP, "true");
+  }
+
+  @Test
+  void addHiveParquetTimestampParamsClearsInt96ForNonParquet() {
+    Map<String, String> tableParams = new HashMap<>();
+    tableParams.put("format", "orc");
+    tableParams.put(HiveSourceSinkFactory.PARQUET_WRITE_INT96_TIMESTAMP, "true");
+    HiveSourceSinkFactory.addHiveParquetTimestampParams(tableParams);
+
+    assertThat(tableParams)
+        .containsEntry("format", "orc")
+        .doesNotContainKey(HiveSourceSinkFactory.PARQUET_WRITE_INT96_TIMESTAMP);
+  }
 }

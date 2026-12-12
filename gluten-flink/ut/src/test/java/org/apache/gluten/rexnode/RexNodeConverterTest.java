@@ -29,7 +29,9 @@ import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.VarCharType;
 import io.github.zhztheplayer.velox4j.variant.BigIntValue;
 import io.github.zhztheplayer.velox4j.variant.IntegerValue;
+import io.github.zhztheplayer.velox4j.variant.RealValue;
 import io.github.zhztheplayer.velox4j.variant.TimestampValue;
+import io.github.zhztheplayer.velox4j.variant.VarBinaryValue;
 import io.github.zhztheplayer.velox4j.variant.VarCharValue;
 import io.github.zhztheplayer.velox4j.variant.Variant;
 
@@ -40,6 +42,7 @@ import org.apache.flink.table.planner.calcite.FlinkTypeFactory;
 import org.apache.flink.table.planner.calcite.FlinkTypeSystem;
 import org.apache.flink.table.planner.functions.sql.FlinkSqlOperatorTable;
 
+import org.apache.calcite.avatica.util.ByteString;
 import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
@@ -83,6 +86,21 @@ public class RexNodeConverterTest {
     Variant variant = RexNodeConverter.toVariant(literal);
     assertThat(variant).isInstanceOf(VarCharValue.class);
     assertThat(((VarCharValue) variant).getValue()).isEqualTo("apple");
+  }
+
+  @Test
+  public void testFloatLiteral() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeLiteral(1.5f, typeFactory.createSqlType(SqlTypeName.FLOAT), false);
+    assertThat(((RealValue) RexNodeConverter.toVariant(literal)).getValue()).isEqualTo(1.5f);
+  }
+
+  @Test
+  public void testBinaryLiteralPreservesBytes() {
+    byte[] bytes = {1, 2, 3, 4};
+    RexLiteral literal = rexBuilder.makeBinaryLiteral(new ByteString(bytes));
+    assertThat(RexNodeConverter.toVariant(literal)).isEqualTo(VarBinaryValue.create(bytes));
   }
 
   @Test

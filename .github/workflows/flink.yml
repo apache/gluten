@@ -89,7 +89,7 @@ jobs:
           export VELOX_DEPENDENCY_SOURCE=BUNDLED
           export fmt_SOURCE=BUNDLED
           export folly_SOURCE=BUNDLED
-          git clone -b gluten-20260829 https://github.com/bigo-sg/velox4j.git
+          git clone -b refine_json_deserializer https://github.com/KevinyhZou/velox4j.git
           cd velox4j
           git reset --hard $(cat $GITHUB_WORKSPACE/gluten-flink/velox4j-ref.txt)
           git apply $GITHUB_WORKSPACE/gluten-flink/patches/fix-velox4j.patch
@@ -117,4 +117,6 @@ jobs:
         if: github.event_name != 'schedule'
         run: |
           cd $GITHUB_WORKSPACE/gluten-flink
+          export PULSAR_HOME="${PULSAR_HOME:-$GITHUB_WORKSPACE/deps-download/apache-pulsar-3.2.0}"
+          echo "Using PULSAR_HOME=${PULSAR_HOME}"
           $GITHUB_WORKSPACE/build/mvn test
