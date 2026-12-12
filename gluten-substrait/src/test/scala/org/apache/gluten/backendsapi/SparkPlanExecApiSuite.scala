@@ -17,12 +17,20 @@
 package org.apache.gluten.backendsapi
 
 import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.types.DecimalType
 
 import org.mockito.Answers.CALLS_REAL_METHODS
 import org.mockito.Mockito.mock
 import org.scalatest.funsuite.AnyFunSuite
 
 class SparkPlanExecApiSuite extends AnyFunSuite {
+  test("genDecimalRoundExpressionOutput handles extreme scales without integer overflow") {
+    val api = mock(classOf[TestSparkPlanExecApi], CALLS_REAL_METHODS)
+    val inputType = DecimalType(3, 1)
+
+    assert(api.genDecimalRoundExpressionOutput(inputType, Int.MaxValue) == DecimalType(4, 1))
+    assert(api.genDecimalRoundExpressionOutput(inputType, Int.MinValue) == DecimalType(38, 0))
+  }
 
   test("genOneRowRelationExecTransformer preserves unsupported backend plans") {
     val api = mock(classOf[TestSparkPlanExecApi], CALLS_REAL_METHODS)

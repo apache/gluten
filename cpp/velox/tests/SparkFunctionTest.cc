@@ -24,6 +24,8 @@
 #include "substrait/SubstraitToVeloxPlanValidator.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/core/Expressions.h"
+#include "velox/expression/SimpleFunctionRegistry.h"
+#include "velox/expression/SpecialFormRegistry.h"
 #include "velox/functions/sparksql/SparkQueryConfig.h"
 #include "velox/functions/sparksql/tests/SparkFunctionBaseTest.h"
 
@@ -126,6 +128,63 @@ TEST_F(SparkFunctionTest, roundWithDecimal) {
   runRoundWithDecimalTest<int32_t>(testRoundWithDecIntegralData<int32_t>());
   runRoundWithDecimalTest<int16_t>(testRoundWithDecIntegralData<int16_t>());
   runRoundWithDecimalTest<int8_t>(testRoundWithDecIntegralData<int8_t>());
+}
+
+TEST_F(SparkFunctionTest, bround) {
+  auto input = makeRowVector({makeNullableFlatVector<double>({0.575, 2.5, 3.5, -2.5, std::nullopt})});
+  facebook::velox::test::assertEqualVectors(
+      makeNullableFlatVector<double>({0.57, 2.5, 3.5, -2.5, std::nullopt}),
+      evaluate("bround(c0, cast(2 as integer))", input));
+  facebook::velox::test::assertEqualVectors(
+      makeNullableFlatVector<double>({1.0, 2.0, 4.0, -2.0, std::nullopt}), evaluate("bround(c0)", input));
+}
+
+TEST_F(SparkFunctionTest, broundIntegralOverflowModes) {
+  auto input = makeRowVector({makeFlatVector<int64_t>({std::numeric_limits<int64_t>::max()})});
+  queryCtx_->testingOverrideConfigUnsafe({{sparkAnsiEnabledConfigKey(), "false"}});
+  facebook::velox::test::assertEqualVectors(
+      makeFlatVector<int64_t>({-8'446'744'073'709'551'616LL}), evaluate("bround(c0, cast(-19 as integer))", input));
+  queryCtx_->testingOverrideConfigUnsafe({{sparkAnsiEnabledConfigKey(), "true"}});
+  VELOX_ASSERT_THROW(evaluate("bround(c0, cast(-19 as integer))", input), "overflow");
+}
+
+TEST_F(SparkFunctionTest, broundRegistrationValidation) {
+  const auto validate = [&](bool decimal, bool literalScale) {
+    ::substrait::Expression expression;
+    auto* function = expression.mutable_scalar_function();
+    function->set_function_reference(1);
+    function->add_arguments()
+        ->mutable_value()
+        ->mutable_selection()
+        ->mutable_direct_reference()
+        ->mutable_struct_field()
+        ->set_field(0);
+    auto* scale = function->add_arguments()->mutable_value();
+    if (literalScale) {
+      scale->mutable_literal()->set_i32(1);
+    } else {
+      scale->mutable_selection()->mutable_direct_reference()->mutable_struct_field()->set_field(1);
+    }
+    if (decimal) {
+      auto* output = function->mutable_output_type()->mutable_decimal();
+      output->set_precision(3);
+      output->set_scale(1);
+      output->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    } else {
+      function->mutable_output_type()->mutable_fp64()->set_nullability(
+          ::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    }
+    gluten::SubstraitToVeloxPlanValidator validator(pool());
+    return validator.validate(
+        expression,
+        ROW({"value", "scale"}, {decimal ? DECIMAL(3, 2) : DOUBLE(), INTEGER()}),
+        {{1, decimal ? "bround:opt_dec<3,2>_i32" : "bround:opt_fp64_i32"}});
+  };
+  EXPECT_EQ(
+      validate(false, true), exec::simpleFunctions().resolveFunction("bround", {DOUBLE(), INTEGER()}).has_value());
+  EXPECT_EQ(validate(true, true), exec::specialFormRegistry().getSpecialForm("decimal_bround") != nullptr);
+  EXPECT_FALSE(validate(false, false));
+  EXPECT_FALSE(validate(true, false));
 }
 
 TEST_F(SparkFunctionTest, decimalRoundScaleValidation) {

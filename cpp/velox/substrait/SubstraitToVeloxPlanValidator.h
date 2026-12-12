@@ -156,6 +156,11 @@ class SubstraitToVeloxPlanValidator {
       const ::substrait::Expression::ScalarFunction& scalarFunction,
       const std::vector<core::TypedExprPtr>& params);
 
+  /// Validate that the BRound implementation is registered for the argument types.
+  bool validateBRound(
+      const ::substrait::Expression::ScalarFunction& scalarFunction,
+      const std::vector<core::TypedExprPtr>& params);
+
   /// Validate extract function.
   bool validateExtractExpr(const std::vector<core::TypedExprPtr>& params);
 

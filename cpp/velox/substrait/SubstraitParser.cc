@@ -284,8 +284,8 @@ std::string SubstraitParser::mapToVeloxFunction(const std::string& substraitFunc
         substraitFunction == "gte" || substraitFunction == "equal") {
       return "decimal_" + it->second;
     }
-    if (substraitFunction == "round") {
-      return "decimal_round";
+    if (substraitFunction == "round" || substraitFunction == "bround") {
+      return "decimal_" + substraitFunction;
     }
     // Spark RoundCeil / RoundFloor are emitted with substrait names "ceil"
     // and "floor" but require dispatch to the 2-arg decimal special forms.
