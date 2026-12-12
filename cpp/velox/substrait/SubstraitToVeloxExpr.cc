@@ -129,50 +129,6 @@ VectorPtr constructFlatVector(
   return vector;
 }
 
-TypePtr getScalarType(const ::substrait::Expression::Literal& literal) {
-  auto typeCase = literal.literal_type_case();
-  switch (typeCase) {
-    case ::substrait::Expression_Literal::LiteralTypeCase::kNull:
-      return gluten::SubstraitParser::parseType(literal.null());
-    case ::substrait::Expression_Literal::LiteralTypeCase::kBoolean:
-      return BOOLEAN();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI8:
-      return TINYINT();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI16:
-      return SMALLINT();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
-      return INTEGER();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
-      return BIGINT();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kFp32:
-      return REAL();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kFp64:
-      return DOUBLE();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kDecimal: {
-      auto precision = literal.decimal().precision();
-      auto scale = literal.decimal().scale();
-      auto type = DECIMAL(precision, scale);
-      return type;
-    }
-    case ::substrait::Expression_Literal::LiteralTypeCase::kDate:
-      return DATE();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kTimestampTz:
-      return TIMESTAMP();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kTimestamp:
-      return TIMESTAMP_UTC();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kString:
-      return VARCHAR();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kVarChar:
-      return VARCHAR();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kBinary:
-      return VARBINARY();
-    case ::substrait::Expression_Literal::LiteralTypeCase::kIntervalYearToMonth:
-      return INTERVAL_YEAR_MONTH();
-    default:
-      return nullptr;
-  }
-}
-
 enum class SparkCastMode {
   kLegacy,
   kAnsi,
@@ -284,6 +240,50 @@ core::TypedExprPtr toVeloxOrdinalFieldReferenceExpr(
 using facebook::velox::variantToVector;
 
 namespace gluten {
+
+TypePtr SubstraitVeloxExprConverter::getScalarType(const ::substrait::Expression::Literal& literal) {
+  auto typeCase = literal.literal_type_case();
+  switch (typeCase) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kNull:
+      return gluten::SubstraitParser::parseType(literal.null());
+    case ::substrait::Expression_Literal::LiteralTypeCase::kBoolean:
+      return BOOLEAN();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI8:
+      return TINYINT();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI16:
+      return SMALLINT();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
+      return INTEGER();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
+      return BIGINT();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kFp32:
+      return REAL();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kFp64:
+      return DOUBLE();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kDecimal: {
+      auto precision = literal.decimal().precision();
+      auto scale = literal.decimal().scale();
+      auto type = DECIMAL(precision, scale);
+      return type;
+    }
+    case ::substrait::Expression_Literal::LiteralTypeCase::kDate:
+      return DATE();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kTimestampTz:
+      return TIMESTAMP();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kTimestamp:
+      return TIMESTAMP_UTC();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kString:
+      return VARCHAR();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kVarChar:
+      return VARCHAR();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kBinary:
+      return VARBINARY();
+    case ::substrait::Expression_Literal::LiteralTypeCase::kIntervalYearToMonth:
+      return INTERVAL_YEAR_MONTH();
+    default:
+      return nullptr;
+  }
+}
 
 std::shared_ptr<const core::FieldAccessTypedExpr> SubstraitVeloxExprConverter::toVeloxExpr(
     const ::substrait::Expression::FieldReference& substraitField,
