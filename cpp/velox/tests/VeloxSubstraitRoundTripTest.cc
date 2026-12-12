@@ -18,6 +18,10 @@
 #include <folly/Random.h>
 #include <folly/init/Init.h>
 
+#include <algorithm>
+#include <optional>
+#include <string>
+
 #include "operators/functions/RegistrationAllFunctions.h"
 
 #include "velox/common/base/tests/GTestUtils.h"
@@ -694,6 +698,40 @@ TEST_F(VeloxSubstraitRoundTripTest, avgCompanion) {
                   .planNode();
 
   assertPlanConversion(plan, "SELECT avg(c4) FROM tmp");
+}
+
+TEST_F(VeloxSubstraitRoundTripTest, bitmapOrAggBinaryLengths) {
+  for (const auto size : {0, 1, 7, 8, 4095, 4096, 4097, 8192}) {
+    SCOPED_TRACE(size);
+    const std::string first(size, '\x11');
+    const std::string second(size, '\x80');
+    auto input = makeRowVector(
+        {makeNullableFlatVector<StringView>({StringView(first), StringView(second), std::nullopt}, VARBINARY())});
+    std::string expectedBytes(4096, '\0');
+    std::fill_n(expectedBytes.begin(), std::min(size, 4096), '\x91');
+    auto expected = makeRowVector({makeFlatVector<StringView>({StringView(expectedBytes)}, VARBINARY())});
+
+    auto single = PlanBuilder().values({input}).singleAggregation({}, {"bitmap_or_agg(c0)"}).planNode();
+    assertQuery(single, expected);
+    auto partialFinal =
+        PlanBuilder().values({input}).partialAggregation({}, {"bitmap_or_agg(c0)"}).finalAggregation().planNode();
+    assertQuery(partialFinal, expected);
+  }
+}
+
+TEST_F(VeloxSubstraitRoundTripTest, bitmapOrAggEmptyAndNullInputs) {
+  const std::string zeroBitmap(4096, '\0');
+  auto expected = makeRowVector({makeFlatVector<StringView>({StringView(zeroBitmap)}, VARBINARY())});
+  for (const auto size : {0, 3}) {
+    SCOPED_TRACE(size);
+    auto input = makeRowVector(
+        {makeNullableFlatVector<StringView>(std::vector<std::optional<StringView>>(size, std::nullopt), VARBINARY())});
+    auto single = PlanBuilder().values({input}).singleAggregation({}, {"bitmap_or_agg(c0)"}).planNode();
+    assertQuery(single, expected);
+    auto partialFinal =
+        PlanBuilder().values({input}).partialAggregation({}, {"bitmap_or_agg(c0)"}).finalAggregation().planNode();
+    assertQuery(partialFinal, expected);
+  }
 }
 
 } // namespace gluten
