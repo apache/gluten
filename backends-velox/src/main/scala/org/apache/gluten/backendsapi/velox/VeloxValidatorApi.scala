@@ -19,6 +19,7 @@ package org.apache.gluten.backendsapi.velox
 import org.apache.gluten.backendsapi.{BackendsApiManager, ValidatorApi}
 import org.apache.gluten.config.VeloxConfig
 import org.apache.gluten.execution.ValidationResult
+import org.apache.gluten.sql.shims.{SparkShimDescriptor, SparkShimLoader}
 import org.apache.gluten.substrait.`type`.TypeNode
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.ExpressionNode
@@ -33,7 +34,6 @@ import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
-import org.apache.spark.util.SparkVersionUtil
 
 import io.substrait.proto.SimpleExtensionDeclaration
 
@@ -51,10 +51,7 @@ class VeloxValidatorApi extends ValidatorApi {
         supportsFormatString(formatString)
       case setOp @ (_: ArrayDistinct | _: ArrayUnion | _: ArrayIntersect | _: ArrayExcept)
           if needsArraySetOpSignedZeroFallback =>
-        setOp.dataType match {
-          case ArrayType(FloatType | DoubleType, _) => false
-          case _ => true
-        }
+        !hasFloatingPoint(setOp.dataType)
       case _ => true
     }
   }
@@ -118,10 +115,20 @@ class VeloxValidatorApi extends ValidatorApi {
 }
 
 object VeloxValidatorApi {
-  // Velox treats -0.0 and 0.0 as equal and keeps the first one. Before 4.2, Spark keeps both, or
-  // returns 0.0 since SPARK-59602 (4.0.5, 4.1.4). Spark 4.2 normalizes the elements in the
-  // optimizer instead (SPARK-54918), which Gluten tracks in GLUTEN-13439.
-  private val needsArraySetOpSignedZeroFallback: Boolean = !SparkVersionUtil.gteSpark42
+  // Velox treats -0.0 and 0.0 as equal and keeps the first one, at any depth. Spark keeps both at
+  // the top level, or returns 0.0 at any depth since SPARK-59602 (4.0.5, 4.1.4, 4.2.1). Spark 4.2.0
+  // normalizes the elements in the optimizer instead (SPARK-54918), which Gluten tracks in
+  // GLUTEN-13439.
+  private val needsArraySetOpSignedZeroFallback: Boolean =
+    SparkShimDescriptor(SparkShimLoader.getSparkVersion) != SparkShimDescriptor(4, 2, 0)
+
+  // The types that Spark's NormalizeFloatingNumbers normalizes.
+  private def hasFloatingPoint(dataType: DataType): Boolean = dataType match {
+    case FloatType | DoubleType => true
+    case ArrayType(elementType, _) => hasFloatingPoint(elementType)
+    case StructType(fields) => fields.exists(field => hasFloatingPoint(field.dataType))
+    case _ => false
+  }
 
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
