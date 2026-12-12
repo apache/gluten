@@ -178,6 +178,29 @@
     <pluginManagement>
       <plugins>
         <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <executions>
+            <execution>
+              <id>unpack-structured-streaming-test-resources</id>
+              <phase>process-test-resources</phase>
+              <configuration>
+                <!-- Spark opens these fixtures as files. Prepare them before ScalaTest forks. -->
+                <artifactItems>
+                  <artifactItem>
+                    <groupId>org.apache.spark</groupId>
+                    <artifactId>spark-sql_${scala.binary.version}</artifactId>
+                    <version>${spark.version}</version>
+                    <classifier>tests</classifier>
+                    <includes>structured-streaming/**</includes>
+                    <outputDirectory>${project.build.testOutputDirectory}</outputDirectory>
+                  </artifactItem>
+                </artifactItems>
+              </configuration>
+            </execution>
+          </executions>
+        </plugin>
+        <plugin>
           <groupId>net.alchim31.maven</groupId>
           <artifactId>scala-maven-plugin</artifactId>
           <configuration>

@@ -63,6 +63,9 @@ gluten_home/dev/builddeps-veloxbe.sh --build_tests=ON --build_benchmarks=ON --bu
 ```
 
 Note: To debug the tests under `<gluten_home>/gluten-ut/`, you must compile java code with `-Pspark-ut`.
+Before running Spark 4.x Structured Streaming suites directly in an IDE, run Maven through
+`process-test-resources` for the matching `gluten-ut/spark4*` module. This unpacks Spark's
+checkpoint fixtures into the module's test output so the suites can open them as files.
 
 ### Java/scala code development
 
