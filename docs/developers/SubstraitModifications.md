@@ -63,6 +63,9 @@ built from opposite sides of this change mis-read each other silently rather tha
 tag 6 (`escape`, which Gluten's Hive text path always sets) now parses as `value_treated_as_null` -- and the two must be
 rebuilt together. `JsonReadOptions` keeps its Gluten-local fork until upstream adds equivalent JSON read
 options.
+* Added `RPCRel` (`Rel.rpc` = 1002, a Gluten-local relation), which calls a Velox RPC function on each input row
+and appends its result as the last column (`common`, `input`, `function_name`, `arguments`, `output_type`,
+`streaming_mode`, `dispatch_batch_size`, `advanced_extension`). It is converted to Velox's `RPCNode` ([#13923](https://github.com/apache/gluten/pull/13923)).
 
 ## Modifications to type.proto
 

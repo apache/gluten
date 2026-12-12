@@ -71,6 +71,12 @@ public class OperatorMetrics implements IOperatorMetrics {
 
   public long loadLazyVectorTime;
 
+  /**
+   * The operator's custom runtime stats by name, each as {sum, count, min, max}. Filled only for
+   * the stats of a single native operator, not for merged metrics.
+   */
+  public java.util.Map<String, long[]> customStats = java.util.Collections.emptyMap();
+
   /** Create an empty instance for operator metrics. */
   public OperatorMetrics() {}
 

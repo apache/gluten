@@ -97,6 +97,9 @@ object VeloxBackendSettings extends BackendSettingsApi {
   val GLUTEN_VELOX_UDF_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".udfLibraryPaths"
   val GLUTEN_VELOX_DRIVER_UDF_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".driver.udfLibraryPaths"
   val GLUTEN_VELOX_INTERNAL_UDF_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".internal.udfLibraryPaths"
+  val GLUTEN_VELOX_RPC_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".rpcLibraryPaths"
+  val GLUTEN_VELOX_DRIVER_RPC_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".driver.rpcLibraryPaths"
+  val GLUTEN_VELOX_INTERNAL_RPC_LIB_PATHS = VeloxBackend.CONF_PREFIX + ".internal.rpcLibraryPaths"
   val GLUTEN_VELOX_UDF_ALLOW_TYPE_CONVERSION = VeloxBackend.CONF_PREFIX + ".udfAllowTypeConversion"
 
   val GLUTEN_VELOX_BROADCAST_CACHE_EXPIRED_TIME: String =

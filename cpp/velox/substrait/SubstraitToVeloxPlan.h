@@ -116,6 +116,9 @@ class SubstraitToVeloxPlanConverter {
   /// Used to convert Substrait WindowGroupLimitRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::WindowGroupLimitRel& windowGroupLimitRel);
 
+  /// Used to convert Substrait RPCRel into Velox RPCNode.
+  core::PlanNodePtr toVeloxPlan(const ::substrait::RPCRel& rpcRel);
+
   /// Used to convert Substrait SetRel into Velox PlanNode.
   core::PlanNodePtr toVeloxPlan(const ::substrait::SetRel& setRel);
 

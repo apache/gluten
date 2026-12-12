@@ -229,7 +229,7 @@ jobs:
 
           echo "cpp=$(match      '^(cpp/|ep/build-velox/|dev/)')"                                            >> $GITHUB_OUTPUT
           echo "java=$(match     '^(\.github/workflows/(velox_backend_x86|iceberg_spark_ut|iceberg_upstream_revision|velox_native_build)\.yml$|\.github/workflows/util/((parallel-ut|iceberg-upstream)/|install-spark-deps\.sh$)|\.github/actions/|pom\.xml|backends-velox/|gluten-(uniffle|celeborn|ras|core|substrait|arrow|delta|iceberg|lance|hudi|paimon)/|gluten-ut/(common/|test/|src-iceberg-upstream/|pom\.xml)|package/|build/mvn)')" >> $GITHUB_OUTPUT
-          echo "udf=$(match      '^(backends-velox/src/test/scala/org/apache/gluten/expression/VeloxUdfSuite\.scala|\.github/workflows/velox_backend_x86\.yml)$')" >> $GITHUB_OUTPUT
+          echo "udf=$(match      '^(backends-velox/src/test/scala/org/apache/gluten/expression/VeloxUdfSuite\.scala|backends-velox/(src-rpc/.*|src/(main|test)/scala/org/apache/spark/sql/expression/((RPC|Rpc)[^/]*|(NativeLibraryResolver|UDFResolver)\.scala))|gluten-ut/test/src-rpc/.*|\.github/workflows/velox_backend_x86\.yml)$')" >> $GITHUB_OUTPUT
           echo "jni_test=$(match '^(\.github/workflows/velox_backend_x86\.yml|pom\.xml|gluten-(arrow|core)/pom\.xml|build/mvn|gluten-arrow/src/test/java/org/apache/gluten/jni/.*|gluten-arrow/src/main/java/org/apache/gluten/exception/JniExceptionDescriber\.java|gluten-core/src/main/java/org/apache/gluten/exception/GlutenException\.java)$')" >> $GITHUB_OUTPUT
           echo "shims34=$(match  '^(shims/(spark34|common)/|gluten-ut/spark34/)')"                           >> $GITHUB_OUTPUT
           echo "shims35=$(match  '^(shims/(spark35|common)/|gluten-ut/spark35/)')"                           >> $GITHUB_OUTPUT
@@ -1308,6 +1308,23 @@ jobs:
                 -DargLine="-Dspark.test.home=/opt/shims/spark35/spark_home/ -Dspark.gluten.sql.columnar.backend.velox.nativeUDF.bypassRegistration=$bypass_registration"
             done
           done
+      - name: Run RPC function tests
+        run: |
+          export SPARK_SCALA_VERSION=2.12
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+          export PATH=$JAVA_HOME/bin:$PATH
+          # The RPC suites that load librpc_demo_plugin.so, which only this job's native build has, and
+          # RpcLibraryResolverSuite, whose package no Spark unit-test job lists. Each suite runs in a JVM
+          # of its own: the native backend loads its RPC function libraries once per process.
+          for suite in \
+              org.apache.spark.sql.expression.RpcLibraryResolverSuite \
+              org.apache.gluten.execution.VeloxRpcAnsiSuite \
+              org.apache.gluten.execution.VeloxRpcFunctionSuite \
+              org.apache.gluten.execution.VeloxRpcRateLimiterSuite; do
+            echo "Running $suite"
+            $MVN_CMD test -pl backends-velox -Pspark-3.5 -Pbackends-velox -Pjava-17 -Prpc -Dtest=none -DfailIfNoTests=false \
+              -Dsuites=$suite
+          done
       - name: Run CPP benchmark test for Spark 4.0
         run: |
           export SPARK_SCALA_VERSION=2.13
@@ -1438,7 +1455,7 @@ jobs:
       - name: Build with fast-build profile (Spark 4.0, Java 17)
         run: |
           cd $GITHUB_WORKSPACE/
-          $MVN_CMD clean test-compile -Pspark-4.0 -Pscala-2.13 -Pbackends-velox -Pspark-ut -Piceberg,iceberg-test,delta,paimon -Pfast-build
+          $MVN_CMD clean test-compile -Pspark-4.0 -Pscala-2.13 -Pbackends-velox -Pspark-ut -Piceberg,iceberg-test,delta,paimon -Pfast-build -Prpc
 
   build-test-spark42:
     needs: detect-changes
@@ -1500,6 +1517,10 @@ jobs:
             $PARALLEL_UT $MVN_CMD clean test -Pspark-4.0 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pdelta -Ppaimon -Plance -Plance-test -Pspark-ut \
             -DargLine="-Dspark.test.home=/opt/shims/spark40/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \
             -DwildcardSuites="org.apache.spark.sql.streaming,org.apache.spark.GlutenSortShuffleSuite,org.apache.gluten"
+            # The RPC suites that load no RPC function library; cpp-test-udf-test runs the others.
+            $MVN_CMD test -Pspark-4.0 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pdelta -Ppaimon -Plance -Plance-test -Pspark-ut -Prpc \
+            -DargLine="-Dspark.test.home=/opt/shims/spark40/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" -Dtest=none -DfailIfNoTests=false \
+            -DwildcardSuites="org.apache.gluten.extension.RPCRulesSuite,org.apache.gluten.execution.GlutenRPCPlanningSuite"
           elif [ "${{ matrix.group }}" = "2" ]; then
             $PARALLEL_UT $MVN_CMD clean test -Pspark-4.0 -Pscala-2.13 -Pjava-17 -Pbackends-velox -Pdelta -Ppaimon -Pspark-ut \
             -DargLine="-Dspark.test.home=/opt/shims/spark40/spark_home/" -DtagsToExclude="$TAGS_EXCLUDE" \

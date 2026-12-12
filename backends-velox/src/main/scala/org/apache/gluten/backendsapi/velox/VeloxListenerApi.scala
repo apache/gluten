@@ -31,6 +31,7 @@ import org.apache.gluten.memory.{MemoryUsageRecorder, SimpleMemoryUsageRecorder}
 import org.apache.gluten.memory.listener.ReservationListener
 import org.apache.gluten.memory.memtarget.MemoryTarget
 import org.apache.gluten.monitor.VeloxMemoryProfiler
+import org.apache.gluten.rpc.RpcJniWrapper
 import org.apache.gluten.udf.UdfJniWrapper
 import org.apache.gluten.utils._
 
@@ -45,7 +46,7 @@ import org.apache.spark.shuffle.{ColumnarShuffleDependency, LookupKey, ShuffleMa
 import org.apache.spark.shuffle.sort.ColumnarShuffleManager
 import org.apache.spark.sql.execution.ColumnarCachedBatchSerializer
 import org.apache.spark.sql.execution.datasources.velox.{VeloxParquetWriterInjects, VeloxRowSplitter}
-import org.apache.spark.sql.expression.UDFResolver
+import org.apache.spark.sql.expression.{RpcLibraryResolver, UDFResolver}
 import org.apache.spark.sql.internal.{GlutenConfigUtil, StaticSQLConf}
 import org.apache.spark.sql.internal.SparkConfigUtil._
 import org.apache.spark.util.{SparkDirectoryUtil, SparkResourceUtil, SparkShutdownManagerUtil}
@@ -139,6 +140,7 @@ class VeloxListenerApi extends ListenerApi with Logging {
     SparkDirectoryUtil.init(conf)
     initialize(conf, isDriver = true)
     UdfJniWrapper.registerFunctionSignatures()
+    RpcJniWrapper.registerFunctionSignatures()
   }
 
   override def onDriverShutdown(): Unit = shutdown()
@@ -187,6 +189,7 @@ class VeloxListenerApi extends ListenerApi with Logging {
     }
 
     UDFResolver.resolveUdfConf(conf, isDriver)
+    RpcLibraryResolver.resolveRpcConf(conf, isDriver)
 
     // Do row / batch type initializations.
     Convention.ensureSparkRowAndBatchTypesRegistered()
