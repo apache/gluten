@@ -253,8 +253,18 @@ if(BUILD_TEST_UTILS)
        tests/utils/TestAllocationListener.cc)
 endif()
 
+# Only the vcpkg build links OpenSSL statically, so only it needs the TLS trust
+# store set up at startup. A dynamic build uses the system OpenSSL and its
+# certificate locations.
+if(ENABLE_GLUTEN_VCPKG)
+  list(APPEND VELOX_SRCS utils/TlsTrustStore.cc)
+endif()
+
 add_library(gluten_velox_impl OBJECT ${VELOX_SRCS})
 set_target_properties(gluten_velox_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(ENABLE_GLUTEN_VCPKG)
+  target_compile_definitions(gluten_velox_impl PRIVATE ENABLE_GLUTEN_VCPKG)
+endif()
 add_library(velox SHARED jni/VeloxJniWrapper.cc)
 target_link_libraries(velox PUBLIC gluten_velox_impl gluten)
 
@@ -414,6 +424,20 @@ if(ENABLE_GLUTEN_VCPKG)
   # FBThrift -> mvfst -> fizz -> OpenSSL; with VCPKG_DYNAMIC_OPENSSL=ON vcpkg
   # only provides libssl.so/libcrypto.so, so resolve it before forcing ".a".
   find_package(OpenSSL REQUIRED)
+
+  # utils/TlsTrustStore.cc asks OpenSSL for its default certificate locations
+  # (X509_get_default_cert_file() and friends), so it needs the OpenSSL headers.
+  # Only the include directories are taken here; the library is already linked
+  # through Velox. Depending on how OpenSSL is found (a CMake config file such
+  # as vcpkg's, or the FindOpenSSL module) the headers are exposed either by the
+  # OpenSSL::Crypto target or by OPENSSL_INCLUDE_DIR.
+  get_target_property(GLUTEN_OPENSSL_INCLUDE_DIRS OpenSSL::Crypto
+                      INTERFACE_INCLUDE_DIRECTORIES)
+  if(NOT GLUTEN_OPENSSL_INCLUDE_DIRS)
+    set(GLUTEN_OPENSSL_INCLUDE_DIRS ${OPENSSL_INCLUDE_DIR})
+  endif()
+  target_include_directories(gluten_velox_impl SYSTEM
+                             PRIVATE ${GLUTEN_OPENSSL_INCLUDE_DIRS})
 endif()
 
 set(CMAKE_FIND_LIBRARY_SUFFIXES_BCK ${CMAKE_FIND_LIBRARY_SUFFIXES})

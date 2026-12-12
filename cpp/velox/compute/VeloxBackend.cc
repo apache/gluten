@@ -27,6 +27,10 @@
 #include "operators/plannodes/RowVectorStream.h"
 #include "utils/ConfigExtractor.h"
 
+#ifdef ENABLE_GLUTEN_VCPKG
+#include "utils/TlsTrustStore.h"
+#endif
+
 #ifdef ENABLE_KAFKA
 #include "operators/reader/KafkaConnector.h"
 #endif
@@ -164,6 +168,13 @@ void VeloxBackend::init(
   }
   FLAGS_logtostderr = true;
   google::InitGoogleLogging("gluten");
+
+#ifdef ENABLE_GLUTEN_VCPKG
+  // Make sure the statically linked OpenSSL can find trusted certificates before any filesystem creates an HTTP client.
+  // This may call setenv(), which is not safe against concurrent getenv()/setenv() calls from other threads, so it is
+  // done here, once per process, before the memory manager, the filesystems and the other components are set up.
+  ensureTlsTrustStore();
+#endif
 
   globalMemoryManager_ = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, std::move(listener), *backendConf_);
 
