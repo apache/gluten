@@ -27,7 +27,7 @@ import org.apache.gluten.extension.columnar.cost.{LegacyCoster, LongCoster, Roug
 import org.apache.gluten.extension.columnar.transition.{Convention, ConventionFunc}
 import org.apache.gluten.substrait.rel.LocalFilesNode
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
-import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat.{DwrfReadFormat, KafkaReadFormat, OrcReadFormat, ParquetReadFormat}
+import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat.{DwrfReadFormat, KafkaReadFormat, OrcReadFormat, ParquetReadFormat, TextReadFormat}
 import org.apache.gluten.utils._
 
 import org.apache.spark.sql.catalyst.catalog.BucketSpec
@@ -209,6 +209,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
           fields
             .find(f => !kafkaColumns.get(f.name.toLowerCase(Locale.ROOT)).contains(f.dataType))
             .map(f => s"Unsupported Kafka column ${f.name}: ${f.dataType.simpleString}.")
+        case TextReadFormat => validateHiveTextScan(properties, dataSchema.fields)
         case _ => Some(s"Unsupported file format $format.")
       }
     }
@@ -282,6 +283,78 @@ object VeloxBackendSettings extends BackendSettingsApi {
     }
 
     ValidationResult.succeeded
+  }
+
+  // Velox reads text files as Hive's LazySimpleSerDe does. Only Hive text tables carry their SerDe
+  // properties; other text scans, such as of the CSV file source, fall back.
+  private def validateHiveTextScan(
+      properties: Map[String, String],
+      dataFields: Array[StructField]): Option[String] = {
+    def serdeProperty(key: String): Option[String] =
+      properties.get(LocalFilesNode.HIVE_SERDE_PROPERTY_PREFIX + key)
+
+    // The types that Velox reads as Hive does. Velox fails on a malformed DATE or TIMESTAMP where
+    // Hive reads NULL, decodes BINARY only from strict base64, doesn't truncate CHAR and VARCHAR
+    // values to their length, and differs from Hive for a MAP with duplicate keys and a NULL
+    // STRUCT. It parses every column of a row, so a column that the query doesn't read counts too.
+    def isSupportedType(dataType: DataType): Boolean = dataType match {
+      case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType | DoubleType |
+          _: DecimalType | _: StringType =>
+        true
+      case ArrayType(elementType, _) => isSupportedType(elementType)
+      case _ => false
+    }
+    def isSupportedField(field: StructField): Boolean =
+      isSupportedType(field.dataType) &&
+        !CharVarcharUtils.getRawType(field.metadata).exists(CharVarcharUtils.hasCharVarchar)
+    def hasBoolean(dataType: DataType): Boolean = dataType match {
+      case BooleanType => true
+      case ArrayType(elementType, _) => hasBoolean(elementType)
+      case _ => false
+    }
+
+    serdeProperty("serialization.lib") match {
+      case Some("org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe") =>
+        // Properties that Velox's text reader doesn't implement, with the values that keep Hive's
+        // default behavior.
+        Seq(
+          "line.delim" -> "\n",
+          "serialization.last.column.takes.rest" -> "false",
+          "serialization.escape.crlf" -> "false",
+          "serialization.encoding" -> "UTF-8",
+          "serialization.extend.nesting.levels" -> "false",
+          "serialization.extend.additional.nesting.levels" -> "false",
+          "timestamp.formats" -> ""
+        ).collectFirst {
+          case (key, default)
+              if serdeProperty(key).exists(v => v.nonEmpty && !v.equalsIgnoreCase(default)) =>
+            s"Unsupported Hive text table property $key=${serdeProperty(key).get}."
+        }.orElse {
+          // Session Hadoop settings that Velox's text reader doesn't implement. Velox splits
+          // records at line ends only, and reads only true and false as BOOLEAN values.
+          if (properties.contains("textinputformat.record.delimiter")) {
+            Some("Unsupported setting textinputformat.record.delimiter for Hive text tables.")
+          } else if (
+            properties
+              .get("hive.lazysimple.extended_boolean_literal")
+              .exists(_.trim.equalsIgnoreCase("true")) &&
+            dataFields.exists(f => hasBoolean(f.dataType))
+          ) {
+            Some(
+              "Unsupported setting hive.lazysimple.extended_boolean_literal=true for Hive text " +
+                "tables with BOOLEAN columns.")
+          } else {
+            None
+          }
+        }.orElse(dataFields.find(!isSupportedField(_)).map {
+          f =>
+            val typeName = CharVarcharUtils.getRawTypeString(f.metadata)
+              .getOrElse(f.dataType.simpleString)
+            s"Unsupported data type in Hive text table: ${f.name} $typeName."
+        })
+      case Some(serde) => Some(s"Unsupported Hive text table SerDe $serde.")
+      case None => Some("Text scan is only supported for Hive text tables.")
+    }
   }
 
   def distinctRootPaths(paths: Seq[String]): Seq[String] = {

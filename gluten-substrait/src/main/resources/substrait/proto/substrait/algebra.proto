@@ -200,6 +200,10 @@ message ReadRel {
         uint64 max_block_size = 1000;
         // Treat an empty unquoted field as the column default value.
         bool empty_as_default = 1001;
+        // The SerDe and table properties of a Hive text table, such as `field.delim`,
+        // `escape.delim` and `serialization.null.format`, with Hive's names and values. Unlike
+        // the fields above, an absent property keeps Hive's default.
+        map<string, string> hive_serde_properties = 1002;
       }
       message JsonReadOptions {
         uint64 max_block_size = 1;

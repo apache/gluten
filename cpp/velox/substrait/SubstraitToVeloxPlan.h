@@ -70,6 +70,11 @@ struct SplitInfo {
   /// The schema of the table being scanned.
   RowTypePtr tableSchema;
 
+  /// The SerDe and table properties of a Hive text table, such as field.delim and
+  /// serialization.null.format. Velox reads the delimiters from the split and the null format and
+  /// header line count from the table handle, so both get these properties.
+  std::unordered_map<std::string, std::string> hiveSerdeProperties;
+
   /// Optional scan-level column mapping mode. Gluten may set this differently
   /// for different scans or partitions in the same Velox QueryCtx.
   std::optional<dwio::common::ColumnMappingMode> columnMappingMode;

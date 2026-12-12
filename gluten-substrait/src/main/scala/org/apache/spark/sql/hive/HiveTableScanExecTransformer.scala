@@ -17,8 +17,9 @@
 package org.apache.spark.sql.hive
 
 import org.apache.gluten.backendsapi.BackendsApiManager
-import org.apache.gluten.execution.BasicScanExecTransformer
+import org.apache.gluten.execution.{BasicScanExecTransformer, ValidationResult}
 import org.apache.gluten.metrics.{MetricsUpdater, ScanMetricsUtil}
+import org.apache.gluten.substrait.rel.LocalFilesNode
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
 import org.apache.spark.Partition
@@ -27,6 +28,7 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, HiveTableRelation}
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, AttributeSeq, Expression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
+import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer._
@@ -47,7 +49,10 @@ case class HiveTableScanExecTransformer(
     requestedAttributes: Seq[Attribute],
     relation: HiveTableRelation,
     partitionPruningPred: Seq[Expression],
-    prunedOutput: Seq[Attribute] = Seq.empty[Attribute])(@transient newSession: SparkSession)
+    prunedOutput: Seq[Attribute] = Seq.empty[Attribute])(
+    @transient newSession: SparkSession,
+    @transient val fileListing: HivePartitionConverter.FileListing =
+      HivePartitionConverter.newFileListing())
   extends AbstractHiveTableScanExec(
     requestedAttributes,
     relation,
@@ -82,6 +87,76 @@ case class HiveTableScanExecTransformer(
     } else {
       sparkContext.conf.get(IGNORE_CORRUPT_FILES)
     }
+
+  override def otherCopyArgs: Seq[AnyRef] = Seq(sparkSession, fileListing)
+
+  override protected def doValidateInternal(): ValidationResult = {
+    val result = super.doValidateInternal()
+    if (!result.ok()) {
+      return result
+    }
+    textPartitionWithOtherProperties
+      .map(
+        partition =>
+          ValidationResult.failed(
+            s"Hive text partition ${partition.getName} has other SerDe properties than its table."))
+      .orElse(
+        BackendsApiManager.getValidatorApiInstance.supportedTextCompressionCodecs
+          .flatMap(hivePartitionConverter.unsupportedCompressionCodec(textFileLocations, _))
+          .map(
+            codec =>
+              ValidationResult.failed(s"Unsupported compression codec $codec of text files.")))
+      .getOrElse(result)
+  }
+
+  // The partitions of a partitioned table that the scan may read as text files. They are pruned
+  // statically only, since validation must not run the subqueries of dynamic pruning.
+  @transient private lazy val textPartitions: Seq[HivePartition] =
+    if (!relation.isPartitioned) {
+      Seq.empty
+    } else {
+      val tableInputFormatClass = tableDesc.getInputFileFormatClass
+      val formatCache =
+        collection.mutable.Map[(Class[_ <: InputFormat[_, _]], Option[String]), ReadFileFormat]()
+      basePrunedPartitions.filter {
+        partition =>
+          val cls = partition.getInputFormatClass
+          val format =
+            if (cls == tableInputFormatClass) {
+              fileFormat
+            } else {
+              getReadFileFormatFromCache(cls, partition, formatCache)
+            }
+          format == ReadFileFormat.TextReadFormat
+      }
+    }
+
+  // The locations of the text files that the scan may read.
+  private def textFileLocations: Seq[URI] =
+    if (!relation.isPartitioned) {
+      if (fileFormat == ReadFileFormat.TextReadFormat) {
+        relation.tableMeta.storage.locationUri.toSeq
+      } else {
+        Seq.empty
+      }
+    } else {
+      textPartitions.map(_.getDataLocation.toUri)
+    }
+
+  // Spark's HadoopTableReader reads a partition with the partition's SerDe and properties over
+  // the table's, but the scan passes the table's properties to the backend for every file.
+  private def textPartitionWithOtherProperties: Option[HivePartition] = {
+    val tableProperties = tableDesc.getProperties
+    textPartitions.find {
+      partition =>
+        val partitionProperties = partition.getMetadataFromPartitionSchema
+        TEXT_SERDE_PROPERTIES.exists {
+          key =>
+            Option(partitionProperties.getProperty(key))
+              .exists(_ != tableProperties.getProperty(key))
+        }
+    }
+  }
 
   override def getPartitions: Seq[Partition] = partitions
 
@@ -130,8 +205,10 @@ case class HiveTableScanExecTransformer(
     BackendsApiManager.getMetricsApiInstance.genHiveTableScanTransformerMetricsUpdater(
       ScanMetricsUtil.filterExecutorMetrics(metrics))
 
+  @transient private lazy val hadoopConf = session.sessionState.newHadoopConf()
+
   @transient private lazy val hivePartitionConverter =
-    new HivePartitionConverter(session.sessionState.newHadoopConf(), session)
+    new HivePartitionConverter(hadoopConf, session, fileListing)
 
   @transient private lazy val partitionWithReadFileFormats: Seq[(Partition, ReadFileFormat)] =
     if (!relation.isPartitioned) {
@@ -254,7 +331,10 @@ case class HiveTableScanExecTransformer(
       case ("serialization.null.format", v) => options += ("nullValue" -> v)
       case (_, _) =>
     }
-    options
+    options ++ properties.collect {
+      case (k, v) if TEXT_SERDE_PROPERTIES.contains(k) =>
+        (LocalFilesNode.HIVE_SERDE_PROPERTY_PREFIX + k) -> v
+    } ++ TEXT_HADOOP_SETTINGS.flatMap(key => Option(hadoopConf.get(key)).map(key -> _))
   }
 
   override def nodeName: String = s"NativeScan hive ${relation.tableMeta.qualifiedName}"
@@ -273,6 +353,37 @@ object HiveTableScanExecTransformer {
 
   private val NULL_VALUE: Char = 0x00
   private val DEFAULT_FIELD_DELIMITER: Char = 0x01
+  // The properties of org.apache.hadoop.hive.serde.serdeConstants that shape how a text table
+  // is read, passed to the backend under their Hive names. skip.header.line.count and
+  // skip.footer.line.count are not among them: Spark reads header and footer lines as rows.
+  // Neither is collection.delim, which Hive 3 and later write and read, but Spark's built-in
+  // Hive 2.3 ignores: it reads the collection delimiter from colelction.delim only.
+  val TEXT_SERDE_PROPERTIES: Set[String] = Set(
+    "serialization.lib",
+    "field.delim",
+    "serialization.format",
+    "colelction.delim",
+    "mapkey.delim",
+    "escape.delim",
+    "line.delim",
+    "serialization.null.format",
+    "serialization.last.column.takes.rest",
+    "serialization.escape.crlf",
+    "serialization.encoding",
+    "serialization.extend.nesting.levels",
+    "serialization.extend.additional.nesting.levels",
+    "timestamp.formats"
+  )
+  // The session Hadoop settings that Spark's Hive reader honors for text files: the record
+  // delimiter of TextInputFormat and the extended boolean literals of LazySimpleSerDe. They are
+  // passed to the backend under their names, if set.
+  val TEXT_HADOOP_SETTINGS: Seq[String] =
+    Seq("textinputformat.record.delimiter", "hive.lazysimple.extended_boolean_literal")
+  // The files that the scans offloaded from a HiveTableScanExec have listed. Validation offloads
+  // the scan to a transformer of its own, so the transformer that runs lists the files again
+  // otherwise.
+  private val FILE_LISTING_TAG =
+    TreeNodeTag[HivePartitionConverter.FileListing]("org.apache.gluten.hive.fileListing")
   val TEXT_INPUT_FORMAT_CLASS: Class[TextInputFormat] =
     Utils.classForName("org.apache.hadoop.mapred.TextInputFormat")
   val ORC_INPUT_FORMAT_CLASS: Class[OrcInputFormat] =
@@ -286,10 +397,15 @@ object HiveTableScanExecTransformer {
   def apply(plan: SparkPlan): HiveTableScanExecTransformer = {
     plan match {
       case hiveTableScan: HiveTableScanExec =>
+        val fileListing = hiveTableScan.getTagValue(FILE_LISTING_TAG).getOrElse {
+          val listing = HivePartitionConverter.newFileListing()
+          hiveTableScan.setTagValue(FILE_LISTING_TAG, listing)
+          listing
+        }
         new HiveTableScanExecTransformer(
           hiveTableScan.requestedAttributes,
           hiveTableScan.relation,
-          hiveTableScan.partitionPruningPred)(hiveTableScan.session)
+          hiveTableScan.partitionPruningPred)(hiveTableScan.session, fileListing)
       case _ =>
         throw new UnsupportedOperationException(
           s"Can't transform HiveTableScanExecTransformer from ${plan.getClass.getSimpleName}")

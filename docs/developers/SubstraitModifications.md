@@ -63,6 +63,9 @@ built from opposite sides of this change mis-read each other silently rather tha
 tag 6 (`escape`, which Gluten's Hive text path always sets) now parses as `value_treated_as_null` -- and the two must be
 rebuilt together. `JsonReadOptions` keeps its Gluten-local fork until upstream adds equivalent JSON read
 options.
+* Added `hive_serde_properties` (1002) in `DelimiterSeparatedTextReadOptions`: the SerDe and table properties
+of a Hive text table, with Hive's names and values, for backends that read the files as Hive's LazySimpleSerDe
+does ([#13888](https://github.com/apache/gluten/pull/13888)).
 
 ## Modifications to type.proto
 
