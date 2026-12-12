@@ -296,8 +296,58 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  tpc-test-ubuntu:
+  # Share only the local, non-partitioned SF1 Parquet input. Each consumer
+  # still builds and tests with its own Spark/JDK/shuffle configuration.
+  # Keep this independent of the native-only SF30 stress-test eligibility.
+  prepare-sf1:
     needs: [detect-changes, build-native-lib-centos-8]
+    if: >-
+      needs.detect-changes.outputs.cpp == 'true' ||
+      needs.detect-changes.outputs.java == 'true' ||
+      needs.detect-changes.outputs.tools_it == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-changes.outputs.revision }}
+      - name: Download All Native Artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: velox-native-lib-centos-8-${{github.sha}}
+          path: ./cpp/build/releases/
+      - name: Setup Java 8
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openjdk-8-jdk
+          echo "JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64" >> "$GITHUB_ENV"
+      - name: Build SF1 data generator
+        run: |
+          $MVN_CMD clean install -Pspark-3.5 -Pbackends-velox -Pfast-build -DskipTests
+          cd tools/gluten-it
+          $GITHUB_WORKSPACE/$MVN_CMD clean install -Pspark-3.5
+      - name: Generate local TPC-DS SF1 Parquet data
+        working-directory: tools/gluten-it
+        run: |
+          GLUTEN_IT_JVM_ARGS=-Xmx6G sbin/gluten-it.sh data-gen-only \
+            --local --preset=vanilla --benchmark-type=ds -s=1.0 --threads=16
+          test -d /tmp/tpcds-generated-1.0-parquet-non_partitioned
+          test -f /tmp/tpcds-generated-1.0-parquet-non_partitioned.completed
+      - name: Upload local TPC-DS SF1 Parquet data
+        uses: actions/upload-artifact@v7
+        with:
+          name: tpcds-sf1-${{github.sha}}
+          # The completion marker is a sibling, not inside the dataset.
+          path: |
+            /tmp/tpcds-generated-1.0-parquet-non_partitioned
+            /tmp/tpcds-generated-1.0-parquet-non_partitioned.completed
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  tpc-test-ubuntu:
+    needs: [detect-changes, build-native-lib-centos-8, prepare-sf1]
     if: >-
       needs.detect-changes.outputs.cpp == 'true' ||
       needs.detect-changes.outputs.java == 'true' ||
@@ -353,6 +403,17 @@ jobs:
         with:
           name: velox-native-lib-centos-8-${{github.sha}}
           path: ./cpp/build/releases/
+      - &download-sf1
+        name: Download local TPC-DS SF1 Parquet data
+        uses: actions/download-artifact@v8
+        with:
+          name: tpcds-sf1-${{github.sha}}
+          path: /tmp
+      - &verify-sf1
+        name: Verify local TPC-DS SF1 data and completion marker
+        run: |
+          test -d /tmp/tpcds-generated-1.0-parquet-non_partitioned
+          test -f /tmp/tpcds-generated-1.0-parquet-non_partitioned.completed
       - name: Setup tzdata
         run: |
           sed -i 's|http://archive|http://eu.archive|g' /etc/apt/sources.list
@@ -435,7 +496,7 @@ jobs:
           fi
 
   tpc-test-centos8:
-    needs: [detect-changes, build-native-lib-centos-8]
+    needs: [detect-changes, build-native-lib-centos-8, prepare-sf1]
     if: >-
       needs.detect-changes.outputs.cpp == 'true' ||
       needs.detect-changes.outputs.java == 'true' ||
@@ -485,6 +546,8 @@ jobs:
         with:
           name: velox-native-lib-centos-8-${{github.sha}}
           path: ./cpp/build/releases/
+      - *download-sf1
+      - *verify-sf1
       - name: Update mirror list
         run: |
           if [ "${{ matrix.os }}" = "centos:8" ]; then
@@ -787,7 +850,7 @@ jobs:
             /opt/uniffle/hs_err_pid*.log
 
   tpc-test-ubuntu-2204-celeborn:
-    needs: [detect-changes, build-native-lib-centos-8]
+    needs: [detect-changes, build-native-lib-centos-8, prepare-sf1]
     if: >-
       needs.detect-changes.outputs.cpp == 'true' ||
       needs.detect-changes.outputs.java == 'true' ||
@@ -816,6 +879,8 @@ jobs:
         with:
           name: velox-native-lib-centos-8-${{github.sha}}
           path: ./cpp/build/releases/
+      - *download-sf1
+      - *verify-sf1
       - name: Update mirror list
         run: |
           sed -i -e "s|mirrorlist=|#mirrorlist=|g" /etc/yum.repos.d/CentOS-* || true
