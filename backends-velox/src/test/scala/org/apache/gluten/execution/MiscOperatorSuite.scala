@@ -1569,6 +1569,60 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     }
   }
 
+  Seq("FLOAT", "DOUBLE").foreach {
+    dataType =>
+      testWithMaxSparkVersion(s"array_distinct preserves signed zeros in $dataType arrays", "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          runAndCompare(
+            s"""|SELECT id,
+                |  size(array_distinct(array(-CAST(id AS $dataType), CAST(id AS $dataType))))
+                |FROM range(0, 2)
+                |""".stripMargin)
+        }
+      }
+
+      testWithMaxSparkVersion(
+        s"array_union, array_intersect and array_except preserve signed zeros in $dataType arrays",
+        "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // One query per function, since a fallback of one would also cover the others.
+          Seq(
+            "array_union(array(-x), array(x))",
+            "array_intersect(array(-x, 5), array(x, 5))",
+            "array_except(array(-x, 5), array(x))").foreach {
+            setOp =>
+              runAndCompare(
+                s"""|SELECT id, size($setOp)
+                    |FROM (SELECT id, CAST(id AS $dataType) AS x FROM range(0, 2))
+                    |""".stripMargin)
+          }
+        }
+      }
+
+      testWithMaxSparkVersion(s"array set operations fall back for nested $dataType", "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // Spark 4.0.5+ and 4.1.4+ also return 0.0 for nested values (SPARK-59602). CI runs
+          // earlier patch releases, so check the fallback instead of the result.
+          Seq("array(%s)", "named_struct('a', %s)").foreach {
+            nested =>
+              Seq(
+                "array_distinct(array(n, p))",
+                "array_union(array(n), array(p))",
+                "array_intersect(array(n, f), array(p, f))",
+                "array_except(array(n, f), array(p))").foreach {
+                setOp =>
+                  runQueryAndCompare(
+                    s"""|SELECT id, $setOp
+                        |FROM (SELECT id, ${nested.format("-x")} AS n, ${nested.format("x")} AS p,
+                        |  ${nested.format("5")} AS f
+                        |  FROM (SELECT id, CAST(id AS $dataType) AS x FROM range(0, 2)))
+                        |""".stripMargin)(checkSparkPlan[ProjectExec])
+              }
+          }
+        }
+      }
+  }
+
   test("array_sort") {
     withTable("t") {
       sql("create table t (a array<string>) using parquet")
