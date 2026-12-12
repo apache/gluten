@@ -19,6 +19,7 @@ package org.apache.spark.sql.execution.datasources.velox
 import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.util.SparkVersionUtil
 
 import scala.collection.JavaConverters.mapAsJavaMapConverter
 import scala.collection.mutable
@@ -31,9 +32,21 @@ class VeloxParquetWriterInjects extends VeloxFormatWriterInjects {
     // i.e., compression, block size, block rows.
     val sparkOptions = new mutable.HashMap[String, String]()
     sparkOptions.put(SQLConf.PARQUET_COMPRESSION.key, compressionCodec)
+    // As in Spark's ParquetUtils.prepareWrite: since Spark 4.2 (SPARK-56414), a value in the
+    // write's options or Hadoop configuration takes precedence over the session config; before,
+    // the session config always wins.
+    def writeConf(key: String, sessionValue: String): String =
+      if (SparkVersionUtil.gteSpark42) options.getOrElse(key, sessionValue) else sessionValue
     sparkOptions.put(
       SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key,
-      SQLConf.get.writeLegacyParquetFormat.toString)
+      writeConf(
+        SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key,
+        SQLConf.get.writeLegacyParquetFormat.toString))
+    sparkOptions.put(
+      SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
+      writeConf(
+        SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
+        SQLConf.get.parquetOutputTimestampType.toString))
     val blockSize = options.getOrElse(
       GlutenConfig.PARQUET_BLOCK_SIZE,
       GlutenConfig.get.columnarParquetWriteBlockSize.toString)

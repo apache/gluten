@@ -25,6 +25,7 @@
 
 #include "memory/VeloxMemoryManager.h"
 #include "velox/common/compression/Compression.h"
+#include "velox/dwio/parquet/common/ParquetConfig.h"
 #include "velox/type/Type.h"
 
 namespace gluten {
@@ -40,6 +41,18 @@ const int32_t kZSTDDefaultCompressionLevel = 3;
 // Marks the serde parameters of a write planned by Gluten. Other writes through the factory, such as Iceberg
 // writes, must keep Velox's defaults.
 const std::string kGlutenParquetWrite = "gluten.parquet.write";
+
+// Maps spark.sql.parquet.outputTimestampType to the unit of INT64 timestamps: TIMESTAMP_MILLIS writes
+// milliseconds (truncating sub-millisecond digits, as Spark does), TIMESTAMP_MICROS writes microseconds.
+// The Velox Parquet writer cannot write INT96, Spark's default, so INT96 is written as INT64
+// microseconds, which keeps the values.
+TimestampPrecision parquetWriteTimestampUnit(const std::unordered_map<std::string, std::string>& sparkConfs) {
+  if (auto it = sparkConfs.find(kParquetOutputTimestampType);
+      it != sparkConfs.end() && boost::iequals(it->second, "TIMESTAMP_MILLIS")) {
+    return TimestampPrecision::kMilliseconds;
+  }
+  return TimestampPrecision::kMicroseconds;
+}
 } // namespace
 
 std::unique_ptr<dwio::common::Writer> GlutenParquetWriterFactory::createWriter(
@@ -81,7 +94,7 @@ std::shared_ptr<facebook::velox::dwio::common::WriterOptions> makeParquetWriteOp
 
   auto writeOption = std::make_shared<facebook::velox::dwio::common::WriterOptions>();
   auto parquetOptions = std::make_shared<ParquetWriterOptions>();
-  parquetOptions->parquetWriteTimestampUnit = TimestampPrecision::kMicroseconds /*micro*/;
+  parquetOptions->parquetWriteTimestampUnit = parquetWriteTimestampUnit(sparkConfs);
   bool writeLegacyParquetFormat = false;
   if (auto it = sparkConfs.find(kParquetStoreDecimalAsInteger); it != sparkConfs.end()) {
     writeLegacyParquetFormat = boost::iequals(it->second, "true");
@@ -179,6 +192,10 @@ std::unordered_map<std::string, std::string> makeParquetWriteSerdeParameters(
     const std::unordered_map<std::string, std::string>& sparkConfs) {
   auto serdeParameters = sparkConfs;
   serdeParameters[kGlutenParquetWrite] = "true";
+  // GlutenParquetWriterFactory merges the session's timestamp unit (6, see ConfigExtractor) over the
+  // options from makeParquetWriteOption, so the unit also goes through the serde parameter Velox applies last.
+  serdeParameters[std::string(ParquetConfig::kWriterSerdeTimestampUnit)] =
+      std::to_string(static_cast<int>(parquetWriteTimestampUnit(sparkConfs)));
   return serdeParameters;
 }
 
