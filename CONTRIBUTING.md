@@ -85,6 +85,8 @@ Each run tests your branch merged onto the current apache/gluten `main`, but it 
 
 The `Velox Backend (x86) in fork`, `Velox Backend (ARM) in fork` and `Velox Kafka in fork` checks on your pull request link to the runs in your fork. They are updated every 5 minutes, and a check fails as soon as a job in its run fails. To rerun failed jobs, rerun them in your fork. If you can't, a committer can push your branch to their own fork and link that run on the pull request.
 
+In the x86 workflow, `prepare-sf30` builds the Spark 3.5 `gluten-it` runtime and generates the TPC-DS SF30 data. The OOM job and three random-kill shards can be rerun independently using those artifacts, which are kept for one day. To compare runner-minutes, sum the durations of the four test jobs and the preparation job (if present). To include queueing in elapsed time, measure from workflow creation to the last of the four test jobs finishing.
+
 To see the perf. impact on Velox backend, you can comment `/Benchmark Velox` on PR page to trigger a pretest. The benchmark
 (currently TPC-H) result will be posted after completed.
 

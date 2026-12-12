@@ -532,12 +532,9 @@ jobs:
           GLUTEN_IT_JVM_ARGS=-Xmx6G sbin/gluten-it.sh queries-compare \
             --local --preset=velox --benchmark-type=ds --error-on-memleak --off-heap-size=10g -s=1.0 --threads=16 --iterations=1
 
-  tpc-test-ubuntu-oom:
+  prepare-sf30:
     needs: [detect-changes, build-native-lib-centos-8]
-    # Chaos/stress tier: this job probes native memory-pressure behaviour, so
-    # per-PR it only runs when native code changed (cpp=true). For java-only
-    # changes its ~60 runner-minutes rarely produce PR-specific signal; the
-    # nightly full_run still exercises it daily.
+    # Only native changes and full runs need the OOM and random-kill stress tests.
     if: >-
       needs.detect-changes.outputs.full_run == 'true' ||
       needs.detect-changes.outputs.cpp == 'true'
@@ -547,7 +544,8 @@ jobs:
         spark: [ "spark-3.5" ]
     runs-on: ubuntu-24.04
     steps:
-      - name: Maximize build disk space
+      - &sf30-free-disk
+        name: Maximize build disk space
         shell: bash
         run: |
           df -h
@@ -567,20 +565,68 @@ jobs:
         with:
           name: velox-native-lib-centos-8-${{github.sha}}
           path: ./cpp/build/releases/
-      - name: Setup java
+      - &sf30-setup-java
+        name: Setup java
         run: |
           sudo apt-get update
           sudo apt-get install -y openjdk-8-jdk wget
-      - name: Set environment variables
-        run: |
-          echo "JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64" >> $GITHUB_ENV
+          echo "JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64" >> "$GITHUB_ENV"
       - name: Build for Spark ${{ matrix.spark }}
         run: |
-          cd $GITHUB_WORKSPACE/ 
           $MVN_CMD clean install -P${{ matrix.spark }} -Pbackends-velox -DskipTests
-          cd $GITHUB_WORKSPACE/tools/gluten-it
+          cd tools/gluten-it
           $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }}
-          GLUTEN_IT_JVM_ARGS=-Xmx6G sbin/gluten-it.sh data-gen-only --local --benchmark-type=ds -s=30.0 --threads=12
+      - name: Generate TPC-DS SF30 data
+        working-directory: tools/gluten-it
+        run: |
+          GLUTEN_IT_JVM_ARGS=-Xmx6G sbin/gluten-it.sh data-gen-only \
+            --local --benchmark-type=ds -s=30.0 --threads=12 --data-dir="$RUNNER_TEMP/sf30-data"
+      - name: Upload gluten-it runtime
+        uses: actions/upload-artifact@v7
+        with:
+          name: sf30-gluten-it-${{ matrix.spark }}
+          path: tools/gluten-it/package/target/lib/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+      - name: Upload TPC-DS SF30 data
+        uses: actions/upload-artifact@v7
+        with:
+          name: sf30-tpcds-${{ matrix.spark }}
+          # Preserve the dataset directory and its sibling .completed marker.
+          path: ${{ runner.temp }}/sf30-data/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  tpc-test-ubuntu-oom:
+    needs: [detect-changes, prepare-sf30]
+    strategy:
+      fail-fast: false
+      matrix:
+        spark: [ "spark-3.5" ]
+    runs-on: ubuntu-24.04
+    steps:
+      - *sf30-free-disk
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-changes.outputs.revision }}
+      - *sf30-setup-java
+      - &sf30-download-runtime
+        name: Download gluten-it runtime
+        uses: actions/download-artifact@v8
+        with:
+          name: sf30-gluten-it-${{ matrix.spark }}
+          path: tools/gluten-it/package/target/lib/
+      - &sf30-download-data
+        name: Download TPC-DS SF30 data
+        uses: actions/download-artifact@v8
+        with:
+          name: sf30-tpcds-${{ matrix.spark }}
+          path: /tmp
       - name: TPC-DS SF30.0 Parquet local spark3.5 Q67/Q95 low memory, memory isolation off
         run: |
           cd tools/gluten-it \
@@ -652,14 +698,7 @@ jobs:
             -d=IO_THREADS:0,spark.gluten.sql.columnar.backend.velox.IOThreads=0
 
   tpc-test-ubuntu-randomkill:
-    needs: [detect-changes, build-native-lib-centos-8]
-    # Chaos/stress tier (see tpc-test-ubuntu-oom): random task kills mainly
-    # probe native/JNI shutdown robustness, and at 3 shards this is the single
-    # most expensive TPC job (~190 runner-minutes). Per-PR only for native
-    # changes; nightly full_run covers the rest.
-    if: >-
-      needs.detect-changes.outputs.full_run == 'true' ||
-      needs.detect-changes.outputs.cpp == 'true'
+    needs: [detect-changes, prepare-sf30]
     strategy:
       fail-fast: false
       matrix:
@@ -667,40 +706,13 @@ jobs:
         shard: [ 1, 2, 3 ]
     runs-on: ubuntu-24.04
     steps:
-      - name: Maximize build disk space
-        shell: bash
-        run: |
-          df -h
-          set -euo pipefail
-          echo "Removing unwanted software... "
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force > /dev/null
-          df -h
+      - *sf30-free-disk
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.detect-changes.outputs.revision }}
-      - name: Download All Native Artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: velox-native-lib-centos-8-${{github.sha}}
-          path: ./cpp/build/releases/
-      - name: Setup java
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y openjdk-8-jdk wget
-      - name: Set environment variables
-        run: |
-          echo "JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64" >> $GITHUB_ENV
-      - name: Build for Spark ${{ matrix.spark }}
-        run: |
-          cd $GITHUB_WORKSPACE/
-          $MVN_CMD clean install -P${{ matrix.spark }} -Pbackends-velox -DskipTests
-          cd $GITHUB_WORKSPACE/tools/gluten-it
-          $GITHUB_WORKSPACE/$MVN_CMD clean install -P${{ matrix.spark }}
-          GLUTEN_IT_JVM_ARGS=-Xmx6G sbin/gluten-it.sh data-gen-only --local --benchmark-type=ds -s=30.0 --threads=12
+      - *sf30-setup-java
+      - *sf30-download-runtime
+      - *sf30-download-data
       - name: TPC-DS SF30.0 Parquet local spark3.5 random kill tasks (shard ${{ matrix.shard }}/3)
         run: |
           cd tools/gluten-it \
