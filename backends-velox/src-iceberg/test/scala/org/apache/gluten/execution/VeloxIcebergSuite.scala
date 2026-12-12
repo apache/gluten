@@ -40,6 +40,25 @@ class VeloxIcebergSuite extends IcebergSuite {
   override protected def sparkConf: SparkConf =
     super.sparkConf.set("spark.sql.ansi.enabled", "false")
 
+  test("read a Spark deletion vector natively and count deleted rows") {
+    withTable("iceberg_dv_delete") {
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        spark.sql("""
+                    |CREATE TABLE iceberg_dv_delete (id BIGINT)
+                    |USING iceberg
+                    |TBLPROPERTIES ('format-version' = '3', 'write.delete.mode' = 'merge-on-read')
+                    |""".stripMargin)
+        spark.range(0, 3, 1, 1).writeTo("iceberg_dv_delete").append()
+        spark.sql("DELETE FROM iceberg_dv_delete WHERE id = 1")
+      }
+
+      val df = spark.table("iceberg_dv_delete")
+      assert(df.collect().map(_.getLong(0)).sorted.toSeq == Seq(0L, 2L))
+      val scan = getExecutedPlan(df).collectFirst { case s: IcebergScanTransformer => s }.get
+      assert(scan.metrics("numDeletes").value == 1)
+    }
+  }
+
   test("iceberg metadata row positions are file-relative across splits and filters") {
     withTable("iceberg_metadata_split_tb") {
       withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {

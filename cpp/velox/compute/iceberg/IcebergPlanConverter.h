@@ -45,7 +45,7 @@ struct IcebergSplitInfo : SplitInfo {
 class IcebergPlanConverter {
  public:
   static std::shared_ptr<IcebergSplitInfo> parseIcebergSplitInfo(
-      substrait::ReadRel_LocalFiles_FileOrFiles file,
+      const substrait::ReadRel_LocalFiles_FileOrFiles& file,
       const substrait::extensions::AdvancedExtension& extension,
       std::shared_ptr<SplitInfo> splitInfo);
 };

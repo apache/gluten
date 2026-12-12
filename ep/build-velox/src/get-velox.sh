@@ -24,9 +24,8 @@ VELOX_HOME=""
 RUN_SETUP_SCRIPT=ON
 ENABLE_ENHANCED_FEATURES=OFF
 
-# Temporary backport of https://github.com/facebookincubator/velox/pull/20084.
-# Clear this once the pinned Velox versions include that fix.
-UPSTREAM_VELOX_PR_ID="20084"
+# Developer use only for testing Velox PR.
+UPSTREAM_VELOX_PR_ID=""
 
 OS=`uname -s`
 
@@ -139,22 +138,13 @@ function prepare_velox_source_code {
 }
 
 function apply_provided_velox_patch {
-  if [[ -n "$UPSTREAM_VELOX_PR_ID" ]]; then
-     echo "Applying patch for PR #$UPSTREAM_VELOX_PR_ID ..."
-     local patch_name="$UPSTREAM_VELOX_PR_ID.patch"
-     pushd $VELOX_HOME
-     rm -f $patch_name
-     curl -fsSL "https://patch-diff.githubusercontent.com/raw/facebookincubator/velox/pull/$UPSTREAM_VELOX_PR_ID.patch" \
-       -o "$patch_name" || {
-       echo "Failed to download the Velox patch from GitHub"
-       exit 1
-     }
-     (git apply --check "$@" "$patch_name" && git apply "$@" "$patch_name") || {
-       echo "Failed to apply the provided Velox patch"
-       exit 1
-     }
-     popd
-  fi
+  local url="$1"
+  shift
+  pushd "$VELOX_HOME"
+  curl -fsSL "$url" -o gluten-velox.patch
+  git apply "$@" gluten-velox.patch
+  rm -f gluten-velox.patch
+  popd
 }
 
 function setup_linux {
@@ -233,10 +223,15 @@ if [[ "$RUN_SETUP_SCRIPT" == "ON" ]]; then
   apply_setup_fixes
 fi
 
-# The PR's newer test fixture is not in the pinned Velox versions. Backport only
-# the production change; Gluten retains its own deletion-count regression test.
-# Remove this filter when clearing UPSTREAM_VELOX_PR_ID after a Velox update.
-apply_provided_velox_patch --include=velox/connectors/hive/iceberg/IcebergSplitReader.cpp
+# Backport the delete count fix from Velox #20084 until the pin includes it.
+# Its test fixture is newer than our pin, so use Gluten's scan regression test.
+apply_provided_velox_patch \
+  "https://github.com/velox-foundation/velox/commit/e94d8b0fefcc7a72e1d74adb3f3859ac36fbbc3c.patch" \
+  --include=velox/connectors/hive/iceberg/IcebergSplitReader.cpp
 
+if [[ -n "$UPSTREAM_VELOX_PR_ID" ]]; then
+  apply_provided_velox_patch \
+    "https://patch-diff.githubusercontent.com/raw/facebookincubator/velox/pull/$UPSTREAM_VELOX_PR_ID.patch"
+fi
 
 echo "Finished getting Velox code"

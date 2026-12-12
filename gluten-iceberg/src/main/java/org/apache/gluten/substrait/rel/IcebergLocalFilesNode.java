@@ -23,8 +23,8 @@ import io.substrait.proto.AdvancedExtension;
 import io.substrait.proto.ReadRel;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.FileContent;
+import org.apache.iceberg.FileFormat;
 
-import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -123,41 +123,29 @@ public class IcebergLocalFilesNode extends LocalFilesNode {
               "Unsupported FileCount " + delete.content().name() + " for delete file.");
       }
       deleteFileBuilder.setFileContent(fileContent);
-      deleteFileBuilder.setFilePath(delete.path().toString());
+      deleteFileBuilder.setFilePath(delete.location());
       deleteFileBuilder.setFileSize(delete.fileSizeInBytes());
       deleteFileBuilder.setRecordCount(delete.recordCount());
-      if (delete.content() == FileContent.POSITION_DELETES) {
+      if (delete.content() == FileContent.POSITION_DELETES
+          && delete.format() != FileFormat.PUFFIN) {
         deleteFileBuilder.setLowerBounds(encodeBounds(delete.lowerBounds()));
         deleteFileBuilder.setUpperBounds(encodeBounds(delete.upperBounds()));
       }
-      switch (delete.format().name()) {
-        case "PARQUET":
-          ReadRel.LocalFiles.FileOrFiles.ParquetReadOptions parquetReadOptions =
-              ReadRel.LocalFiles.FileOrFiles.ParquetReadOptions.newBuilder().build();
-          deleteFileBuilder.setParquet(parquetReadOptions);
+      switch (delete.format()) {
+        case PARQUET:
+          deleteFileBuilder.setParquet(
+              ReadRel.LocalFiles.FileOrFiles.ParquetReadOptions.getDefaultInstance());
           break;
-        case "ORC":
-          ReadRel.LocalFiles.FileOrFiles.OrcReadOptions orcReadOptions =
-              ReadRel.LocalFiles.FileOrFiles.OrcReadOptions.newBuilder().build();
-          deleteFileBuilder.setOrc(orcReadOptions);
+        case ORC:
+          deleteFileBuilder.setOrc(
+              ReadRel.LocalFiles.FileOrFiles.OrcReadOptions.getDefaultInstance());
           break;
-        case "PUFFIN":
-          ReadRel.LocalFiles.FileOrFiles.PuffinReadOptions puffinReadOptions =
-              ReadRel.LocalFiles.FileOrFiles.PuffinReadOptions.newBuilder().build();
-          deleteFileBuilder.setPuffin(puffinReadOptions);
-          Long contentOffset = (Long) invokeOptionalDeleteFileMethod(delete, "contentOffset");
-          if (contentOffset != null) {
-            deleteFileBuilder.setContentOffset(contentOffset);
-          }
-          Long contentSize = (Long) invokeOptionalDeleteFileMethod(delete, "contentSizeInBytes");
-          if (contentSize != null) {
-            deleteFileBuilder.setContentSizeInBytes(contentSize);
-          }
-          String referencedDataFile =
-              (String) invokeOptionalDeleteFileMethod(delete, "referencedDataFile");
-          if (referencedDataFile != null) {
-            deleteFileBuilder.setReferencedDataFile(referencedDataFile);
-          }
+        case PUFFIN:
+          deleteFileBuilder
+              .setPuffin(ReadRel.LocalFiles.FileOrFiles.PuffinReadOptions.getDefaultInstance())
+              .setContentOffset(delete.contentOffset())
+              .setContentSizeInBytes(delete.contentSizeInBytes())
+              .setReferencedDataFile(delete.referencedDataFile());
           break;
         default:
           throw new UnsupportedOperationException(
@@ -200,16 +188,5 @@ public class IcebergLocalFilesNode extends LocalFilesNode {
     }
 
     return builder.build();
-  }
-
-  private static Object invokeOptionalDeleteFileMethod(DeleteFile delete, String methodName) {
-    try {
-      return DeleteFile.class.getMethod(methodName).invoke(delete);
-    } catch (NoSuchMethodException e) {
-      // Iceberg 1.5 (Spark 3.3) does not expose V3 deletion-vector metadata.
-      return null;
-    } catch (IllegalAccessException | InvocationTargetException e) {
-      throw new IllegalStateException("Failed to read Iceberg delete-file metadata", e);
-    }
   }
 }

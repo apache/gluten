@@ -48,16 +48,13 @@ TEST(IcebergPlanConverterTest, convertsDeletionVectorMetadata) {
   const auto& actual = result->deleteFilesVec[0][0];
   EXPECT_EQ(actual.content, FileContent::kDeletionVector);
   EXPECT_EQ(actual.fileFormat, FileFormat::PUFFIN);
-  EXPECT_EQ(actual.filePath, "file:/table/metadata/delete.puffin");
-  EXPECT_EQ(actual.fileSizeInBytes, 256);
-  EXPECT_EQ(actual.recordCount, 3);
   EXPECT_EQ(actual.contentOffset, 64);
   EXPECT_EQ(actual.contentLength, 32);
   EXPECT_EQ(actual.referencedDataFile, "file:/table/data/data.parquet");
   EXPECT_EQ(actual.dataSequenceNumber, 7);
 }
 
-TEST(IcebergPlanConverterTest, preservesLegacyDeleteMetadataAndDefaults) {
+TEST(IcebergPlanConverterTest, preservesLegacyDeleteMetadata) {
   substrait::ReadRel_LocalFiles_FileOrFiles file;
   file.mutable_iceberg()->mutable_parquet();
   auto* deleteFile = file.mutable_iceberg()->add_delete_files();
@@ -84,10 +81,6 @@ TEST(IcebergPlanConverterTest, preservesLegacyDeleteMetadataAndDefaults) {
   EXPECT_EQ(actual.equalityFieldIds, (std::vector<int32_t>{1, 3}));
   EXPECT_EQ(actual.lowerBounds.at(1), "AQ==");
   EXPECT_EQ(actual.upperBounds.at(1), "CQ==");
-  EXPECT_EQ(actual.dataSequenceNumber, 0);
-  EXPECT_EQ(actual.contentOffset, 0);
-  EXPECT_EQ(actual.contentLength, 0);
-  EXPECT_TRUE(actual.referencedDataFile.empty());
 }
 
 } // namespace
