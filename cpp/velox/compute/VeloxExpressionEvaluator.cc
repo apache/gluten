@@ -212,6 +212,13 @@ void validateScalarExpression(
         GLUTEN_CHECK(!optionType || optionType->equivalent(*type), "Membership options must have consistent types");
         optionType = type;
       }
+      GLUTEN_CHECK(
+          optionType->isPrimitiveType() ||
+              std::all_of(
+                  membership.options().begin(),
+                  membership.options().end(),
+                  [](const auto& option) { return option.literal().has_null(); }),
+          "Non-null complex membership options are not supported");
       return;
     }
     default:

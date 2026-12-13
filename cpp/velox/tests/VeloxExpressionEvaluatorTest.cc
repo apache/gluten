@@ -898,6 +898,61 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedMembershipOptions) {
   assertGlutenError([&] { compile(expression); }, "Membership options must be literals");
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, rejectsVectorBackedMembershipOptions) {
+  using Literal = ::substrait::Expression::Literal;
+  const auto assertRejected = [&](const Literal& literal, const ::substrait::Type& type) {
+    for (const bool nullFirst : {false, true}) {
+      SCOPED_TRACE(literal.DebugString());
+      SCOPED_TRACE(nullFirst);
+      auto expression = literalExpression(literal);
+      auto* membership = expression.mutable_referred_expr(0)->mutable_expression()->mutable_singular_or_list();
+      membership->mutable_value()->mutable_literal()->CopyFrom(literal);
+      auto* first = membership->add_options()->mutable_literal();
+      auto* second = membership->add_options()->mutable_literal();
+      (nullFirst ? first : second)->mutable_null()->CopyFrom(type);
+      (nullFirst ? second : first)->CopyFrom(literal);
+      assertGlutenError([&] { compile(expression); }, "Non-null complex membership options are not supported");
+      membership->clear_options();
+      membership->add_options()->mutable_literal()->CopyFrom(literal);
+      assertGlutenError([&] { compile(expression); }, "Non-null complex membership options are not supported");
+    }
+  };
+
+  ::substrait::Type listType;
+  listType.mutable_list()->mutable_type()->mutable_i32();
+  Literal list;
+  list.mutable_list()->add_values()->set_i32(1);
+  assertRejected(list, listType);
+  Literal emptyList;
+  emptyList.mutable_empty_list()->mutable_type()->mutable_i32();
+  assertRejected(emptyList, listType);
+
+  ::substrait::Type mapType;
+  mapType.mutable_map()->mutable_key()->mutable_i32();
+  mapType.mutable_map()->mutable_value()->mutable_i32();
+  Literal map;
+  auto* entry = map.mutable_map()->add_key_values();
+  entry->mutable_key()->set_i32(1);
+  entry->mutable_value()->set_i32(2);
+  assertRejected(map, mapType);
+  Literal emptyMap;
+  emptyMap.mutable_empty_map()->mutable_key()->mutable_i32();
+  emptyMap.mutable_empty_map()->mutable_value()->mutable_i32();
+  assertRejected(emptyMap, mapType);
+
+  ::substrait::Type rowType;
+  rowType.mutable_struct_()->add_types()->mutable_i32();
+  Literal row;
+  row.mutable_struct_()->add_names("field");
+  row.mutable_struct_()->add_fields()->set_i32(1);
+  assertRejected(row, rowType);
+  Literal emptyRow;
+  emptyRow.mutable_struct_();
+  ::substrait::Type emptyRowType;
+  emptyRowType.mutable_struct_();
+  assertRejected(emptyRow, emptyRowType);
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, evaluatesWellFormedLambdaExpressions) {
   auto values = makeArrayVectorFromJson<int32_t>({"[1,2]", "[]", "[3]"});
   auto output = compile(identityTransformExpression())->evaluate(batch(values));
