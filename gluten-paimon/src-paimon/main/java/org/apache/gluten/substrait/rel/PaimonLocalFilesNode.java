@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 public class PaimonLocalFilesNode extends LocalFilesNode {
+  private ReadRel.LocalFiles.PaimonScanSpec scanSpec;
   private final Map<Integer, PaimonReadOptions> paimonFiles = new HashMap<>();
   private final List<byte[]> serializedSplits;
 
@@ -86,6 +87,16 @@ public class PaimonLocalFilesNode extends LocalFilesNode {
     this.readOptions = readOptions;
   }
 
+  public void setPaimonScan(ReadRel.LocalFiles.PaimonScanSpec scanSpec) {
+    this.scanSpec = scanSpec;
+  }
+
+  @Override
+  public ReadRel.LocalFiles toProtobuf() {
+    ReadRel.LocalFiles files = super.toProtobuf();
+    return scanSpec == null ? files : files.toBuilder().setPaimonScan(scanSpec).build();
+  }
+
   public void setPaimonRead(int index, PaimonReadOptions options) {
     paimonFiles.put(index, options);
   }
@@ -103,6 +114,10 @@ public class PaimonLocalFilesNode extends LocalFilesNode {
         } else {
           throw new IllegalArgumentException("Paimon deletion vectors require Parquet or ORC");
         }
+      }
+      if (options.hasSplitReadSpec()) {
+        // The SDK uses the scan schema and the binary partition in the split.
+        fileBuilder.clearUriFile().clearSchema().clearOtherConstMetadataColumns();
       }
       fileBuilder.setPaimon(read);
     } else if (serializedSplits != null) {

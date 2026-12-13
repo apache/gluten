@@ -21,11 +21,11 @@ import org.apache.gluten.extension.columnar.offload.OffloadSingleNode
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 
-case class OffloadPaimonScan(sdkFormats: Option[() => Set[String]] = None)
+case class OffloadPaimonScan(planner: Option[PaimonReadPlanner] = None)
   extends OffloadSingleNode {
   override def offload(plan: SparkPlan): SparkPlan = plan match {
     case scan: BatchScanExec if PaimonScanTransformer.supportsBatchScan(scan.scan) =>
-      PaimonScanTransformer(scan).copy(sdkFormats = sdkFormats.map(_()))
+      PaimonScanTransformer(scan, planner)
     case other => other
   }
 }

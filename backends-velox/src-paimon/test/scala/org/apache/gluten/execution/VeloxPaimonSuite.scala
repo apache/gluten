@@ -46,12 +46,17 @@ class VeloxPaimonSuite extends PaimonSuite {
   override protected def sparkConf: SparkConf =
     super.sparkConf.set("spark.sql.ansi.enabled", "false")
 
-  private def taskFiles(df: DataFrame): Seq[Seq[ReadRel.LocalFiles.FileOrFiles]] = {
+  private def tasks(df: DataFrame): Seq[ReadRel.LocalFiles] = {
     val scans = df.queryExecution.executedPlan.collect { case scan: PaimonScanTransformer => scan }
     assert(scans.size == 1, df.queryExecution.executedPlan.toString())
-    scans.head.getSplitInfos.map(
-      _.toProtobuf.asInstanceOf[ReadRel.LocalFiles].getItemsList.asScala.toSeq)
+    scans.head.getSplitInfos.map(_.toProtobuf.asInstanceOf[ReadRel.LocalFiles])
   }
+
+  private def taskFiles(df: DataFrame): Seq[Seq[ReadRel.LocalFiles.FileOrFiles]] =
+    tasks(df).map(_.getItemsList.asScala.toSeq)
+
+  private def sdkScans(df: DataFrame): Seq[ReadRel.LocalFiles.PaimonScanSpec] =
+    tasks(df).filter(_.hasPaimonScan).map(_.getPaimonScan)
 
   private def files(df: DataFrame): Seq[ReadRel.LocalFiles.FileOrFiles] = taskFiles(df).flatten
 
@@ -105,9 +110,9 @@ class VeloxPaimonSuite extends PaimonSuite {
         assert(files(top).exists(_.getPaimon.hasSplitReadSpec))
         val count = sql("SELECT count(*) FROM paimon_pk_mixed")
         checkAnswer(count, Seq(Row(2L)))
-        val countSplits = files(count).filter(_.getPaimon.hasSplitReadSpec)
+        val countSplits = sdkScans(count)
         assert(countSplits.nonEmpty && countSplits.forall(
-          _.getPaimon.getSplitReadSpec.getReadFieldsCount == 0))
+          _.getReadFieldsCount == 0))
         val filtered = sql("SELECT id FROM paimon_pk_mixed WHERE v = 'old'")
         checkAnswer(filtered, Seq.empty[Row])
         assert(files(filtered).exists(_.getPaimon.hasSplitReadSpec))
@@ -151,11 +156,11 @@ class VeloxPaimonSuite extends PaimonSuite {
         assert(
           filteredBytes > 0 && filteredBytes < fullBytes,
           s"filtered=$filteredBytes full=$fullBytes")
-        val specs = files(filtered).map(_.getPaimon.getSplitReadSpec)
+        val specs = sdkScans(filtered)
         assert(specs.nonEmpty && specs.forall {
           spec =>
             val types = spec.getReadFieldsList.asScala
-              .zip(spec.getPredicateFieldsList.asScala.map(_.getTypeRoot)).toMap
+              .map(f => f.getName -> f.getTypeRoot).toMap
             types("id") == "INTEGER" && types("k") == "SMALLINT" && types("v") == "BIGINT" &&
             spec.getReadOptionsOrThrow("read.batch-size") == "256" &&
             spec.getReadOptionsOrThrow("parquet.read.executor.thread-count") == "0"
@@ -167,7 +172,7 @@ class VeloxPaimonSuite extends PaimonSuite {
           .where("id = 16384")
           .select("v")
         checkAnswer(overridden, Seq(Row(-1L)))
-        val custom = files(overridden).map(_.getPaimon.getSplitReadSpec)
+        val custom = sdkScans(overridden)
         assert(custom.nonEmpty && custom.forall {
           spec =>
             spec.getReadOptionsOrThrow("read.batch-size") == "17" &&
@@ -325,7 +330,7 @@ class VeloxPaimonSuite extends PaimonSuite {
           val splits = files(rows)
           assert(splits.nonEmpty && splits.forall(_.getPaimon.hasSplitReadSpec))
           val types =
-            splits.head.getPaimon.getSplitReadSpec.getPredicateFieldsList.asScala.map(_.getTypeRoot)
+            sdkScans(rows).head.getReadFieldsList.asScala.map(_.getTypeRoot)
           assert(types.contains("CHAR") && types.contains("VARCHAR"))
         }
       }
@@ -1051,6 +1056,149 @@ class VeloxPaimonSuite extends PaimonSuite {
           if (format == "parquet") assert(files(crosses).forall(_.hasParquet))
           else assertJavaScan(crosses)
           assertJavaScan(runAndCompare("SELECT r FROM paimon_widen_decimal"))
+        }
+      }
+    }
+  }
+
+  for (format <- Seq("parquet", "orc")) {
+    test(s"$format floating-point to STRING evolution preserves Java formatting and filters") {
+      assume(PaimonReadJniWrapper.registeredFormats().contains(format), s"requires $format SDK")
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.adaptive.enabled" -> "false") {
+        withTable("paimon_string_cast") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql(s"""CREATE TABLE paimon_string_cast (id INT, f FLOAT, d DOUBLE) USING paimon
+                   |TBLPROPERTIES ('file.format'='$format','write-only'='true')""".stripMargin)
+            sql("INSERT INTO paimon_string_cast VALUES (1, 1.0, 1.0), (2, 0.00001, 0.00001)")
+            sql("ALTER TABLE paimon_string_cast ALTER COLUMN f TYPE STRING")
+            sql("ALTER TABLE paimon_string_cast ALTER COLUMN d TYPE STRING")
+            sql("INSERT INTO paimon_string_cast VALUES (3, '1.0', '1.0')")
+          }
+          Seq("f", "d").foreach {
+            name =>
+              val filtered = runAndCompare(s"SELECT id FROM paimon_string_cast WHERE $name = '1.0'")
+              assertJavaScan(filtered)
+              checkAnswer(filtered, Seq(Row(1), Row(3)))
+          }
+          assertJavaScan(runAndCompare("SELECT f, d FROM paimon_string_cast"))
+          assert(files(runAndCompare("SELECT id FROM paimon_string_cast")).nonEmpty)
+        }
+      }
+    }
+
+    test(s"$format SDK validates nested evolution against historical schemas before execution") {
+      assume(PaimonReadJniWrapper.registeredFormats().contains(format), s"requires $format SDK")
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.adaptive.enabled" -> "false") {
+        withTable("paimon_nested_evolution") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql(s"""CREATE TABLE paimon_nested_evolution (
+                   |  id INT, v STRUCT<a:INT,b:INT>, arr ARRAY<STRUCT<a:INT>>, m MAP<STRING,STRUCT<a:INT>>)
+                   |USING paimon TBLPROPERTIES ('file.format'='$format','write-only'='true')""".stripMargin)
+            sql("""INSERT INTO paimon_nested_evolution SELECT 1, named_struct('a',1,'b',2),
+                  |array(named_struct('a',3)),map('k',named_struct('a',4))""".stripMargin)
+            Seq("v.a", "arr.element.a", "m.value.a").foreach {
+              path => sql(s"ALTER TABLE paimon_nested_evolution RENAME COLUMN $path TO renamed")
+            }
+          }
+          Seq("v", "arr", "m").foreach {
+            name => assertJavaScan(runAndCompare(s"SELECT $name FROM paimon_nested_evolution"))
+          }
+          val unaffected = runAndCompare("SELECT v.b FROM paimon_nested_evolution")
+          checkAnswer(unaffected, Row(2))
+          assert(files(unaffected).forall(!_.getPaimon.hasSplitReadSpec))
+        }
+      }
+    }
+
+    test(s"$format raw partition values and multiple SDK splits share a task without losing data") {
+      assume(PaimonReadJniWrapper.registeredFormats().contains(format), s"requires $format SDK")
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.adaptive.enabled" -> "false",
+        "spark.sql.sources.v2.bucketing.enabled" -> "false",
+        "spark.gluten.sql.columnar.batchscan.maxInputPartitions" -> "1"
+      ) {
+        withTable("paimon_part_values") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql(s"""CREATE TABLE paimon_part_values (id INT, v INT, p STRING)
+                   |USING paimon PARTITIONED BY (p) TBLPROPERTIES ('primary-key'='id,p',
+                   |'bucket'='1','file.format'='$format','write-only'='true')""".stripMargin)
+            sql(
+              """INSERT INTO paimon_part_values VALUES
+                |(1,11,''),(2,22,'b'),(3,33,'c'),(4,44,' '),(5,55,'__HIVE_DEFAULT_PARTITION__')""".stripMargin)
+            sql("INSERT INTO paimon_part_values VALUES (2,23,'b'), (3,34,'c')")
+          }
+          val df = runAndCompare("SELECT id, v, p FROM paimon_part_values")
+          checkAnswer(
+            df,
+            Seq(
+              Row(1, 11, ""),
+              Row(2, 23, "b"),
+              Row(3, 34, "c"),
+              Row(4, 44, " "),
+              Row(5, 55, "__HIVE_DEFAULT_PARTITION__")))
+          val planned = tasks(df)
+          assert(planned.size == 1 && planned.head.hasPaimonScan)
+          assert(planned.head.getPaimonScan.getTableSchema.nonEmpty)
+          val (sdk, raw) = planned.head.getItemsList.asScala.partition(_.getPaimon.hasSplitReadSpec)
+          assert(sdk.size >= 2 && raw.nonEmpty)
+          assert(sdk.forall {
+            item =>
+              val split = item.getPaimon.getSplitReadSpec
+              !split.getSerializedDataSplit.isEmpty && split.getTablePath.isEmpty &&
+              split.getReadOptionsCount == 0 && !item.hasSchema && item.getPartitionColumnsCount == 0
+          })
+          checkAnswer(
+            runAndCompare("SELECT id FROM paimon_part_values WHERE length(p) = 0"),
+            Row(1))
+        }
+      }
+    }
+  }
+
+  test("primary-key merge checks the complete SDK struct even for a pruned child") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires Parquet SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_nested_merge") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_nested_merge (id INT, v STRUCT<a:INT,b:INT>)
+                |USING paimon TBLPROPERTIES ('primary-key'='id','bucket'='1',
+                |'file.format'='parquet','write-only'='true')""".stripMargin)
+          sql("INSERT INTO paimon_nested_merge SELECT 1, named_struct('a',1,'b',2)")
+          sql("INSERT INTO paimon_nested_merge SELECT 1, named_struct('a',3,'b',4)")
+          sql("ALTER TABLE paimon_nested_merge ADD COLUMN v.c INT")
+        }
+        val df = runAndCompare("SELECT v.b FROM paimon_nested_merge")
+        assertJavaScan(df)
+        checkAnswer(df, Row(4))
+        assert(sdkScans(runAndCompare("SELECT id FROM paimon_nested_merge")).nonEmpty)
+      }
+    }
+  }
+
+  test("TIMESTAMP partition values retain the instant in a non-UTC session") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires Parquet SDK")
+    withDefaultTimeZone(ZoneId.of("Asia/Shanghai")) {
+      withSQLConf(
+        VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+        "spark.sql.session.timeZone" -> "Asia/Shanghai",
+        "spark.sql.adaptive.enabled" -> "false") {
+        withTable("paimon_time_part") {
+          withSQLConf("spark.gluten.enabled" -> "false") {
+            sql("""CREATE TABLE paimon_time_part (id INT, p TIMESTAMP)
+                  |USING paimon PARTITIONED BY (p) TBLPROPERTIES ('primary-key'='id,p',
+                  |'bucket'='1','file.format'='parquet','write-only'='true')""".stripMargin)
+            sql("INSERT INTO paimon_time_part VALUES (1, TIMESTAMP '2025-05-05 11:30:00')")
+          }
+          val df = runAndCompare("SELECT unix_micros(p) FROM paimon_time_part")
+          checkAnswer(df, Row(1746415800000000L))
+          assertJavaScan(df)
         }
       }
     }

@@ -117,7 +117,7 @@ class SdkMemoryPool final : public ::paimon::MemoryPool {
   std::shared_ptr<memory::MemoryPool> pool_;
 };
 
-column_index_t findField(const RowType& type, const std::string& name, const PaimonSplitReadSpec& spec) {
+column_index_t findField(const RowType& type, const std::string& name, const PaimonScanSpec& spec) {
   if (auto exact = type.getChildIdxIfExists(name)) {
     return *exact;
   }
@@ -134,7 +134,7 @@ column_index_t findField(const RowType& type, const std::string& name, const Pai
 
 // Spark may request only a subset of a struct, including structs inside an
 // array or map. Reuse the SDK buffers while matching fields by name, not ordinal.
-VectorPtr projectField(VectorPtr value, const TypePtr& requested, const PaimonSplitReadSpec& spec) {
+VectorPtr projectField(VectorPtr value, const TypePtr& requested, const PaimonScanSpec& spec) {
   if (*value->type() == *requested) {
     return value;
   }
@@ -246,12 +246,13 @@ retryRejectedConjuncts(const ::paimon::Status& status, PaimonPredicates& predica
 }
 
 ::paimon::Result<std::unique_ptr<::paimon::TableRead>> openTable(
-    const PaimonSplitReadSpec& spec,
+    const PaimonScan& scan,
     const std::shared_ptr<::paimon::MemoryPool>& pool,
     const std::shared_ptr<const config::ConfigBase>& config,
     const std::shared_ptr<io::IoStatistics>& stats,
     filesystems::FileOptions fileOptions = {},
     std::shared_ptr<::paimon::Predicate> predicate = nullptr) {
+  const auto& spec = scan.spec;
   ::paimon::ReadContextBuilder builder(spec.table_path());
   builder.WithMemoryPool(pool)
       .WithBranch(spec.branch())
@@ -262,8 +263,8 @@ retryRejectedConjuncts(const ::paimon::Status& status, PaimonPredicates& predica
   if (!spec.table_schema().empty()) {
     builder.SetTableSchema(spec.table_schema());
   }
-  if (!spec.read_fields().empty()) {
-    builder.SetReadFieldNames({spec.read_fields().begin(), spec.read_fields().end()});
+  if (!scan.fieldNames.empty()) {
+    builder.SetReadFieldNames(scan.fieldNames);
   } else {
     // In the SDK an absent field list means all columns. A count-only Spark scan
     // requests an empty projection, even when Paimon must merge keys to count.
@@ -300,15 +301,15 @@ class PaimonSplitReader final : public FileSplitReader {
       std::shared_ptr<common::MetadataFilter> /*metadataFilter*/,
       dwio::common::RuntimeStats& /*stats*/,
       const folly::F14FastMap<std::string, std::string>& fileReadOps) override {
-    const auto& spec = fileSplit_->asChecked<PaimonConnectorSplit>()->readSpec;
+    const auto& input = *fileSplit_->asChecked<PaimonConnectorSplit>();
     // A previous Hive split may have installed constants for a missing field
     // or its partition. The SDK reconstructs these values from this split.
     clearFileConstants(*scanSpec_);
     scanSpec_->resetCachedValues(false);
     auto pool = std::make_shared<SdkMemoryPool>(pool_->shared_from_this());
-    auto split = takeResult(
-        ::paimon::Split::Deserialize(spec.serialized_data_split().data(), spec.serialized_data_split().size(), pool));
-    pending_.emplace(PendingSplit{std::move(pool), std::move(split), {}, paimonPredicates(spec, *scanSpec_)});
+    auto split =
+        takeResult(::paimon::Split::Deserialize(input.serializedSplit.data(), input.serializedSplit.size(), pool));
+    pending_.emplace(PendingSplit{std::move(pool), std::move(split), {}, input.scan->predicatesFor(*scanSpec_)});
     pending_->options.tokenProvider = connectorQueryCtx_->fsTokenProvider();
     pending_->options.fileReadOps = fileReadOps;
     auto& terms = pending_->predicates;
@@ -346,7 +347,7 @@ class PaimonSplitReader final : public FileSplitReader {
       row = importPaimonBatch(std::move(data.first), pool_);
       mutation.deletedRows = paimonDeletedRows(std::move(data.second), row->size(), pool_, deletedRows_);
     } while (row->size() == 0);
-    const auto& spec = fileSplit_->asChecked<PaimonConnectorSplit>()->readSpec;
+    const auto& spec = fileSplit_->asChecked<PaimonConnectorSplit>()->scan->spec;
     const auto& sdkType = row->type()->asRow();
     std::vector<std::string> names;
     std::vector<TypePtr> types;
@@ -380,9 +381,9 @@ class PaimonSplitReader final : public FileSplitReader {
 
   ::paimon::Result<std::unique_ptr<::paimon::TableRead>> createTable(const PaimonPredicates& filters) const {
     auto predicate = filters.empty() ? nullptr : takeResult(::paimon::PredicateBuilder::And(filters));
-    const auto& spec = fileSplit_->asChecked<PaimonConnectorSplit>()->readSpec;
+    const auto& scan = *fileSplit_->asChecked<PaimonConnectorSplit>()->scan;
     return openTable(
-        spec, pending_->pool, fileConfig_->config(), dataIoStats_, pending_->options, std::move(predicate));
+        scan, pending_->pool, fileConfig_->config(), dataIoStats_, pending_->options, std::move(predicate));
   }
 
   ::paimon::Status installReader(std::unique_ptr<::paimon::TableRead> table) {
@@ -512,11 +513,11 @@ class PaimonDataSource final : public hive::HiveDataSource {
 } // namespace
 
 std::optional<std::string> PaimonConnector::validateRead(const char* data, size_t size) {
-  PaimonSplitReadSpec spec;
+  PaimonScanSpec spec;
   VELOX_USER_CHECK(spec.ParseFromArray(data, size) && !spec.table_schema().empty(), "Missing planned Paimon schema");
   // Validate options, schema and merge engine with the same SDK installed on the driver.
   // No reader is created and no data files are opened.
-  auto table = openTable(spec, ::paimon::GetDefaultPool(), nullptr, nullptr);
+  auto table = openTable(PaimonScan(std::move(spec)), ::paimon::GetDefaultPool(), nullptr, nullptr);
   return table.ok() ? std::nullopt : std::optional<std::string>(table.status().ToString());
 }
 

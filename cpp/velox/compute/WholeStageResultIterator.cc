@@ -186,7 +186,8 @@ WholeStageResultIterator::WholeStageResultIterator(
       if (paimonSplitInfo) {
         const auto it = paimonSplitInfo->sdkSplits.find(idx);
         if (it != paimonSplitInfo->sdkSplits.end()) {
-          connectorSplits.emplace_back(std::make_shared<PaimonConnectorSplit>(connectorIds_.paimon, it->second));
+          connectorSplits.emplace_back(std::make_shared<PaimonConnectorSplit>(
+              connectorIds_.paimon, paimonSplitInfo->scan, std::move(it->second)));
           continue;
         }
       }

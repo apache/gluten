@@ -35,11 +35,17 @@ namespace gluten {
 namespace {
 using namespace facebook::velox;
 
+PaimonScanSpec::ReadField* addField(PaimonScanSpec& spec, const std::string& name, const std::string& type) {
+  auto* field = spec.add_read_fields();
+  field->set_name(name);
+  field->set_type_root(type);
+  return field;
+}
+
 TEST(PaimonReaderTest, partiallyRepresentableConjunctionAndDisjunction) {
   using Builder = ::paimon::PredicateBuilder;
-  PaimonSplitReadSpec spec;
-  spec.add_read_fields("v");
-  spec.add_predicate_fields()->set_type_root("BIGINT");
+  PaimonScanSpec spec;
+  addField(spec, "v", "BIGINT");
   auto* group = spec.add_predicates();
   auto* equal = group->add_children();
   equal->set_function("EQUAL");
@@ -49,25 +55,55 @@ TEST(PaimonReaderTest, partiallyRepresentableConjunctionAndDisjunction) {
 
   common::ScanSpec scan("");
   group->set_function("OR");
-  EXPECT_TRUE(paimonPredicates(spec, scan).empty());
+  EXPECT_TRUE(PaimonScan(spec).predicatesFor(scan).empty());
 
   group->set_function("AND");
   // The inferred scan filter duplicates the static leaf on the same ordinary column.
   scan.getOrCreateChild("v")->setFilter(std::make_shared<common::BigintRange>(7, 7, false));
-  auto predicates = paimonPredicates(spec, scan);
+  auto predicates = PaimonScan(spec).predicatesFor(scan);
   ASSERT_EQ(predicates.size(), 1);
   const auto expected = Builder::Equal(0, "v", ::paimon::FieldType::BIGINT, ::paimon::Literal(int64_t{7}));
   EXPECT_TRUE(*predicates.front() == *expected);
 }
 
+TEST(PaimonReaderTest, splitFiltersDoNotLeakOrPruneOnComplexNulls) {
+  PaimonScanSpec spec;
+  addField(spec, "v", "BIGINT");
+  addField(spec, "s", "ROW");
+  auto* present = spec.add_predicates();
+  present->set_function("IS_NOT_NULL");
+  present->set_field_index(1);
+  auto* equal = spec.add_predicates();
+  equal->set_function("EQUAL");
+  equal->set_field_index(0);
+  equal->add_literals()->set_integer(7);
+  PaimonScan planned(std::move(spec));
+  common::ScanSpec first("");
+  first.getOrCreateChild("s")->setFilter(std::make_shared<common::IsNotNull>());
+  first.getOrCreateChild("v")->setFilter(std::make_shared<common::BigintRange>(1, 8, false));
+  auto predicates = planned.predicatesFor(first);
+  // The interval contributes two conjuncts alongside the static equality.
+  ASSERT_EQ(predicates.size(), 3);
+  for (const auto& predicate : predicates) {
+    const auto leaf = std::dynamic_pointer_cast<::paimon::LeafPredicate>(predicate);
+    ASSERT_NE(leaf, nullptr);
+    EXPECT_EQ(leaf->FieldName(), "v");
+  }
+  predicates.clear();
+  auto next = planned.predicatesFor(common::ScanSpec(""));
+  ASSERT_EQ(next.size(), 1);
+  EXPECT_TRUE(
+      *next[0] ==
+      *::paimon::PredicateBuilder::Equal(0, "v", ::paimon::FieldType::BIGINT, ::paimon::Literal(int64_t{7})));
+}
+
 TEST(PaimonReaderTest, usesOriginalSdkNamesForNormalizedScanFilters) {
-  PaimonSplitReadSpec spec;
-  spec.add_read_fields("Ä");
-  spec.add_predicate_fields()->set_type_root("BIGINT");
+  PaimonScanSpec spec;
+  addField(spec, "Ä", "BIGINT");
   (*spec.mutable_normalized_field_names())["Ä"] = "ä";
   common::ScanSpec scan("");
   scan.getOrCreateChild("ä")->setFilter(std::make_shared<common::BigintRange>(7, 7, false));
-  auto predicates = paimonPredicates(spec, scan);
+  auto predicates = PaimonScan(spec).predicatesFor(scan);
   ASSERT_EQ(predicates.size(), 1);
   auto expected = ::paimon::PredicateBuilder::Equal(0, "Ä", ::paimon::FieldType::BIGINT, ::paimon::Literal(int64_t{7}));
   EXPECT_TRUE(*predicates.front() == *expected);
@@ -76,18 +112,16 @@ TEST(PaimonReaderTest, usesOriginalSdkNamesForNormalizedScanFilters) {
 TEST(PaimonReaderTest, preservesBothZeroSignsAndNullableRuntimeFilters) {
   using Builder = ::paimon::PredicateBuilder;
   using FT = ::paimon::FieldType;
-  PaimonSplitReadSpec spec;
-  spec.add_read_fields("v");
-  spec.add_predicate_fields()->set_type_root("BIGINT");
-  spec.add_read_fields("x");
-  spec.add_predicate_fields()->set_type_root("DOUBLE");
+  PaimonScanSpec spec;
+  addField(spec, "v", "BIGINT");
+  addField(spec, "x", "DOUBLE");
   auto* equal = spec.add_predicates();
   equal->set_function("EQUAL");
   equal->set_field_index(1);
   equal->add_literals()->set_fp64(-0.0);
   common::ScanSpec scan("");
   scan.getOrCreateChild("v")->setFilter(std::make_shared<common::BigintRange>(7, 7, true));
-  const auto predicates = paimonPredicates(spec, scan);
+  const auto predicates = PaimonScan(spec).predicatesFor(scan);
   ASSERT_EQ(predicates.size(), 2);
   const auto membership = std::dynamic_pointer_cast<::paimon::LeafPredicate>(predicates[0]);
   ASSERT_NE(membership, nullptr);
@@ -101,12 +135,11 @@ TEST(PaimonReaderTest, preservesBothZeroSignsAndNullableRuntimeFilters) {
 }
 
 TEST(PaimonReaderTest, coercesWideScanBoundsToThePhysicalIntegerDomain) {
-  PaimonSplitReadSpec spec;
-  spec.add_read_fields("v");
-  spec.add_predicate_fields()->set_type_root("TINYINT");
+  PaimonScanSpec spec;
+  addField(spec, "v", "TINYINT");
   common::ScanSpec scan("");
   scan.getOrCreateChild("v")->setFilter(std::make_shared<common::BigintRange>(-1000, 7, false));
-  const auto predicates = paimonPredicates(spec, scan);
+  const auto predicates = PaimonScan(spec).predicatesFor(scan);
   ASSERT_EQ(predicates.size(), 1);
   const auto expected =
       ::paimon::PredicateBuilder::LessOrEqual(0, "v", ::paimon::FieldType::TINYINT, ::paimon::Literal(int8_t{7}));
@@ -116,10 +149,8 @@ TEST(PaimonReaderTest, coercesWideScanBoundsToThePhysicalIntegerDomain) {
 TEST(PaimonReaderTest, comparesTheEntireSparkMicrosecondForNanosecondStorage) {
   using Builder = ::paimon::PredicateBuilder;
   using FT = ::paimon::FieldType;
-  PaimonSplitReadSpec spec;
-  spec.add_read_fields("ts");
-  auto* field = spec.add_predicate_fields();
-  field->set_type_root("TIMESTAMP_WITH_LOCAL_TIME_ZONE");
+  PaimonScanSpec spec;
+  auto* field = addField(spec, "ts", "TIMESTAMP_WITH_LOCAL_TIME_ZONE");
   field->set_precision(9);
   auto* node = spec.add_predicates();
   node->set_function("EQUAL");
@@ -128,7 +159,7 @@ TEST(PaimonReaderTest, comparesTheEntireSparkMicrosecondForNanosecondStorage) {
   value->set_nanos_of_millisecond(999000);
   const auto start = ::paimon::Literal(::paimon::Timestamp::FromEpochMillis(-1, 999000));
   const auto end = ::paimon::Literal(::paimon::Timestamp::FromEpochMillis(-1, 999999));
-  auto convert = [&]() { return paimonPredicates(spec, common::ScanSpec("")); };
+  auto convert = [&]() { return PaimonScan(spec).predicatesFor(common::ScanSpec("")); };
   auto terms = convert();
   ASSERT_EQ(terms.size(), 2);
   EXPECT_TRUE(*terms[0] == *Builder::GreaterOrEqual(0, "ts", FT::TIMESTAMP, start));
