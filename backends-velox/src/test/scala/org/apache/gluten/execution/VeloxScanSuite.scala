@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.gluten.backendsapi.velox.VeloxBackendSettings
 import org.apache.gluten.benchmarks.RandomParquetDataGenerator
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
-import org.apache.gluten.utils.VeloxFileSystemValidationJniWrapper
+import org.apache.gluten.utils.{Arm, VeloxFileSystemValidationJniWrapper}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
@@ -30,6 +30,8 @@ import org.apache.spark.sql.types._
 import org.apache.spark.util.SparkVersionUtil
 
 import org.apache.hadoop.fs.{FileSystem, Path}
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.util.HadoopInputFile
 
 import scala.reflect.ClassTag
 
@@ -112,6 +114,28 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
             assert(scans.head.filterExprs().exists(_.isInstanceOf[GreaterThan]) == pushdown)
           }
         }
+    }
+  }
+
+  test("V2 Parquet scan keeps NaN above a finite footer maximum with pushdown disabled") {
+    withSQLConf(
+      SQLConf.USE_V1_SOURCE_LIST.key -> "",
+      SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false") {
+      // PyArrow wrote [1.0, 2.0, 3.0, NaN] but excluded NaN from the row group's bounds.
+      val path =
+        new Path(getClass.getResource("/datasource/parquet/nan-excluded-max.parquet").toURI)
+      val input = HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf())
+      Arm.withResource(ParquetFileReader.open(input)) {
+        reader =>
+          val blocks = reader.getFooter.getBlocks
+          assert(blocks.size() == 1)
+          assert(blocks.get(0).getColumns.get(0).getStatistics.genericGetMax == Double.box(3.0))
+      }
+
+      val df = spark.read.parquet(path.toString).where("c >= 100.0")
+      checkGlutenPlan[BatchScanExecTransformer](df)
+      checkAnswer(df, Seq(Row(Double.NaN)))
     }
   }
 
