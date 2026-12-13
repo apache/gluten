@@ -20,11 +20,11 @@ import org.apache.spark.sql.catalyst.expressions.{And, AttributeReference, Binar
 import org.apache.spark.sql.types.BinaryType
 
 import com.google.protobuf.ByteString
-import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec
-import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec.{PredicateField, PredicateNode}
+import io.substrait.proto.ReadRel.LocalFiles.PaimonScanSpec
+import io.substrait.proto.ReadRel.LocalFiles.PaimonScanSpec.PredicateNode
 import org.apache.paimon.data.{BinaryString, Decimal, Timestamp}
 import org.apache.paimon.predicate.{CompoundPredicate, LeafPredicate, Predicate}
-import org.apache.paimon.types.{DataType, DataTypeRoot, DecimalType, LocalZonedTimestampType, RowType, TimestampType}
+import org.apache.paimon.types.DataTypeRoot
 
 import scala.collection.JavaConverters._
 
@@ -37,32 +37,20 @@ private[execution] object PaimonPredicateConverter {
   }
 
   def addPredicates(
-      spec: PaimonSplitReadSpec.Builder,
-      rowType: RowType,
+      spec: PaimonScanSpec.Builder,
       dataFilters: Seq[Predicate],
       scanFilters: Seq[Expression]): Unit = {
-    val fields = spec.getReadFieldsList.asScala.map(name => rowType.getField(name))
-    fields.foreach(field => spec.addPredicateFields(fieldType(field.`type`())))
-    val indices = fields.iterator.map(_.name()).zipWithIndex.toMap
+    val fields = spec.getReadFieldsList.asScala
+    val indices = fields.iterator.map(_.getName).zipWithIndex.toMap
     dataFilters.flatMap(encode(_, indices)).foreach(p => spec.addPredicates(p))
     val binaryFields = indices.filter {
       case (_, index) =>
-        fields(index).`type`().isAnyOf(DataTypeRoot.BINARY, DataTypeRoot.VARBINARY)
+        val root = fields(index).getTypeRoot
+        root == DataTypeRoot.BINARY.name() || root == DataTypeRoot.VARBINARY.name()
     }
     if (binaryFields.nonEmpty) {
       scanFilters.flatMap(binaryFilter(_, binaryFields)).foreach(p => spec.addPredicates(p))
     }
-  }
-
-  private def fieldType(t: DataType): PredicateField = {
-    val result = PredicateField.newBuilder().setTypeRoot(t.getTypeRoot.name())
-    t match {
-      case d: DecimalType => result.setPrecision(d.getPrecision).setScale(d.getScale)
-      case ts: TimestampType => result.setPrecision(ts.getPrecision)
-      case ts: LocalZonedTimestampType => result.setPrecision(ts.getPrecision)
-      case _ =>
-    }
-    result.build()
   }
 
   // Every branch of an OR must contribute. A partial AND is a necessary condition.

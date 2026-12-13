@@ -17,19 +17,12 @@
 
 #pragma once
 
+#include "compute/paimon/PaimonPredicate.h"
 #include "substrait/SubstraitToVeloxPlan.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
 #include "velox/connectors/paimon/PaimonDeletionFile.h"
 
 namespace gluten {
-
-using PaimonSplitReadSpec = ::substrait::ReadRel_LocalFiles_FileOrFiles_PaimonReadOptions_PaimonSplitReadSpec;
-
-inline const std::string& paimonScanFieldName(const PaimonSplitReadSpec& spec, const std::string& sdkName) {
-  const auto& names = spec.normalized_field_names();
-  auto it = names.find(sdkName);
-  return it == names.end() ? sdkName : it->second;
-}
 
 inline constexpr char kPaimonDeletionFile[] = "paimon.deletion-file";
 
@@ -38,20 +31,25 @@ struct PaimonSplitInfo : SplitInfo {
   explicit PaimonSplitInfo(const SplitInfo& info) : SplitInfo(info) {}
   static std::shared_ptr<PaimonSplitInfo> fromProtobuf(
       const ::substrait::ReadRel_LocalFiles_FileOrFiles_PaimonReadOptions& options,
+      const PaimonScanSpec& scan,
       std::shared_ptr<SplitInfo> splitInfo);
 
-  std::unordered_map<size_t, PaimonSplitReadSpec> sdkSplits;
+  std::shared_ptr<const PaimonScan> scan;
+  std::unordered_map<size_t, std::string> sdkSplits;
   std::unordered_map<size_t, facebook::velox::connector::paimon::PaimonDeletionFile> deletionFiles;
 };
 
 struct PaimonConnectorSplit : facebook::velox::connector::hive::HiveConnectorSplit {
-  PaimonConnectorSplit(const std::string& id, const PaimonSplitReadSpec& spec)
-      : HiveConnectorSplit(id, spec.table_path(), facebook::velox::dwio::common::FileFormat::UNKNOWN), readSpec(spec) {}
+  PaimonConnectorSplit(const std::string& id, std::shared_ptr<const PaimonScan> scan, std::string split)
+      : HiveConnectorSplit(id, scan->spec.table_path(), facebook::velox::dwio::common::FileFormat::UNKNOWN),
+        scan(std::move(scan)),
+        serializedSplit(std::move(split)) {}
 
   folly::dynamic serialize() const override;
   static void registerSerDe();
 
-  const PaimonSplitReadSpec readSpec;
+  const std::shared_ptr<const PaimonScan> scan;
+  const std::string serializedSplit;
 };
 
 } // namespace gluten

@@ -36,7 +36,7 @@ using ::paimon::FieldType;
 using Literal = ::paimon::Literal;
 using ::paimon::PredicateBuilder;
 using PredicatePtr = std::shared_ptr<::paimon::Predicate>;
-using PredicateNode = PaimonSplitReadSpec::PredicateNode;
+using PredicateNode = PaimonScanSpec::PredicateNode;
 
 struct ProjectedField {
   int index;
@@ -46,8 +46,8 @@ struct ProjectedField {
   int scale;
 };
 
-std::optional<ProjectedField> projectedField(const PaimonSplitReadSpec& spec, int index) {
-  if (index < 0 || index >= spec.read_fields_size() || index >= spec.predicate_fields_size()) {
+std::optional<ProjectedField> projectedField(const PaimonScanSpec& spec, int index) {
+  if (index < 0 || index >= spec.read_fields_size()) {
     return std::nullopt;
   }
   static const std::unordered_map<std::string, FieldType> types{
@@ -65,18 +65,15 @@ std::optional<ProjectedField> projectedField(const PaimonSplitReadSpec& spec, in
       {"DATE", FieldType::DATE},
       {"DECIMAL", FieldType::DECIMAL},
       {"TIMESTAMP_WITHOUT_TIME_ZONE", FieldType::TIMESTAMP},
-      {"TIMESTAMP_WITH_LOCAL_TIME_ZONE", FieldType::TIMESTAMP},
-      {"ARRAY", FieldType::ARRAY},
-      {"MAP", FieldType::MAP},
-      {"ROW", FieldType::STRUCT},
-      {"VARIANT", FieldType::VARIANT},
-      {"BLOB", FieldType::BLOB}};
-  const auto& proto = spec.predicate_fields(index);
+      {"TIMESTAMP_WITH_LOCAL_TIME_ZONE", FieldType::TIMESTAMP}};
+  // Only scalar columns can be pruned. A physical leaf's null statistics cannot
+  // establish whether its enclosing struct, array or map is null.
+  const auto& proto = spec.read_fields(index);
   const auto it = types.find(proto.type_root());
   if (it == types.end()) {
     return std::nullopt;
   }
-  return ProjectedField{index, spec.read_fields(index), it->second, proto.precision(), proto.scale()};
+  return ProjectedField{index, proto.name(), it->second, proto.precision(), proto.scale()};
 }
 
 template <typename T>
@@ -296,7 +293,7 @@ PredicatePtr leaf(const ProjectedField& field, const std::string& function, std:
   return nullptr;
 }
 
-PredicatePtr fromTree(const PaimonSplitReadSpec& spec, const PredicateNode& node) {
+PredicatePtr fromTree(const PaimonScanSpec& spec, const PredicateNode& node) {
   const auto& function = node.function();
   if (function == "AND" || function == "OR") {
     PaimonPredicates children;
@@ -555,14 +552,21 @@ void appendConjuncts(PaimonPredicates& result, const PredicatePtr& predicate) {
 }
 } // namespace
 
-PaimonPredicates paimonPredicates(const PaimonSplitReadSpec& spec, const common::ScanSpec& scan) {
-  PaimonPredicates result;
-  for (const auto& node : spec.predicates()) {
-    appendConjuncts(result, fromTree(spec, node));
+PaimonScan::PaimonScan(PaimonScanSpec input) : spec(std::move(input)) {
+  fieldNames.reserve(spec.read_fields_size());
+  for (const auto& field : spec.read_fields()) {
+    fieldNames.push_back(field.name());
   }
+  for (const auto& node : spec.predicates()) {
+    appendConjuncts(staticPredicates_, fromTree(spec, node));
+  }
+}
+
+PaimonPredicates PaimonScan::predicatesFor(const common::ScanSpec& scan) const {
+  auto result = staticPredicates_;
   // ScanSpec can also contain predicates inferred by Gluten or supplied at runtime.
   for (int index = 0; index < spec.read_fields_size(); ++index) {
-    const auto& name = spec.read_fields(index);
+    const auto& name = spec.read_fields(index).name();
     const auto* col = scan.childByName(paimonScanFieldName(spec, name));
     if (!col || !col->filter()) {
       continue;

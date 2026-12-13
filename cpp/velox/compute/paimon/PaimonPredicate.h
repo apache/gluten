@@ -17,14 +17,34 @@
 
 #pragma once
 
-#include "compute/paimon/PaimonSplit.h"
 #include "paimon/predicate/predicate.h"
+#include "substrait/algebra.pb.h"
 #include "velox/dwio/common/ScanSpec.h"
 
 namespace gluten {
 
+using PaimonScanSpec = ::substrait::ReadRel_LocalFiles_PaimonScanSpec;
+
+inline const std::string& paimonScanFieldName(const PaimonScanSpec& spec, const std::string& sdkName) {
+  const auto& names = spec.normalized_field_names();
+  auto it = names.find(sdkName);
+  return it == names.end() ? sdkName : it->second;
+}
+
 using PaimonPredicates = std::vector<std::shared_ptr<::paimon::Predicate>>;
 
-PaimonPredicates paimonPredicates(const PaimonSplitReadSpec& spec, const facebook::velox::common::ScanSpec& scan);
+// Shared by all SDK splits for one scan in a task. Only immutable pruning hints are
+// shared. Dynamic filters and the set of hints accepted by a reader are split-local.
+struct PaimonScan {
+  explicit PaimonScan(PaimonScanSpec spec);
+
+  PaimonPredicates predicatesFor(const facebook::velox::common::ScanSpec& scan) const;
+
+  const PaimonScanSpec spec;
+  std::vector<std::string> fieldNames;
+
+ private:
+  PaimonPredicates staticPredicates_;
+};
 
 } // namespace gluten
