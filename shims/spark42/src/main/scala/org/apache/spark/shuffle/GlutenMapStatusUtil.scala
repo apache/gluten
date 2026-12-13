@@ -27,6 +27,8 @@ object GlutenMapStatusUtil {
     sqlConf.shuffleChecksumMismatchFullRetryEnabled
   }
 
+  def checksumValue(status: MapStatus): Long = status.checksumValue
+
   def createMapStatus(
       loc: BlockManagerId,
       uncompressedSizes: Array[Long],

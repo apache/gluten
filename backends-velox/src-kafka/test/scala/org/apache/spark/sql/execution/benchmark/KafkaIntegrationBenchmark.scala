@@ -16,7 +16,7 @@
  */
 package org.apache.spark.sql.execution.benchmark
 
-import org.apache.gluten.execution.kafka.KafkaTestUtils
+import org.apache.gluten.execution.kafka.KafkaUtils
 
 import org.apache.spark.SparkConf
 import org.apache.spark.benchmark.Benchmark
@@ -237,7 +237,7 @@ object KafkaIntegrationBenchmark extends SqlBasedBenchmark {
           timer.foreach(_.stopTiming())
         }
 
-        val plan = KafkaTestUtils.executedPlan(query)
+        val plan = KafkaUtils.executedPlan(query)
         // Avoid loading native scan classes when only the Spark baseline is requested.
         val nativeScans = plan.collect {
           case p
@@ -258,7 +258,7 @@ object KafkaIntegrationBenchmark extends SqlBasedBenchmark {
         KafkaBenchmarkResult.validateBatchSequence(
           samples,
           firstBatchId,
-          KafkaTestUtils.executedBatchId(query))
+          KafkaUtils.executedBatchId(query))
         result = ReadResult(query.id, query.runId, samples, elapsedMs, plan.treeString)
       } finally {
         try {

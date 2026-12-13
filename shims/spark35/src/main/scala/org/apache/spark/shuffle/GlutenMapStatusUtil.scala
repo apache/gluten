@@ -22,6 +22,8 @@ import org.apache.spark.storage.BlockManagerId
 object GlutenMapStatusUtil {
   def isRowBasedChecksumEnabled: Boolean = false
 
+  def checksumValue(status: MapStatus): Long = 0L
+
   def createMapStatus(
       loc: BlockManagerId,
       uncompressedSizes: Array[Long],

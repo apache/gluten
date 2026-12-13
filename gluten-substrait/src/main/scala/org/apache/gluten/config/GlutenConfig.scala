@@ -21,7 +21,7 @@ import org.apache.gluten.shuffle.SupportsColumnarShuffle
 
 import org.apache.spark.network.util.{ByteUnit, JavaUtils}
 import org.apache.spark.sql.internal.{GlutenConfigUtil, SQLConf}
-import org.apache.spark.util.SparkVersionUtil
+import org.apache.spark.util.{SparkResourceUtil, SparkVersionUtil}
 
 import org.apache.hadoop.security.UserGroupInformation
 
@@ -386,6 +386,12 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
 
   def enableColumnarPartialProject: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT)
 
+  // PartialFallbackRules runs post-transform and instantiates FilterExecTransformer and
+  // ProjectExecTransformer directly, bypassing Validators (FallbackByUserOptions and
+  // FallbackIfScanOnlyWithFilterPushed), so those flags are checked explicitly here.
+  def enableColumnarPartialFilter: Boolean =
+    enableColumnarPartialProject && enableColumnarFilter && enableColumnarProject && !enableScanOnly
+
   def enableColumnarPartialGenerate: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_GENERATE)
 
   def enableCastAvgAggregateFunction: Boolean = getConf(COLUMNAR_NATIVE_CAST_AGGREGATE_ENABLED)
@@ -590,11 +596,17 @@ object GlutenConfig extends ConfigRegistry {
 
   /** Get dynamic configs. */
   def getNativeSessionConf(backendName: String, conf: Map[String, String]): Map[String, String] = {
-    val settings = backendSettings(backendName)
+    lazy val extraKeys = backendSettings(backendName).extraNativeSessionConfKeys()
     val nativeConfMap = mutable.Map[String, String](conf.filter {
       case (key, _) =>
-        nativeKeys.contains(key) || settings.extraNativeSessionConfKeys().contains(key)
+        nativeKeys.contains(key) || extraKeys.contains(key)
     }.toSeq: _*)
+    SparkResourceUtil.currentTaskOffHeapBudget().foreach {
+      budget =>
+        nativeConfMap.put(
+          GlutenCoreConfig.COLUMNAR_TASK_OFFHEAP_SIZE_IN_BYTES.key,
+          budget.bytes.toString)
+    }
 
     Seq(
       (SQLConf.CASE_SENSITIVE.key, SQLConf.CASE_SENSITIVE.defaultValueString),
@@ -1609,7 +1621,8 @@ object GlutenConfig extends ConfigRegistry {
           "offload-able. Phase one is a regular offloaded project transformer that " +
           "evaluates the offload-able expressions in native, " +
           "phase two preserves the output from phase one and evaluates the remaining " +
-          "non-offload-able expressions using vanilla Spark projections")
+          "non-offload-able expressions using vanilla Spark projections. Also applies to " +
+          "filters whose conditions contain UDFs or blacklisted expressions.")
       .booleanConf
       .createWithDefault(true)
 
