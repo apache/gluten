@@ -90,6 +90,31 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
+  test("Parquet data filter pushdown follows the Spark setting for V1 and V2 scans") {
+    withTempPath {
+      path =>
+        spark
+          .range(0, 4, 1, 1)
+          .selectExpr("if(id = 3, double('NaN'), double(id + 1)) as c")
+          .write
+          .parquet(path.getCanonicalPath)
+        for {
+          v1Sources <- Seq("parquet", "")
+          pushdown <- Seq(true, false)
+        } {
+          withSQLConf(
+            SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+            SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> pushdown.toString) {
+            val df = spark.read.parquet(path.getCanonicalPath).where("c > 1.0")
+            checkAnswer(df, Seq(Row(2.0), Row(3.0), Row(Double.NaN)))
+            val scans = getExecutedPlan(df).collect { case s: BasicScanExecTransformer => s }
+            assert(scans.size == 1)
+            assert(scans.head.filterExprs().exists(_.isInstanceOf[GreaterThan]) == pushdown)
+          }
+        }
+    }
+  }
+
   test("coalesce v2 batch scan input partitions") {
     withTempDir {
       dir =>

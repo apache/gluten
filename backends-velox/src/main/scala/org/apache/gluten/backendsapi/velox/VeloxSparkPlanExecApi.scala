@@ -51,6 +51,8 @@ import org.apache.spark.sql.catalyst.plans.physical._
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.AQEShuffleReadExec
 import org.apache.spark.sql.execution.datasources.FileFormat
+import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
+import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SortMergeJoinExec, SparkHashJoinUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -375,6 +377,18 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       condition: Expression,
       child: SparkPlan): FilterExecTransformerBase = {
     FilterExecTransformer(condition, child)
+  }
+
+  override def isSupportedScanFilter(filter: Expression, scan: LeafExecNode): Boolean = {
+    // Spark keeps a residual for Parquet data filters. When pushdown is off, leave it there:
+    // a finite Parquet footer max need not include NaN, which Spark orders above finite values.
+    val parquetPushdownDisabled = !scan.conf.parquetFilterPushDown && (scan match {
+      case s: FileSourceScanExecTransformerBase =>
+        s.relation.fileFormat.isInstanceOf[ParquetFileFormat]
+      case s: BatchScanExecTransformerBase => s.scan.isInstanceOf[ParquetScan]
+      case _ => false
+    })
+    !parquetPushdownDisabled && super.isSupportedScanFilter(filter, scan)
   }
 
   /** Generate HashAggregateExecTransformer. */
