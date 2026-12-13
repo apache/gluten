@@ -21,7 +21,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, EqualNullSafe, EqualTo, Literal, Not, Or}
 import org.apache.spark.sql.types.{BinaryType, IntegerType, StructType}
 
-import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.PaimonSplitReadSpec
+import io.substrait.proto.ReadRel.LocalFiles.PaimonScanSpec
 import org.apache.paimon.CoreOptions
 import org.apache.paimon.data.BinaryRow
 import org.apache.paimon.io.DataFileMeta
@@ -60,15 +60,17 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
       DataTypes.FIELD(1, "skip", DataTypes.STRING()),
       DataTypes.FIELD(2, "amount", DataTypes.DECIMAL(22, 2)))
     val filters = new PredicateBuilder(schema)
-    val spec = PaimonSplitReadSpec.newBuilder().addReadFields("amount").addReadFields("id")
+    val planner = VeloxPaimonReadPlanner(enableSdk = false, enableOrc = false)
+    val spec = PaimonScanSpec.newBuilder()
+    Seq("amount", "id").foreach(
+      name => spec.addReadFields(planner.readField(name, schema.getField(name).`type`())))
     PaimonPredicateConverter.addPredicates(
       spec,
-      schema,
       Seq(filters.equal(0, Int.box(7)), filters.isNull(1)),
       Nil)
-    assert(spec.getPredicateFieldsList.asScala.map(_.getTypeRoot) == Seq("DECIMAL", "INTEGER"))
+    assert(spec.getReadFieldsList.asScala.map(_.getTypeRoot) == Seq("DECIMAL", "INTEGER"))
     assert(
-      spec.getPredicateFields(0).getPrecision == 22 && spec.getPredicateFields(0).getScale == 2)
+      spec.getReadFields(0).getPrecision == 22 && spec.getReadFields(0).getScale == 2)
     assert(spec.getPredicatesCount == 1 && spec.getPredicates(0).getFieldIndex == 1)
   }
 
@@ -91,17 +93,17 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
     when(file.fileFormat()).thenReturn("parquet")
     val builder = DataSplit.builder().withBucket(0).withBucketPath("/bucket-0")
       .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(file).asJava).rawConvertible(true)
-    val planner = new PaimonReadPlanner(
+    val planner = new VeloxPaimonReaderCapabilities(
       table,
       new StructType().add("id", IntegerType).add("v", IntegerType),
       ReadFileFormat.ParquetReadFormat)
     when(file.deleteRowCount()).thenReturn(Optional.empty[java.lang.Long]())
     assert(!planner.canReadRaw(builder.build()))
-    assert(planner.sdkFallbackReason(Iterator(builder.build()), Set("parquet"))
+    assert(planner.sdkFallbackReason(builder.build(), Set("parquet"))
       .exists(_.contains("first_not_null_value")))
     when(file.deleteRowCount()).thenReturn(Optional.of(Long.box(0)))
     assert(planner.canReadRaw(builder.build()))
-    assert(planner.sdkFallbackReason(Iterator(builder.build()), Set("parquet")).isEmpty)
+    assert(planner.sdkFallbackReason(builder.build(), Set("parquet")).isEmpty)
     val withDv =
       builder.withDataDeletionFiles(Seq(new DeletionFile("/dv", 0, 10, Long.box(1))).asJava).build()
     assert(!planner.canReadRaw(withDv))
@@ -121,6 +123,28 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
     assert(!planner.canReadRaw(withDv, supportsDeletionVectors = true))
   }
 
+  test("runtime pruning only selects previously planned split objects") {
+    val first = new DataSplit()
+    val second = new DataSplit()
+    var calls = 0
+    val result = PaimonReadPlan.build(Seq(first, second)) {
+      split =>
+        calls += 1
+        if (split eq first) Right(PaimonReadPlan.Raw(java.util.Collections.emptyMap()))
+        else Right(PaimonReadPlan.Sdk(PaimonScanSpec.getDefaultInstance))
+    }
+    val plan = result.fold(reason => fail(reason), identity)
+    assert(plan.reader(second).isInstanceOf[PaimonReadPlan.Sdk])
+    assert(plan.reader(first).isInstanceOf[PaimonReadPlan.Raw])
+    assert(calls == 2)
+    intercept[IllegalArgumentException](plan.reader(new DataSplit()))
+    assert(PaimonReadPlan.build(Seq(first, second)) {
+      split =>
+        if (split eq first) Right(PaimonReadPlan.Raw(java.util.Collections.emptyMap()))
+        else Left("unsupported")
+    } == Left("unsupported"))
+  }
+
   test("scheme validation includes external data and deletion files") {
     val file = mock(classOf[DataFileMeta])
     when(file.externalPath()).thenReturn(Optional.of("ext://data/one.parquet"))
@@ -128,7 +152,7 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
       .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(file).asJava)
       .withDataDeletionFiles(Seq(new DeletionFile("dv://index/part", 0, 10, Long.box(1))).asJava)
       .build()
-    assert(PaimonReadPlanner.fileSystemPaths("file:///table", Seq(split, split)) ==
+    assert(VeloxPaimonReaderCapabilities.fileSystemPaths("file:///table", Seq(split, split)) ==
       Seq("file:///table", "ext://data/one.parquet", "dv://index/part"))
   }
 
@@ -146,7 +170,8 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
       options,
       null))
     val projection = new StructType().add("m", new StructType().add("0", IntegerType))
-    val planner = new PaimonReadPlanner(table, projection, ReadFileFormat.ParquetReadFormat)
+    val planner =
+      new VeloxPaimonReaderCapabilities(table, projection, ReadFileFormat.ParquetReadFormat)
     assert(!planner.supportsProjection)
   }
 
@@ -169,7 +194,7 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
     val split = DataSplit.builder().withBucket(0).withBucketPath("/bucket-0")
       .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(
         file).asJava).rawConvertible(true).build()
-    val planner = new PaimonReadPlanner(
+    val planner = new VeloxPaimonReaderCapabilities(
       table,
       new StructType().add("id", IntegerType),
       ReadFileFormat.OrcReadFormat)

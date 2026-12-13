@@ -130,12 +130,24 @@ vectors. Both readers can read a column widened from bounded `VARCHAR` to `STRIN
 SDK disabled, reading a widened column from older files uses Java if its target type is a bounded
 `CHAR` or `VARCHAR`. Both direct readers also support increasing decimal precision at the same
 scale. ORC requires both precisions to use the same 64-bit or 128-bit representation.
-Splits requiring primary-key merging or field-ID mapping use the SDK. If a required split cannot
-be read natively, Spark uses its Paimon reader for the scan. Gluten's ANSI fallback still applies.
+Gluten checks both readers against the schemas of the files in the planned snapshot. The SDK
+handles primary-key merges and top-level field-ID mapping, including renames. Each SDK read
+materializes a whole top-level field before nested projection. A change to the nested structure
+of such a field requires Java, even when only an unchanged child is selected. The direct reader
+can still read an unaffected child by name. Floating-point columns evolved to strings use Java
+to preserve the formatting used by predicates and projections.
+
+Direct reads preserve empty and whitespace-only partition strings. A literal
+`__HIVE_DEFAULT_PARTITION__` cannot be encoded as a Hive constant and needs the SDK or Java.
+Queries reading timestamp partition values use Java to preserve the original instant.
+If any split requires Java, Spark uses its Paimon reader for the entire scan.
+Gluten's ANSI fallback still applies.
 Disabling Velox ORC scanning also disables SDK reads of ORC splits.
 
-Gluten forwards representable predicates on projected columns, including non-key columns.
+Gluten forwards representable predicates on projected scalar columns, including non-key columns.
 Paimon decides where they can prune safely, and the query filters still apply after merging.
+Complex-column null checks stay in the query filter because child statistics do not describe
+the validity of the parent.
 The SDK uses `spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the task thread
 unless the table or query sets `read.batch-size` or `parquet.read.executor.thread-count`.
 

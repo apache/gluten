@@ -230,7 +230,7 @@ std::shared_ptr<SplitInfo> VeloxPlanConverter::parseScanSplitInfo(
         break;
       case SubstraitFileFormatCase::kPaimon:
 #ifdef ENABLE_PAIMON_CPP
-        splitInfo = PaimonSplitInfo::fromProtobuf(file.paimon(), std::move(splitInfo));
+        splitInfo = PaimonSplitInfo::fromProtobuf(file.paimon(), localFiles.paimon_scan(), std::move(splitInfo));
         break;
 #else
         VELOX_USER_FAIL("Gluten was built without ENABLE_PAIMON_CPP");
