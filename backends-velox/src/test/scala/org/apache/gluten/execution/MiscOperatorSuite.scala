@@ -1679,6 +1679,35 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     }
   }
 
+  test("Test sample op with a non-zero lower bound") {
+    // `randomSplit` makes one Sample per piece, with the ranges [0, 0.5), [0.5, 0.8) and [0.8, 1.0)
+    // and the same seed. Every piece must run natively and give the rows Spark gives.
+    def split(): Array[DataFrame] =
+      spark.range(0, 2000, 1, 4).toDF("id").randomSplit(Array(0.5, 0.3, 0.2), seed = 42)
+    def ids(pieces: Array[DataFrame]): Array[Set[Long]] =
+      pieces.map(_.collect().map(_.getLong(0)).toSet)
+
+    // `withSQLConf` returns Unit before Spark 4, so take the result out through a variable.
+    var expected: Array[Set[Long]] = Array.empty
+    withSQLConf(GlutenCoreConfig.GLUTEN_ENABLED.key -> "false") { expected = ids(split()) }
+
+    withSQLConf(GlutenConfig.COLUMNAR_SAMPLE_ENABLED.key -> "true") {
+      val pieces = split()
+      assert(pieces.length == 3)
+      pieces.foreach(piece => checkGlutenPlan[SampleExecTransformer](piece))
+      assert(pieces.forall(_.columns.sameElements(Array("id"))))
+
+      val actual = ids(pieces)
+      // The pieces do not overlap and cover the whole input.
+      assert(actual(0).intersect(actual(1)).isEmpty)
+      assert(actual(0).intersect(actual(2)).isEmpty)
+      assert(actual(1).intersect(actual(2)).isEmpty)
+      assert(actual.reduce(_ union _) == (0L until 2000L).toSet)
+      // And each piece has the rows of Spark's sample.
+      assert(actual.sameElements(expected))
+    }
+  }
+
   test("test cross join") {
     withTable("t1", "t2") {
       sql("""
