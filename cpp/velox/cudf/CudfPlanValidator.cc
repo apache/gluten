@@ -22,8 +22,10 @@
 #include "compute/VeloxPlanConverter.h"
 #include "config/GlutenConfig.h"
 #include "velox/core/PlanNode.h"
+#include "velox/exec/LocalPartition.h"
 #include "velox/exec/TableScan.h"
 #include "velox/exec/Task.h"
+#include "velox/experimental/cudf/exec/CudfLocalPartition.h"
 #include "velox/experimental/cudf/exec/NvtxHelper.h"
 #include "velox/experimental/cudf/exec/ToCudf.h"
 
@@ -83,11 +85,22 @@ bool CudfPlanValidator::allOperatorsSupported(velox::exec::Task& task) {
     auto driverOperators = driver->operators();
     operators.insert(operators.end(), driverOperators.begin(), driverOperators.end());
   });
+  // The cudf adapter keeps LocalExchange, e.g. of a native union, as a Velox operator. It forwards GPU batches when
+  // its producers are CudfLocalPartition. A producer left on CPU is rejected by the loop below.
+  std::unordered_set<velox::core::PlanNodeId> gpuPartitions;
+  for (const auto* op : operators) {
+    if (dynamic_cast<const velox::cudf_velox::CudfLocalPartition*>(op) != nullptr) {
+      gpuPartitions.insert(op->planNodeId());
+    }
+  }
   for (const auto* op : operators) {
     if (dynamic_cast<const velox::exec::TableScan*>(op) != nullptr) {
       continue;
     }
     if (isCudfOperator(op)) {
+      continue;
+    }
+    if (dynamic_cast<const velox::exec::LocalExchange*>(op) != nullptr && gpuPartitions.count(op->planNodeId()) > 0) {
       continue;
     }
     LOG(INFO) << "Operator " << op->operatorType() << " is not supported in cudf";

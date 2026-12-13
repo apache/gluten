@@ -95,6 +95,22 @@ class CudfPlanValidatorTest : public ::testing::Test {
     return probe.planNode();
   }
 
+  // A native union: a gather LocalPartition over two inputs, with the CPU-only projection on one of them.
+  static core::PlanNodePtr unionPlan(bool cpuOnlyOnInput) {
+    auto idGenerator = std::make_shared<core::PlanNodeIdGenerator>();
+    const auto type = ROW({"c0"}, {BIGINT()});
+    PlanBuilder left(idGenerator);
+    stream(left, type);
+    PlanBuilder right(idGenerator);
+    stream(right, type);
+    if (cpuOnlyOnInput) {
+      cpuOnlyProject(right);
+    }
+    return PlanBuilder(idGenerator)
+        .localPartition(std::vector<std::string>{}, {left.planNode(), right.planNode()})
+        .planNode();
+  }
+
   static bool validate(const core::PlanNodePtr& plan) {
     auto task = Task::create(
         "cudf-plan-validator-test",
@@ -118,6 +134,14 @@ TEST_F(CudfPlanValidatorTest, rejectsCpuOperatorAboveJoin) {
 
 TEST_F(CudfPlanValidatorTest, rejectsCpuOperatorOnBuildSide) {
   EXPECT_FALSE(validate(joinPlan(false, true)));
+}
+
+TEST_F(CudfPlanValidatorTest, acceptsUnionOnGpu) {
+  EXPECT_TRUE(validate(unionPlan(false)));
+}
+
+TEST_F(CudfPlanValidatorTest, rejectsCpuOperatorBelowUnion) {
+  EXPECT_FALSE(validate(unionPlan(true)));
 }
 
 } // namespace

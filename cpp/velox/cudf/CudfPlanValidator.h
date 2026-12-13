@@ -30,7 +30,8 @@ class CudfPlanValidator {
   // Validate if the plan contains cudf unsupported operator except TableScan.
   static bool validate(const ::substrait::Plan& substraitPlan);
 
-  // Returns true if every operator of every pipeline in the task, except TableScan, is a cudf operator.
+  // Returns true if every operator of every pipeline in the task, except TableScan and a LocalExchange fed by
+  // CudfLocalPartition, is a cudf operator.
   // Used by validate(); public so tests can check a Velox task without the substrait conversion.
   static bool allOperatorsSupported(facebook::velox::exec::Task& task);
 };
