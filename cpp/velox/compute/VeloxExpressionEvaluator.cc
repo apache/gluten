@@ -18,13 +18,18 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
+#include <limits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "compute/ProtobufUtils.h"
 #include "substrait/SubstraitToVeloxExpr.h"
 #include "substrait/extended_expression.pb.h"
 #include "utils/Exception.h"
+#include "velox/type/DecimalUtil.h"
+#include "velox/vector/ComplexVector.h"
 #include "velox/vector/LazyVector.h"
 
 namespace gluten {
@@ -35,26 +40,26 @@ namespace {
 void validateDecimalType(int32_t precision, int32_t scale) {
   GLUTEN_CHECK(
       precision >= 1 && precision <= LongDecimalType::kMaxPrecision && scale >= 0 && scale <= precision,
-      "Decimal literals require precision in [1, 38] and scale in [0, precision]");
+      "Decimal types require precision in [1, 38] and scale in [0, precision]");
 }
 
-void validateLiteralType(const ::substrait::Type& type) {
+void validateType(const ::substrait::Type& type) {
   if (type.has_decimal()) {
     validateDecimalType(type.decimal().precision(), type.decimal().scale());
   } else if (type.has_list()) {
-    validateLiteralType(type.list().type());
+    validateType(type.list().type());
   } else if (type.has_map()) {
-    validateLiteralType(type.map().key());
-    validateLiteralType(type.map().value());
+    validateType(type.map().key());
+    validateType(type.map().value());
   } else if (type.has_struct_()) {
     for (const auto& field : type.struct_().types()) {
-      validateLiteralType(field);
+      validateType(field);
     }
   }
 }
 
 TypePtr parseLiteralType(const ::substrait::Type& type) {
-  validateLiteralType(type);
+  validateType(type);
   return SubstraitParser::parseType(type);
 }
 
@@ -107,9 +112,24 @@ TypePtr validateLiteral(const ::substrait::Expression::Literal& literal) {
     case ::substrait::Expression::Literal::kDecimal:
       GLUTEN_CHECK(literal.decimal().value().size() == 16, "Decimal literal payload must contain exactly 16 bytes");
       validateDecimalType(literal.decimal().precision(), literal.decimal().scale());
+      GLUTEN_CHECK(
+          DecimalUtil::valueInPrecisionRange(
+              SubstraitParser::getLiteralValue<int128_t>(literal), literal.decimal().precision()),
+          "Decimal literal value exceeds its declared precision");
       break;
+    case ::substrait::Expression::Literal::kI8:
+      GLUTEN_CHECK(
+          literal.i8() >= std::numeric_limits<int8_t>::min() && literal.i8() <= std::numeric_limits<int8_t>::max(),
+          "i8 literal value is out of range");
+      break;
+    case ::substrait::Expression::Literal::kI16:
+      GLUTEN_CHECK(
+          literal.i16() >= std::numeric_limits<int16_t>::min() && literal.i16() <= std::numeric_limits<int16_t>::max(),
+          "i16 literal value is out of range");
+      break;
+    case ::substrait::Expression::Literal::kIntervalYearToMonth:
     case ::substrait::Expression::Literal::kIntervalDayToSecond:
-      return INTERVAL_DAY_TIME();
+      throw GlutenException("Interval literals are not supported by the expression evaluator");
     default:
       break;
   }
@@ -141,6 +161,7 @@ void validateScalarExpression(
     }
     case ::substrait::Expression::kScalarFunction: {
       const auto& function = expression.scalar_function();
+      validateType(function.output_type());
       GLUTEN_CHECK(function.args_size() == 0, "Deprecated scalar function args are not supported");
       GLUTEN_CHECK(function.options_size() == 0, "Scalar function options are not supported");
       for (const auto& argument : function.arguments()) {
@@ -168,6 +189,7 @@ void validateScalarExpression(
       return;
     }
     case ::substrait::Expression::kCast:
+      validateType(expression.cast().type());
       validateScalarExpression(expression.cast().input(), functions);
       return;
     case ::substrait::Expression::kIfThen:
@@ -179,15 +201,170 @@ void validateScalarExpression(
         validateScalarExpression(expression.if_then().else_(), functions);
       }
       return;
-    case ::substrait::Expression::kSingularOrList:
-      validateScalarExpression(expression.singular_or_list().value(), functions);
-      for (const auto& option : expression.singular_or_list().options()) {
-        validateScalarExpression(option, functions);
+    case ::substrait::Expression::kSingularOrList: {
+      const auto& membership = expression.singular_or_list();
+      validateScalarExpression(membership.value(), functions);
+      GLUTEN_CHECK(!membership.options().empty(), "Membership requires at least one literal option");
+      TypePtr optionType;
+      for (const auto& option : membership.options()) {
+        GLUTEN_CHECK(option.has_literal(), "Membership options must be literals");
+        const auto type = validateLiteral(option.literal());
+        GLUTEN_CHECK(!optionType || optionType->equivalent(*type), "Membership options must have consistent types");
+        optionType = type;
       }
       return;
+    }
     default:
       throw GlutenException(
           fmt::format("Unsupported scalar expression kind: {}", static_cast<int>(expression.rex_type_case())));
+  }
+}
+
+// Retain identities even when initialized wrappers replace their source vectors.
+using VectorRows = std::unordered_map<VectorPtr, SelectivityVector>;
+
+template <typename Visitor>
+void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, const Visitor& visitor) {
+  if (!rows.hasSelections()) {
+    return;
+  }
+  GLUTEN_CHECK(vector != nullptr, "Selected input fields must not contain null vector pointers");
+  GLUTEN_CHECK(rows.end() <= vector->size(), "Selected input fields contain too few rows");
+  if (!visitor(vector, rows)) {
+    return;
+  }
+  switch (vector->encoding()) {
+    case VectorEncoding::Simple::LAZY:
+      visitVectorRows(vector->asUnchecked<LazyVector>()->loadedVectorShared(), rows, visitor);
+      return;
+    case VectorEncoding::Simple::DICTIONARY:
+    case VectorEncoding::Simple::CONSTANT: {
+      const auto& values = vector->valueVector();
+      if (!values) {
+        return;
+      }
+      const bool constant = vector->isConstantEncoding();
+      const auto* indices = vector->wrapInfo()->as<vector_size_t>();
+      const auto* nulls = vector->rawNulls();
+      SelectivityVector baseRows(values->size(), false);
+      rows.applyToSelected([&](vector_size_t row) {
+        const auto index = constant ? 0 : row;
+        if (!nulls || !bits::isBitNull(nulls, index)) {
+          GLUTEN_CHECK(indices[index] >= 0 && indices[index] < values->size(), "Input wrapper index is out of range");
+          baseRows.setValid(indices[index], true);
+        }
+      });
+      baseRows.updateBounds();
+      visitVectorRows(values, baseRows, visitor);
+      return;
+    }
+    case VectorEncoding::Simple::ROW: {
+      auto nonNullRows = rows;
+      if (vector->rawNulls()) {
+        nonNullRows.deselectNulls(vector->rawNulls(), rows.begin(), rows.end());
+      }
+      for (const auto& child : vector->asUnchecked<RowVector>()->children()) {
+        visitVectorRows(child, nonNullRows, visitor);
+      }
+      return;
+    }
+    case VectorEncoding::Simple::ARRAY:
+    case VectorEncoding::Simple::MAP: {
+      const bool array = vector->encoding() == VectorEncoding::Simple::ARRAY;
+      const auto& values =
+          array ? vector->asUnchecked<ArrayVector>()->elements() : vector->asUnchecked<MapVector>()->mapValues();
+      const auto* collection = vector->asUnchecked<ArrayVectorBase>();
+      SelectivityVector entries(values->size(), false);
+      rows.applyToSelected([&](vector_size_t row) {
+        if (!vector->isNullAt(row)) {
+          const auto offset = collection->offsetAt(row);
+          const auto size = collection->sizeAt(row);
+          GLUTEN_CHECK(
+              offset >= 0 && size >= 0 && offset <= values->size() && size <= values->size() - offset,
+              "Input collection entry range is out of bounds");
+          entries.setValidRange(offset, offset + size, true);
+        }
+      });
+      entries.updateBounds();
+      visitVectorRows(values, entries, visitor);
+      if (!array) {
+        visitVectorRows(vector->asUnchecked<MapVector>()->mapKeys(), entries, visitor);
+      }
+      return;
+    }
+    case VectorEncoding::Simple::FLAT:
+    case VectorEncoding::Simple::BIASED:
+      return;
+    default:
+      throw GlutenException("Unsupported input vector encoding during lazy preparation");
+  }
+}
+
+void recordLoadedRows(const VectorPtr& vector, const SelectivityVector& rows, VectorRows& loadedRows) {
+  SelectivityVector materialized(vector->size(), false);
+  materialized.select(rows);
+  const auto [entry, inserted] = loadedRows.try_emplace(vector, std::move(materialized));
+  if (!inserted) {
+    // Sharing is safe only where every loader guarantees materialization.
+    entry->second.intersect(materialized);
+  }
+}
+
+void loadLazyInputs(const RowVectorPtr& row) {
+  const SelectivityVector logicalRows(row->size());
+  VectorRows loadedRows;
+  std::unordered_set<VectorPtr> initialVectors;
+  bool initialCollection = true;
+  for (;;) {
+    VectorRows pending;
+    const auto collect = [&](const VectorPtr& vector, const SelectivityVector& rows) {
+      // Existing materialized inputs are not partial outputs of these loaders.
+      if (initialCollection && !vector->isLazy()) {
+        initialVectors.insert(vector);
+      }
+      const auto loaded = loadedRows.find(vector);
+      GLUTEN_CHECK(
+          loaded == loadedRows.end() || rows.isSubset(loaded->second),
+          "Lazy loader exposed an alias to rows that were not materialized");
+      if (vector->isLazy() && !vector->asUnchecked<LazyVector>()->isLoaded()) {
+        pending[vector].select(rows);
+        return false;
+      }
+      return true;
+    };
+    for (const auto& column : row->children()) {
+      visitVectorRows(column, logicalRows, collect);
+    }
+    initialCollection = false;
+    if (pending.empty()) {
+      break;
+    }
+    for (const auto& [vector, required] : pending) {
+      const auto* lazy = vector->asUnchecked<LazyVector>();
+      GLUTEN_CHECK(!lazy->isLoaded(), "Lazy loader eagerly materialized another pending input");
+      std::vector<vector_size_t> indices;
+      indices.reserve(required.countSelected());
+      required.applyToSelected([&](vector_size_t row) { indices.push_back(row); });
+      lazy->load(RowSet(indices.data(), indices.size()), nullptr);
+      recordLoadedRows(vector, required, loadedRows);
+      const auto record = [&](const VectorPtr& vector, const SelectivityVector& rows) {
+        if (vector->isLazy()) {
+          return false;
+        }
+        if (!initialVectors.count(vector)) {
+          recordLoadedRows(vector, rows, loadedRows);
+        }
+        return true;
+      };
+      visitVectorRows(lazy->loadedVectorShared(), required, record);
+    }
+  }
+  const auto initialize = [](const VectorPtr& vector, const SelectivityVector& rows) {
+    LazyVector::ensureLoadedRows(vector, rows);
+    return true;
+  };
+  for (const auto& column : row->children()) {
+    visitVectorRows(column, logicalRows, initialize);
   }
 }
 
@@ -230,6 +407,9 @@ VeloxExpressionEvaluator::VeloxExpressionEvaluator(
         functions.emplace(function.function_anchor(), function.name()).second,
         fmt::format("Duplicate function extension anchor: {}", function.function_anchor()));
   }
+  for (const auto& type : expression.base_schema().struct_().types()) {
+    validateType(type);
+  }
   validateScalarExpression(reference.expression(), functions);
   auto inputTypes = SubstraitParser::parseNamedStruct(expression.base_schema());
   auto inputNames = SubstraitParser::makeNames("input", inputTypes.size());
@@ -268,7 +448,6 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
       !row->mayHaveNulls() || bits::countNulls(row->rawNulls(), 0, row->size()) == 0,
       "Top-level null rows are not supported");
 
-  std::vector<VectorPtr> columns;
   for (size_t i = 0; i < row->children().size(); ++i) {
     const auto& column = row->childAt(i);
     GLUTEN_CHECK(column != nullptr, fmt::format("Input column {} must not be null", i));
@@ -280,9 +459,17 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     GLUTEN_CHECK(
         column->size() >= row->size(),
         fmt::format("Input column {} contains too few rows: expected {}, got {}", i, row->size(), column->size()));
-    if (row->size() > 0 && isLazyNotLoaded(*column)) {
-      LazyVector::ensureLoadedRows(column, SelectivityVector(row->size()));
-    }
+  }
+  if (row->size() > 0 && std::any_of(row->children().begin(), row->children().end(), [](const auto& column) {
+        return isLazyNotLoaded(*column);
+      })) {
+    loadLazyInputs(row);
+  }
+
+  std::vector<VectorPtr> columns;
+  for (size_t i = 0; i < row->children().size(); ++i) {
+    const auto& column = row->childAt(i);
+    const auto& type = inputType_->childAt(i);
     if (row->size() > 0 && *column->type() != *type) {
       if (columns.empty()) {
         columns = row->children();

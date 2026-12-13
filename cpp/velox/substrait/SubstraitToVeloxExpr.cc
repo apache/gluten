@@ -88,7 +88,7 @@ MapVectorPtr makeEmptyMapVector(memory::MemoryPool* pool, const TypePtr& keyType
 }
 
 RowVectorPtr makeEmptyRowVector(memory::MemoryPool* pool) {
-  return makeRowVector({}, {}, 0, pool);
+  return makeRowVector({}, {}, 1, pool);
 }
 
 RowVectorPtr makeNullRowVector(memory::MemoryPool* pool, const TypePtr& rowType) {
@@ -576,7 +576,11 @@ VectorPtr SubstraitVeloxExprConverter::literalsToVector(
         auto childType = child.literal_type_case();
         MapVectorPtr grandVector;
 
-        if (childType == ::substrait::Expression_Literal::LiteralTypeCase::kEmptyMap) {
+        if (childType == ::substrait::Expression_Literal::LiteralTypeCase::kNull) {
+          const auto type = SubstraitParser::parseType(child.null());
+          grandVector = makeEmptyMapVector(pool_, type->childAt(0), type->childAt(1));
+          grandVector->setNull(0, true);
+        } else if (childType == ::substrait::Expression_Literal::LiteralTypeCase::kEmptyMap) {
           auto keyType = SubstraitParser::parseType(child.empty_map().key());
           auto valueType = SubstraitParser::parseType(child.empty_map().value());
           grandVector = makeEmptyMapVector(pool_, keyType, valueType);
@@ -674,8 +678,19 @@ RowVectorPtr SubstraitVeloxExprConverter::literalsToRowVector(const ::substrait:
         vectors.emplace_back(literalsToArrayVector(child));
         break;
       }
+      case ::substrait::Expression_Literal::LiteralTypeCase::kEmptyList: {
+        const auto type = SubstraitParser::parseType(child.empty_list().type());
+        vectors.emplace_back(makeEmptyArrayVector(pool_, type));
+        break;
+      }
       case ::substrait::Expression_Literal::LiteralTypeCase::kMap: {
         vectors.emplace_back(literalsToMapVector(child));
+        break;
+      }
+      case ::substrait::Expression_Literal::LiteralTypeCase::kEmptyMap: {
+        const auto keyType = SubstraitParser::parseType(child.empty_map().key());
+        const auto valueType = SubstraitParser::parseType(child.empty_map().value());
+        vectors.emplace_back(makeEmptyMapVector(pool_, keyType, valueType));
         break;
       }
       case ::substrait::Expression_Literal::LiteralTypeCase::kStruct: {

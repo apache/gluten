@@ -16,6 +16,7 @@
  */
 #include "compute/VeloxExpressionEvaluator.h"
 
+#include <limits>
 #include <utility>
 
 #include "config/VeloxConfig.h"
@@ -24,6 +25,7 @@
 #include "utils/ConfigExtractor.h"
 #include "utils/Exception.h"
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/type/DecimalUtil.h"
 #include "velox/vector/LazyVector.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
 
@@ -101,6 +103,21 @@ class VeloxExpressionEvaluatorTest : public testing::TestWithParam<bool>, public
     return expression;
   }
 
+  static ::substrait::Expression::Literal decimalLiteral(int128_t value, int32_t precision, int32_t scale) {
+    std::string bytes(16, '\0');
+    auto encoded = static_cast<uint128_t>(value);
+    for (auto& byte : bytes) {
+      byte = static_cast<char>(encoded & 0xff);
+      encoded >>= 8;
+    }
+    ::substrait::Expression::Literal literal;
+    auto* decimal = literal.mutable_decimal();
+    decimal->set_value(std::move(bytes));
+    decimal->set_precision(precision);
+    decimal->set_scale(scale);
+    return literal;
+  }
+
   void assertRejectedLiteral(const ::substrait::Expression::Literal& literal, const std::string& message) {
     using Literal = ::substrait::Expression::Literal;
     SCOPED_TRACE(literal.DebugString());
@@ -155,6 +172,12 @@ class VeloxExpressionEvaluatorTest : public testing::TestWithParam<bool>, public
         (asKey ? entry->mutable_value() : entry->mutable_key())->set_i32(2);
         assertRejectedLiteral(map, "Map literal keys and values must have consistent types");
       }
+      auto expression = literalExpression(first);
+      auto* membership = expression.mutable_referred_expr(0)->mutable_expression()->mutable_singular_or_list();
+      membership->mutable_value()->mutable_literal()->CopyFrom(first);
+      membership->add_options()->mutable_literal()->CopyFrom(first);
+      membership->add_options()->mutable_literal()->CopyFrom(second);
+      assertGlutenError([&] { compile(expression); }, "Membership options must have consistent types");
     }
   }
 
@@ -297,6 +320,210 @@ TEST_P(VeloxExpressionEvaluatorTest, multipleInputsBindByOrdinal) {
       {"right", "left"}, {makeNullableFlatVector<int32_t>({1, std::nullopt, -3}), makeFlatVector<int32_t>({2, 4, 6})}));
   auto output = compile(expression)->evaluate(input);
   test::assertEqualVectors(makeNullableFlatVector<int32_t>({3, std::nullopt, 3}), output->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, preparesAliasedLazyInputsBeforeLoadingEitherColumn) {
+  for (const bool nested : {false, true}) {
+    auto expression = rtrimExpression();
+    expression.clear_extensions();
+    auto* schema = expression.mutable_base_schema();
+    schema->add_names("other");
+    schema->mutable_struct_()->add_types()->mutable_bool_();
+    for (auto& type : *schema->mutable_struct_()->mutable_types()) {
+      if (nested) {
+        type.mutable_struct_()->add_types()->mutable_bool_();
+      } else {
+        type.mutable_bool_();
+      }
+    }
+    const auto selectColumn = [&](int32_t index) {
+      auto selected = expression;
+      auto* value = selected.mutable_referred_expr(0)->mutable_expression();
+      selectInput(value, index);
+      if (nested) {
+        value->mutable_selection()
+            ->mutable_direct_reference()
+            ->mutable_struct_field()
+            ->mutable_child()
+            ->mutable_struct_field()
+            ->set_field(0);
+      }
+      return selected;
+    };
+    for (const bool reverse : {false, true}) {
+      SCOPED_TRACE(nested);
+      SCOPED_TRACE(reverse);
+      auto values = makeFlatVector<bool>({true, true, false, false, true, false});
+      std::vector<vector_size_t> loadedRows;
+      int loads = 0;
+      auto lazy = std::make_shared<LazyVector>(
+          pool(), BOOLEAN(), values->size(), std::make_unique<test::SimpleVectorLoader>([&, values](RowSet rows) {
+            ++loads;
+            loadedRows.assign(rows.begin(), rows.end());
+            auto loaded = makeNullableFlatVector<bool>(std::vector<std::optional<bool>>(values->size(), std::nullopt));
+            for (const auto row : rows) {
+              loaded->setNull(row, false);
+              loaded->set(row, values->valueAt(row));
+            }
+            return loaded;
+          }));
+      VectorPtr base = lazy;
+      if (nested) {
+        base = makeRowVector({"col_0"}, {lazy});
+      }
+      auto dictionary = wrapInDictionary(makeIndices({4, 0, 2, 1}), 4, base);
+      dictionary->setNull(2, true);
+      std::vector<VectorPtr> columns{base, dictionary};
+      if (reverse) {
+        std::swap(columns[0], columns[1]);
+      }
+      auto input = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
+          pool(), ROW({"first", "second"}, {base->type(), base->type()}), nullptr, 4, std::move(columns)));
+      auto evaluator = compile(selectColumn(0));
+      auto prepared = evaluator->prepareInput(input);
+      EXPECT_EQ(prepared, input);
+      EXPECT_EQ(loadedRows, (std::vector<vector_size_t>{0, 1, 2, 3, 4}));
+      for (int32_t i = 0; i < 2; ++i) {
+        const bool wrapped = (i == 0) == reverse;
+        auto expected = makeNullableFlatVector<bool>(
+            wrapped ? std::vector<std::optional<bool>>{true, true, std::nullopt, true}
+                    : std::vector<std::optional<bool>>{true, true, false, false});
+        auto reader = compile(selectColumn(i));
+        test::assertEqualVectors(expected, reader->evaluate(prepared)->getRowVector()->childAt(0));
+        test::assertEqualVectors(expected, reader->evaluate(input)->getRowVector()->childAt(0));
+      }
+      EXPECT_EQ(evaluator->prepareInput(prepared), prepared);
+      EXPECT_EQ(loads, 1);
+      EXPECT_EQ(lazy->size(), 6);
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, chainedLazyInputsRejectUnmaterializedLateAliases) {
+  enum class Layout { kSingle, kDirectAliasLast, kDirectAliasFirst, kSharedChains, kMaterializedAlias };
+  for (const bool nested : {false, true}) {
+    for (const auto layout :
+         {Layout::kSingle,
+          Layout::kDirectAliasLast,
+          Layout::kDirectAliasFirst,
+          Layout::kSharedChains,
+          Layout::kMaterializedAlias}) {
+      SCOPED_TRACE(nested);
+      SCOPED_TRACE(static_cast<int>(layout));
+      const bool directAlias = layout == Layout::kDirectAliasFirst || layout == Layout::kDirectAliasLast;
+      auto values = makeFlatVector<bool>({true, true, false, false, true});
+      std::vector<vector_size_t> loadedRows;
+      int innerLoads = 0;
+      int outerLoads = 0;
+      int otherLoads = 0;
+      auto inner = std::make_shared<LazyVector>(
+          pool(), BOOLEAN(), values->size(), std::make_unique<test::SimpleVectorLoader>([&, values](RowSet rows) {
+            ++innerLoads;
+            loadedRows.assign(rows.begin(), rows.end());
+            auto loaded = makeNullableFlatVector<bool>(std::vector<std::optional<bool>>(values->size(), std::nullopt));
+            for (const auto row : rows) {
+              loaded->setNull(row, false);
+              loaded->set(row, values->valueAt(row));
+            }
+            return loaded;
+          }));
+      TypePtr outerType = BOOLEAN();
+      if (nested) {
+        outerType = ROW({"col_0"}, {BOOLEAN()});
+      }
+      auto outer = std::make_shared<LazyVector>(
+          pool(), outerType, 4, std::make_unique<test::SimpleVectorLoader>([&, inner, values](RowSet) -> VectorPtr {
+            ++outerLoads;
+            VectorPtr source = inner;
+            if (layout == Layout::kMaterializedAlias) {
+              source = values;
+            }
+            auto dictionary = wrapInDictionary(makeIndices({4, 0, 2, 1}), 4, source);
+            return nested ? makeRowVector({"col_0"}, {dictionary}) : dictionary;
+          }));
+      std::vector<VectorPtr> columns{outer};
+      if (layout == Layout::kMaterializedAlias) {
+        columns.push_back(values);
+      } else if (layout == Layout::kSharedChains) {
+        columns.push_back(std::make_shared<LazyVector>(
+            pool(), BOOLEAN(), 4, std::make_unique<test::SimpleVectorLoader>([&, inner](RowSet) {
+              ++otherLoads;
+              return inner;
+            })));
+      } else if (directAlias) {
+        columns.push_back(inner);
+      }
+      if (layout == Layout::kDirectAliasFirst) {
+        std::swap(columns[0], columns[1]);
+      }
+      auto expression = rtrimExpression();
+      expression.clear_extensions();
+      auto* schema = expression.mutable_base_schema();
+      schema->clear_names();
+      schema->mutable_struct_()->clear_types();
+      std::vector<TypePtr> types;
+      std::vector<std::string> names;
+      for (size_t i = 0; i < columns.size(); ++i) {
+        const auto name = "source_" + std::to_string(i);
+        names.push_back(name);
+        types.push_back(columns[i]->type());
+        schema->add_names(name);
+        auto* type = schema->mutable_struct_()->add_types();
+        if (nested && columns[i] == outer) {
+          type->mutable_struct_()->add_types()->mutable_bool_();
+        } else {
+          type->mutable_bool_();
+        }
+      }
+      auto* selected = expression.mutable_referred_expr(0)->mutable_expression();
+      selectInput(selected, layout == Layout::kDirectAliasFirst ? 1 : 0);
+      if (nested) {
+        selected->mutable_selection()
+            ->mutable_direct_reference()
+            ->mutable_struct_field()
+            ->mutable_child()
+            ->mutable_struct_field()
+            ->set_field(0);
+      }
+      auto input = std::make_shared<VeloxColumnarBatch>(
+          std::make_shared<RowVector>(pool(), ROW(std::move(names), std::move(types)), nullptr, 4, std::move(columns)));
+      auto evaluator = compile(expression);
+      if (!directAlias) {
+        auto prepared = evaluator->prepareInput(input);
+        std::vector<vector_size_t> expectedRows;
+        if (layout == Layout::kSingle) {
+          expectedRows = {0, 1, 2, 4};
+        } else if (layout == Layout::kSharedChains) {
+          expectedRows = {0, 1, 2, 3, 4};
+        }
+        EXPECT_EQ(loadedRows, expectedRows);
+        auto expected = makeFlatVector<bool>({true, true, false, true});
+        auto physical = outer->loadedVectorShared();
+        if (nested) {
+          physical = physical->asUnchecked<RowVector>()->childAt(0);
+        }
+        test::assertEqualVectors(expected, physical);
+        test::assertEqualVectors(expected, evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+        EXPECT_EQ(evaluator->prepareInput(prepared), prepared);
+        if (layout == Layout::kSharedChains || layout == Layout::kMaterializedAlias) {
+          auto other = expression;
+          auto* value = other.mutable_referred_expr(0)->mutable_expression();
+          value->Clear();
+          selectInput(value, 1);
+          test::assertEqualVectors(
+              makeFlatVector<bool>({true, true, false, false}),
+              compile(other)->evaluate(prepared)->getRowVector()->childAt(0));
+        }
+      } else {
+        assertGlutenError(
+            [&] { evaluator->prepareInput(input); }, "Lazy loader exposed an alias to rows that were not materialized");
+        EXPECT_EQ(loadedRows, (std::vector<vector_size_t>{0, 1, 2, 3}));
+      }
+      EXPECT_EQ(innerLoads, layout == Layout::kMaterializedAlias ? 0 : 1);
+      EXPECT_EQ(outerLoads, 1);
+      EXPECT_EQ(otherLoads, layout == Layout::kSharedChains ? 1 : 0);
+    }
+  }
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, nestedNamesAreNormalizedWithoutMutatingSharedInputs) {
@@ -489,6 +716,60 @@ TEST_P(VeloxExpressionEvaluatorTest, evaluatesWellFormedCompoundLiterals) {
   assertLiteral(nullableMap, makeMapVectorFromJson<int32_t, int32_t>({"{1:null,2:7}"}));
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, evaluatesNullableMapsAndEmptyCollectionsInStructs) {
+  using Literal = ::substrait::Expression::Literal;
+  auto input = batch(makeFlatVector<std::string>({"unused"}));
+  auto maps = makeMapVectorFromJson<int32_t, int32_t>({"{1:7}", "null"});
+  for (const bool nullFirst : {false, true}) {
+    Literal nullable;
+    auto* first = nullable.mutable_list()->add_values();
+    auto* second = nullable.mutable_list()->add_values();
+    auto* type = (nullFirst ? first : second)->mutable_null()->mutable_map();
+    type->mutable_key()->mutable_i32();
+    type->mutable_value()->mutable_i32();
+    auto* entry = (nullFirst ? second : first)->mutable_map()->add_key_values();
+    entry->mutable_key()->set_i32(1);
+    entry->mutable_value()->set_i32(7);
+    auto elements = nullFirst ? makeMapVectorFromJson<int32_t, int32_t>({"null", "{1:7}"}) : maps;
+    test::assertEqualVectors(
+        makeArrayVector({0}, elements),
+        compile(literalExpression(nullable))->evaluate(input)->getRowVector()->childAt(0));
+  }
+  Literal record;
+  auto* fields = record.mutable_struct_();
+  fields->add_names("empty_list");
+  fields->add_fields()->mutable_empty_list()->mutable_type()->mutable_i32();
+  fields->add_names("empty_map");
+  auto* map = fields->add_fields()->mutable_empty_map();
+  map->mutable_key()->mutable_i32();
+  map->mutable_value()->mutable_i32();
+  fields->add_names("empty_struct");
+  fields->add_fields()->mutable_struct_();
+  auto emptyRow = std::make_shared<RowVector>(pool(), ROW({}, {}), nullptr, 1, std::vector<VectorPtr>{});
+  auto expected = makeRowVector(
+      {"empty_list", "empty_map", "empty_struct"},
+      {makeArrayVectorFromJson<int32_t>({"[]"}), makeMapVectorFromJson<int32_t, int32_t>({"{}"}), emptyRow});
+  test::assertEqualVectors(expected, compile(literalExpression(record))->evaluate(input)->getRowVector()->childAt(0));
+  Literal empty;
+  empty.mutable_struct_();
+  test::assertEqualVectors(emptyRow, compile(literalExpression(empty))->evaluate(input)->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsIntervalLiteralsBeforeConversion) {
+  for (const int32_t sign : {-1, 0, 1}) {
+    ::substrait::Expression::Literal literal;
+    auto* yearMonth = literal.mutable_interval_year_to_month();
+    yearMonth->set_years(sign);
+    yearMonth->set_months(2 * sign);
+    assertRejectedLiteral(literal, "Interval literals are not supported");
+    auto* dayTime = literal.mutable_interval_day_to_second();
+    dayTime->set_days(sign);
+    dayTime->set_seconds(2 * sign);
+    dayTime->set_microseconds(3 * sign);
+    assertRejectedLiteral(literal, "Interval literals are not supported");
+  }
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, truncatedInputChildrenDoNotExpandOutput) {
   auto expression = rtrimExpression();
   expression.clear_extensions();
@@ -563,6 +844,58 @@ TEST_P(VeloxExpressionEvaluatorTest, evaluatesConditionalAndMembershipExpression
   test::assertEqualVectors(
       makeFlatVector<std::string>({"member", "other", "other", "member"}),
       compile(expression)->evaluate(input)->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, membershipDecimalOptionsRequireConsistentTypes) {
+  for (const int32_t precision : {10, 30}) {
+    auto expression = rtrimExpression();
+    expression.clear_extensions();
+    auto* inputType = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_decimal();
+    inputType->set_precision(precision);
+    inputType->set_scale(2);
+    auto* membership = expression.mutable_referred_expr(0)->mutable_expression()->mutable_singular_or_list();
+    selectInput(membership->mutable_value(), 0);
+    auto* first = membership->add_options()->mutable_literal()->mutable_decimal();
+    first->set_precision(precision);
+    first->set_scale(2);
+    std::string bytes(16, '\0');
+    bytes[0] = 101;
+    first->set_value(bytes);
+    auto second = membership->options(0);
+    bytes[0] = 100;
+    second.mutable_literal()->mutable_decimal()->set_value(bytes);
+    second.mutable_literal()->mutable_decimal()->set_scale(3);
+    membership->add_options()->CopyFrom(second);
+    for (const bool reverse : {false, true}) {
+      if (reverse) {
+        membership->mutable_options()->SwapElements(0, 1);
+      }
+      assertGlutenError([&] { compile(expression); }, "Membership options must have consistent types");
+    }
+    membership->mutable_options(0)->mutable_literal()->mutable_decimal()->set_scale(2);
+    auto* nullType = membership->add_options()->mutable_literal()->mutable_null()->mutable_decimal();
+    nullType->set_precision(precision);
+    nullType->set_scale(2);
+    VectorPtr values;
+    if (precision == 10) {
+      values = makeNullableFlatVector<int64_t>({100, 101, 102, std::nullopt}, DECIMAL(precision, 2));
+    } else {
+      values = makeNullableFlatVector<int128_t>({100, 101, 102, std::nullopt}, DECIMAL(precision, 2));
+    }
+    test::assertEqualVectors(
+        makeNullableFlatVector<bool>({true, true, std::nullopt, std::nullopt}),
+        compile(expression)->evaluate(batch(values))->getRowVector()->childAt(0));
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsMalformedMembershipOptions) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* membership = expression.mutable_referred_expr(0)->mutable_expression()->mutable_singular_or_list();
+  membership->mutable_value()->mutable_literal()->set_i32(1);
+  assertGlutenError([&] { compile(expression); }, "Membership requires at least one literal option");
+  selectInput(membership->add_options(), 0);
+  assertGlutenError([&] { compile(expression); }, "Membership options must be literals");
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, evaluatesWellFormedLambdaExpressions) {
@@ -918,7 +1251,7 @@ TEST_P(VeloxExpressionEvaluatorTest, decimalLiteralsRequireExactPayloadAndValidT
         makeArrayVector({0}, expectedValues),
         compile(literalExpression(nullable))->evaluate(input)->getRowVector()->childAt(0));
   }
-  const std::string message = "Decimal literals require precision in [1, 38] and scale in [0, precision]";
+  const std::string message = "Decimal types require precision in [1, 38] and scale in [0, precision]";
   for (const auto& [precision, scale] :
        std::vector<std::pair<int32_t, int32_t>>{{0, 0}, {39, 2}, {266, 2}, {10, -1}, {10, 11}, {10, 258}}) {
     Literal literal;
@@ -933,6 +1266,105 @@ TEST_P(VeloxExpressionEvaluatorTest, decimalLiteralsRequireExactPayloadAndValidT
     literal.mutable_empty_list()->mutable_type()->mutable_decimal()->set_scale(scale);
     assertRejectedLiteral(literal, message);
   }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, validatesDecimalDeclarationsBeforeTypeConversion) {
+  const std::string message = "Decimal types require precision in [1, 38] and scale in [0, precision]";
+  for (const auto& [precision, scale] :
+       std::vector<std::pair<int32_t, int32_t>>{{0, 0}, {39, 2}, {266, 2}, {10, -1}, {10, 11}, {10, 258}}) {
+    ::substrait::Type decimal;
+    decimal.mutable_decimal()->set_precision(precision);
+    decimal.mutable_decimal()->set_scale(scale);
+    ::substrait::Type list;
+    list.mutable_list()->mutable_type()->CopyFrom(decimal);
+    ::substrait::Type mapKey;
+    mapKey.mutable_map()->mutable_key()->CopyFrom(decimal);
+    mapKey.mutable_map()->mutable_value()->mutable_i32();
+    ::substrait::Type mapValue;
+    mapValue.mutable_map()->mutable_key()->mutable_i32();
+    mapValue.mutable_map()->mutable_value()->CopyFrom(decimal);
+    ::substrait::Type record;
+    record.mutable_struct_()->add_types()->CopyFrom(decimal);
+    for (const auto& type : {decimal, list, mapKey, mapValue, record}) {
+      SCOPED_TRACE(type.DebugString());
+      auto expression = rtrimExpression();
+      expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->CopyFrom(type);
+      assertGlutenError([&] { compile(expression); }, message);
+      expression = rtrimExpression();
+      auto* cast = expression.mutable_referred_expr(0)->mutable_expression()->mutable_cast();
+      cast->mutable_type()->CopyFrom(type);
+      cast->mutable_input()->mutable_literal()->set_string("1");
+      cast->set_failure_behavior(::substrait::Expression::Cast::FAILURE_BEHAVIOR_RETURN_NULL);
+      assertGlutenError([&] { compile(expression); }, message);
+      expression = rtrimExpression();
+      expression.mutable_referred_expr(0)
+          ->mutable_expression()
+          ->mutable_scalar_function()
+          ->mutable_output_type()
+          ->CopyFrom(type);
+      assertGlutenError([&] { compile(expression); }, message);
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, validatesNarrowIntegerLiteralRanges) {
+  using Literal = ::substrait::Expression::Literal;
+  auto input = batch(makeFlatVector<std::string>({"unused"}));
+  for (const int32_t value : {-128, 127}) {
+    Literal literal;
+    literal.set_i8(value);
+    test::assertEqualVectors(
+        makeFlatVector<int8_t>({static_cast<int8_t>(value)}),
+        compile(literalExpression(literal))->evaluate(input)->getRowVector()->childAt(0));
+  }
+  for (const int32_t value : {-32768, 32767}) {
+    Literal literal;
+    literal.set_i16(value);
+    test::assertEqualVectors(
+        makeFlatVector<int16_t>({static_cast<int16_t>(value)}),
+        compile(literalExpression(literal))->evaluate(input)->getRowVector()->childAt(0));
+  }
+  for (const int32_t value : {-129, 128, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()}) {
+    Literal literal;
+    literal.set_i8(value);
+    assertRejectedLiteral(literal, "i8 literal value is out of range");
+  }
+  for (const int32_t value :
+       {-32769, 32768, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()}) {
+    Literal literal;
+    literal.set_i16(value);
+    assertRejectedLiteral(literal, "i16 literal value is out of range");
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, decimalLiteralValuesMustFitDeclaredPrecision) {
+  auto input = batch(makeFlatVector<std::string>({"unused"}));
+  const std::string message = "Decimal literal value exceeds its declared precision";
+  for (const int32_t precision : {1, 18, 19, 38}) {
+    const auto limit = DecimalUtil::kPowersOfTen[precision];
+    const int32_t scale = precision / 2;
+    for (const int128_t value : {-limit + 1, int128_t{0}, limit - 1}) {
+      SCOPED_TRACE(precision);
+      VectorPtr expected;
+      if (precision <= 18) {
+        expected = makeFlatVector<int64_t>({static_cast<int64_t>(value)}, DECIMAL(precision, scale));
+      } else {
+        expected = makeFlatVector<int128_t>({value}, DECIMAL(precision, scale));
+      }
+      test::assertEqualVectors(
+          expected,
+          compile(literalExpression(decimalLiteral(value, precision, scale)))
+              ->evaluate(input)
+              ->getRowVector()
+              ->childAt(0));
+    }
+    for (const int128_t value : {-limit, limit}) {
+      assertRejectedLiteral(decimalLiteral(value, precision, scale), message);
+    }
+  }
+  assertRejectedLiteral(decimalLiteral((int128_t{1} << 64) + 100, 10, 2), message);
+  assertRejectedLiteral(decimalLiteral(std::numeric_limits<int128_t>::min(), 38, 0), message);
+  assertRejectedLiteral(decimalLiteral(std::numeric_limits<int128_t>::max(), 38, 0), message);
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, rejectsUnsupportedExpressionsAndReferences) {

@@ -28,6 +28,7 @@ namespace gluten {
 // Compiles a serialized Substrait ExtendedExpression (not a bare Expression)
 // containing one scalar expression and one non-empty top-level output name.
 // Nested output names come from the converted type; depth-first output_names are not supported.
+// Interval literals are not supported.
 // Not thread-safe. The caller must keep the memory manager and all input/output
 // pools alive until the evaluator and every returned batch have been released.
 class VeloxExpressionEvaluator final {
@@ -41,6 +42,7 @@ class VeloxExpressionEvaluator final {
 
   // Accepts CPU VeloxColumnarBatch inputs and binds equivalent schemas by ordinal.
   // Loads all logical rows of lazy columns, including wrapped lazy inputs.
+  // Rejects chained-loader aliases that require rows outside an earlier load.
   // Prepare before any expression consumes the batch to preserve lazy values for reuse.
   // Copies nonempty columns with differing nested names into the expected type,
   // which may flatten encodings. Other columns are shared; empty batches are not copied.
