@@ -28,6 +28,8 @@
 #include "substrait/SubstraitToVeloxExpr.h"
 #include "substrait/extended_expression.pb.h"
 #include "utils/Exception.h"
+#include "velox/expression/SpecialFormRegistry.h"
+#include "velox/expression/VectorFunction.h"
 #include "velox/type/DecimalUtil.h"
 #include "velox/vector/ComplexVector.h"
 #include "velox/vector/LazyVector.h"
@@ -140,7 +142,8 @@ TypePtr validateLiteral(const ::substrait::Expression::Literal& literal) {
 
 void validateScalarExpression(
     const ::substrait::Expression& expression,
-    const std::unordered_map<uint64_t, std::string>& functions) {
+    const std::unordered_map<uint64_t, std::string>& functions,
+    std::unordered_set<std::string>& lambdaNames) {
   switch (expression.rex_type_case()) {
     case ::substrait::Expression::kLiteral:
       validateLiteral(expression.literal());
@@ -166,7 +169,7 @@ void validateScalarExpression(
       GLUTEN_CHECK(function.options_size() == 0, "Scalar function options are not supported");
       for (const auto& argument : function.arguments()) {
         GLUTEN_CHECK(argument.has_value(), "Only scalar value arguments are supported");
-        validateScalarExpression(argument.value(), functions);
+        validateScalarExpression(argument.value(), functions, lambdaNames);
       }
       // These converter-only forms assume trusted argument shapes.
       const auto name = SubstraitParser::findVeloxFunction(functions, function.function_reference());
@@ -179,6 +182,7 @@ void validateScalarExpression(
                   SubstraitParser::findVeloxFunction(functions, parameter.scalar_function().function_reference()) ==
                       "namedlambdavariable",
               "Lambda parameters must be named lambda variables");
+          lambdaNames.insert(parameter.scalar_function().arguments(0).value().literal().string());
         }
       } else if (name == "namedlambdavariable") {
         GLUTEN_CHECK(
@@ -190,20 +194,20 @@ void validateScalarExpression(
     }
     case ::substrait::Expression::kCast:
       validateType(expression.cast().type());
-      validateScalarExpression(expression.cast().input(), functions);
+      validateScalarExpression(expression.cast().input(), functions, lambdaNames);
       return;
     case ::substrait::Expression::kIfThen:
       for (const auto& branch : expression.if_then().ifs()) {
-        validateScalarExpression(branch.if_(), functions);
-        validateScalarExpression(branch.then(), functions);
+        validateScalarExpression(branch.if_(), functions, lambdaNames);
+        validateScalarExpression(branch.then(), functions, lambdaNames);
       }
       if (expression.if_then().has_else_()) {
-        validateScalarExpression(expression.if_then().else_(), functions);
+        validateScalarExpression(expression.if_then().else_(), functions, lambdaNames);
       }
       return;
     case ::substrait::Expression::kSingularOrList: {
       const auto& membership = expression.singular_or_list();
-      validateScalarExpression(membership.value(), functions);
+      validateScalarExpression(membership.value(), functions, lambdaNames);
       GLUTEN_CHECK(!membership.options().empty(), "Membership requires at least one literal option");
       TypePtr optionType;
       for (const auto& option : membership.options()) {
@@ -224,6 +228,37 @@ void validateScalarExpression(
     default:
       throw GlutenException(
           fmt::format("Unsupported scalar expression kind: {}", static_cast<int>(expression.rex_type_case())));
+  }
+}
+
+void validateFunctionReturnTypes(const core::ITypedExpr& expression) {
+  for (const auto& input : expression.inputs()) {
+    validateFunctionReturnTypes(*input);
+  }
+  if (expression.isLambdaKind()) {
+    validateFunctionReturnTypes(*expression.asUnchecked<core::LambdaTypedExpr>()->body());
+  }
+  if (!expression.isCallKind()) {
+    return;
+  }
+  const auto* call = expression.asUnchecked<core::CallTypedExpr>();
+  if (exec::isFunctionCallToSpecialFormRegistered(call->name())) {
+    return;
+  }
+  std::vector<TypePtr> inputTypes;
+  inputTypes.reserve(call->inputs().size());
+  for (const auto& input : call->inputs()) {
+    inputTypes.push_back(input->type());
+  }
+  // Velox checks simple-function return types during compilation, but not vector-function return types.
+  if (const auto expected = exec::resolveVectorFunction(call->name(), inputTypes)) {
+    GLUTEN_CHECK(
+        expected->equivalent(*call->type()),
+        fmt::format(
+            "Scalar function '{}' return type mismatch: expected {}, got {}",
+            call->name(),
+            expected->toString(),
+            call->type()->toString()));
   }
 }
 
@@ -417,13 +452,21 @@ VeloxExpressionEvaluator::VeloxExpressionEvaluator(
   for (const auto& type : expression.base_schema().struct_().types()) {
     validateType(type);
   }
-  validateScalarExpression(reference.expression(), functions);
+  std::unordered_set<std::string> lambdaNames;
+  validateScalarExpression(reference.expression(), functions, lambdaNames);
   auto inputTypes = SubstraitParser::parseNamedStruct(expression.base_schema());
   auto inputNames = SubstraitParser::makeNames("input", inputTypes.size());
+  for (auto& name : inputNames) {
+    // Velox resolves lambda captures by name, so synthetic input names must not shadow bindings.
+    while (lambdaNames.count(name)) {
+      name += '_';
+    }
+  }
   inputType_ = ROW(std::move(inputNames), std::move(inputTypes));
   SubstraitVeloxExprConverter converter(pool_.get(), functions);
   auto typed = converter.toVeloxExpr(reference.expression(), inputType_);
   GLUTEN_CHECK(typed != nullptr, "Expression conversion returned no expression");
+  validateFunctionReturnTypes(*typed);
   outputType_ = ROW({reference.output_names(0)}, {typed->type()});
   execCtx_ = std::make_unique<core::ExecCtx>(pool_.get(), queryCtx_.get());
   expressions_ = exec::makeExprSetFromFlag(std::vector<core::TypedExprPtr>{std::move(typed)}, execCtx_.get());
@@ -507,6 +550,12 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::evaluate(const std
   std::vector<VectorPtr> result(1);
   expressions_->eval(*rows, context, result);
   GLUTEN_CHECK(result[0] != nullptr, "Native expression returned no result");
+  GLUTEN_CHECK(
+      result[0]->type()->equivalent(*outputType_->childAt(0)),
+      fmt::format(
+          "Native expression result type mismatch: expected {}, got {}",
+          outputType_->childAt(0)->toString(),
+          result[0]->type()->toString()));
   GLUTEN_CHECK(result[0]->size() >= row->size(), "Native expression returned too few rows");
   if (result[0]->size() > row->size()) {
     result[0] = result[0]->slice(0, row->size());

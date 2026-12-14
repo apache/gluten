@@ -52,6 +52,10 @@ class VeloxExpressionEvaluator final {
 
   // Prepares inputs on demand for compatibility; preparation is then part of the cost.
   // Pass prepareInput()'s result to exclude loading and normalization from repeated evaluations.
+  // Preserves caller optimizations, including cross-batch dictionary memoization.
+  // Function-execution benchmarks must set QueryConfig::kDebugDisableExpressionWithMemoization
+  // to true in the caller's query context to avoid measuring cached-result reuse.
+  // Production-mode benchmarks may intentionally retain memoization.
   // Top-level null rows are not supported; nullable columns and nested rows are.
   // Outputs remain valid across evaluations and after evaluator/input release,
   // subject to the pool lifetime requirement above.
