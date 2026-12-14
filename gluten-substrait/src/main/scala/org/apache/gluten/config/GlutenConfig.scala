@@ -751,6 +751,11 @@ object GlutenConfig extends ConfigRegistry {
       case (k, _) => keys.contains(k) || settings.extraNativeBackendConfKeys().contains(k)
     }
 
+    // Native code parses the block size as a plain byte count, so convert values like "16MB".
+    val reservationBlockSizeKey = GlutenCoreConfig.COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE.key
+    GlutenConfigUtil.mapByteConfValue(conf.toMap, reservationBlockSizeKey, ByteUnit.BYTE)(
+      v => nativeConfMap.put(reservationBlockSizeKey, v.toString))
+
     val confPrefix = prefixOf(backendName)
     val s3Prefix = HADOOP_PREFIX + S3A_PREFIX
     val azurePrefix = HADOOP_PREFIX + ABFS_PREFIX
