@@ -495,7 +495,8 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
   test("executor-side joins sharing a broadcast reserve storage only once") {
     withSQLConf("spark.sql.adaptive.enabled" -> "false") {
       val qe = spark.sql(
-        """SELECT /*+ BROADCAST(b) */ a.id FROM range(8) a JOIN range(4) b ON a.id = b.id""").queryExecution
+        """SELECT /*+ BROADCAST(b) */ a.id
+          |FROM range(8) a JOIN range(4) b ON a.id = b.id""".stripMargin).queryExecution
       val rdd = SQLExecution.withNewExecutionId(qe) {
         val join = qe.executedPlan.collect { case j: BroadcastHashJoinExecTransformer => j }.head
         join.columnarInputRDDs.collectFirst {
@@ -504,7 +505,7 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
       }
       val cache = VeloxBroadcastBuildSideCache
       val mm = SparkEnv.get.memoryManager
-      def build(id: String) = TaskResources.runUnsafe {
+      def build(id: String): (String, BroadcastHashTable) = TaskResources.runUnsafe {
         val context = rdd.broadcastContext.copy(buildHashTableId = id)
         (cache.taskCacheKey(id), cache.getOrBuildBroadcastHashTable(rdd.broadcasted, context))
       }
@@ -543,7 +544,8 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
           VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key -> driverSideBuild
         ) {
           val qe = spark.sql(
-            """SELECT /*+ BROADCAST(b) */ a.id FROM range(8) a JOIN range(4) b ON a.id = b.id""").queryExecution
+            """SELECT /*+ BROADCAST(b) */ a.id
+              |FROM range(8) a JOIN range(4) b ON a.id = b.id""".stripMargin).queryExecution
           val join = qe.executedPlan.collect { case j: BroadcastHashJoinExecTransformer => j }.head
           // The input tasks need execution memory to materialize the broadcast.
           val side = SQLExecution.withNewExecutionId(qe) {
