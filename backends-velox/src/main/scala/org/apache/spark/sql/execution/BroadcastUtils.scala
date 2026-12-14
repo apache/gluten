@@ -20,6 +20,7 @@ import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.columnarbatch.ColumnarBatches
 import org.apache.gluten.config.VeloxConfig
 import org.apache.gluten.expression.ExpressionUtils
+import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.vectorized.{ColumnarBatchSerializeResult, ColumnarBatchSerializerJniWrapper}
 
@@ -196,7 +197,8 @@ object BroadcastUtils {
           .create(
             Runtimes
               .contextInstance(BackendsApiManager.getBackendName, "BroadcastUtils#serializeStream"))
-        val merged = jniWrapper.serializeAll(handles.toArray)
+        val merged =
+          jniWrapper.serializeAll(handles.toArray, ArrowBufferAllocators.broadcastInstance())
 
         // Merging produces a single payload. Spark/Gluten broadcast serialization cannot handle
         // a single buffer larger than 2GB, so fall back to per-batch serialization in that case.
@@ -236,7 +238,7 @@ object BroadcastUtils {
                   .contextInstance(
                     BackendsApiManager.getBackendName,
                     "BroadcastUtils#serializeStream"))
-              .serialize(handle)
+              .serialize(handle, ArrowBufferAllocators.broadcastInstance())
           } finally {
             ColumnarBatches.release(b)
           }

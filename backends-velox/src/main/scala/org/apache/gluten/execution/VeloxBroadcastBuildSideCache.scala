@@ -18,8 +18,6 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.backendsapi.velox.VeloxBackendSettings
-import org.apache.gluten.config.GlutenCoreConfig
-import org.apache.gluten.memory.memtarget.MemoryTargets
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.vectorized.HashJoinBuilder
 
@@ -33,9 +31,7 @@ import org.apache.spark.task.TaskResources
 
 import com.github.benmanes.caffeine.cache.{Cache, Caffeine, RemovalCause, RemovalListener}
 
-import java.util.concurrent.{ConcurrentHashMap, TimeUnit}
-
-import scala.util.control.NonFatal
+import java.util.concurrent.TimeUnit
 
 case class BroadcastHashTable(
     pointer: Long,
@@ -61,40 +57,6 @@ object VeloxBroadcastBuildSideCache
     VeloxBackendSettings.GLUTEN_VELOX_BROADCAST_CACHE_EXPIRED_TIME,
     VeloxBackendSettings.GLUTEN_VELOX_BROADCAST_CACHE_EXPIRED_TIME_DEFAULT
   )
-
-  private lazy val hashTableMemory = MemoryTargets.global()
-  // Probes can outlive every cache entry. Keep the grant under the table's original handle.
-  private val reservedBytes = new ConcurrentHashMap[Long, java.lang.Long]()
-
-  // Account for cached broadcast hash tables without rejecting a table when storage is full.
-  private[execution] def reserveStorageMemory(
-      originalHandle: Long,
-      size: Long,
-      cacheKey: String): Unit = {
-    if (!GlutenCoreConfig.get.memoryUntracked) {
-      try {
-        reservedBytes.computeIfAbsent(
-          originalHandle,
-          _ => {
-            val granted = hashTableMemory.borrow(size)
-            if (granted > 0) Long.box(granted) else null
-          })
-      } catch {
-        case NonFatal(e) =>
-          logWarning(s"Failed to reserve storage memory for broadcast $cacheKey", e)
-      }
-    }
-  }
-
-  /** Called by the last native owner of a broadcast hash table. */
-  def repayStorageMemory(originalHandle: Long): Unit = {
-    reservedBytes.computeIfPresent(
-      originalHandle,
-      (_, granted) => {
-        hashTableMemory.repay(granted)
-        null
-      })
-  }
 
   // Use for controlling to build bhj hash table once.
   // key: hashtable id, value is hashtable backend pointer(long to string).
@@ -160,11 +122,10 @@ object VeloxBroadcastBuildSideCache
             case unsafe: UnsafeColumnarBuildSideRelation =>
               unsafe.buildHashTable(context)
           }
-          val size = HashJoinBuilder.getHashTableMemoryUsage(pointer)
-          if (relation != null) {
-            reserveStorageMemory(pointer, size, cacheKey)
-          }
-          broadcastContext.hashTableMemorySizeMetric.foreach(_ += size)
+
+          broadcastContext.hashTableMemorySizeMetric.foreach(
+            _ += HashJoinBuilder.getHashTableMemoryUsage(pointer))
+
           BroadcastHashTable(pointer, relation, buildKey)
         }
       )
@@ -269,11 +230,10 @@ object VeloxBroadcastBuildSideCache
         val hashTableHandle = serialized.deserialize(cacheKey)
         val timeMs = System.currentTimeMillis() - startTime
         deserializeHashTableTimeMetric.foreach(_ += timeMs)
-        reserveStorageMemory(
+        BroadcastHashTable(
           hashTableHandle,
-          HashJoinBuilder.getHashTableMemoryUsage(hashTableHandle),
-          cacheKey)
-        BroadcastHashTable(hashTableHandle, serialized.buildSideRelation, buildKey)
+          serialized.buildSideRelation,
+          buildKey)
       }
     )
   }
@@ -307,18 +267,16 @@ object VeloxBroadcastBuildSideCache
       value: BroadcastHashTable,
       cause: RemovalCause): Unit = {
     synchronized {
-      try {
-        if (value.relation != null) {
-          value.relation match {
-            case columnar: ColumnarBuildSideRelation =>
-              columnar.reset(value.buildKey)
-            case unsafe: UnsafeColumnarBuildSideRelation =>
-              unsafe.reset(value.buildKey)
-          }
+      if (value.relation != null) {
+        value.relation match {
+          case columnar: ColumnarBuildSideRelation =>
+            columnar.reset(value.buildKey)
+          case unsafe: UnsafeColumnarBuildSideRelation =>
+            unsafe.reset(value.buildKey)
         }
-      } finally {
-        HashJoinBuilder.clearHashTable(key, value.pointer)
       }
+
+      HashJoinBuilder.clearHashTable(key, value.pointer)
     }
   }
 }

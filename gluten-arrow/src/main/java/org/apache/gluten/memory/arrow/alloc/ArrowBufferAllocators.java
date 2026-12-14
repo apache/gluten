@@ -32,13 +32,15 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Vector;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class ArrowBufferAllocators {
   private static final SimpleMemoryUsageRecorder GLOBAL_USAGE = new SimpleMemoryUsageRecorder();
   private static final BufferAllocator GLOBAL_INSTANCE;
-  // Broadcast construction and receive buffers are independent of Spark storage memory.
-  private static final BufferAllocator BROADCAST_INSTANCE = new RootAllocator(Long.MAX_VALUE);
+  private static final AtomicReference<BufferAllocator> BROADCAST_INSTANCE =
+      new AtomicReference<>();
 
   static {
     final AllocationListener listener =
@@ -66,8 +68,18 @@ public class ArrowBufferAllocators {
     return GLOBAL_INSTANCE;
   }
 
+  /** Register once after the native backend has initialized. */
+  public static void registerBroadcastAllocator(BufferAllocator allocator) {
+    Objects.requireNonNull(allocator);
+    if (!BROADCAST_INSTANCE.compareAndSet(null, allocator)) {
+      throw new IllegalStateException("Broadcast allocator already registered");
+    }
+  }
+
+  /** Broadcast data and schemas use global storage unless the backend supplies an allocator. */
   public static BufferAllocator broadcastInstance() {
-    return BROADCAST_INSTANCE;
+    BufferAllocator allocator = BROADCAST_INSTANCE.get();
+    return allocator == null ? GLOBAL_INSTANCE : allocator;
   }
 
   public static class ArrowBufferAllocatorManager implements TaskResource {

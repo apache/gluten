@@ -146,6 +146,10 @@ const char* JavaException::what() const noexcept {
       : state_->message.c_str();
 }
 
+bool JavaException::isInstanceOf(JNIEnv* env, jclass cls) const noexcept {
+  return env->IsInstanceOf(state_->ref, cls);
+}
+
 void JavaException::throwToJava(JNIEnv* env) const noexcept {
   if (env->Throw(state_->ref) != JNI_OK) {
     LOG(ERROR) << "Unable to restore original Java exception";

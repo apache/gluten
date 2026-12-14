@@ -18,6 +18,7 @@
 #include "operators/hashjoin/HashTableTaskBuilder.h"
 
 #include <fmt/format.h>
+#include <folly/ScopeGuard.h>
 
 #include <atomic>
 
@@ -101,6 +102,12 @@ std::string nextBuildId() {
   return std::to_string(id++);
 }
 
+void resetTaskAndWait(std::shared_ptr<exec::Task>& task) {
+  auto deleted = task->taskDeletionFuture();
+  task.reset();
+  deleted.wait();
+}
+
 } // namespace
 
 std::shared_ptr<BroadcastHashTable> buildHashTableWithTask(
@@ -178,6 +185,14 @@ std::shared_ptr<BroadcastHashTable> buildHashTableWithTask(
                       .build();
 
   std::shared_ptr<exec::Task> task;
+  // A failed parallel build can still own the QueryCtx that drops this cache key.
+  // Drain it before a retry can publish a new table under the same key.
+  SCOPE_FAIL {
+    if (task) {
+      task->requestAbort().wait();
+      resetTaskAndWait(task);
+    }
+  };
   if (numDrivers == 1) {
     task = exec::Task::create(
         queryCtx->queryId(), core::PlanFragment{joinNode}, 0, queryCtx, exec::Task::ExecutionMode::kSerial);
@@ -211,9 +226,7 @@ std::shared_ptr<BroadcastHashTable> buildHashTableWithTask(
   // Wait for the task to go, so that releasing the returned table releases the
   // QueryCtx and with it the cache entry.
   const auto taskId = task->taskId();
-  auto taskDeleted = task->taskDeletionFuture();
-  task.reset();
-  taskDeleted.wait();
+  resetTaskAndWait(task);
 
   auto* cache = exec::HashTableCache::instance();
   if (!cache->exist(cacheKey)) {

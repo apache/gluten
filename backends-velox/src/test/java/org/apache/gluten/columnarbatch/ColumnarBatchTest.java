@@ -17,18 +17,27 @@
 package org.apache.gluten.columnarbatch;
 
 import org.apache.gluten.backendsapi.BackendsApiManager;
+import org.apache.gluten.config.GlutenCoreConfig;
+import org.apache.gluten.exception.GlutenException;
 import org.apache.gluten.execution.RowToVeloxColumnarExec;
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
+import org.apache.gluten.memory.arrow.alloc.ManagedAllocationListener;
+import org.apache.gluten.runtime.Runtimes;
 import org.apache.gluten.test.VeloxBackendTestBase;
 import org.apache.gluten.utils.ArrowUtil;
 import org.apache.gluten.vectorized.ArrowColumnVectors;
+import org.apache.gluten.vectorized.ColumnarBatchSerializerJniWrapper;
 
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.spark.SparkEnv;
+import org.apache.spark.memory.GlobalOffHeapMemory;
+import org.apache.spark.memory.MemoryManager;
 import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow;
+import org.apache.spark.sql.execution.unsafe.JniUnsafeByteBuffer;
 import org.apache.spark.sql.internal.SQLConf;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
@@ -86,6 +95,85 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
           loaded.close();
           return null;
         });
+  }
+
+  @Test
+  public void testSerializationAllocator() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          try (ColumnarBatch batch = newArrowBatch("id int", 1, i -> new Object[] {i})) {
+            final String backend = BackendsApiManager.getBackendName();
+            final long handle =
+                ColumnarBatches.getNativeHandle(
+                    backend, VeloxColumnarBatches.ensureVeloxBatch(batch));
+            final ColumnarBatchSerializerJniWrapper jni =
+                ColumnarBatchSerializerJniWrapper.create(
+                    Runtimes.contextInstance(backend, "testSerializationAllocator"));
+            final BufferAllocator global = ArrowBufferAllocators.globalInstance();
+            final BufferAllocator broadcast = ArrowBufferAllocators.broadcastInstance();
+            final long globalBefore = global.getAllocatedMemory();
+            final long broadcastBefore = broadcast.getAllocatedMemory();
+
+            // global allocator
+            try (JniUnsafeByteBuffer buffer = jni.serialize(handle)) {
+              Assert.assertTrue(buffer.size() > 0);
+              Assert.assertTrue(global.getAllocatedMemory() >= globalBefore + buffer.size());
+              Assert.assertEquals(broadcastBefore, broadcast.getAllocatedMemory());
+            }
+            Assert.assertEquals(globalBefore, global.getAllocatedMemory());
+
+            // broadcast allocator
+            try (JniUnsafeByteBuffer buffer = jni.serialize(handle, broadcast)) {
+              Assert.assertTrue(buffer.size() > 0);
+              Assert.assertTrue(global.getAllocatedMemory() >= globalBefore + buffer.size());
+              Assert.assertTrue(broadcast.getAllocatedMemory() >= broadcastBefore + buffer.size());
+            }
+            Assert.assertEquals(globalBefore, global.getAllocatedMemory());
+            Assert.assertEquals(broadcastBefore, broadcast.getAllocatedMemory());
+
+            // broadcast allocator with serializeAll
+            try (JniUnsafeByteBuffer buffer = jni.serializeAll(new long[] {handle}, broadcast)) {
+              Assert.assertTrue(buffer.size() > 0);
+              Assert.assertTrue(global.getAllocatedMemory() >= globalBefore + buffer.size());
+              Assert.assertTrue(broadcast.getAllocatedMemory() >= broadcastBefore + buffer.size());
+            }
+            Assert.assertEquals(globalBefore, global.getAllocatedMemory());
+            Assert.assertEquals(broadcastBefore, broadcast.getAllocatedMemory());
+          }
+          return null;
+        });
+  }
+
+  @Test
+  public void testBroadcastAllocatorFallback() {
+    final MemoryManager mm = SparkEnv.get().memoryManager();
+    final long reservation = mm.maxOffHeapStorageMemory() - mm.offHeapStorageMemoryUsed();
+    final BufferAllocator global = ArrowBufferAllocators.globalInstance();
+    final BufferAllocator broadcast = ArrowBufferAllocators.broadcastInstance();
+    final long overhead =
+        SparkEnv.get()
+            .conf()
+            .getSizeAsBytes(GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES().key());
+    GlobalOffHeapMemory.acquire(reservation);
+    try {
+      final long baseline = GlobalOffHeapMemory.currentBytes();
+      final long globalBefore = global.getAllocatedMemory();
+      // A full block forces a new Spark storage request, so broadcast must fall back to Velox.
+      final long size = ManagedAllocationListener.BLOCK_SIZE;
+      try (JniUnsafeByteBuffer buffer = JniUnsafeByteBuffer.allocate(size, broadcast)) {
+        Assert.assertNotEquals(0L, buffer.address());
+        Assert.assertEquals(globalBefore, global.getAllocatedMemory());
+      }
+      // Request one byte more than the full overhead budget so the Velox fallback must fail.
+      final GlutenException error =
+          Assert.assertThrows(
+              GlutenException.class,
+              () -> JniUnsafeByteBuffer.allocate(overhead + 1, broadcast).close());
+      Assert.assertTrue(error.getMessage().contains("MEM_ALLOC_ERROR"));
+      Assert.assertEquals(baseline, GlobalOffHeapMemory.currentBytes());
+    } finally {
+      GlobalOffHeapMemory.release(reservation);
+    }
   }
 
   @Test

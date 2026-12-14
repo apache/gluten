@@ -121,6 +121,7 @@ VeloxMemoryManager* getDefaultMemoryManager();
 
 std::shared_ptr<facebook::velox::memory::MemoryPool> defaultLeafVeloxMemoryPool();
 
-std::shared_ptr<facebook::velox::memory::MemoryPool> broadcastLeafVeloxMemoryPool();
+// Backed by the same bounded process-wide allocator as Velox spill.
+const std::shared_ptr<facebook::velox::memory::MemoryPool>& broadcastOverheadLeafPool();
 
 } // namespace gluten

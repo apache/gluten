@@ -33,51 +33,18 @@
 namespace gluten {
 
 void JniHashTableContext::initialize(JNIEnv* env, JavaVM* javaVm) {
-  std::unique_lock lock(repaymentMutex_);
   vm_ = javaVm;
   const char* className = "org/apache/gluten/execution/VeloxBroadcastBuildSideCache";
   jniVeloxBroadcastBuildSideCache_ = createGlobalClassReferenceOrError(env, className);
   jniGet_ = getStaticMethodId(env, jniVeloxBroadcastBuildSideCache_, "get", "(Ljava/lang/String;)J");
   jniTaskCacheKey_ = getStaticMethodId(
       env, jniVeloxBroadcastBuildSideCache_, "taskCacheKey", "(Ljava/lang/String;)Ljava/lang/String;");
-  jniRepayStorageMemory_ = getStaticMethodId(env, jniVeloxBroadcastBuildSideCache_, "repayStorageMemory", "(J)V");
 }
 
 void JniHashTableContext::finalize(JNIEnv* env) {
-  std::unique_lock lock(repaymentMutex_);
-  vm_ = nullptr;
   if (jniVeloxBroadcastBuildSideCache_ != nullptr) {
     env->DeleteGlobalRef(jniVeloxBroadcastBuildSideCache_);
     jniVeloxBroadcastBuildSideCache_ = nullptr;
-  }
-}
-
-void JniHashTableContext::repayStorageMemory(ObjectHandle originalHandle) const noexcept {
-  try {
-    std::shared_lock lock(repaymentMutex_);
-    if (vm_ == nullptr) {
-      return;
-    }
-    JNIEnv* env;
-    attachCurrentThreadAsDaemonOrThrow(vm_, &env);
-    env->CallStaticVoidMethod(
-        jniVeloxBroadcastBuildSideCache_, jniRepayStorageMemory_, static_cast<jlong>(originalHandle));
-    checkException(env);
-  } catch (const std::exception& e) {
-    LOG(ERROR) << "Failed to repay storage for broadcast hash table " << originalHandle << ": " << e.what();
-  }
-}
-
-ObjectHandle BroadcastHashTable::saveNew(const std::shared_ptr<BroadcastHashTable>& table) {
-  const auto handle = getHashTableObjStore()->save(table);
-  table->tableWithPool_->originalHandle = handle;
-  return handle;
-}
-
-BroadcastHashTable::TableWithPool::~TableWithPool() {
-  if (originalHandle != kInvalidObjectHandle) {
-    table.reset();
-    JniHashTableContext::getInstance().repayStorageMemory(originalHandle);
   }
 }
 
@@ -264,14 +231,14 @@ void serializeHashTableTo(const BroadcastHashTable& hashTable, uint8_t* data, si
   HashTableSerializer::serializeTo<true>(hashTableTrue, data, size);
 }
 
-std::shared_ptr<BroadcastHashTable>
-deserializeHashTable(const uint8_t* data, size_t size, bool ignoreNullKeys, bool joinHasNullKeys) {
+std::shared_ptr<BroadcastHashTable> deserializeHashTable(
+    const uint8_t* data,
+    size_t size,
+    bool ignoreNullKeys,
+    bool joinHasNullKeys,
+    std::shared_ptr<facebook::velox::memory::MemoryPool> pool) {
   VELOX_CHECK_NOT_NULL(data, "Serialized data cannot be null");
   VELOX_CHECK_GT(size, 0, "Invalid data size");
-
-  // Broadcast hash tables are shared by multiple tasks, so use the backend's broadcast pool.
-  // Spark storage accounting is attempted after restoration.
-  auto pool = broadcastLeafVeloxMemoryPool();
 
   std::shared_ptr<facebook::velox::exec::BaseHashTable> hashTable;
   if (ignoreNullKeys) {
@@ -279,8 +246,7 @@ deserializeHashTable(const uint8_t* data, size_t size, bool ignoreNullKeys, bool
   } else {
     hashTable = HashTableSerializer::deserialize<false>(data, size, pool.get());
   }
-  const auto sizeInBytes = hashTable->allocatedBytes();
-  return std::make_shared<BroadcastHashTable>(std::move(hashTable), std::move(pool), joinHasNullKeys, sizeInBytes);
+  return std::make_shared<BroadcastHashTable>(std::move(hashTable), std::move(pool), joinHasNullKeys, 0);
 }
 
 } // namespace gluten

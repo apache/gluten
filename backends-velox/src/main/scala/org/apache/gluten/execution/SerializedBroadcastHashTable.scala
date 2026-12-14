@@ -16,6 +16,7 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.vectorized.HashJoinBuilder
 
 import org.apache.spark.sql.execution.joins.BuildSideRelation
@@ -118,12 +119,18 @@ object SerializedBroadcastHashTable {
       numRows: Long): SerializedBroadcastHashTable = {
     try {
       val serializedSize = HashJoinBuilder.serializedHashTableSizeDirect(hashTableHandle)
-      val byteBuffer = JniUnsafeByteBuffer.allocate(serializedSize)
-      HashJoinBuilder.serializeHashTableDirect(
-        hashTableHandle,
-        byteBuffer.address(),
-        byteBuffer.size())
-      val serializedData = byteBuffer.toUnsafeByteArray()
+      val byteBuffer =
+        JniUnsafeByteBuffer.allocate(serializedSize, ArrowBufferAllocators.broadcastInstance())
+      val serializedData =
+        try {
+          HashJoinBuilder.serializeHashTableDirect(
+            hashTableHandle,
+            byteBuffer.address(),
+            byteBuffer.size())
+          byteBuffer.toUnsafeByteArray()
+        } finally {
+          byteBuffer.close()
+        }
       val ignoreNullKeys = HashJoinBuilder
         .getHashTableIgnoreNullKeys(hashTableHandle)
       val joinHasNullKeys = HashJoinBuilder

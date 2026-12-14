@@ -19,9 +19,7 @@
 
 #include <folly/Executor.h>
 #include <jni.h>
-#include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include "memory/ColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
 #include "operators/hashjoin/BroadcastHashTable.h"
@@ -67,27 +65,21 @@ class JniHashTableContext {
   // attached to this process.
   std::optional<std::string> callJavaCacheKey(const std::string& hashTableId) const;
 
-  // Called when the last native owner releases the table. The JVM uses the original handle to
-  // look up and repay the bytes Spark granted.
-  void repayStorageMemory(ObjectHandle originalHandle) const noexcept;
-
  private:
   JniHashTableContext() : hashTableObjStore_(ObjectStore::create()) {}
 
   ~JniHashTableContext() {
-    // At process exit, any tables left in the store must not call back into the JVM.
-    std::unique_lock lock(repaymentMutex_);
-    vm_ = nullptr;
+    // Note: The destructor is called at program exit (after main() returns).
+    // By this time, JNI_OnUnload should have already been called, which invokes
+    // finalize() to clean up JNI global references while the JVM is still valid.
+    // The singleton itself (including hashTableObjStore_) will be destroyed here.
   }
 
-  // JNI teardown must wait for a last-probe repayment using the cached class.
-  mutable std::shared_mutex repaymentMutex_;
   JavaVM* vm_{nullptr};
   std::unique_ptr<ObjectStore> hashTableObjStore_;
   jclass jniVeloxBroadcastBuildSideCache_{nullptr};
   jmethodID jniGet_{nullptr};
   jmethodID jniTaskCacheKey_{nullptr};
-  jmethodID jniRepayStorageMemory_{nullptr};
 };
 
 // Builds the hash table by running Velox HashBuild in a dedicated task, see
@@ -132,8 +124,12 @@ size_t serializedHashTableSize(const BroadcastHashTable& hashTable);
 void serializeHashTableTo(const BroadcastHashTable& hashTable, uint8_t* data, size_t size);
 
 // Deserialize hash table from broadcast data with explicit ignoreNullKeys parameter
-std::shared_ptr<BroadcastHashTable>
-deserializeHashTable(const uint8_t* data, size_t size, bool ignoreNullKeys, bool joinHasNullKeys = false);
+std::shared_ptr<BroadcastHashTable> deserializeHashTable(
+    const uint8_t* data,
+    size_t size,
+    bool ignoreNullKeys,
+    bool joinHasNullKeys,
+    std::shared_ptr<facebook::velox::memory::MemoryPool> pool);
 
 // Initialize the JNI hash table context
 inline void initVeloxJniHashTable(JNIEnv* env, JavaVM* javaVm) {

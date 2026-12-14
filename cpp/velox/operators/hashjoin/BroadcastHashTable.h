@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <memory>
 
-#include "utils/ObjectStore.h"
 #include "velox/exec/HashTable.h"
 
 namespace gluten {
@@ -49,9 +48,9 @@ class BroadcastHashTable {
     return {tableWithPool_, tableWithPool_->table.get()};
   }
 
-  /// Records the handle of a newly built or restored table for JVM storage accounting.
-  /// Clones save a separate ObjectStore handle and share this original handle for repayment.
-  static ObjectHandle saveNew(const std::shared_ptr<BroadcastHashTable>& table);
+  const std::shared_ptr<facebook::velox::memory::MemoryPool>& pool() const {
+    return tableWithPool_->pool;
+  }
 
   bool joinHasNullKeys() const {
     return joinHasNullKeys_;
@@ -70,11 +69,22 @@ class BroadcastHashTable {
         std::shared_ptr<facebook::velox::exec::BaseHashTable> table)
         : pool(std::move(pool)), table(std::move(table)) {}
 
-    ~TableWithPool();
+    ~TableWithPool() {
+      table.reset();
+      // The managed root keeps unused capacity until its arbitrator returns it to Spark.
+      // The overhead allocator releases its bytes directly when the table is destroyed.
+      auto* root = pool->root();
+      if (auto* arbitrator = root->arbitrator()) {
+        try {
+          arbitrator->shrinkCapacity(root, 0);
+        } catch (const std::exception& e) {
+          LOG(ERROR) << "Failed to release broadcast table reservation: " << e.what();
+        }
+      }
+    }
 
     std::shared_ptr<facebook::velox::memory::MemoryPool> pool;
     std::shared_ptr<facebook::velox::exec::BaseHashTable> table;
-    ObjectHandle originalHandle{kInvalidObjectHandle};
   };
 
   const std::shared_ptr<void> owner_;

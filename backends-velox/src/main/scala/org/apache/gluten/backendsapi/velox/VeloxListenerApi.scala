@@ -28,6 +28,7 @@ import org.apache.gluten.extension.columnar.transition.Convention
 import org.apache.gluten.init.NativeBackendInitializer
 import org.apache.gluten.jni.{JniLibLoader, JniWorkspace}
 import org.apache.gluten.memory.{MemoryUsageRecorder, SimpleMemoryUsageRecorder}
+import org.apache.gluten.memory.arrow.alloc.{ArrowBufferAllocators, BroadcastAllocationManager}
 import org.apache.gluten.memory.listener.ReservationListener
 import org.apache.gluten.memory.memtarget.MemoryTarget
 import org.apache.gluten.monitor.VeloxMemoryProfiler
@@ -237,6 +238,8 @@ class VeloxListenerApi extends ListenerApi with Logging {
     NativeBackendInitializer
       .forBackend(VeloxBackend.BACKEND_NAME)
       .initialize(newGlobalOffHeapMemoryListener(), parseConf(conf, isDriver))
+
+    ArrowBufferAllocators.registerBroadcastAllocator(BroadcastAllocationManager.ALLOCATOR)
 
     // Inject backend-specific implementations to override spark classes.
     GlutenFormatFactory.register(new VeloxParquetWriterInjects)

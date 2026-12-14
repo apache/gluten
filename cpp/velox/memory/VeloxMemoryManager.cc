@@ -21,6 +21,7 @@
 #endif
 
 #include "compute/VeloxBackend.h"
+#include "jni/VeloxJavaException.h"
 
 #include "velox/common/memory/MallocAllocator.h"
 #include "velox/common/memory/MemoryPool.h"
@@ -168,7 +169,8 @@ class ListenableArbitrator : public velox::memory::MemoryArbitrator {
     auto reclaimedFreeBytes = shrinkPool(pool, 0);
     auto neededBytes = velox::bits::roundUp(bytes - reclaimedFreeBytes, memoryPoolTransferCapacity_);
     try {
-      listener_->allocationChanged(neededBytes);
+      // Keep the Spark exception type when a Velox driver annotates an operator failure.
+      wrapJavaException([&] { listener_->allocationChanged(neededBytes); });
     } catch (const std::exception&) {
       VLOG(2) << "ListenableArbitrator growCapacityInternal failed, stacktrace: "
               << velox::process::StackTrace().toString();
@@ -252,6 +254,19 @@ VeloxMemoryManager::VeloxMemoryManager(
 }
 
 namespace {
+std::shared_ptr<velox::memory::MemoryPool> createBroadcastOverheadLeafPool() {
+  if (!velox::memory::MemoryManager::testInstance()) {
+    VELOX_MEM_ALLOC_ERROR("The shared memory pool has not been initialized");
+  }
+  auto* manager = velox::memory::MemoryManager::getInstance();
+  if (manager->capacity() <= 0 || manager->capacity() == velox::memory::kMaxMemory) {
+    VELOX_MEM_ALLOC_ERROR("Broadcast fallback requires a finite Spark memory overhead budget");
+  }
+  auto root =
+      manager->addRootPool("broadcast_overhead", velox::memory::kMaxMemory, velox::memory::MemoryReclaimer::create());
+  return root->addLeafChild("broadcast_buffers");
+}
+
 MemoryUsageStats collectVeloxMemoryUsageStats(const velox::memory::MemoryPool* pool) {
   MemoryUsageStats stats;
   stats.set_current(pool->usedBytes());
@@ -459,8 +474,9 @@ std::shared_ptr<velox::memory::MemoryPool> defaultLeafVeloxMemoryPool() {
   return getDefaultMemoryManager()->getLeafMemoryPool();
 }
 
-std::shared_ptr<velox::memory::MemoryPool> broadcastLeafVeloxMemoryPool() {
-  return VeloxBackend::get()->getBroadcastMemoryManager()->getLeafMemoryPool();
+const std::shared_ptr<velox::memory::MemoryPool>& broadcastOverheadLeafPool() {
+  static const auto leaf = createBroadcastOverheadLeafPool();
+  return leaf;
 }
 
 } // namespace gluten

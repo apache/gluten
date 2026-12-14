@@ -17,9 +17,9 @@
 
 #include "jni/JniHashTable.h"
 #include "compute/VeloxBackend.h"
+#include "config/GlutenConfig.h"
 #include "operators/hashjoin/HashTableTaskBuilder.h"
 #include "tests/utils/TestAllocationListener.h"
-#include "tests/utils/TestJniEnvironment.h"
 #include "velox/exec/HashTableCache.h"
 
 #include <gtest/gtest.h>
@@ -55,81 +55,61 @@ TEST_F(JniHashTableTest, callJavaGetReportsUnreachableCacheWithoutJvm) {
 class BroadcastHashTableStorageTest : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
-    auto listener = std::make_unique<TestAllocationListener>();
-    listener->updateLimit(0);
-    listener->setThrowIfOOM(true);
-    VeloxBackend::create(std::move(listener), {});
+    VeloxBackend::create(
+        std::make_unique<TestAllocationListener>(), {{kSparkOverheadMemory, std::to_string(16 << 20)}});
   }
 
   static void TearDownTestSuite() {
     VeloxBackend::get()->tearDown();
   }
 
-  void SetUp() override {
-    repaidHandles.clear();
-    functions.CallStaticVoidMethodV = [](JNIEnv*, jclass, jmethodID, va_list args) {
-      repaidHandles.push_back(va_arg(args, jlong));
-    };
-    jni.env()->functions = &functions;
-    jni.workerEnv()->functions = &functions;
-    JavaVM* vm;
-    ASSERT_EQ(jni.env()->GetJavaVM(&vm), JNI_OK);
-    initVeloxJniHashTable(jni.env(), vm);
-  }
-
-  void TearDown() override {
-    finalizeVeloxJniHashTable(jni.env());
-  }
-
-  TestJniEnvironment jni;
-  JNINativeInterface_ functions = *jni.env()->functions;
-  static inline std::vector<jlong> repaidHandles;
-
-  std::shared_ptr<BroadcastHashTable> buildTable(const std::string& key) {
+  std::shared_ptr<BroadcastHashTable> buildTable(
+      const std::string& key,
+      const std::shared_ptr<facebook::velox::memory::MemoryPool>& pool = defaultLeafVeloxMemoryPool(),
+      folly::Executor* executor = nullptr) {
     using namespace facebook::velox;
     HashTableTaskBuildSpec spec;
     spec.joinType = core::JoinType::kInner;
     spec.buildType = ROW({"key"}, {BIGINT()});
     spec.joinKeys = {"key"};
-    auto pool = broadcastLeafVeloxMemoryPool();
-    auto input = BaseVector::create<RowVector>(spec.buildType, 1, pool.get());
+    auto input = BaseVector::create<RowVector>(spec.buildType, 1, broadcastOverheadLeafPool().get());
     input->childAt(0)->asFlatVector<int64_t>()->set(0, 42);
+    // Allocate the empty probe from the input pool so the first build fails inside HashBuild.
     return buildHashTableWithTask(
-        key,
-        spec,
-        {input},
-        1,
-        nullptr,
-        VeloxBackend::get()->getBroadcastMemoryManager()->getAggregateMemoryPool(),
-        pool.get());
-  }
-
-  std::vector<uint8_t> serializedTable() {
-    auto table = buildTable("serialize");
-    std::vector<uint8_t> data(serializedHashTableSize(*table));
-    serializeHashTableTo(*table, data.data(), data.size());
-    return data;
+        key, spec, {input}, executor ? 2 : 1, executor, pool->root()->shared_from_this(), input->pool());
   }
 };
 
-TEST_F(BroadcastHashTableStorageTest, restoreUsesBroadcastPool) {
-  auto data = serializedTable();
-  auto pool = broadcastLeafVeloxMemoryPool();
-  const auto usedBefore = pool->usedBytes();
-  auto table = deserializeHashTable(data.data(), data.size(), true, false);
-  EXPECT_GT(table->memoryUsage(), 0);
-  EXPECT_GT(pool->usedBytes(), usedBefore);
-  table.reset();
-  EXPECT_EQ(pool->usedBytes(), usedBefore);
+TEST_F(BroadcastHashTableStorageTest, retryParallelBuildWithSameCacheKey) {
+  auto* listener = static_cast<TestAllocationListener*>(getDefaultMemoryManager()->getListener());
+  listener->updateLimit(0);
+  listener->setThrowIfOOM(true);
+  folly::CPUThreadPoolExecutor executor(2);
+  const std::string key = "parallel-retry";
+  EXPECT_THROW(buildTable(key, defaultLeafVeloxMemoryPool(), &executor), facebook::velox::VeloxException);
+  auto retry = buildTable(key, broadcastOverheadLeafPool(), &executor);
+  EXPECT_EQ(retry->hashTable()->numDistinct(), 1);
+  EXPECT_TRUE(facebook::velox::exec::HashTableCache::instance()->exist(key));
+  EXPECT_EQ(listener->currentBytes(), 0);
+  listener->reset();
 }
 
-TEST_F(BroadcastHashTableStorageTest, failedRestoreFreesMemory) {
-  auto data = serializedTable();
-  auto pool = broadcastLeafVeloxMemoryPool();
+TEST_F(BroadcastHashTableStorageTest, restoreSharesSpillCapacity) {
+  auto source = buildTable("serialize");
+  std::vector<uint8_t> data(serializedHashTableSize(*source));
+  serializeHashTableTo(*source, data.data(), data.size());
+  auto pool = broadcastOverheadLeafPool();
+  auto* spill = facebook::velox::memory::MemoryManager::getInstance()->spillPool();
+  const int64_t bytes = 8 << 20;
+  auto* dataInFlight = spill->allocate(bytes);
+  EXPECT_THROW(pool->allocate(bytes), facebook::velox::VeloxException);
+  spill->free(dataInFlight, bytes);
+  auto* buffer = pool->allocate(bytes);
+  pool->free(buffer, bytes);
   const auto usedBefore = pool->usedBytes();
-  // Add an extra byte to trigger a failure after the table has been allocated.
-  data.push_back(0);
-  EXPECT_THROW(deserializeHashTable(data.data(), data.size(), true, false), std::exception);
+  auto table = deserializeHashTable(data.data(), data.size(), true, false, pool);
+  EXPECT_GT(pool->usedBytes(), usedBefore);
+  table.reset();
   EXPECT_EQ(pool->usedBytes(), usedBefore);
 }
 
@@ -137,19 +117,18 @@ TEST_F(BroadcastHashTableStorageTest, lastProbeRepaysStorage) {
   using namespace facebook::velox;
   const std::string key = "probe-reservation";
   auto table = buildTable(key);
-  const auto handle = BroadcastHashTable::saveNew(table);
+  auto* listener = getDefaultMemoryManager()->getListener();
 
   auto ctx = core::QueryCtx::create();
   auto future = ContinueFuture::makeEmpty();
   auto probe = exec::HashTableCache::instance()->get(key, "probe", ctx.get(), &future)->table;
   ASSERT_NE(probe, nullptr);
-  ObjectStore::release(handle);
   table.reset();
   EXPECT_FALSE(exec::HashTableCache::instance()->exist(key));
-  EXPECT_TRUE(repaidHandles.empty());
+  EXPECT_GT(listener->currentBytes(), 0);
   EXPECT_EQ(probe->rows()->numRows(), 1);
-  std::thread([probe = std::move(probe)]() mutable { probe.reset(); }).join();
-  EXPECT_EQ(repaidHandles, std::vector<jlong>{handle});
+  probe.reset();
+  EXPECT_EQ(listener->currentBytes(), 0);
 }
 
 } // namespace gluten
