@@ -19,6 +19,7 @@ package org.apache.gluten.velox;
 import org.apache.gluten.streaming.api.operators.GlutenStreamSource;
 import org.apache.gluten.table.runtime.config.VeloxConnectorConfig;
 
+import io.github.zhztheplayer.velox4j.connector.PulsarTableHandle;
 import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
 import io.github.zhztheplayer.velox4j.plan.EmptyNode;
 import io.github.zhztheplayer.velox4j.plan.PlanNode;
@@ -148,9 +149,25 @@ class PulsarSourceSinkFactoryTest {
         .isSameAs(watermarkPushDownSpec);
   }
 
+  @Test
+  void forwardsJsonIgnoreParseErrors() {
+    PlanNode scan =
+        buildScanNode(
+            Optional.empty(), Map.of("format", "json", "json.ignore-parse-errors", "true"));
+
+    PulsarTableHandle handle = (PulsarTableHandle) ((TableScanNode) scan).getTableHandle();
+    assertThat(handle.getTableParameters()).containsEntry("json.ignore-parse-errors", "true");
+  }
+
   private PlanNode buildScanNode(Optional<WatermarkPushDownSpec> watermarkPushDownSpec) {
+    return buildScanNode(watermarkPushDownSpec, Map.of());
+  }
+
+  private PlanNode buildScanNode(
+      Optional<WatermarkPushDownSpec> watermarkPushDownSpec, Map<String, String> tableOptions) {
     Map<String, Object> parameters = new HashMap<>();
     parameters.put(ScanTableSource.class.getName(), null);
+    parameters.put(JsonSourceOptions.TABLE_OPTIONS_KEY, tableOptions);
     parameters.put("checkpoint.enabled", false);
     parameters.put("watermarkPushDownSpec", watermarkPushDownSpec);
     LegacySourceTransformation<RowData> transformation =

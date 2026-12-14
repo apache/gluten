@@ -18,6 +18,7 @@ package org.apache.gluten.velox;
 
 import org.apache.gluten.streaming.api.operators.GlutenStreamSource;
 
+import io.github.zhztheplayer.velox4j.connector.KafkaTableHandle;
 import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
 import io.github.zhztheplayer.velox4j.plan.EmptyNode;
 import io.github.zhztheplayer.velox4j.plan.PlanNode;
@@ -37,8 +38,10 @@ import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.api.connector.source.SourceSplit;
 import org.apache.flink.api.connector.source.SplitEnumerator;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.core.io.InputStatus;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
+import org.apache.flink.formats.json.JsonFormatFactory;
 import org.apache.flink.streaming.api.transformations.LegacySourceTransformation;
 import org.apache.flink.streaming.api.transformations.SourceTransformation;
 import org.apache.flink.streaming.connectors.kafka.config.BoundedMode;
@@ -88,14 +91,35 @@ public class KafkaSourceSinkFactoryTest {
         .isSameAs(watermarkPushDownSpec);
   }
 
+  @Test
+  public void testForwardsValueJsonIgnoreParseErrors() {
+    PlanNode scan =
+        buildScanNode(
+            Optional.empty(),
+            new JsonFormatFactory().createDecodingFormat(null, new Configuration()),
+            Map.of("value.format", "json", "value.json.ignore-parse-errors", "true"));
+
+    KafkaTableHandle handle = (KafkaTableHandle) ((TableScanNode) scan).getTableHandle();
+    assertThat(handle.getTableParameters()).containsEntry("json.ignore-parse-errors", "true");
+  }
+
   private PlanNode buildScanNode(Optional<WatermarkPushDownSpec> watermarkPushDownSpec) {
+    return buildScanNode(watermarkPushDownSpec, new TestDecodingFormat(), Map.of());
+  }
+
+  private PlanNode buildScanNode(
+      Optional<WatermarkPushDownSpec> watermarkPushDownSpec,
+      DecodingFormat<DeserializationSchema<RowData>> decodingFormat,
+      Map<String, String> tableOptions) {
     LegacySourceTransformation<RowData> transformation =
         (LegacySourceTransformation<RowData>)
             factory.buildVeloxSource(
                 createSourceTransformation(),
                 Map.of(
                     ScanTableSource.class.getName(),
-                    createKafkaDynamicSource(),
+                    createKafkaDynamicSource(decodingFormat),
+                    JsonSourceOptions.TABLE_OPTIONS_KEY,
+                    tableOptions,
                     "checkpoint.enabled",
                     false,
                     "watermarkPushDownSpec",
@@ -120,7 +144,8 @@ public class KafkaSourceSinkFactoryTest {
         1);
   }
 
-  private static KafkaDynamicSource createKafkaDynamicSource() {
+  private static KafkaDynamicSource createKafkaDynamicSource(
+      DecodingFormat<DeserializationSchema<RowData>> decodingFormat) {
     Properties properties = new Properties();
     properties.setProperty("bootstrap.servers", "localhost:9092");
     properties.setProperty("group.id", "test-group");
@@ -130,7 +155,7 @@ public class KafkaSourceSinkFactoryTest {
         DataTypes.ROW(
             DataTypes.FIELD("id", DataTypes.INT()), DataTypes.FIELD("name", DataTypes.STRING())),
         null,
-        new TestDecodingFormat(),
+        decodingFormat,
         new int[0],
         new int[] {0, 1},
         null,
