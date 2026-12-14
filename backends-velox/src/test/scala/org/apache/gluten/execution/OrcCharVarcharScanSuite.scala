@@ -37,7 +37,15 @@ class OrcCharVarcharScanSuite extends VeloxWholeStageTransformerSuite {
     val batch = schema.createRowBatch()
     val ids = batch.cols(0).asInstanceOf[LongColumnVector]
     val values = batch.cols(1).asInstanceOf[BytesColumnVector]
-    val rows = Seq(null, "", "a", "a ", " leading", "中文", "😀", "1234567890123456")
+    val rows = Seq(
+      null,
+      "",
+      "a",
+      "a ",
+      " leading",
+      Seq(0x4e2d, 0x6587).map(_.toChar).mkString,
+      new String(Character.toChars(0x1f600)),
+      "1234567890123456")
     rows.zipWithIndex.foreach {
       case (value, i) =>
         ids.vector(i) = i
