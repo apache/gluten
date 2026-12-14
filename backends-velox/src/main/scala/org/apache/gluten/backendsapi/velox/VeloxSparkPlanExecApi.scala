@@ -1338,16 +1338,37 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         ExpressionNames.TO_JSON,
         ToJsonRestrictions.NOT_SUPPORT_ESCAPED_FIELD_NAMES)
     }
-    if (
-      needsFieldRename && SQLConf.get.getConfString(
-        "spark.gluten.sql.columnar.backend.velox.cast_match_struct_by_name",
-        "false").toBoolean
-    ) {
-      GlutenExceptionUtil.throwsNotFullySupported(
-        ExpressionNames.TO_JSON,
-        ToJsonRestrictions.NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST)
+    val input = if (needsFieldRename) {
+      val conf = SQLConf.get
+      val castByName = conf.getConfString(
+        VeloxToJsonInputTransformer.CAST_MATCH_STRUCT_BY_NAME,
+        "false")
+      if (!VeloxToJsonInputTransformer.parseFollyBoolean(castByName).contains(false)) {
+        GlutenExceptionUtil.throwsNotFullySupported(
+          ExpressionNames.TO_JSON,
+          ToJsonRestrictions.NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST)
+      }
+      val ignoreNullFields = conf.getConf(SQLConf.JSON_GENERATOR_IGNORE_NULL_FIELDS)
+      val nativeIgnoreNullFields = conf.getConfString(
+        VeloxToJsonInputTransformer.JSON_IGNORE_NULL_FIELDS,
+        ignoreNullFields.toString)
+      if (
+        !VeloxToJsonInputTransformer.parseFollyBoolean(nativeIgnoreNullFields).contains(
+          ignoreNullFields)
+      ) {
+        GlutenExceptionUtil.throwsNotFullySupported(
+          ExpressionNames.TO_JSON,
+          ToJsonRestrictions.NOT_SUPPORT_RENAME_WITH_DIFFERENT_NULL_HANDLING)
+      }
+      if (!VeloxToJsonInputTransformer.supportsSchemaForRename(child.dataType)) {
+        GlutenExceptionUtil.throwsNotFullySupported(
+          ExpressionNames.TO_JSON,
+          ToJsonRestrictions.NOT_SUPPORT_RENAME_FOR_SCHEMA)
+      }
+      VeloxToJsonInputTransformer(child)
+    } else {
+      child
     }
-    val input = if (needsFieldRename) VeloxToJsonInputTransformer(child) else child
     ToJsonTransformer(substraitExprName, input, expr)
   }
 

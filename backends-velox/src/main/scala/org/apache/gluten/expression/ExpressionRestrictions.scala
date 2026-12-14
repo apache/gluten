@@ -56,7 +56,15 @@ object ToJsonRestrictions extends ExpressionRestrictions {
     s"${ExpressionNames.TO_JSON} with struct field names requiring JSON escaping is not supported"
 
   val NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST: String =
-    s"${ExpressionNames.TO_JSON} cannot restore struct field names with name-based casts enabled"
+    s"${ExpressionNames.TO_JSON} needs positional struct casts to restore struct field names"
+
+  val NOT_SUPPORT_RENAME_WITH_DIFFERENT_NULL_HANDLING: String =
+    s"${ExpressionNames.TO_JSON} needs the same ignoreNullFields setting in Spark and Velox" +
+      " to restore struct field names"
+
+  val NOT_SUPPORT_RENAME_FOR_SCHEMA: String =
+    s"${ExpressionNames.TO_JSON} restores struct field names only for schemas with boolean," +
+      " integral or null values, boolean or integral map keys, and no existence defaults"
 
   override val functionName: String = ExpressionNames.TO_JSON
 
@@ -64,7 +72,10 @@ object ToJsonRestrictions extends ExpressionRestrictions {
     Array(
       NOT_SUPPORT_WITH_OPTIONS,
       NOT_SUPPORT_ESCAPED_FIELD_NAMES,
-      NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST)
+      NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST,
+      NOT_SUPPORT_RENAME_WITH_DIFFERENT_NULL_HANDLING,
+      NOT_SUPPORT_RENAME_FOR_SCHEMA
+    )
 }
 
 object Unbase64Restrictions extends ExpressionRestrictions {

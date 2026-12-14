@@ -23,7 +23,7 @@ import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression._
 
 import org.apache.spark.sql.catalyst.expressions._
-import org.apache.spark.sql.types.{ArrayType, DataType, IntegerType, LongType, MapType, StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{ArrayType, BooleanType, ByteType, DataType, IntegerType, LongType, MapType, NullType, ShortType, StructType, TimestampNTZType, TimestampType}
 
 import java.lang.{Integer => JInteger}
 import java.util.{ArrayList => JArrayList}
@@ -55,6 +55,47 @@ case class VeloxToJsonInputTransformer(child: ExpressionTransformer)
 }
 
 object VeloxToJsonInputTransformer {
+  val CAST_MATCH_STRUCT_BY_NAME: String =
+    "spark.gluten.sql.columnar.backend.velox.cast_match_struct_by_name"
+  val JSON_IGNORE_NULL_FIELDS: String =
+    "spark.gluten.sql.columnar.backend.velox.spark.json_ignore_null_fields"
+
+  // The raw settings are forwarded to Velox and parsed there by Folly. Recognize its boolean
+  // spellings here so validation can fall back on unknown values without changing forwarding.
+  private val FalseValues = """(?i)[ \t-\r]*(?:0+|false|f|no|n|off)[ \t-\r]*""".r
+  private val TrueValues = """(?i)[ \t-\r]*(?:0*1|true|t|yes|y|on)[ \t-\r]*""".r
+
+  def parseFollyBoolean(value: String): Option[Boolean] = {
+    if (FalseValues.pattern.matcher(value).matches()) {
+      Some(false)
+    } else if (TrueValues.pattern.matcher(value).matches()) {
+      Some(true)
+    } else {
+      None
+    }
+  }
+
+  // Only widen offload to schemas whose JSON representation is safe to preserve by position.
+  // In particular, Velox serializes decimals, malformed UTF-8, existence defaults and complex
+  // map keys differently from Spark. This does not change the existing no-rename path.
+  def supportsSchemaForRename(dataType: DataType): Boolean = dataType match {
+    case struct: StructType =>
+      struct.forall {
+        field =>
+          !field.metadata.contains("EXISTS_DEFAULT") && supportsSchemaForRename(field.dataType)
+      }
+    case ArrayType(elementType, _) => supportsSchemaForRename(elementType)
+    case MapType(keyType, valueType, _) =>
+      isSupportedScalar(keyType) && supportsSchemaForRename(valueType)
+    case NullType => true
+    case other => isSupportedScalar(other)
+  }
+
+  private def isSupportedScalar(dataType: DataType): Boolean = dataType match {
+    case BooleanType | ByteType | ShortType | IntegerType | LongType => true
+    case _ => false
+  }
+
   def hasFieldName(dataType: DataType)(matches: String => Boolean): Boolean = dataType match {
     case struct: StructType =>
       struct.exists(field => matches(field.name) || hasFieldName(field.dataType)(matches))
