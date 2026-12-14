@@ -27,7 +27,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal, StringSplit}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -35,6 +35,8 @@ import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.SimpleExtensionDeclaration
+
+import java.util.regex.{Pattern, PatternSyntaxException}
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -45,6 +47,8 @@ class VeloxValidatorApi extends ValidatorApi {
   /** For velox backend, key validation is on native side. */
   override def doExprValidate(substraitExprName: String, expr: Expression): Boolean = {
     expr match {
+      case split: StringSplit =>
+        supportsSplitPattern(split.regex)
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
@@ -254,6 +258,27 @@ object VeloxValidatorApi {
         case _ => false
       }
     }
+  }
+
+  private def supportsSplitPattern(regex: Expression): Boolean = regex match {
+    case Literal(value: UTF8String, _) if value.numBytes() > 0 =>
+      try {
+        val pattern = Pattern.compile(value.toString)
+        !Seq("", "a b").exists(hasEmptyMatch(pattern, _))
+      } catch {
+        case _: PatternSyntaxException => false
+      }
+    case _ => true
+  }
+
+  // Velox splits at zero-length matches, such as those of a* or \b, differently from Spark.
+  private def hasEmptyMatch(pattern: Pattern, input: String): Boolean = {
+    val matcher = pattern.matcher(input)
+    var empty = false
+    while (!empty && matcher.find()) {
+      empty = matcher.start() == matcher.end()
+    }
+    empty
   }
 
   private def isPrimitiveType(dataType: DataType): Boolean = {
