@@ -16,10 +16,11 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.GlutenIcebergConfig
+import org.apache.gluten.config.{GlutenConfig, GlutenIcebergConfig}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.expressions.{DynamicPruningExpression, Literal}
 import org.apache.spark.sql.execution.QueryExecution
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.util.QueryExecutionListener
@@ -284,6 +285,48 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
               }
               checkLengthAndPlan(df, 7)
             }
+        }
+      }
+    }
+  }
+
+  test("iceberg bucketed join with a runtime filter that removes every partition") {
+    withTable("spj_items", "spj_purchases") {
+      spark.sql("create table spj_items(id int, price double) using iceberg partitioned by (id)")
+      spark.sql("insert into spj_items values (1, 40.0), (1, 41.0), (2, 10.0), (3, 15.5)")
+      spark.sql(
+        "create table spj_purchases(item_id int, price double) using iceberg " +
+          "partitioned by (item_id)")
+      spark.sql("insert into spj_purchases values (1, 42.0), (1, 44.0), (2, 11.0), (3, 19.5)")
+      for {
+        pushDownValues <- Seq("true", "false")
+        partiallyClustered <- Seq("true", "false")
+      } {
+        withSQLConf(
+          "spark.sql.sources.v2.bucketing.enabled" -> "true",
+          "spark.sql.requireAllClusterKeysForCoPartition" -> "false",
+          "spark.sql.adaptive.enabled" -> "false",
+          "spark.sql.iceberg.planning.preserve-data-grouping" -> "true",
+          "spark.sql.autoBroadcastJoinThreshold" -> "-1",
+          "spark.sql.optimizer.dynamicPartitionPruning.enabled" -> "true",
+          "spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly" -> "false",
+          "spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio" -> "10",
+          "spark.sql.sources.v2.bucketing.pushPartValues.enabled" -> pushDownValues,
+          "spark.sql.sources.v2.bucketing.partiallyClusteredDistribution.enabled" ->
+            partiallyClustered
+        ) {
+          // No item is priced over 50, so dynamic filtering removes every purchases partition.
+          val df = spark.sql(
+            "select p.price from spj_items i, spj_purchases p " +
+              "where i.id = p.item_id and i.price > 50.0")
+          assert(df.collect().isEmpty)
+          // The purchases scan is offloaded, key grouped and dynamically filtered.
+          assert(getExecutedPlan(df).exists {
+            case s: IcebergScanTransformer =>
+              s.getKeyGroupPartitioning.isDefined &&
+              s.runtimeFilters.exists(_ != DynamicPruningExpression(Literal.TrueLiteral))
+            case _ => false
+          })
         }
       }
     }
@@ -626,6 +669,44 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
     }
   }
 
+  test("iceberg scan with no data files") {
+    withTable("iceberg_empty", "iceberg_empty_orc", "iceberg_empty_avro", "iceberg_pruned") {
+      spark.sql("create table iceberg_empty (id int, name string) using iceberg")
+      runQueryAndCompare("select * from iceberg_empty") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
+
+      // The default write format doesn't matter when there is nothing to read; scans that plan
+      // files still validate their real format.
+      Seq("orc", "avro").foreach {
+        format =>
+          spark.sql(s"""
+                       |create table iceberg_empty_$format (id int) using iceberg
+                       | tblproperties ('write.format.default' = '$format')
+                       |""".stripMargin)
+          runQueryAndCompare(s"select * from iceberg_empty_$format") {
+            checkGlutenPlan[IcebergScanTransformer]
+          }
+      }
+      spark.sql("insert into iceberg_empty_avro values (1)")
+      runQueryAndCompare("select * from iceberg_empty_avro", noFallBack = false) {
+        df => checkGlutenPlanCount[IcebergScanTransformer](df, 0)
+      }
+
+      spark.sql("""
+                  |create table iceberg_pruned (id int, name string)
+                  | using iceberg partitioned by (name)
+                  |""".stripMargin)
+      spark.sql("""insert into iceberg_pruned values (1, "v1"), (2, "v2")""")
+      runQueryAndCompare("select * from iceberg_pruned where name = 'v3'") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
+      runQueryAndCompare("select true from iceberg_pruned where id > 100 limit 1") {
+        checkGlutenPlan[IcebergScanTransformer]
+      }
+    }
+  }
+
   test("iceberg read mor table - delete and update") {
     withTable("iceberg_mor_tb") {
       spark.sql("""
@@ -893,6 +974,33 @@ abstract class IcebergSuite extends WholeStageTransformerSuite {
             checkGlutenPlan[FileSourceScanExecTransformer](parquetDf)
             assert(parquetDf.count() == 5)
           }
+      }
+    }
+  }
+
+  test("iceberg input_file_name with special characters in column name") {
+    withTable("iceberg_input_file_special") {
+      spark.sql("""
+                  |CREATE TABLE iceberg_input_file_special (id INT, `my/data` STRING)
+                  |USING iceberg
+                  |""".stripMargin)
+      spark.sql("INSERT INTO iceberg_input_file_special VALUES (1, 'a'), (2, 'b')")
+      for {
+        projectEnabled <- Seq("true", "false")
+        query <- Seq(
+          "SELECT input_file_name() AS f, `my/data` FROM iceberg_input_file_special",
+          "SELECT `my/data` FROM iceberg_input_file_special " +
+            "WHERE input_file_name() LIKE '%.parquet'",
+          // input_file_name() at two levels: the scan outputs one input_file_name column.
+          "SELECT input_file_name() AS f, `my/data` FROM iceberg_input_file_special " +
+            "WHERE input_file_name() LIKE '%.parquet'",
+          "SELECT concat(f, input_file_name()) AS g, `my/data` FROM " +
+            "(SELECT input_file_name() AS f, `my/data` FROM iceberg_input_file_special)"
+        )
+      } {
+        withSQLConf(GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> projectEnabled) {
+          checkGlutenPlan[IcebergScanTransformer](runAndCompare(query))
+        }
       }
     }
   }

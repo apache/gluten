@@ -54,4 +54,11 @@ facebook::velox::exec::ExprPtr RowConstructorWithNullCallToSpecialForm::construc
       type, std::move(compiledChildren), function, metadata, name, trackCpuUsage);
 }
 
+// Calls run the registered vector function of the same name, so its metadata describes them.
+facebook::velox::exec::VectorFunctionMetadata RowConstructorWithNullCallToSpecialForm::metadata() const {
+  const auto metadata = facebook::velox::exec::getVectorFunctionMetadata(rowFunctionName);
+  VELOX_CHECK(metadata.has_value(), "Vector function is not registered: {}", rowFunctionName);
+  return metadata.value();
+}
+
 } // namespace gluten

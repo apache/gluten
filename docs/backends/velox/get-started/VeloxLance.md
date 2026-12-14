@@ -33,12 +33,13 @@ Enable the `lance` profile alongside the Velox backend:
 mvn clean package -Pbackends-velox -Pspark-3.5 -Plance -DskipTests
 ```
 
-The read-only offload is entirely Velox-specific, so it lives under `backends-velox/src-lance`
-(mirroring `backends-velox/src-iceberg`) rather than in a top-level module. Add `-Plance-test` to
-also compile and run the Lance test suite:
+The code is split in two. The `gluten-lance` module holds the parts that do not depend on
+Velox, such as the scan and its offload rule. `backends-velox/src-lance` registers them
+with the Velox backend and holds the tests that run them on Velox. Add `-Plance-test` to also
+compile and run the Lance tests:
 
 ```
-mvn test -pl backends-velox -Pbackends-velox -Pspark-3.5 -Plance -Plance-test \
+./build/mvn test -pl gluten-lance,backends-velox -am -Pbackends-velox -Pspark-3.5 -Plance -Plance-test \
   -Dtest=none -DwildcardSuites=org.apache.gluten.execution.VeloxLanceSuite
 ```
 
@@ -72,8 +73,13 @@ non-offloadable scan is detected before execution rather than failing inside Vel
 
 ## Configuration
 
-Catalog and read options are transparent to Gluten; configure lance-spark as usual. The offload
-engages automatically whenever lance-spark is present on the classpath.
+Catalog and read options are transparent to Gluten; configure lance-spark as usual.
+
+### Gluten Options
+
+| Gluten option | Default | Description |
+| --- | --- | --- |
+| spark.gluten.sql.columnar.lance.enableNativeRead | true | Enable offloading Lance scans to the native backend. When disabled, Lance scans fall back to vanilla Spark while scans of other formats stay offloaded. |
 
 ## Limitations
 

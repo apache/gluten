@@ -24,7 +24,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.utils.FileIndexUtil
 
 import org.apache.spark.Partition
-import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.catalyst.{FileSourceOptions, InternalRow}
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.catalyst.plans.physical.UnknownPartitioning
@@ -157,6 +157,11 @@ abstract class BatchScanExecTransformerBase(
     }
   }
 
+  override protected def ignoreCorruptFiles: Boolean = scan match {
+    case _: ParquetScan | _: OrcScan => new FileSourceOptions(getReadOptions).ignoreCorruptFiles
+    case _ => false
+  }
+
   override def getRootPathsInternal: Seq[String] = {
     scan match {
       case fileScan: FileScan =>
@@ -170,6 +175,15 @@ abstract class BatchScanExecTransformerBase(
   override def doValidateInternal(): ValidationResult = {
     if (!supportsBatchScan(scan)) {
       return ValidationResult.failed(s"Unsupported scan $scan")
+    }
+
+    scan match {
+      case fileScan: FileScan =>
+        val defaultsValidation = validateExistenceDefaults(fileScan.readDataSchema)
+        if (!defaultsValidation.ok()) {
+          return defaultsValidation
+        }
+      case _ =>
     }
 
     if (pushedAggregate.nonEmpty) {

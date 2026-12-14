@@ -23,10 +23,12 @@
 #include "shuffle/Utils.h"
 #include "utils/Timer.h"
 
+#include <arrow/util/io_util.h>
 #include <fcntl.h>
 #include <glog/logging.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #include <filesystem>
 #include <random>
 #include <thread>
@@ -37,6 +39,10 @@ namespace {
 arrow::Result<std::shared_ptr<arrow::io::OutputStream>> openFile(const std::string& file, int64_t bufferSize) {
   std::shared_ptr<arrow::io::FileOutputStream> out;
   const auto fd = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0000);
+  if (fd < 0) {
+    const auto error = errno;
+    return arrow::internal::IOErrorFromErrno(error, "Failed to open shuffle file '", file, "'");
+  }
   // Set the shuffle file permissions to 0644 to keep it consistent with the permissions of
   // the built-in shuffler manager in Spark.
   fchmod(fd, 0644);
