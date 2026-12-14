@@ -113,9 +113,13 @@ Gluten's.
 - Byte type causes fallback to vanilla spark
 
 ### Utilizing Map Type as Hash Keys in ColumnarShuffleExchange
-Spark's `spark.sql.legacy.allowHashOnMapType` configuration controls whether hashing is allowed on map-type keys.
-Gluten enables this configuration when creating `ColumnarShuffleExchange`, as shown [here](https://github.com/apache/gluten/blob/0dacac84d3bf3d2759a5dd7e0735147852d2845d/backends-velox/src/main/scala/org/apache/gluten/backendsapi/velox/VeloxSparkPlanExecApi.scala#L355-L363).
-This bypasses Spark's unresolved-expression checks and lets projects using the `hash(mapType)` operator be created before `ColumnarShuffleExchange`.
-However, if `spark.sql.legacy.allowHashOnMapType` is disabled in a test environment, projects using the `hash(mapType)` expression may throw an
-`Invalid call to dataType on unresolved object` exception during validation, causing them to fall back to vanilla Spark, as referenced [here](https://github.com/apache/spark/blob/de5fa426e23b84fc3c2bddeabcd2e1eda515abd5/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/hash.scala#L291-L296).
-Enabling this configuration allows the project to be offloaded to Velox.
+
+If the shuffle exchange passes validation, Velox can still write the data in columnar format when
+Spark computes the partition IDs. For a hash shuffle whose partition ID expression cannot run in
+Velox, Gluten evaluates that expression with Spark's `UnsafeProjection` and passes the IDs to the
+Velox writer. This path supports map-typed partition keys even when
+`spark.sql.legacy.allowHashOnMapType` is disabled.
+
+Gluten temporarily enables this setting while planning and validating the hash-based pre-sort for
+a round-robin shuffle. Spark's analyzer uses the session setting for explicit SQL `hash` calls on
+map values.

@@ -20,7 +20,12 @@
 namespace gluten {
 
 int32_t computePid(const int32_t* pidArr, int64_t i, int32_t numPartitions) {
-  auto pid = pidArr[i] % numPartitions;
+  const auto value = pidArr[i];
+  // An unsigned comparison checks both bounds for a final partition ID.
+  if (static_cast<uint32_t>(value) < static_cast<uint32_t>(numPartitions)) {
+    return value;
+  }
+  auto pid = value % numPartitions;
 #if defined(__x86_64__)
   // force to generate ASM
   __asm__(
