@@ -2272,8 +2272,11 @@ TEST_P(VeloxExpressionEvaluatorTest, scalarNormalizationPreservesUnselectedPhysi
           expected = makeRowVector({"col_0"}, {expectedValues});
           declared = declared->mutable_struct_()->add_types();
         } else if (std::string(layout) == "array") {
-          column = std::make_shared<ArrayVector>(
-              pool(), ARRAY(dictionary->type()), nullptr, 1, makeIndices({0}), makeIndices({2}), dictionary);
+          // Collection constructors require materialized children.
+          auto array = std::make_shared<ArrayVector>(
+              pool(), ARRAY(dictionary->type()), nullptr, 1, makeIndices({0}), makeIndices({2}), source);
+          array->elements() = dictionary;
+          column = std::move(array);
           expected = makeArrayVector({0}, expectedValues);
           logicalSize = 1;
           declared = declared->mutable_list()->mutable_type();
@@ -2281,15 +2284,17 @@ TEST_P(VeloxExpressionEvaluatorTest, scalarNormalizationPreservesUnselectedPhysi
           const bool asKey = std::string(layout) == "map_key";
           auto other = makeFlatVector<int32_t>({1, 2});
           const auto mapType = asKey ? MAP(dictionary->type(), INTEGER()) : MAP(INTEGER(), dictionary->type());
-          column = std::make_shared<MapVector>(
+          auto mapVector = std::make_shared<MapVector>(
               pool(),
               mapType,
               nullptr,
               1,
               makeIndices({0}),
               makeIndices({2}),
-              asKey ? VectorPtr(dictionary) : VectorPtr(other),
-              asKey ? VectorPtr(other) : VectorPtr(dictionary));
+              asKey ? source : VectorPtr(other),
+              asKey ? VectorPtr(other) : source);
+          (asKey ? mapVector->mapKeys() : mapVector->mapValues()) = dictionary;
+          column = std::move(mapVector);
           expected = std::make_shared<MapVector>(
               pool(),
               mapType,
@@ -2311,6 +2316,7 @@ TEST_P(VeloxExpressionEvaluatorTest, scalarNormalizationPreservesUnselectedPhysi
         }
         auto input = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
             pool(), ROW({"source"}, {column->type()}), nullptr, logicalSize, std::vector<VectorPtr>{column}));
+        ASSERT_EQ(loads, 0);
         const auto& excludedIndices = innerTail ? innerIndices : indices;
         excludedIndices->asMutable<vector_size_t>()[2] = 1024;
         auto evaluator = compile(expression);
