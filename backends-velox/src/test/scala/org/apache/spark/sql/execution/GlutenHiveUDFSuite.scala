@@ -124,6 +124,19 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
     }
   }
 
+  test("customer udf in filter") {
+    withTempFunction("testUDF") {
+      sql(s"CREATE TEMPORARY FUNCTION testUDF AS '${classOf[CustomerUDF].getName}'")
+      runQueryAndCompare(
+        "SELECT l_partkey FROM lineitem " +
+          "WHERE l_orderkey > 5 AND testUDF(l_comment) LIKE 'extendedudf%'") {
+        df =>
+          checkOperatorMatch[ColumnarPartialProjectExec](df)
+          assert(!getExecutedPlan(df).exists(_.isInstanceOf[FilterExec]))
+      }
+    }
+  }
+
   test("customer udtf") {
     withTempFunction("testUDTF") {
       sql(s"CREATE TEMPORARY FUNCTION testUDTF AS '${classOf[CustomerUDTF].getName}';")
