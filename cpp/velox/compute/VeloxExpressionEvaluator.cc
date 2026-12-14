@@ -20,7 +20,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -34,6 +33,7 @@
 #include "velox/expression/VectorFunction.h"
 #include "velox/type/DecimalUtil.h"
 #include "velox/vector/ComplexVector.h"
+#include "velox/vector/DecodedVector.h"
 #include "velox/vector/LazyVector.h"
 
 namespace gluten {
@@ -364,6 +364,10 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
       return;
     }
     case VectorEncoding::Simple::ROW: {
+      const auto* row = vector->asUnchecked<RowVector>();
+      GLUTEN_CHECK(
+          row->childrenSize() == vector->type()->size() && row->children().size() == vector->type()->size(),
+          "Input row child count mismatch");
       auto nonNullRows = rows;
       if (vector->rawNulls()) {
         nonNullRows.deselectNulls(vector->rawNulls(), rows.begin(), rows.end());
@@ -371,10 +375,6 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
       if (!nonNullRows.hasSelections()) {
         return;
       }
-      const auto* row = vector->asUnchecked<RowVector>();
-      GLUTEN_CHECK(
-          row->childrenSize() == vector->type()->size() && row->children().size() == vector->type()->size(),
-          "Input row child count mismatch");
       for (size_t i = 0; i < row->children().size(); ++i) {
         const auto& child = row->childAt(i);
         GLUTEN_CHECK(child != nullptr, "Input row child must not be null");
@@ -419,6 +419,150 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
     default:
       throw GlutenException("Unsupported input vector encoding during lazy preparation");
   }
+}
+
+BufferPtr copyInputIndices(const std::vector<vector_size_t>& indices, memory::MemoryPool* pool) {
+  auto result = AlignedBuffer::allocate<vector_size_t>(indices.size(), pool);
+  std::copy(indices.begin(), indices.end(), result->asMutable<vector_size_t>());
+  return result;
+}
+
+bool validateInputStructure(const VectorPtr& vector) {
+  if (vector->isLazy()) {
+    const auto* lazy = vector->asUnchecked<LazyVector>();
+    if (lazy->isLoaded()) {
+      const auto& loaded = lazy->loadedVectorShared();
+      GLUTEN_CHECK(
+          loaded && loaded->type()->equivalent(*vector->type()), "Input lazy vector materialized an incompatible type");
+      validateInputStructure(loaded);
+    }
+    return true;
+  }
+  if (vector->encoding() == VectorEncoding::Simple::DICTIONARY || vector->isConstantEncoding()) {
+    bool wrapped = vector->encoding() == VectorEncoding::Simple::DICTIONARY;
+    const auto& values = vector->valueVector();
+    if (values) {
+      GLUTEN_CHECK(values->type()->equivalent(*vector->type()), "Input wrapper base type mismatch");
+      wrapped = validateInputStructure(values) || wrapped;
+    }
+    return wrapped;
+  }
+  bool wrapped = false;
+  if (vector->encoding() == VectorEncoding::Simple::ROW) {
+    const auto* row = vector->asUnchecked<RowVector>();
+    GLUTEN_CHECK(
+        row->childrenSize() == vector->type()->size() && row->children().size() == vector->type()->size(),
+        "Input row child count mismatch");
+    for (size_t i = 0; i < row->children().size(); ++i) {
+      const auto& child = row->childAt(i);
+      if (child) {
+        GLUTEN_CHECK(child->type()->equivalent(*vector->type()->childAt(i)), "Input row child type mismatch");
+        wrapped = validateInputStructure(child) || wrapped;
+      }
+    }
+  } else if (vector->encoding() == VectorEncoding::Simple::ARRAY || vector->encoding() == VectorEncoding::Simple::MAP) {
+    const bool array = vector->encoding() == VectorEncoding::Simple::ARRAY;
+    const auto& values =
+        array ? vector->asUnchecked<ArrayVector>()->elements() : vector->asUnchecked<MapVector>()->mapValues();
+    GLUTEN_CHECK(values != nullptr, "Input collection values must not be null");
+    GLUTEN_CHECK(
+        values->type()->equivalent(*vector->type()->childAt(array ? 0 : 1)), "Input collection value type mismatch");
+    wrapped = validateInputStructure(values);
+    if (!array) {
+      const auto& keys = vector->asUnchecked<MapVector>()->mapKeys();
+      GLUTEN_CHECK(keys != nullptr, "Input map keys must not be null");
+      GLUTEN_CHECK(keys->type()->equivalent(*vector->type()->childAt(0)), "Input map key type mismatch");
+      wrapped = validateInputStructure(keys) || wrapped;
+    }
+  }
+  return wrapped;
+}
+
+VectorPtr normalizeInputVector(const VectorPtr& vector, const TypePtr& type, memory::MemoryPool* pool) {
+  const auto size = vector->size();
+  if (size == 0) {
+    return BaseVector::create(type, 0, pool);
+  }
+  const SelectivityVector rows(size);
+  DecodedVector decoded(*vector, rows);
+  BufferPtr nulls;
+  std::vector<vector_size_t> indices(size, 0);
+  bool hasNonNullRows = false;
+  for (vector_size_t row = 0; row < size; ++row) {
+    if (decoded.isNullAt(row)) {
+      if (!nulls) {
+        nulls = AlignedBuffer::allocate<uint64_t>(bits::nwords(size), pool, bits::kNotNull64);
+      }
+      bits::setNull(nulls->asMutable<uint64_t>(), row);
+    } else {
+      indices[row] = decoded.index(row);
+      hasNonNullRows = true;
+    }
+  }
+  if (!hasNonNullRows) {
+    return BaseVector::createNullConstant(type, size, pool);
+  }
+  if (type->kind() == TypeKind::ROW) {
+    const auto* source = decoded.base()->asUnchecked<RowVector>();
+    const auto selectedIndices = copyInputIndices(indices, pool);
+    std::vector<VectorPtr> children;
+    children.reserve(type->size());
+    for (size_t i = 0; i < type->size(); ++i) {
+      auto selected = BaseVector::wrapInDictionary(nulls, selectedIndices, size, source->childAt(i));
+      children.push_back(normalizeInputVector(selected, type->childAt(i), pool));
+    }
+    return std::make_shared<RowVector>(pool, type, nulls, size, std::move(children));
+  }
+  if (type->kind() == TypeKind::ARRAY || type->kind() == TypeKind::MAP) {
+    const bool array = type->kind() == TypeKind::ARRAY;
+    const auto* source = decoded.base()->asUnchecked<ArrayVectorBase>();
+    auto offsets = AlignedBuffer::allocate<vector_size_t>(size, pool);
+    auto sizes = AlignedBuffer::allocate<vector_size_t>(size, pool);
+    auto* rawOffsets = offsets->asMutable<vector_size_t>();
+    auto* rawSizes = sizes->asMutable<vector_size_t>();
+    std::vector<vector_size_t> entries;
+    for (vector_size_t row = 0; row < size; ++row) {
+      rawOffsets[row] = static_cast<vector_size_t>(entries.size());
+      rawSizes[row] = nulls && bits::isBitNull(nulls->as<uint64_t>(), row) ? 0 : source->sizeAt(indices[row]);
+      GLUTEN_CHECK(
+          static_cast<size_t>(rawSizes[row]) <=
+              static_cast<size_t>(std::numeric_limits<vector_size_t>::max()) - entries.size(),
+          "Normalized input collection contains too many entries");
+      if (rawSizes[row] > 0) {
+        const auto offset = source->offsetAt(indices[row]);
+        for (vector_size_t entry = 0; entry < rawSizes[row]; ++entry) {
+          entries.push_back(offset + entry);
+        }
+      }
+    }
+    const auto selectedIndices = entries.empty() ? BufferPtr{} : copyInputIndices(entries, pool);
+    const auto normalizeEntries = [&](const VectorPtr& values, const TypePtr& valueType) {
+      if (entries.empty()) {
+        return BaseVector::create(valueType, 0, pool);
+      }
+      auto selected =
+          BaseVector::wrapInDictionary(nullptr, selectedIndices, static_cast<vector_size_t>(entries.size()), values);
+      return normalizeInputVector(selected, valueType, pool);
+    };
+    if (array) {
+      const auto* values = decoded.base()->asUnchecked<ArrayVector>();
+      return std::make_shared<ArrayVector>(
+          pool, type, nulls, size, offsets, sizes, normalizeEntries(values->elements(), type->childAt(0)));
+    }
+    const auto* values = decoded.base()->asUnchecked<MapVector>();
+    return std::make_shared<MapVector>(
+        pool,
+        type,
+        nulls,
+        size,
+        offsets,
+        sizes,
+        normalizeEntries(values->mapKeys(), type->childAt(0)),
+        normalizeEntries(values->mapValues(), type->childAt(1)));
+  }
+  auto result = BaseVector::create(type, size, pool);
+  result->copy(vector.get(), 0, 0, size);
+  return result;
 }
 
 void recordLoadedRows(const VectorPtr& vector, const SelectivityVector& rows, VectorRows& loadedRows) {
@@ -490,6 +634,9 @@ void loadLazyInputs(const RowVectorPtr& row) {
 }
 
 } // namespace
+
+VeloxExpressionEvaluator::PreparedInput::PreparedInput(std::shared_ptr<VeloxColumnarBatch> batch, RowTypePtr inputType)
+    : batch_(std::move(batch)), inputType_(std::move(inputType)) {}
 
 VeloxExpressionEvaluator::VeloxExpressionEvaluator(
     std::shared_ptr<memory::MemoryPool> pool,
@@ -577,6 +724,7 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
       !row->mayHaveNulls() || bits::countNulls(row->rawNulls(), 0, row->size()) == 0,
       "Top-level null rows are not supported");
 
+  std::vector<bool> normalizeColumns(row->children().size(), false);
   for (size_t i = 0; i < row->children().size(); ++i) {
     const auto& column = row->childAt(i);
     GLUTEN_CHECK(column != nullptr, fmt::format("Input column {} must not be null", i));
@@ -588,48 +736,25 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     GLUTEN_CHECK(
         column->size() >= row->size(),
         fmt::format("Input column {} contains too few rows: expected {}, got {}", i, row->size(), column->size()));
+    if (row->size() > 0) {
+      const bool wrapped = validateInputStructure(column);
+      normalizeColumns[i] = !type->isPrimitiveType() && (wrapped || column->size() > row->size());
+    }
   }
   if (row->size() > 0 && std::any_of(row->children().begin(), row->children().end(), [](const auto& column) {
         return isLazyNotLoaded(*column);
       })) {
     loadLazyInputs(row);
+    for (size_t i = 0; i < row->children().size(); ++i) {
+      const bool wrapped = validateInputStructure(row->childAt(i));
+      normalizeColumns[i] = normalizeColumns[i] || (!inputType_->childAt(i)->isPrimitiveType() && wrapped);
+    }
   }
-  const auto validate = [](const VectorPtr& vector, const SelectivityVector&) {
-    if (!vector->type()->isPrimitiveType()) {
-      return true;
-    }
-    // Scalar wrappers need type validation, not per-row remapping on every evaluation.
-    auto current = vector;
-    for (;;) {
-      VectorPtr values;
-      if (current->isLazy()) {
-        values = current->asUnchecked<LazyVector>()->loadedVectorShared();
-        GLUTEN_CHECK(
-            values && values->type()->equivalent(*current->type()),
-            "Input lazy vector materialized an incompatible type");
-      } else if (current->encoding() == VectorEncoding::Simple::DICTIONARY || current->isConstantEncoding()) {
-        values = current->valueVector();
-        if (!values) {
-          return false;
-        }
-        GLUTEN_CHECK(values->type()->equivalent(*current->type()), "Input wrapper base type mismatch");
-      } else {
-        return false;
-      }
-      current = std::move(values);
-    }
-  };
   if (row->size() > 0) {
-    std::optional<SelectivityVector> logicalRows;
+    const SelectivityVector logicalRows(row->size());
+    const auto validate = [](const VectorPtr&, const SelectivityVector&) { return true; };
     for (const auto& column : row->children()) {
-      if (column->type()->isPrimitiveType()) {
-        validate(column, SelectivityVector::empty());
-      } else {
-        if (!logicalRows) {
-          logicalRows.emplace(row->size());
-        }
-        visitVectorRows(column, *logicalRows, validate);
-      }
+      visitVectorRows(column, logicalRows, validate);
     }
   }
 
@@ -637,14 +762,15 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
   for (size_t i = 0; i < row->children().size(); ++i) {
     const auto& column = row->childAt(i);
     const auto& type = inputType_->childAt(i);
-    if (row->size() > 0 && *column->type() != *type) {
+    const bool sliceScalars = column->size() > row->size() && type->isPrimitiveType();
+    if (row->size() > 0 && (normalizeColumns[i] || *column->type() != *type || sliceScalars)) {
       if (columns.empty()) {
         columns = row->children();
       }
-      // Copy into the expected nested type rather than retyping shared vectors.
-      auto normalized = BaseVector::create(type, row->size(), pool_.get());
-      normalized->copy(column.get(), 0, 0, row->size());
-      columns[i] = std::move(normalized);
+      // Project each nested level before copying: native complex copies may decode their full source.
+      auto logical = column->slice(0, row->size());
+      columns[i] = sliceScalars && *column->type() == *type ? std::move(logical)
+                                                            : normalizeInputVector(logical, type, pool_.get());
     }
   }
   if (columns.empty()) {
@@ -654,9 +780,24 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
       std::make_shared<RowVector>(pool_.get(), inputType_, nullptr, row->size(), std::move(columns)));
 }
 
+VeloxExpressionEvaluator::PreparedInput VeloxExpressionEvaluator::prepare(const std::shared_ptr<ColumnarBatch>& input) {
+  return PreparedInput(prepareInput(input), inputType_);
+}
+
 std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::evaluate(const std::shared_ptr<ColumnarBatch>& input) {
-  const auto prepared = prepareInput(input);
-  const auto row = prepared->getRowVector();
+  return evaluateValidated(prepareInput(input));
+}
+
+std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::evaluate(const PreparedInput& input) {
+  GLUTEN_CHECK(
+      *input.inputType_ == *inputType_,
+      "Prepared input schema mismatch: expected " + inputType_->toString() + ", got " + input.inputType_->toString());
+  return evaluateValidated(input.batch_);
+}
+
+std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::evaluateValidated(
+    const std::shared_ptr<VeloxColumnarBatch>& input) {
+  const auto row = input->getRowVector();
   if (row->size() == 0) {
     return std::make_shared<VeloxColumnarBatch>(BaseVector::create<RowVector>(outputType_, 0, pool_.get()));
   }

@@ -33,6 +33,19 @@ namespace gluten {
 // pools alive until the evaluator and every returned batch have been released.
 class VeloxExpressionEvaluator final {
  public:
+  class PreparedInput final {
+   public:
+    PreparedInput(const PreparedInput&) = default;
+    PreparedInput(PreparedInput&&) = default;
+
+   private:
+    friend class VeloxExpressionEvaluator;
+    PreparedInput(std::shared_ptr<VeloxColumnarBatch> batch, facebook::velox::RowTypePtr inputType);
+
+    const std::shared_ptr<VeloxColumnarBatch> batch_;
+    const facebook::velox::RowTypePtr inputType_;
+  };
+
   // Requires an allocation-capable leaf pool and the caller's query context.
   VeloxExpressionEvaluator(
       std::shared_ptr<facebook::velox::memory::MemoryPool> pool,
@@ -45,15 +58,24 @@ class VeloxExpressionEvaluator final {
   // Loads all logical rows of lazy columns, including wrapped lazy inputs.
   // Rejects chained-loader aliases that require rows outside an earlier load.
   // Prepare before any expression consumes the batch to preserve lazy values for reuse.
-  // Copies nonempty columns with differing nested names into the expected type,
-  // which may flatten encodings. Other columns are shared; empty batches are not copied.
-  // Call once per input batch outside benchmark timing and reuse the returned batch
-  // to avoid repeating preparation. The caller's logical input values/types are unchanged.
+  // Materializes nonempty complex encoded inputs and columns with differing nested names
+  // into the expected type, bounding native copies to logical rows at every nested level.
+  // Slices oversized scalar columns to bound native copies, including cross-pool string copies.
+  // This may flatten encodings. Other columns are shared; empty batches are not copied.
+  // Reusing the returned batch avoids repeated loading and normalization, not validation.
+  // The caller's logical input values/types are unchanged.
   std::shared_ptr<VeloxColumnarBatch> prepareInput(const std::shared_ptr<ColumnarBatch>& input);
+
+  // Validates and prepares once, retaining ownership of the returned batch in an opaque handle.
+  // Call outside benchmark timing and pass the handle to evaluate() to skip preparation.
+  // Do not mutate shared input vectors, buffers, schemas, or row counts while reusing the handle.
+  // Reuse with other evaluators requires exactly the same prepared input schema.
+  // The input/output pool lifetime requirements also apply to the handle.
+  PreparedInput prepare(const std::shared_ptr<ColumnarBatch>& input);
 
   // Prepares inputs on demand for compatibility; preparation is then part of the cost.
   // Pass prepareInput()'s result to exclude loading and normalization from repeated evaluations.
-  // Preserves caller optimizations, including cross-batch dictionary memoization.
+  // Preserves caller QueryConfig settings, including cross-batch dictionary memoization.
   // Function-execution benchmarks must set QueryConfig::kDebugDisableExpressionWithMemoization
   // to true in the caller's query context to avoid measuring cached-result reuse.
   // Production-mode benchmarks may intentionally retain memoization.
@@ -62,7 +84,12 @@ class VeloxExpressionEvaluator final {
   // subject to the pool lifetime requirement above.
   std::shared_ptr<VeloxColumnarBatch> evaluate(const std::shared_ptr<ColumnarBatch>& input);
 
+  // Evaluates a prepared handle without loading, normalization, or physical input validation.
+  std::shared_ptr<VeloxColumnarBatch> evaluate(const PreparedInput& input);
+
  private:
+  std::shared_ptr<VeloxColumnarBatch> evaluateValidated(const std::shared_ptr<VeloxColumnarBatch>& input);
+
   const std::shared_ptr<facebook::velox::memory::MemoryPool> pool_;
   const std::shared_ptr<facebook::velox::core::QueryCtx> queryCtx_;
   std::unique_ptr<facebook::velox::core::ExecCtx> execCtx_;
