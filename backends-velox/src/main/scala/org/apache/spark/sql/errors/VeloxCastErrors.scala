@@ -16,12 +16,14 @@
  */
 package org.apache.spark.sql.errors
 
+import org.apache.gluten.exception.GlutenNativeException
+
 import org.apache.spark.SparkNumberFormatException
 import org.apache.spark.sql.catalyst.util.UTF8StringUtils
 import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
 
-object GlutenCastErrors {
+private[errors] object VeloxCastErrors {
   private val integralTypes: Map[String, DataType] = Map(
     "TINYINT" -> ByteType,
     "SMALLINT" -> ShortType,
@@ -108,9 +110,10 @@ object GlutenCastErrors {
    * Only accepts the reason of a native error already attributed to a cast. The native diagnostic
    * (including expression text and stack traces) must never be used for classification.
    */
-  def fromNativeReason(reason: String, cause: Throwable): RuntimeException = {
+  def translate(native: GlutenNativeException): RuntimeException = {
+    val reason = native.getReason
     if (reason == null) {
-      return null
+      return native
     }
 
     val translated: Option[RuntimeException] = reason match {
@@ -178,7 +181,7 @@ object GlutenCastErrors {
 
       case _ => None
     }
-    translated.foreach(_.initCause(cause))
-    translated.orNull
+    translated.foreach(_.initCause(native))
+    translated.getOrElse(native)
   }
 }

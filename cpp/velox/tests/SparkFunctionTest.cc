@@ -21,7 +21,7 @@
 #include <tuple>
 #include <vector>
 
-#include "jni/JniCastException.h"
+#include "jni/VeloxErrorMetadata.h"
 #include "jni/VeloxJavaException.h"
 #include "operators/functions/RegistrationAllFunctions.h"
 #include "operators/functions/RowConstructorWithNull.h"
@@ -430,9 +430,10 @@ TEST_F(SparkFunctionTest, nativeCastExceptionAttribution) {
       evaluate(cast, makeRowVector({values}));
       FAIL() << "Expected a native cast failure";
     } catch (const VeloxException& error) {
-      auto metadata = gluten::describeNativeCastException(error);
+      auto metadata = gluten::describeVeloxError(error);
       ASSERT_TRUE(metadata.has_value()) << error.what();
       EXPECT_EQ(metadata->functionName, "cast");
+      EXPECT_TRUE(metadata->errorCondition.empty());
       EXPECT_EQ(metadata->reason, reason);
     }
   }
@@ -442,7 +443,7 @@ TEST_F(SparkFunctionTest, nativeCastExceptionAttribution) {
     evaluate("cast(c0.value as integer)", input);
     FAIL() << "Expected a scalar member cast failure";
   } catch (const VeloxException& error) {
-    auto metadata = gluten::describeNativeCastException(error);
+    auto metadata = gluten::describeVeloxError(error);
     ASSERT_TRUE(metadata.has_value()) << error.what();
     EXPECT_EQ(
         metadata->reason,
@@ -455,7 +456,7 @@ TEST_F(SparkFunctionTest, nativeCastAttributionRejectsUnrelatedErrors) {
   auto error = [&](const std::string& source, const std::string& code) {
     return VeloxException(__FILE__, __LINE__, __FUNCTION__, "", reason, source, code, false);
   };
-  EXPECT_FALSE(gluten::describeNativeCastException(error("USER", "INVALID_ARGUMENT")));
+  EXPECT_FALSE(gluten::describeVeloxError(error("USER", "INVALID_ARGUMENT")));
 
   ExpressionExceptionProperties properties;
   properties.functionName = "cast";
@@ -465,12 +466,16 @@ TEST_F(SparkFunctionTest, nativeCastAttributionRejectsUnrelatedErrors) {
     return std::make_shared<ExpressionExceptionProperties>(*static_cast<ExpressionExceptionProperties*>(arg));
   };
   ExceptionContextSetter scopedContext(context);
-  EXPECT_TRUE(gluten::describeNativeCastException(error("USER", "INVALID_ARGUMENT")));
+  EXPECT_TRUE(gluten::describeVeloxError(error("USER", "INVALID_ARGUMENT")));
+  const auto tagged = gluten::describeVeloxError(error("USER", "SPARK:CAST_OVERFLOW"));
+  ASSERT_TRUE(tagged.has_value());
+  EXPECT_EQ(tagged->functionName, "cast");
+  EXPECT_EQ(tagged->errorCondition, "CAST_OVERFLOW");
   // For example, a reader error while the cast lazily loads its input.
-  EXPECT_FALSE(gluten::describeNativeCastException(VeloxException(
+  EXPECT_FALSE(gluten::describeVeloxError(VeloxException(
       __FILE__, __LINE__, __FUNCTION__, "", "Not a valid type for reader", "USER", "INVALID_ARGUMENT", false)));
   const gluten::JniExceptionUnwrapperRegistration registration(gluten::unwrapVeloxException);
-  const gluten::JniExceptionMetadataRegistration castMetadata(gluten::describeNativeCastException);
+  const gluten::JniExceptionMetadataRegistration metadata(gluten::describeVeloxError);
   gluten::TestJniEnvironment jni;
   try {
     throw VeloxRuntimeError(
@@ -480,20 +485,20 @@ TEST_F(SparkFunctionTest, nativeCastAttributionRejectsUnrelatedErrors) {
       std::throw_with_nested(error("USER", "INVALID_ARGUMENT"));
     } catch (const VeloxException& wrapped) {
       // The outer error qualifies for metadata, but the shared boundary must restore the original.
-      ASSERT_TRUE(gluten::describeNativeCastException(wrapped));
+      ASSERT_TRUE(gluten::describeVeloxError(wrapped));
       gluten::handleJniException(jni.env(), wrapped);
       EXPECT_EQ(jni.pending, &jni.original);
     }
   }
-  EXPECT_FALSE(gluten::describeNativeCastException(error("SYSTEM", "INVALID_ARGUMENT")));
-  EXPECT_FALSE(gluten::describeNativeCastException(error("USER", "UNSUPPORTED")));
+  EXPECT_FALSE(gluten::describeVeloxError(error("SYSTEM", "INVALID_ARGUMENT")));
+  EXPECT_FALSE(gluten::describeVeloxError(error("USER", "UNSUPPORTED")));
   properties.functionName = "plus";
-  EXPECT_FALSE(gluten::describeNativeCastException(error("USER", "INVALID_ARGUMENT")));
+  EXPECT_FALSE(gluten::describeVeloxError(error("USER", "INVALID_ARGUMENT")));
   properties.functionName = "try_cast";
-  EXPECT_FALSE(gluten::describeNativeCastException(error("USER", "INVALID_ARGUMENT")));
+  EXPECT_FALSE(gluten::describeVeloxError(error("USER", "INVALID_ARGUMENT")));
   properties.functionName = "cast";
   properties.owner = "user-defined-function";
-  EXPECT_FALSE(gluten::describeNativeCastException(error("USER", "INVALID_ARGUMENT")));
+  EXPECT_FALSE(gluten::describeVeloxError(error("USER", "INVALID_ARGUMENT")));
 }
 
 TEST_F(SparkFunctionTest, nativeCastErrorsDoNotChangeLegacyOrTryCast) {

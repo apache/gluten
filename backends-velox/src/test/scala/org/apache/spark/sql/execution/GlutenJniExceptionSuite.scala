@@ -35,14 +35,16 @@ import org.apache.gluten.vectorized.{ColumnarBatchInIterator, ColumnarBatchOutIt
 import org.apache.spark.{QueryContext, SparkArithmeticException, SparkConf, SparkNumberFormatException, SparkThrowable}
 import org.apache.spark.memory.{MemoryConsumer, MemoryMode}
 import org.apache.spark.sql.GlutenQueryTest
+import org.apache.spark.sql.errors.QueryExecutionErrors
 import org.apache.spark.sql.test.SharedSparkSession
+import org.apache.spark.sql.types.{ByteType, IntegerType}
 import org.apache.spark.sql.vectorized.{ColumnarBatch, ColumnVector}
 import org.apache.spark.task.TaskResources
 import org.apache.spark.util.SparkTaskUtil
 
 import java.io.PrintWriter
 import java.util.{Collections, Iterator => JIterator}
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.{CompletableFuture, CompletionException}
 
 import scala.collection.JavaConverters._
 
@@ -356,6 +358,25 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
         withNativeIterator(input) {
           outer => assert(intercept[SparkNumberFormatException](outer.hasNext()) eq cast)
         }
+    }
+  }
+
+  test("the cast hook does not unwrap a future containing a Java-origin Spark error") {
+    val callback = QueryExecutionErrors.castingCauseOverflowError(128, IntegerType, ByteType)
+    val wrapper = new CompletionException(callback)
+    withNativeIterator(failingInput(wrapper, failInHasNext = true)) {
+      out => assert(intercept[GlutenException](out.hasNext()).getCause eq wrapper)
+    }
+  }
+
+  test("the public iterator prefers an explicit Spark condition to a cast-like reason") {
+    val reason = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
+    val original = new GlutenNativeException("cast", reason, reason, "DIVIDE_BY_ZERO")
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      out =>
+        val error = intercept[SparkArithmeticException](out.hasNext())
+        assert(error.getErrorClass == "DIVIDE_BY_ZERO")
+        assert(error.getCause eq original)
     }
   }
 

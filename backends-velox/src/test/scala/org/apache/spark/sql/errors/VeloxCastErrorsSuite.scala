@@ -16,15 +16,19 @@
  */
 package org.apache.spark.sql.errors
 
+import org.apache.gluten.exception.GlutenNativeException
+
 import org.apache.spark.{SparkArithmeticException, SparkFunSuite, SparkNumberFormatException, SparkThrowable}
 import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
 
-class GlutenNativeCastExceptionSuite extends SparkFunSuite {
+class VeloxCastErrorsSuite extends SparkFunSuite {
+  private def castError(reason: String): GlutenNativeException =
+    new GlutenNativeException("cast", reason, "Native stack trace")
+
   private def checkError(reason: String, expected: RuntimeException): Unit = {
-    val original = new RuntimeException("Native stack trace")
-    val actual = GlutenCastErrors.fromNativeReason(reason, original)
-    assert(actual != null)
+    val original = castError(reason)
+    val actual = VeloxNativeErrorTranslator.translate(original)
     assert(actual.getClass == expected.getClass)
     (actual, expected) match {
       case (a: SparkThrowable, e: SparkThrowable) =>
@@ -141,8 +145,7 @@ class GlutenNativeCastExceptionSuite extends SparkFunSuite {
   test("native STRING to INT overflow is a number-format error, not an arithmetic error") {
     val reason =
       """Cannot cast VARCHAR '9223372036854775807' to INTEGER. Overflow during conversion: """""
-    val original = new RuntimeException(reason)
-    val actual = GlutenCastErrors.fromNativeReason(reason, original)
+    val actual = VeloxNativeErrorTranslator.translate(castError(reason))
     assert(actual.isInstanceOf[SparkNumberFormatException])
     assert(!actual.isInstanceOf[SparkArithmeticException])
     checkError(
@@ -185,7 +188,8 @@ class GlutenNativeCastExceptionSuite extends SparkFunSuite {
       value <- Seq("\u000042", "42\u0000", "\u007f42", "42\u007f")
     } {
       val reason = s"""Cannot cast VARCHAR '$value' to $target. Invalid leading character: """""
-      assert(GlutenCastErrors.fromNativeReason(reason, new RuntimeException(reason)) == null)
+      val native = castError(reason)
+      assert(VeloxNativeErrorTranslator.translate(native) eq native)
     }
   }
 
@@ -222,17 +226,18 @@ class GlutenNativeCastExceptionSuite extends SparkFunSuite {
       "Context: Cannot cast INTEGER '2147483647' to TINYINT. " +
         "Overflow during arithmetic conversion: "
     )
-    reasons.foreach {
+    (reasons :+ null).foreach {
       reason =>
-        val original = new RuntimeException(reason)
-        assert(GlutenCastErrors.fromNativeReason(reason, original) == null, reason)
+        val original = castError(reason)
+        assert(VeloxNativeErrorTranslator.translate(original) eq original)
     }
-    assert(GlutenCastErrors.fromNativeReason(null, new RuntimeException("unknown")) == null)
   }
 
   test("diagnostic text is not used to classify a native error") {
-    val original = new RuntimeException(
+    val original = new GlutenNativeException(
+      "cast",
+      "unknown native error",
       "Cannot cast INTEGER '2147483647' to TINYINT. Overflow during arithmetic conversion: ")
-    assert(GlutenCastErrors.fromNativeReason("unknown native error", original) == null)
+    assert(VeloxNativeErrorTranslator.translate(original) eq original)
   }
 }
