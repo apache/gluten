@@ -56,13 +56,15 @@ class VeloxExpressionEvaluator final {
 
   // Accepts CPU VeloxColumnarBatch inputs and binds equivalent schemas by ordinal.
   // Validates nested physical children and logical row bounds, including through wrappers.
+  // Rejects incompatible physical encoding/type combinations.
   // Loads all logical rows of lazy columns, including wrapped lazy inputs.
   // Keeps lazy values hidden by null or empty parents unloaded, materializing null wrappers when needed.
   // Rejects chained-loader aliases that require rows outside an earlier load.
   // Prepare before any expression consumes the batch to preserve lazy values for reuse.
   // Materializes nonempty complex encoded inputs and columns with differing nested names
   // into the expected type, bounding native copies to logical rows at every nested level.
-  // Slices oversized scalar columns to bound native copies, including cross-pool string copies.
+  // Bounds oversized scalar columns, including cross-pool string copies.
+  // Normalizes lazy-backed scalar wrappers without initializing their unselected physical rows.
   // This may flatten encodings. Other columns are shared; empty batches are not copied.
   // Reusing the returned batch avoids repeated loading and normalization, not validation.
   // The caller's logical input values/types are unchanged.

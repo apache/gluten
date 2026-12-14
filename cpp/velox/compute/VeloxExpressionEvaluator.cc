@@ -17,6 +17,7 @@
 #include "VeloxExpressionEvaluator.h"
 
 #include <fmt/format.h>
+#include <folly/Range.h>
 
 #include <algorithm>
 #include <limits>
@@ -370,6 +371,28 @@ std::optional<vector_size_t> inputWrappedIndex(const BaseVector& vector, vector_
   return vector.wrapInfo()->as<vector_size_t>()[index];
 }
 
+void validateInputEncoding(const BaseVector& vector) {
+  bool compatible = true;
+  switch (vector.encoding()) {
+    case VectorEncoding::Simple::ROW:
+      compatible = vector.typeKind() == TypeKind::ROW;
+      break;
+    case VectorEncoding::Simple::ARRAY:
+      compatible = vector.typeKind() == TypeKind::ARRAY;
+      break;
+    case VectorEncoding::Simple::MAP:
+      compatible = vector.typeKind() == TypeKind::MAP;
+      break;
+    case VectorEncoding::Simple::FLAT:
+    case VectorEncoding::Simple::BIASED:
+      compatible = vector.type()->isPrimitiveType();
+      break;
+    default:
+      return;
+  }
+  GLUTEN_CHECK(compatible, "Input vector encoding is incompatible with its type");
+}
+
 template <typename Visitor>
 void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, const Visitor& visitor) {
   if (!rows.hasSelections()) {
@@ -377,6 +400,7 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
   }
   GLUTEN_CHECK(vector != nullptr, "Selected input fields must not contain null vector pointers");
   GLUTEN_CHECK(rows.end() <= vector->size(), "Selected input fields contain too few rows");
+  validateInputEncoding(*vector);
   if (!visitor(vector, rows)) {
     return;
   }
@@ -464,13 +488,8 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
   }
 }
 
-BufferPtr copyInputIndices(const std::vector<vector_size_t>& indices, memory::MemoryPool* pool) {
-  auto result = AlignedBuffer::allocate<vector_size_t>(indices.size(), pool);
-  std::copy(indices.begin(), indices.end(), result->asMutable<vector_size_t>());
-  return result;
-}
-
 bool validateInputStructure(const VectorPtr& vector) {
+  validateInputEncoding(*vector);
   if (vector->isLazy()) {
     const auto* lazy = vector->asUnchecked<LazyVector>();
     if (lazy->isLoaded()) {
@@ -519,6 +538,15 @@ bool validateInputStructure(const VectorPtr& vector) {
     }
   }
   return wrapped;
+}
+
+bool hasLazyScalarBacking(const VectorPtr& vector) {
+  const auto* base = vector.get();
+  while ((base->encoding() == VectorEncoding::Simple::DICTIONARY || base->isConstantEncoding()) &&
+         base->valueVector()) {
+    base = base->valueVector().get();
+  }
+  return base->isLazy();
 }
 
 struct ResolvedInputRow {
@@ -640,11 +668,21 @@ VectorPtr normalizeInputVector(
         normalizeEntries(values->mapValues(), type->childAt(1)));
   }
   auto result = BaseVector::create(type, size, pool);
-  const auto logical = mapping
-      ? BaseVector::wrapInDictionary(parentNulls, copyInputIndices(*mapping, pool), size, vector)
-      : size == vector->size() ? vector
-                               : vector->slice(0, size);
-  result->copy(logical.get(), 0, 0, size);
+  // Native wrapper construction can validate or initialize unselected backing rows.
+  std::vector<BaseVector::CopyRange> ranges;
+  for (vector_size_t row = 0; row < size; ++row) {
+    if (nulls && bits::isBitNull(nulls->as<uint64_t>(), row)) {
+      result->setNull(row, true);
+    } else {
+      const BaseVector::CopyRange next{indices[row], row, 1};
+      if (!ranges.empty() && ranges.back().mergeable(next)) {
+        ++ranges.back().count;
+      } else {
+        ranges.push_back(next);
+      }
+    }
+  }
+  result->copyRanges(base, folly::Range<const BaseVector::CopyRange*>(ranges.data(), ranges.size()));
   return result;
 }
 
@@ -694,28 +732,23 @@ void loadLazyInputs(const RowVectorPtr& row) {
       indices.reserve(required.countSelected());
       required.applyToSelected([&](vector_size_t row) { indices.push_back(row); });
       lazy->load(RowSet(indices.data(), indices.size()), nullptr);
-      recordLoadedRows(vector, required, loadedRows);
+      // Union aliases within this result before intersecting guarantees across loaders.
+      VectorRows materialized;
+      materialized[vector].select(required);
       const auto record = [&](const VectorPtr& vector, const SelectivityVector& rows) {
         if (vector->isLazy()) {
           return false;
         }
         if (!initialVectors.count(vector)) {
-          recordLoadedRows(vector, rows, loadedRows);
+          materialized[vector].select(rows);
         }
         return true;
       };
       visitVectorRows(lazy->loadedVectorShared(), required, record);
+      for (const auto& [base, rows] : materialized) {
+        recordLoadedRows(base, rows, loadedRows);
+      }
     }
-  }
-  const auto initialize = [](const VectorPtr& vector, const SelectivityVector& rows) {
-    // Initialize only materialized scalar wrappers; complex initialization may load null descendants.
-    if (vector->type()->isPrimitiveType() && !isLazyNotLoaded(*vector)) {
-      LazyVector::ensureLoadedRows(vector, rows);
-    }
-    return true;
-  };
-  for (const auto& column : row->children()) {
-    visitVectorRows(column, logicalRows, initialize);
   }
 }
 
@@ -827,7 +860,8 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
         fmt::format("Input column {} contains too few rows: expected {}, got {}", i, row->size(), column->size()));
     if (row->size() > 0) {
       const bool wrapped = validateInputStructure(column);
-      normalizeColumns[i] = !type->isPrimitiveType() && (wrapped || column->size() > row->size());
+      normalizeColumns[i] =
+          type->isPrimitiveType() ? hasLazyScalarBacking(column) : wrapped || column->size() > row->size();
     }
   }
   if (row->size() > 0) {
@@ -835,7 +869,8 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     for (size_t i = 0; i < row->children().size(); ++i) {
       const bool wrapped = validateInputStructure(row->childAt(i));
       normalizeColumns[i] = normalizeColumns[i] || (!inputType_->childAt(i)->isPrimitiveType() && wrapped) ||
-          isLazyNotLoaded(*row->childAt(i));
+          isLazyNotLoaded(*row->childAt(i)) ||
+          (inputType_->childAt(i)->isPrimitiveType() && hasLazyScalarBacking(row->childAt(i)));
     }
   }
   if (row->size() > 0) {
@@ -856,7 +891,7 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
         columns = row->children();
       }
       // Project each nested level before copying: native complex copies may decode their full source.
-      columns[i] = sliceScalars && !normalizeColumns[i] && *column->type() == *type
+      columns[i] = sliceScalars && column->isFlatEncoding() && !normalizeColumns[i] && *column->type() == *type
           ? column->slice(0, row->size())
           : normalizeInputVector(column, type, pool_.get(), row->size());
     }
