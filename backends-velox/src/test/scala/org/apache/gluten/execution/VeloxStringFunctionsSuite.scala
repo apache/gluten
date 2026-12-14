@@ -90,6 +90,37 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
         s"from $LINEITEM_TABLE limit $LENGTH")(checkGlutenPlan[ProjectExecTransformer])
   }
 
+  test("date formatting falls back for patterns that Velox formats differently") {
+    for (policy <- Seq("CORRECTED", "LEGACY")) {
+      withSQLConf(
+        "spark.sql.legacy.timeParserPolicy" -> policy,
+        "spark.sql.session.timeZone" -> "America/Los_Angeles") {
+        val patterns = if (policy == "CORRECTED") {
+          Seq("XXX", "x", "v", "LLLL", "q", "QQQ", "F", "g", "VV", "O") ++
+            Seq("ZZ", "GGGG", "SSSSSS", "yyyy[-MM]", "")
+        } else {
+          Seq("XXX", "LLLL", "YYYY", "w", "F", "S", "SSSSSS", "")
+        }
+        // Sunday 2020-12-27 04:00:00.123456 in Los Angeles: week 1 of 2021 for SimpleDateFormat,
+        // ISO week 52 of 2020. Each function runs alone so that one falling back cannot hide the
+        // other.
+        for (pattern <- patterns) {
+          runQueryAndCompare(
+            s"SELECT date_format(timestamp_micros(1609070400123456 + id), '$pattern') " +
+              "FROM range(2)",
+            noFallBack = false)(_ => ())
+          runQueryAndCompare(
+            s"SELECT from_unixtime(1609070400 + id, '$pattern') FROM range(2)",
+            noFallBack = false)(_ => ())
+        }
+        runQueryAndCompare(
+          """SELECT date_format(timestamp_micros(1609070400123456 + id),
+            |                   "'XQ' yyyy''MM-dd HH:mm:ss.SSS Z")
+            |FROM range(2)""".stripMargin)(checkGlutenPlan[ProjectExecTransformer])
+      }
+    }
+  }
+
   test("day") {
     runQueryAndCompare(
       s"select l_orderkey, l_shipdate, day(l_shipdate) " +
