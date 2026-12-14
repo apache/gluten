@@ -29,6 +29,7 @@ namespace gluten {
 // containing one scalar expression and one non-empty top-level output name.
 // Nested output names come from the converted type; depth-first output_names are not supported.
 // Interval literals are not supported.
+// Function-valued outputs, including standalone lambdas, are not supported.
 // Not thread-safe. The caller must keep the memory manager and all input/output
 // pools alive until the evaluator and every returned batch have been released.
 class VeloxExpressionEvaluator final {
@@ -56,6 +57,7 @@ class VeloxExpressionEvaluator final {
   // Accepts CPU VeloxColumnarBatch inputs and binds equivalent schemas by ordinal.
   // Validates nested physical children and logical row bounds, including through wrappers.
   // Loads all logical rows of lazy columns, including wrapped lazy inputs.
+  // Keeps lazy values hidden by null or empty parents unloaded, materializing null wrappers when needed.
   // Rejects chained-loader aliases that require rows outside an earlier load.
   // Prepare before any expression consumes the batch to preserve lazy values for reuse.
   // Materializes nonempty complex encoded inputs and columns with differing nested names

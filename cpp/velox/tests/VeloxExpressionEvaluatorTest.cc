@@ -28,6 +28,7 @@
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/expression/VectorFunction.h"
 #include "velox/type/DecimalUtil.h"
+#include "velox/vector/ConstantVector.h"
 #include "velox/vector/DictionaryVector.h"
 #include "velox/vector/FlatVector.h"
 #include "velox/vector/LazyVector.h"
@@ -1310,6 +1311,393 @@ TEST_P(VeloxExpressionEvaluatorTest, specialFormReturnTypesAreValidatedBeforeCom
     function->add_arguments()->mutable_value()->CopyFrom(invalid);
     assertGlutenError([&] { compile(expression); }, message);
   }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, makeDecimalAcceptsExplicitResultTypes) {
+  for (const int32_t precision : {10, 30}) {
+    SCOPED_TRACE(precision);
+    auto expression = rtrimExpression();
+    expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_i64();
+    expression.mutable_extensions(0)->mutable_extension_function()->set_name("make_decimal:i64");
+    auto* function = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+    function->mutable_output_type()->mutable_decimal()->set_precision(precision);
+    function->mutable_output_type()->mutable_decimal()->set_scale(2);
+    auto input = batch(makeNullableFlatVector<int64_t>({123, -45, 0, std::nullopt, 10000000000}));
+    const auto type = DECIMAL(precision, 2);
+    VectorPtr expected;
+    VectorPtr constant;
+    if (precision == 10) {
+      expected = makeNullableFlatVector<int64_t>({123, -45, 0, std::nullopt, std::nullopt}, type);
+      constant = makeFlatVector<int64_t>({123}, type);
+    } else {
+      expected = makeNullableFlatVector<int128_t>({123, -45, 0, std::nullopt, 10000000000}, type);
+      constant = makeFlatVector<int128_t>({123}, type);
+    }
+    auto evaluator = compile(expression);
+    test::assertEqualVectors(expected, evaluator->evaluate(input)->getRowVector()->childAt(0));
+    test::assertEqualVectors(expected, evaluator->evaluate(evaluator->prepare(input))->getRowVector()->childAt(0));
+    function->mutable_arguments(0)->mutable_value()->mutable_literal()->set_i64(123);
+    test::assertEqualVectors(
+        BaseVector::wrapInConstant(5, 0, constant), compile(expression)->evaluate(input)->getRowVector()->childAt(0));
+    function->mutable_output_type()->mutable_i64();
+    EXPECT_THROW(compile(expression), VeloxUserError);
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, decimalRoundingUsesExplicitResultValidation) {
+  for (const auto* name : {"decimal_round", "decimal_ceil", "decimal_floor"}) {
+    SCOPED_TRACE(name);
+    auto expression = rtrimExpression();
+    auto* inputType = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_decimal();
+    inputType->set_precision(10);
+    inputType->set_scale(2);
+    expression.mutable_extensions(0)->mutable_extension_function()->set_name(std::string(name) + ":dec_i32");
+    auto* function = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+    function->mutable_output_type()->mutable_decimal()->set_precision(10);
+    function->mutable_output_type()->mutable_decimal()->set_scale(1);
+    function->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+    auto input = batch(makeNullableFlatVector<int64_t>({125, -125, 120, std::nullopt}, DECIMAL(10, 2)));
+    const int64_t positive = std::string(name) == "decimal_floor" ? 12 : 13;
+    const int64_t negative = std::string(name) == "decimal_ceil" ? -12 : -13;
+    test::assertEqualVectors(
+        makeNullableFlatVector<int64_t>({positive, negative, 12, std::nullopt}, DECIMAL(10, 1)),
+        compile(expression)->evaluate(input)->getRowVector()->childAt(0));
+    function->mutable_output_type()->mutable_decimal()->set_precision(9);
+    EXPECT_THROW(compile(expression), VeloxUserError);
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, explicitJsonAndStructResultsPreserveTypeChecks) {
+  for (const auto* name : {"from_json", "get_struct_field", "get_array_struct_fields"}) {
+    SCOPED_TRACE(name);
+    auto expression = rtrimExpression();
+    expression.mutable_extensions(0)->mutable_extension_function()->set_name(
+        std::string(name) +
+        (std::string(name) == "from_json"                     ? ":str"
+             : std::string(name) == "get_array_struct_fields" ? ":list_i32"
+                                                              : ":struct_i32"));
+    auto* inputType = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+    auto* function = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+    VectorPtr input;
+    VectorPtr expected;
+    if (std::string(name) == "from_json") {
+      function->mutable_output_type()->mutable_list()->mutable_type()->mutable_i32();
+      input = makeNullableFlatVector<std::string>({"[1,2]", "[]", std::nullopt});
+      expected = makeArrayVectorFromJson<int32_t>({"[1,2]", "[]", "null"});
+    } else {
+      const bool array = std::string(name) == "get_array_struct_fields";
+      auto* rowType =
+          array ? inputType->mutable_list()->mutable_type()->mutable_struct_() : inputType->mutable_struct_();
+      rowType->add_types()->mutable_i32();
+      rowType->add_types()->mutable_i64();
+      auto values =
+          makeRowVector({"col_0", "col_1"}, {makeFlatVector<int32_t>({1, 2, 3}), makeFlatVector<int64_t>({7, 8, 9})});
+      function->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+      if (array) {
+        input = makeArrayVector({0, 2}, values);
+        function->mutable_output_type()->mutable_list()->mutable_type()->mutable_i64();
+        expected = makeArrayVectorFromJson<int64_t>({"[7,8]", "[9]"});
+      } else {
+        input = values;
+        function->mutable_output_type()->mutable_i64();
+        expected = makeFlatVector<int64_t>({7, 8, 9});
+      }
+    }
+    auto evaluator = compile(expression);
+    test::assertEqualVectors(expected, evaluator->evaluate(batch(input))->getRowVector()->childAt(0));
+    if (std::string(name) != "from_json") {
+      if (!GetParam()) {
+        auto* mapping = expression.add_extensions()->mutable_extension_function();
+        mapping->set_function_anchor(2);
+        mapping->set_name("add:i32_i32");
+        auto* ordinal = function->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+        ordinal->set_function_reference(2);
+        ordinal->mutable_output_type()->mutable_i32();
+        ordinal->add_arguments()->mutable_value()->mutable_literal()->set_i32(0);
+        ordinal->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+        test::assertEqualVectors(expected, compile(expression)->evaluate(batch(input))->getRowVector()->childAt(0));
+      }
+      if (std::string(name) == "get_array_struct_fields") {
+        function->mutable_output_type()->mutable_list()->mutable_type()->mutable_i32();
+      } else {
+        function->mutable_output_type()->mutable_i32();
+      }
+      assertGlutenError(
+          [&] { compile(expression); }, "Scalar function '" + std::string(name) + "' return type mismatch");
+      function->mutable_arguments(1)->mutable_value()->mutable_literal()->set_i32(2);
+      assertGlutenError([&] { compile(expression); }, "Struct field ordinal is out of range");
+      function->mutable_arguments(1)->mutable_value()->mutable_literal()->mutable_null()->mutable_i32();
+      assertGlutenError([&] { compile(expression); }, "non-null INTEGER constant");
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, collectionLazyInputsLoadOnlySelectedEntries) {
+  for (const auto* layout : {"array", "map_key", "map_value"}) {
+    for (const auto* state : {"value", "empty", "null"}) {
+      for (const bool wrapped : {false, true}) {
+        SCOPED_TRACE(layout);
+        SCOPED_TRACE(state);
+        SCOPED_TRACE(wrapped);
+        const bool array = std::string(layout) == "array";
+        const bool key = std::string(layout) == "map_key";
+        VectorPtr collection;
+        VectorPtr values;
+        if (array) {
+          auto vector = makeArrayVectorFromJson<int32_t>({"[7]", "[9]", "[11]"});
+          values = vector->elements();
+          collection = vector;
+        } else {
+          auto vector = makeMapVectorFromJson<int32_t, int32_t>({"{1:7}", "{2:9}", "{3:11}"});
+          values = key ? vector->mapKeys() : vector->mapValues();
+          collection = vector;
+        }
+        if (std::string(state) == "empty") {
+          collection->asUnchecked<ArrayVectorBase>()->setOffsetAndSize(0, 0, 0);
+        } else if (std::string(state) == "null") {
+          collection->setNull(0, true);
+        }
+        VectorPtr column = wrapped ? wrapInDictionary(makeIndices({0}), 1, collection) : collection;
+        auto input = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
+            pool(), ROW({"source"}, {column->type()}), nullptr, 1, std::vector<VectorPtr>{column}));
+        std::vector<vector_size_t> loadedRows;
+        int32_t loads = 0;
+        auto lazy = std::make_shared<LazyVector>(
+            pool(), INTEGER(), 3, std::make_unique<test::SimpleVectorLoader>([&, values](RowSet rows) {
+              ++loads;
+              loadedRows.assign(rows.begin(), rows.end());
+              auto loaded = makeNullableFlatVector<int32_t>({std::nullopt, std::nullopt, std::nullopt});
+              for (const auto row : rows) {
+                if (row != 0) {
+                  throw GlutenException("Loaded an unselected collection entry");
+                }
+                loaded->setNull(row, false);
+                loaded->set(row, values->asUnchecked<FlatVector<int32_t>>()->valueAt(row));
+              }
+              return loaded;
+            }));
+        if (array) {
+          collection->asUnchecked<ArrayVector>()->elements() = lazy;
+        } else {
+          auto* map = collection->asUnchecked<MapVector>();
+          (key ? map->mapKeys() : map->mapValues()) = lazy;
+        }
+        ASSERT_FALSE(lazy->isLoaded());
+        auto expression = rtrimExpression();
+        expression.clear_extensions();
+        selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+        auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+        if (array) {
+          type->mutable_list()->mutable_type()->mutable_i32();
+        } else {
+          type->mutable_map()->mutable_key()->mutable_i32();
+          type->mutable_map()->mutable_value()->mutable_i32();
+        }
+        VectorPtr expected;
+        if (array) {
+          expected = makeArrayVectorFromJson<int32_t>(
+              {std::string(state) == "value"       ? "[7]"
+                   : std::string(state) == "empty" ? "[]"
+                                                   : "null"});
+        } else {
+          expected = makeMapVectorFromJson<int32_t, int32_t>(
+              {std::string(state) == "value"       ? "{1:7}"
+                   : std::string(state) == "empty" ? "{}"
+                                                   : "null"});
+        }
+        auto evaluator = compile(expression);
+        const auto prepared = evaluator->prepare(input);
+        test::assertEqualVectors(expected, evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+        test::assertEqualVectors(expected, evaluator->evaluate(input)->getRowVector()->childAt(0));
+        auto legacy = evaluator->prepareInput(input);
+        test::assertEqualVectors(expected, evaluator->evaluate(legacy)->getRowVector()->childAt(0));
+        EXPECT_EQ(loads, std::string(state) == "value" ? 1 : 0);
+        EXPECT_EQ(
+            loadedRows, std::string(state) == "value" ? std::vector<vector_size_t>{0} : std::vector<vector_size_t>{});
+      }
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, sharedCollectionLazyInputsLoadTheRequiredUnion) {
+  auto array = makeArrayVectorFromJson<int32_t>({"[7]", "[9]", "[11]"});
+  auto map = makeMapVectorFromJson<int32_t, int32_t>({"{1:7}", "{2:9}", "{3:11}"});
+  map->setOffsetAndSize(0, 2, 1);
+  std::vector<vector_size_t> loadedRows;
+  int32_t loads = 0;
+  auto lazy = std::make_shared<LazyVector>(
+      pool(), INTEGER(), 3, std::make_unique<test::SimpleVectorLoader>([&](RowSet rows) {
+        ++loads;
+        loadedRows.assign(rows.begin(), rows.end());
+        auto loaded = makeNullableFlatVector<int32_t>({std::nullopt, std::nullopt, std::nullopt});
+        for (const auto row : rows) {
+          if (row != 0 && row != 2) {
+            throw GlutenException("Loaded an unselected shared collection entry");
+          }
+          loaded->setNull(row, false);
+          loaded->set(row, row == 0 ? 7 : 11);
+        }
+        return loaded;
+      }));
+  array->elements() = lazy;
+  map->mapValues() = lazy;
+  auto input = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
+      pool(), ROW({"array", "map"}, {array->type(), map->type()}), nullptr, 1, std::vector<VectorPtr>{array, map}));
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* schema = expression.mutable_base_schema();
+  schema->add_names("map");
+  schema->mutable_struct_()->mutable_types(0)->mutable_list()->mutable_type()->mutable_i32();
+  auto* mapType = schema->mutable_struct_()->add_types()->mutable_map();
+  mapType->mutable_key()->mutable_i32();
+  mapType->mutable_value()->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+  auto first = compile(expression);
+  const auto prepared = first->prepare(input);
+  EXPECT_EQ(loadedRows, (std::vector<vector_size_t>{0, 2}));
+  test::assertEqualVectors(
+      makeArrayVectorFromJson<int32_t>({"[7]"}), first->evaluate(prepared)->getRowVector()->childAt(0));
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 1);
+  auto second = compile(expression);
+  test::assertEqualVectors(
+      makeMapVectorFromJson<int32_t, int32_t>({"{3:11}"}), second->evaluate(prepared)->getRowVector()->childAt(0));
+  EXPECT_EQ(loads, 1);
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, nullRowsDoNotLoadConstantLazyDescendants) {
+  for (const auto* layout : {"row", "dictionary", "constant", "nested_row", "nested_constant", "array", "map"}) {
+    SCOPED_TRACE(layout);
+    auto parent = makeRowVector({"col_0"}, {makeFlatVector<int32_t>({7})});
+    parent->setNull(0, true);
+    VectorPtr column = parent;
+    VectorPtr expected = BaseVector::createNullConstant(parent->type(), 1, pool());
+    auto expression = rtrimExpression();
+    expression.clear_extensions();
+    selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+    auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+    if (std::string(layout) == "nested_row" || std::string(layout) == "nested_constant") {
+      const auto sibling = makeFlatVector<int32_t>({9});
+      column = makeRowVector({"col_0", "col_1"}, {parent, sibling});
+      expected = makeRowVector({"col_0", "col_1"}, {expected, sibling});
+      auto* record = type->mutable_struct_();
+      record->add_types()->mutable_struct_()->add_types()->mutable_i32();
+      record->add_types()->mutable_i32();
+    } else if (std::string(layout) == "array") {
+      column = makeArrayVector({0}, parent);
+      expected = makeArrayVector({0}, expected);
+      type->mutable_list()->mutable_type()->mutable_struct_()->add_types()->mutable_i32();
+    } else if (std::string(layout) == "map") {
+      const auto keys = makeFlatVector<int32_t>({7});
+      const auto offsets = makeIndices({0});
+      const auto sizes = makeIndices({1});
+      column =
+          std::make_shared<MapVector>(pool(), MAP(INTEGER(), parent->type()), nullptr, 1, offsets, sizes, keys, parent);
+      expected = std::make_shared<MapVector>(
+          pool(), MAP(INTEGER(), parent->type()), nullptr, 1, offsets, sizes, keys, expected);
+      type->mutable_map()->mutable_key()->mutable_i32();
+      type->mutable_map()->mutable_value()->mutable_struct_()->add_types()->mutable_i32();
+    } else {
+      type->mutable_struct_()->add_types()->mutable_i32();
+    }
+    int32_t loads = 0;
+    auto lazy = std::make_shared<LazyVector>(
+        pool(), INTEGER(), 3, std::make_unique<test::SimpleVectorLoader>([&](RowSet) -> VectorPtr {
+          ++loads;
+          throw GlutenException("Loaded a descendant of a null row");
+        }));
+    parent->childAt(0) = std::make_shared<ConstantVector<int32_t>>(pool(), 1, 2, lazy);
+    parent->invalidateContainsLazyNotLoaded();
+    if (std::string(layout) == "dictionary") {
+      column = wrapInDictionary(makeIndices({0}), 1, parent);
+    } else if (std::string(layout) == "constant") {
+      column = std::make_shared<ConstantVector<ComplexType>>(pool(), 1, 0, parent);
+    } else if (std::string(layout) == "nested_constant") {
+      auto* outer = column->asUnchecked<RowVector>();
+      outer->childAt(0) = std::make_shared<ConstantVector<ComplexType>>(pool(), 2, 0, parent);
+      outer->invalidateContainsLazyNotLoaded();
+    }
+    auto input = batch(column);
+    auto evaluator = compile(expression);
+    const auto prepared = evaluator->prepare(input);
+    test::assertEqualVectors(expected, evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+    test::assertEqualVectors(expected, evaluator->evaluate(input)->getRowVector()->childAt(0));
+    auto legacy = evaluator->prepareInput(input);
+    test::assertEqualVectors(expected, evaluator->evaluate(legacy)->getRowVector()->childAt(0));
+    EXPECT_EQ(loads, 0);
+    EXPECT_FALSE(lazy->isLoaded());
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, nullPrimitiveWrappersDoNotLoadHiddenLazyInputs) {
+  for (const auto [constant, oversized] :
+       {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
+    for (const bool visible : {false, true}) {
+      SCOPED_TRACE(constant);
+      SCOPED_TRACE(oversized);
+      SCOPED_TRACE(visible);
+      int32_t loads = 0;
+      auto lazy = std::make_shared<LazyVector>(
+          pool(), INTEGER(), 3, std::make_unique<test::SimpleVectorLoader>([&](RowSet rows) -> VectorPtr {
+            ++loads;
+            auto loaded = makeNullableFlatVector<int32_t>({std::nullopt, std::nullopt, std::nullopt});
+            for (const auto row : rows) {
+              if (!visible || row != (constant ? 2 : 1)) {
+                throw GlutenException("Loaded a hidden primitive input");
+              }
+              loaded->setNull(row, false);
+              loaded->set(row, 7);
+            }
+            return loaded;
+          }));
+      VectorPtr values = lazy;
+      if (constant) {
+        values = std::make_shared<ConstantVector<int32_t>>(pool(), 1, 2, lazy);
+      }
+      auto nulls = AlignedBuffer::allocate<uint64_t>(1, pool(), bits::kNotNull64);
+      bits::setNull(nulls->asMutable<uint64_t>(), 0);
+      const auto logicalSize = visible ? 2 : 1;
+      std::vector<vector_size_t> selectedIndices{0};
+      if (visible) {
+        selectedIndices.push_back(constant ? 0 : 1);
+      }
+      if (oversized) {
+        selectedIndices.push_back(0);
+      }
+      auto column = std::make_shared<DictionaryVector<int32_t>>(
+          pool(), nulls, logicalSize + (oversized ? 1 : 0), values, makeIndices(selectedIndices));
+      auto input = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
+          pool(), ROW({"value"}, {INTEGER()}), nullptr, logicalSize, std::vector<VectorPtr>{column}));
+      auto expression = rtrimExpression();
+      expression.clear_extensions();
+      expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_i32();
+      selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+      auto evaluator = compile(expression);
+      const auto prepared = evaluator->prepare(input);
+      const auto expected = makeNullableFlatVector<int32_t>(
+          visible ? std::vector<std::optional<int32_t>>{std::nullopt, 7}
+                  : std::vector<std::optional<int32_t>>{std::nullopt});
+      test::assertEqualVectors(expected, evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+      test::assertEqualVectors(expected, evaluator->evaluate(input)->getRowVector()->childAt(0));
+      auto legacy = evaluator->prepareInput(input);
+      test::assertEqualVectors(expected, evaluator->evaluate(legacy)->getRowVector()->childAt(0));
+      EXPECT_EQ(loads, visible ? 1 : 0);
+      EXPECT_EQ(lazy->isLoaded(), visible);
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsFunctionValuedOutputs) {
+  auto expression = identityTransformExpression();
+  const auto lambda = expression.referred_expr(0).expression().scalar_function().arguments(1).value();
+  expression.mutable_referred_expr(0)->mutable_expression()->CopyFrom(lambda);
+  const std::string message = "Function-valued expressions are not supported as evaluator outputs";
+  assertGlutenError([&] { compile(expression); }, message);
+  auto* conditional = expression.mutable_referred_expr(0)->mutable_expression()->mutable_if_then();
+  auto* branch = conditional->add_ifs();
+  branch->mutable_if_()->mutable_literal()->set_boolean(true);
+  branch->mutable_then()->CopyFrom(lambda);
+  conditional->mutable_else_()->CopyFrom(lambda);
+  assertGlutenError([&] { compile(expression); }, message);
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, lambdaReferencesRequireTypedLexicalBindings) {

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -29,11 +30,16 @@
 #include "substrait/extended_expression.pb.h"
 #include "utils/Exception.h"
 #include "velox/expression/CastExpr.h"
+#include "velox/expression/ConstantExpr.h"
 #include "velox/expression/SpecialFormRegistry.h"
 #include "velox/expression/VectorFunction.h"
+#include "velox/functions/sparksql/specialforms/DecimalRound.h"
+#include "velox/functions/sparksql/specialforms/FromJson.h"
+#include "velox/functions/sparksql/specialforms/GetArrayStructFields.h"
+#include "velox/functions/sparksql/specialforms/GetStructField.h"
+#include "velox/functions/sparksql/specialforms/MakeDecimal.h"
 #include "velox/type/DecimalUtil.h"
 #include "velox/vector/ComplexVector.h"
-#include "velox/vector/DecodedVector.h"
 #include "velox/vector/LazyVector.h"
 
 namespace gluten {
@@ -281,12 +287,35 @@ TypePtr validateScalarExpression(
   }
 }
 
-void validateFunctionReturnTypes(const core::ITypedExpr& expression) {
+TypePtr resolveStructFieldType(const core::CallTypedExpr& call, bool array, core::ExecCtx* execCtx) {
+  const auto& inputs = call.inputs();
+  GLUTEN_CHECK(inputs.size() == 2, "Struct field extraction requires two arguments");
+  const auto& type = inputs[0]->type();
+  GLUTEN_CHECK(
+      array ? type->kind() == TypeKind::ARRAY && type->childAt(0)->kind() == TypeKind::ROW
+            : type->kind() == TypeKind::ROW,
+      "Struct field extraction requires a row or array of rows");
+  GLUTEN_CHECK(inputs[1]->type()->kind() == TypeKind::INTEGER, "Struct field ordinal must be INTEGER");
+  // Use the same native constant folding as construction, including constant expressions beyond literals.
+  auto ordinalExpressions = exec::makeExprSetFromFlag(std::vector<core::TypedExprPtr>{inputs[1]}, execCtx);
+  const auto* constant = dynamic_cast<const exec::ConstantExpr*>(ordinalExpressions->expr(0).get());
+  GLUTEN_CHECK(constant != nullptr, "Struct field ordinal must be constant");
+  const auto& value = constant->value();
+  GLUTEN_CHECK(
+      value->type()->kind() == TypeKind::INTEGER && value->isConstantEncoding() && !value->isNullAt(0),
+      "Struct field ordinal must be a non-null INTEGER constant");
+  const auto ordinal = value->asUnchecked<ConstantVector<int32_t>>()->valueAt(0);
+  const auto& rowType = array ? type->childAt(0) : type;
+  GLUTEN_CHECK(ordinal >= 0 && static_cast<size_t>(ordinal) < rowType->size(), "Struct field ordinal is out of range");
+  return array ? ARRAY(rowType->childAt(ordinal)) : rowType->childAt(ordinal);
+}
+
+void validateFunctionReturnTypes(const core::ITypedExpr& expression, core::ExecCtx* execCtx) {
   for (const auto& input : expression.inputs()) {
-    validateFunctionReturnTypes(*input);
+    validateFunctionReturnTypes(*input, execCtx);
   }
   if (expression.isLambdaKind()) {
-    validateFunctionReturnTypes(*expression.asUnchecked<core::LambdaTypedExpr>()->body());
+    validateFunctionReturnTypes(*expression.asUnchecked<core::LambdaTypedExpr>()->body(), execCtx);
   }
   if (!expression.isCallKind()) {
     return;
@@ -299,12 +328,22 @@ void validateFunctionReturnTypes(const core::ITypedExpr& expression) {
   }
   TypePtr expected;
   if (auto* specialForm = exec::specialFormRegistry().getSpecialForm(call->name())) {
-    // Cast targets are explicit rather than inferred from argument types.
+    // These forms validate explicit result types during native construction, not argument-type inference.
     if (dynamic_cast<exec::CastCallToSpecialForm*>(specialForm) ||
-        dynamic_cast<exec::TryCastCallToSpecialForm*>(specialForm)) {
+        dynamic_cast<exec::TryCastCallToSpecialForm*>(specialForm) ||
+        dynamic_cast<functions::sparksql::MakeDecimalCallToSpecialForm*>(specialForm) ||
+        dynamic_cast<functions::sparksql::FromJsonCallToSpecialForm*>(specialForm) ||
+        call->name() == functions::sparksql::kRoundDecimal || call->name() == functions::sparksql::kCeilDecimal ||
+        call->name() == functions::sparksql::kFloorDecimal) {
       return;
     }
-    expected = specialForm->resolveType(inputTypes);
+    if (dynamic_cast<functions::sparksql::GetStructFieldCallToSpecialForm*>(specialForm)) {
+      expected = resolveStructFieldType(*call, false, execCtx);
+    } else if (dynamic_cast<functions::sparksql::GetArrayStructFieldsCallToSpecialForm*>(specialForm)) {
+      expected = resolveStructFieldType(*call, true, execCtx);
+    } else {
+      expected = specialForm->resolveType(inputTypes);
+    }
   } else {
     // Velox checks simple-function return types during compilation, but not vector-function return types.
     expected = exec::resolveVectorFunction(call->name(), inputTypes);
@@ -322,6 +361,14 @@ void validateFunctionReturnTypes(const core::ITypedExpr& expression) {
 
 // Retain identities even when initialized wrappers replace their source vectors.
 using VectorRows = std::unordered_map<VectorPtr, SelectivityVector>;
+
+std::optional<vector_size_t> inputWrappedIndex(const BaseVector& vector, vector_size_t row) {
+  const auto index = vector.isConstantEncoding() ? 0 : row;
+  if (vector.rawNulls() && bits::isBitNull(vector.rawNulls(), index)) {
+    return std::nullopt;
+  }
+  return vector.wrapInfo()->as<vector_size_t>()[index];
+}
 
 template <typename Visitor>
 void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, const Visitor& visitor) {
@@ -348,15 +395,11 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
         return;
       }
       GLUTEN_CHECK(values->type()->equivalent(*vector->type()), "Input wrapper base type mismatch");
-      const bool constant = vector->isConstantEncoding();
-      const auto* indices = vector->wrapInfo()->as<vector_size_t>();
-      const auto* nulls = vector->rawNulls();
       SelectivityVector baseRows(values->size(), false);
       rows.applyToSelected([&](vector_size_t row) {
-        const auto index = constant ? 0 : row;
-        if (!nulls || !bits::isBitNull(nulls, index)) {
-          GLUTEN_CHECK(indices[index] >= 0 && indices[index] < values->size(), "Input wrapper index is out of range");
-          baseRows.setValid(indices[index], true);
+        if (const auto index = inputWrappedIndex(*vector, row)) {
+          GLUTEN_CHECK(*index >= 0 && *index < values->size(), "Input wrapper index is out of range");
+          baseRows.setValid(*index, true);
         }
       });
       baseRows.updateBounds();
@@ -478,44 +521,86 @@ bool validateInputStructure(const VectorPtr& vector) {
   return wrapped;
 }
 
-VectorPtr normalizeInputVector(const VectorPtr& vector, const TypePtr& type, memory::MemoryPool* pool) {
-  const auto size = vector->size();
+struct ResolvedInputRow {
+  const BaseVector* base;
+  vector_size_t index;
+};
+
+// Native decoding may initialize complex wrappers and load descendants hidden by null parents.
+std::optional<ResolvedInputRow> resolveInputRow(const VectorPtr& vector, vector_size_t index) {
+  const auto* base = vector.get();
+  for (;;) {
+    GLUTEN_CHECK(index >= 0 && index < base->size(), "Normalized input row index is out of bounds");
+    if (base->isLazy()) {
+      const auto* lazy = base->asUnchecked<LazyVector>();
+      GLUTEN_CHECK(lazy->isLoaded(), "Selected lazy input must be materialized before normalization");
+      base = lazy->loadedVectorShared().get();
+    } else if (
+        (base->encoding() == VectorEncoding::Simple::DICTIONARY || base->isConstantEncoding()) && base->valueVector()) {
+      const auto wrapped = inputWrappedIndex(*base, index);
+      if (!wrapped) {
+        return std::nullopt;
+      }
+      index = *wrapped;
+      base = base->valueVector().get();
+    } else {
+      if (base->isNullAt(index)) {
+        return std::nullopt;
+      }
+      return ResolvedInputRow{base, index};
+    }
+  }
+}
+
+VectorPtr normalizeInputVector(
+    const VectorPtr& vector,
+    const TypePtr& type,
+    memory::MemoryPool* pool,
+    vector_size_t size,
+    const std::vector<vector_size_t>* mapping = nullptr,
+    const BufferPtr& parentNulls = nullptr) {
+  GLUTEN_CHECK(
+      size >= 0 && (mapping ? mapping->size() == static_cast<size_t>(size) : size <= vector->size()),
+      "Normalized input row range is out of bounds");
   if (size == 0) {
     return BaseVector::create(type, 0, pool);
   }
-  const SelectivityVector rows(size);
-  DecodedVector decoded(*vector, rows);
   BufferPtr nulls;
   std::vector<vector_size_t> indices(size, 0);
-  bool hasNonNullRows = false;
+  const BaseVector* base = nullptr;
   for (vector_size_t row = 0; row < size; ++row) {
-    if (decoded.isNullAt(row)) {
+    const auto resolved = parentNulls && bits::isBitNull(parentNulls->as<uint64_t>(), row)
+        ? std::optional<ResolvedInputRow>{}
+        : resolveInputRow(vector, mapping ? (*mapping)[row] : row);
+    if (!resolved) {
       if (!nulls) {
         nulls = AlignedBuffer::allocate<uint64_t>(bits::nwords(size), pool, bits::kNotNull64);
       }
       bits::setNull(nulls->asMutable<uint64_t>(), row);
     } else {
-      indices[row] = decoded.index(row);
-      hasNonNullRows = true;
+      indices[row] = resolved->index;
+      base = resolved->base;
     }
   }
-  if (!hasNonNullRows) {
+  if (!base) {
     return BaseVector::createNullConstant(type, size, pool);
   }
   if (type->kind() == TypeKind::ROW) {
-    const auto* source = decoded.base()->asUnchecked<RowVector>();
-    const auto selectedIndices = copyInputIndices(indices, pool);
+    GLUTEN_CHECK(base->encoding() == VectorEncoding::Simple::ROW, "Input row normalization requires a row base");
+    const auto* source = base->asUnchecked<RowVector>();
     std::vector<VectorPtr> children;
     children.reserve(type->size());
     for (size_t i = 0; i < type->size(); ++i) {
-      auto selected = BaseVector::wrapInDictionary(nulls, selectedIndices, size, source->childAt(i));
-      children.push_back(normalizeInputVector(selected, type->childAt(i), pool));
+      children.push_back(normalizeInputVector(source->childAt(i), type->childAt(i), pool, size, &indices, nulls));
     }
     return std::make_shared<RowVector>(pool, type, nulls, size, std::move(children));
   }
   if (type->kind() == TypeKind::ARRAY || type->kind() == TypeKind::MAP) {
     const bool array = type->kind() == TypeKind::ARRAY;
-    const auto* source = decoded.base()->asUnchecked<ArrayVectorBase>();
+    GLUTEN_CHECK(
+        base->encoding() == (array ? VectorEncoding::Simple::ARRAY : VectorEncoding::Simple::MAP),
+        "Input collection normalization requires a compatible base");
+    const auto* source = base->asUnchecked<ArrayVectorBase>();
     auto offsets = AlignedBuffer::allocate<vector_size_t>(size, pool);
     auto sizes = AlignedBuffer::allocate<vector_size_t>(size, pool);
     auto* rawOffsets = offsets->asMutable<vector_size_t>();
@@ -535,21 +620,15 @@ VectorPtr normalizeInputVector(const VectorPtr& vector, const TypePtr& type, mem
         }
       }
     }
-    const auto selectedIndices = entries.empty() ? BufferPtr{} : copyInputIndices(entries, pool);
     const auto normalizeEntries = [&](const VectorPtr& values, const TypePtr& valueType) {
-      if (entries.empty()) {
-        return BaseVector::create(valueType, 0, pool);
-      }
-      auto selected =
-          BaseVector::wrapInDictionary(nullptr, selectedIndices, static_cast<vector_size_t>(entries.size()), values);
-      return normalizeInputVector(selected, valueType, pool);
+      return normalizeInputVector(values, valueType, pool, static_cast<vector_size_t>(entries.size()), &entries);
     };
     if (array) {
-      const auto* values = decoded.base()->asUnchecked<ArrayVector>();
+      const auto* values = base->asUnchecked<ArrayVector>();
       return std::make_shared<ArrayVector>(
           pool, type, nulls, size, offsets, sizes, normalizeEntries(values->elements(), type->childAt(0)));
     }
-    const auto* values = decoded.base()->asUnchecked<MapVector>();
+    const auto* values = base->asUnchecked<MapVector>();
     return std::make_shared<MapVector>(
         pool,
         type,
@@ -561,7 +640,11 @@ VectorPtr normalizeInputVector(const VectorPtr& vector, const TypePtr& type, mem
         normalizeEntries(values->mapValues(), type->childAt(1)));
   }
   auto result = BaseVector::create(type, size, pool);
-  result->copy(vector.get(), 0, 0, size);
+  const auto logical = mapping
+      ? BaseVector::wrapInDictionary(parentNulls, copyInputIndices(*mapping, pool), size, vector)
+      : size == vector->size() ? vector
+                               : vector->slice(0, size);
+  result->copy(logical.get(), 0, 0, size);
   return result;
 }
 
@@ -625,7 +708,10 @@ void loadLazyInputs(const RowVectorPtr& row) {
     }
   }
   const auto initialize = [](const VectorPtr& vector, const SelectivityVector& rows) {
-    LazyVector::ensureLoadedRows(vector, rows);
+    // Initialize only materialized scalar wrappers; complex initialization may load null descendants.
+    if (vector->type()->isPrimitiveType() && !isLazyNotLoaded(*vector)) {
+      LazyVector::ensureLoadedRows(vector, rows);
+    }
     return true;
   };
   for (const auto& column : row->children()) {
@@ -692,9 +778,12 @@ VeloxExpressionEvaluator::VeloxExpressionEvaluator(
   SubstraitVeloxExprConverter converter(pool_.get(), functions);
   auto typed = converter.toVeloxExpr(reference.expression(), inputType_);
   GLUTEN_CHECK(typed != nullptr, "Expression conversion returned no expression");
-  validateFunctionReturnTypes(*typed);
-  outputType_ = ROW({reference.output_names(0)}, {typed->type()});
+  GLUTEN_CHECK(
+      typed->type()->kind() != TypeKind::FUNCTION,
+      "Function-valued expressions are not supported as evaluator outputs");
   execCtx_ = std::make_unique<core::ExecCtx>(pool_.get(), queryCtx_.get());
+  validateFunctionReturnTypes(*typed, execCtx_.get());
+  outputType_ = ROW({reference.output_names(0)}, {typed->type()});
   expressions_ = exec::makeExprSetFromFlag(std::vector<core::TypedExprPtr>{std::move(typed)}, execCtx_.get());
 }
 
@@ -741,13 +830,12 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
       normalizeColumns[i] = !type->isPrimitiveType() && (wrapped || column->size() > row->size());
     }
   }
-  if (row->size() > 0 && std::any_of(row->children().begin(), row->children().end(), [](const auto& column) {
-        return isLazyNotLoaded(*column);
-      })) {
+  if (row->size() > 0) {
     loadLazyInputs(row);
     for (size_t i = 0; i < row->children().size(); ++i) {
       const bool wrapped = validateInputStructure(row->childAt(i));
-      normalizeColumns[i] = normalizeColumns[i] || (!inputType_->childAt(i)->isPrimitiveType() && wrapped);
+      normalizeColumns[i] = normalizeColumns[i] || (!inputType_->childAt(i)->isPrimitiveType() && wrapped) ||
+          isLazyNotLoaded(*row->childAt(i));
     }
   }
   if (row->size() > 0) {
@@ -768,9 +856,9 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
         columns = row->children();
       }
       // Project each nested level before copying: native complex copies may decode their full source.
-      auto logical = column->slice(0, row->size());
-      columns[i] = sliceScalars && *column->type() == *type ? std::move(logical)
-                                                            : normalizeInputVector(logical, type, pool_.get());
+      columns[i] = sliceScalars && !normalizeColumns[i] && *column->type() == *type
+          ? column->slice(0, row->size())
+          : normalizeInputVector(column, type, pool_.get(), row->size());
     }
   }
   if (columns.empty()) {
