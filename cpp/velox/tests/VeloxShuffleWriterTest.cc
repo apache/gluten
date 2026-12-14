@@ -17,7 +17,9 @@
 
 #include <arrow/c/bridge.h>
 #include <arrow/io/api.h>
+#include <arrow/util/io_util.h>
 
+#include <cerrno>
 #include <cstring>
 #include <optional>
 
@@ -224,6 +226,27 @@ class VeloxShuffleWriterTestEnvironment : public ::testing::Environment {
     VeloxShuffleWriterTestBase::tearDownVeloxBackend();
   }
 };
+
+TEST(LocalPartitionWriterTest, openFailuresPreserveErrno) {
+  GLUTEN_ASSIGN_OR_THROW(auto tempDir, arrow::internal::TemporaryDir::Make("shuffle-open-error-"));
+  const auto dir = tempDir->path().ToString();
+  GLUTEN_ASSIGN_OR_THROW(auto file, createTempShuffleFile(dir));
+  const std::vector<std::pair<std::string, int>> failures{
+      {dir, EISDIR}, {dir + "/missing/data", ENOENT}, {file + "/data", ENOTDIR}};
+
+  for (const auto& [path, error] : failures) {
+    SCOPED_TRACE(path);
+    auto options = std::make_shared<LocalPartitionWriterOptions>();
+    LocalPartitionWriter writer(1, nullptr, getDefaultMemoryManager(), options, path, {dir});
+    ShuffleWriterMetrics metrics;
+    int64_t evictBytes = 0;
+    const auto status = writer.stop(&metrics, evictBytes);
+
+    ASSERT_TRUE(status.IsIOError()) << status;
+    EXPECT_EQ(arrow::internal::ErrnoFromStatus(status), error) << status;
+    EXPECT_NE(status.message().find(path), std::string::npos) << status;
+  }
+}
 
 class VeloxShuffleWriterTest : public ::testing::TestWithParam<ShuffleTestParams>, public VeloxShuffleWriterTestBase {
  protected:

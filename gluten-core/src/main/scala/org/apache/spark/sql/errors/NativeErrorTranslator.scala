@@ -32,6 +32,12 @@ object NativeErrorTranslator extends Logging {
   // Velox's message when a char or varchar value is longer than its declared length.
   private val CharVarcharLengthExceeded = "Exceeds allowed length limitation: (\\d+)".r
 
+  // Velox's message when raise_error fails, which assert_true also calls. The Context line names
+  // the expression that failed, and the Reason line, absent for an empty message, is the message.
+  private val RaiseErrorFailed =
+    ("(?m)^Error Code: INVALID_ARGUMENT\n(?:Reason: ([\\s\\S]*?)\n)?Retriable: False\n" +
+      "Context: (?:Top-level Expression: )?raise_error\\(").r
+
   // Velox's messages when a map has a duplicate key: "Duplicate map key was found: <key>", and
   // "Duplicate map key <key> was found." from map_concat.
   private val DuplicatedMapKey =
@@ -46,6 +52,10 @@ object NativeErrorTranslator extends Logging {
   // Velox's message when assert_not_null finds a null in a non-nullable field.
   private val NotNullAssertViolated = "(?m)^Reason: Null value appeared in non-nullable field$".r
 
+  // Velox's message when a result overflows a long, which is also the message of the
+  // ArithmeticException Java's Math.*Exact methods throw for Spark.
+  private val LongOverflow = "(?m)^Reason: long overflow$".r
+
   /**
    * Returns the Spark exception for a native error, with the native error as its cause. Returns
    * null if the error cannot be translated.
@@ -55,9 +65,11 @@ object NativeErrorTranslator extends Logging {
       message =>
         toSchemaException(message, error)
           .orElse(toCharVarcharLengthException(message, error))
+          .orElse(toUserRaisedException(message, error))
           .orElse(toDuplicatedMapKeyException(message, error))
           .orElse(toInvalidBitPositionException(message, error))
           .orElse(toNotNullAssertViolation(message, error))
+          .orElse(toLongOverflowException(message, error))
     }
     translated.foreach {
       e => logInfo(s"Translated native error by its message to ${e.getClass.getName}.")
@@ -95,6 +107,29 @@ object NativeErrorTranslator extends Logging {
           new SparkRuntimeException(
             "EXCEED_LIMIT_LENGTH",
             Map("limit" -> limit),
+            error,
+            Array.empty[QueryContext],
+            "")
+        }
+    }
+  }
+
+  // Translates a Velox raise_error failure into the exception Spark's raise_error throws.
+  private def toUserRaisedException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    RaiseErrorFailed.findFirstMatchIn(message).map {
+      m =>
+        // raise_error(NULL) gives Velox an empty message, so no Reason line means a null message.
+        val errorMessage = m.group(1)
+        if (!SparkVersionUtil.gteSpark40) {
+          // Spark 3.x has no USER_RAISED_EXCEPTION error class and throws a plain RuntimeException.
+          new RuntimeException(errorMessage, error)
+        } else {
+          // Builds the exception QueryExecutionErrors.raiseError builds for USER_RAISED_EXCEPTION.
+          new SparkRuntimeException(
+            "USER_RAISED_EXCEPTION",
+            Map("errorMessage" -> Option(errorMessage).getOrElse("null")),
             error,
             Array.empty[QueryContext],
             "")
@@ -156,6 +191,18 @@ object NativeErrorTranslator extends Logging {
           error,
           Array.empty[QueryContext],
           ""))
+    }
+  }
+
+  // Translates a Velox long overflow error into the ArithmeticException Spark throws for one.
+  private def toLongOverflowException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    LongOverflow.findFirstIn(message).map {
+      _ =>
+        val overflowError = new ArithmeticException("long overflow")
+        overflowError.initCause(error)
+        overflowError
     }
   }
 
