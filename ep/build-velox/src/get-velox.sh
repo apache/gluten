@@ -158,8 +158,8 @@ function apply_provided_velox_patch {
 
 # Gluten-carried Velox patches. Remove once the pinned Velox commit includes them.
 #  - velox-from-json-case-sensitive.patch: the from_json result type carries the schema field names
-#    as written (mixed case), so the Hive connector's lowercase check must only apply to column
-#    types read from files (apache/gluten#13251).
+#    as written (mixed case), so the lowercase check of file column names in FileTableHandle must
+#    only apply to column types read from files (apache/gluten#13251).
 function apply_gluten_velox_patches {
   local patch="$CURRENT_DIR/velox-from-json-case-sensitive.patch"
   pushd $VELOX_HOME
