@@ -63,8 +63,8 @@ object ToJsonRestrictions extends ExpressionRestrictions {
       " to restore struct field names"
 
   val NOT_SUPPORT_RENAME_FOR_SCHEMA: String =
-    s"${ExpressionNames.TO_JSON} restores struct field names only for schemas with boolean," +
-      " integral or null values, boolean or integral map keys, and no existence defaults"
+    s"${ExpressionNames.TO_JSON} restores struct field names only for structs and arrays with" +
+      " boolean, integral or null leaf values, no maps, and no existence defaults"
 
   override val functionName: String = ExpressionNames.TO_JSON
 

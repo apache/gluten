@@ -76,8 +76,8 @@ object VeloxToJsonInputTransformer {
   }
 
   // Only widen offload to schemas whose JSON representation is safe to preserve by position.
-  // In particular, Velox serializes decimals, malformed UTF-8, existence defaults and complex
-  // map keys differently from Spark. This does not change the existing no-rename path.
+  // Native map producers can reorder keys or use an encoding the JSON writer cannot read.
+  // This does not change the existing no-rename path.
   def supportsSchemaForRename(dataType: DataType): Boolean = dataType match {
     case struct: StructType =>
       struct.forall {
@@ -85,14 +85,7 @@ object VeloxToJsonInputTransformer {
           !field.metadata.contains("EXISTS_DEFAULT") && supportsSchemaForRename(field.dataType)
       }
     case ArrayType(elementType, _) => supportsSchemaForRename(elementType)
-    case MapType(keyType, valueType, _) =>
-      isSupportedScalar(keyType) && supportsSchemaForRename(valueType)
-    case NullType => true
-    case other => isSupportedScalar(other)
-  }
-
-  private def isSupportedScalar(dataType: DataType): Boolean = dataType match {
-    case BooleanType | ByteType | ShortType | IntegerType | LongType => true
+    case BooleanType | ByteType | ShortType | IntegerType | LongType | NullType => true
     case _ => false
   }
 

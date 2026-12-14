@@ -428,15 +428,15 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
       }
 
       runQueryAndCompare("select to_json(d) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+        checkToJsonNative
       }
 
       runQueryAndCompare("select to_json(e) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+        checkToJsonNative
       }
 
       runQueryAndCompare("select to_json(array(named_struct('aA', a))) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+        checkToJsonNative
       }
 
       runQueryAndCompare(
@@ -446,16 +446,17 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
 
       runQueryAndCompare(
         "select to_json(named_struct('outer', named_struct('UserId', a, 'userid', a + 1))) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+        checkToJsonNative
       }
 
       runQueryAndCompare("select to_json(map('key', named_struct('UserId', a))) from t") {
         checkToJsonFallback
       }
 
-      runQueryAndCompare("select to_json(map(1, named_struct('UserId', a))) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
-      }
+      val mixedCaseMap =
+        runQueryAndCompare("select to_json(map(1, named_struct('UserId', a))) from t")(
+          checkToJsonFallback)
+      checkAnswer(mixedCaseMap, (1 to 3).map(i => Row(s"""{"1":{"UserId":$i}}""")))
 
       runQueryAndCompare("select to_json(e, map('ignoreNullFields', 'false')) from t") {
         checkSparkPlan[ProjectExec]
@@ -606,6 +607,36 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
       }
       withSQLConf(sparkSetting -> "false", JSON_IGNORE_NULL_FIELDS -> "off") {
         checkAnswer(runQueryAndCompare(query)(checkToJsonNative), Row("""{"X":null,"y":0}"""))
+      }
+    }
+  }
+
+  test("to_json keeps Spark key order for map_zip_with under a restored field name") {
+    val sql = "SELECT to_json(named_struct('X', " +
+      "map_zip_with(map(2, id), map(1, id), (k, l, r) -> k))) FROM range(1)"
+    checkToJsonMapFallback(sql, """{"X":{"2":2,"1":1}}""")
+  }
+
+  test("to_json keeps Spark output for flat maps with a restored field name") {
+    withSQLConf(
+      "spark.gluten.sql.columnar.backend.velox.generate_constant_maps_as_flat_maps" -> "true") {
+      val sql = "SELECT to_json(map(1, named_struct('UserId', id))) FROM range(1)"
+      checkToJsonMapFallback(sql, """{"1":{"UserId":0}}""")
+    }
+  }
+
+  private def checkToJsonMapFallback(sql: String, expected: String): Unit = {
+    withSQLConf(
+      SQLConf.CASE_SENSITIVE.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false") {
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        checkAnswer(spark.sql(sql), Row(expected))
+      }
+      val result = spark.sql(sql)
+      withClue(s"Gluten plan:\n${result.queryExecution.executedPlan}\n") {
+        checkAnswer(result, Row(expected))
+        checkToJsonFallback(result)
       }
     }
   }
