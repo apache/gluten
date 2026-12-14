@@ -101,13 +101,7 @@ public class KafkaSourceSinkFactory implements VeloxSourceSinkFactory {
       }
       kafkaTableParameters.put("topic", topic);
       kafkaTableParameters.put("format", format);
-      if ("json".equals(format)) {
-        kafkaTableParameters.put(
-            "json.ignore-parse-errors",
-            String.valueOf(
-                ReflectUtils.getObjectField(
-                    decodingFormat.getClass(), decodingFormat, "val$ignoreParseErrors")));
-      }
+      SourceOptionsUtils.forwardJsonIgnoreParseErrors(parameters, kafkaTableParameters);
       kafkaTableParameters.put(
           "scan.startup.mode",
           startupMode.equals("LATEST")

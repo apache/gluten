@@ -76,6 +76,7 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
       SourceTransformation sourceTransformation = (SourceTransformation) transformation;
       Source source = sourceTransformation.getSource();
       Map<String, String> pulsarTableParameters = buildTableParameters(tableSource, source);
+      SourceOptionsUtils.forwardJsonIgnoreParseErrors(parameters, pulsarTableParameters);
       String topic = required(pulsarTableParameters, "topic");
       String serviceUrl = required(pulsarTableParameters, "service.url");
       String subscriptionName = required(pulsarTableParameters, "subscription.name");

@@ -90,6 +90,20 @@ class PulsarSourceSinkFactoryTest {
   }
 
   @Test
+  void forwardsValueJsonIgnoreParseErrorsFromTableOptions() {
+    Map<String, String> nativeParameters = new HashMap<>();
+    nativeParameters.put("format", "json");
+    Map<String, Object> sourceParameters = new HashMap<>();
+    sourceParameters.put(
+        SourceOptionsUtils.TABLE_OPTIONS_KEY,
+        Map.of("value.format", "json", "value.json.ignore-parse-errors", "true"));
+
+    SourceOptionsUtils.forwardJsonIgnoreParseErrors(sourceParameters, nativeParameters);
+
+    assertThat(nativeParameters).containsEntry("json.ignore-parse-errors", "true");
+  }
+
+  @Test
   void startCursorIsPreservedForNativeSource() {
     Map<String, String> options =
         PulsarSourceSinkFactory.buildTableParameters(new EarliestTableSource(), new PulsarSource());
