@@ -159,12 +159,12 @@ object VeloxBackendSettings extends BackendSettingsApi {
 
       def isCharType(stringType: StringType, metadata: Metadata): Boolean = {
         val charTypePattern = "char\\((\\d+)\\)".r
-        GlutenConfig.get.forceOrcCharTypeScanFallbackEnabled && charTypePattern
-          .findFirstIn(
+        GlutenConfig.get.forceOrcCharTypeScanFallbackEnabled && charTypePattern.pattern
+          .matcher(
             CharVarcharUtils
               .getRawTypeString(metadata)
               .getOrElse(stringType.catalogString))
-          .isDefined
+          .matches()
       }
 
       format match {
