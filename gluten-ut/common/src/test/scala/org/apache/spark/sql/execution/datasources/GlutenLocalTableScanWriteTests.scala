@@ -60,7 +60,7 @@ trait GlutenLocalTableScanWriteTests
                 project
             }.nonEmpty,
             plan)
-          if (conf.codegenFactoryMode != NO_CODEGEN.toString) {
+          if (conf.getConfString(SQLConf.CODEGEN_FACTORY_MODE.key) != NO_CODEGEN.toString) {
             assert(collect(plan) { case _: WholeStageCodegenExec => true }.nonEmpty, plan)
           }
           assert(collect(plan) { case _: LocalTableScanTransformer => true }.isEmpty, plan)

@@ -53,6 +53,15 @@ case class VeloxLocalTableScanTransformer(
     "convertTime" -> SQLMetrics.createTimingMetric(sparkContext, "time to convert")
   )
 
+  // Match Spark's local scan arguments without exposing row contents or the fallback plan.
+  override protected def stringArgs: Iterator[Any] = {
+    if (rows != null && rows.isEmpty) {
+      Iterator("<empty>", output)
+    } else {
+      Iterator(output)
+    }
+  }
+
   override protected def doCanonicalize(): SparkPlan = {
     val canonicalized = super.doCanonicalize().asInstanceOf[VeloxLocalTableScanTransformer]
     // The fallback leaf is not a child, so Spark does not canonicalize it for us.
@@ -123,7 +132,8 @@ case class VeloxLocalTableScanTransformer(
     } else {
       // Materialize rows as UnsafeRow on the driver, then parallelize
       val proj = UnsafeProjection.create(outputAttributes, outputAttributes)
-      val unsafeRows = rows.map(r => proj(r).copy()).toArray
+      // Strict Kryo registers InternalRow[] but not the inferred UnsafeRow[].
+      val unsafeRows: Array[InternalRow] = rows.map(r => proj(r).copy()).toArray
       val numSlices = math.min(
         unsafeRows.length,
         SQLConf.get

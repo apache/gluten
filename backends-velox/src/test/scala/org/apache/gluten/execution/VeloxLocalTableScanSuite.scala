@@ -26,7 +26,7 @@ import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.AttributeReference
 import org.apache.spark.sql.catalyst.plans.logical.LocalRelation
 import org.apache.spark.sql.classic.ClassicDataset
-import org.apache.spark.sql.execution.{LocalTableScanExec, ProjectExec}
+import org.apache.spark.sql.execution.{ExplainUtils, LocalTableScanExec, ProjectExec}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.types._
 
@@ -106,6 +106,31 @@ class VeloxLocalTableScanSuite
     assert(RemoveRedundantLocalTableScan(VeloxColumnarToRowExec(native)) eq scan)
   }
 
+  test("local scan formatted explain omits rows and the fallback plan") {
+    val scan = newBatchLocalTableScan()
+    val attributes = scan.output.mkString("[", ", ", "]")
+    // The transient rows may be absent in a deserialized plan.
+    Seq[Seq[InternalRow]](scan.rows, Seq.empty, null).foreach {
+      rows =>
+        val native = VeloxLocalTableScanTransformer(
+          scan.output,
+          rows,
+          scan.outputPartitioning,
+          scan.outputOrdering,
+          scan)
+        val explain = new StringBuilder
+        ExplainUtils.processPlan(native, s => explain.append(s))
+        val arguments = if (rows != null && rows.isEmpty) s"<empty>, $attributes" else attributes
+        assert(
+          explain.toString.trim ==
+            s"""VeloxLocalTableScanTransformer (1)
+               |
+               |
+               |(1) VeloxLocalTableScanTransformer
+               |Arguments: $arguments""".stripMargin)
+    }
+  }
+
   test("local scan conversion is retained for columnar consumers and columnar output") {
     val native = VeloxLocalTableScanTransformer.replace(newBatchLocalTableScan())
     val plan = VeloxColumnarToRowExec(ColumnarCoalesceExec(1, native))
@@ -167,8 +192,9 @@ class VeloxLocalTableScanSuite
 
   test("LocalTableScan with empty collection") {
     val schema = StructType(Seq(StructField("id", IntegerType), StructField("name", StringType)))
-    val df = createDF(Seq.empty, schema)
+    val df = createDF(Seq.empty, schema).coalesce(1)
     checkAnswer(df, Seq.empty[Row])
+    assertHasVeloxLocalTableScan(df)
   }
 
   test("LocalTableScan with aggregation downstream") {
