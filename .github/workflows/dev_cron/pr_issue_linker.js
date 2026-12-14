@@ -28,21 +28,38 @@ function detectIssueID(title) {
   return issueID;
 }
 
-async function appendToPRDescription(github, context, pullRequestNumber, issuesID) {
-  const issueURL = `https://github.com/apache/gluten/issues/${issuesID}`;
-  const issueReference = `#${issuesID}`
+/**
+ * @param {string | undefined} text newline-separated pull request numbers
+ * @returns {number[]}
+ */
+function parsePullRequestNumbers(text) {
+  const lines = (text || "").split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const invalid = lines.filter((line) => !/^[1-9][0-9]*$/.test(line));
+  if (invalid.length > 0) {
+    throw new Error(`Not a pull request number: ${invalid.map((line) => JSON.stringify(line)).join(", ")}`);
+  }
+  return lines.map(Number);
+}
 
-  // Fetch the current PR description.
+async function appendToPRDescription(github, context, pullRequestNumber) {
   const { data: pullRequest } = await github.rest.pulls.get({
     owner: context.repo.owner,
     repo: context.repo.repo,
     pull_number: pullRequestNumber
   });
 
+  const issuesID = detectIssueID(pullRequest.title);
+  if (!issuesID) {
+    return;
+  }
+
+  const issueReference = `#${issuesID}`;
   const currentBody = pullRequest.body || "";
 
   // Check if the issues URL or reference is already in the PR description.
-  if (currentBody.includes(issueURL) || currentBody.includes(issueReference)) {
+  // `(?![0-9])` keeps #123 from matching #1234.
+  const linked = new RegExp(`(github\\.com/apache/gluten/issues/|#)${issuesID}(?![0-9])`, "i");
+  if (linked.test(currentBody)) {
     return;
   }
 
@@ -58,11 +75,35 @@ async function appendToPRDescription(github, context, pullRequestNumber, issuesI
   });
 }
 
-module.exports = async ({ github, context }) => {
-  const pullRequestNumber = context.payload.number;
-  const title = context.payload.pull_request.title;
-  const issuesID = detectIssueID(title);
-  if (issuesID) {
-    await appendToPRDescription(github, context, pullRequestNumber, issuesID);
+// A retry cannot fix these, for example 422 when the body would exceed the size limit.
+// Failing the step on them would fail every run until the PR leaves the window.
+const PERMANENT_STATUSES = new Set([400, 404, 410, 422]);
+
+// prNumbers: newline-separated pull request numbers. A failure on one PR does not
+// stop the others; the step fails at the end, listing the PRs that failed.
+module.exports = async ({ github, context, core, prNumbers }) => {
+  let numbers;
+  try {
+    numbers = parsePullRequestNumbers(prNumbers);
+  } catch (error) {
+    core.setFailed(error.message);
+    return;
+  }
+
+  const failed = [];
+  for (const pullRequestNumber of numbers) {
+    try {
+      await appendToPRDescription(github, context, pullRequestNumber);
+    } catch (error) {
+      if (PERMANENT_STATUSES.has(error.status)) {
+        core.warning(`#${pullRequestNumber}: skipped, ${error.message}`);
+      } else {
+        core.error(`#${pullRequestNumber}: ${error.message}`);
+        failed.push(`#${pullRequestNumber}`);
+      }
+    }
+  }
+  if (failed.length > 0) {
+    core.setFailed(`Could not link referenced issues for ${failed.join(", ")}`);
   }
 };

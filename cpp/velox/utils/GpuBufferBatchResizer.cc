@@ -50,13 +50,14 @@ struct DispatchColumn {
   const int32_t numRows;
   int32_t bufferIdx = 0;
 
-  cuda::device_buffer<std::byte> getMaskBuffer(const std::shared_ptr<arrow::Buffer>& buffer) {
+  cuda::device_buffer<cudf::bitmask_type> getMaskBuffer(const std::shared_ptr<arrow::Buffer>& buffer) {
     if (buffer == nullptr || buffer->size() == 0) {
       return cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, mr);
     }
 
     auto mask = cudf::create_null_mask(numRows, cudf::mask_state::UNINITIALIZED, stream, mr);
-    auto copySize = std::min(static_cast<size_t>(buffer->size()), mask.size());
+    // mask.size() counts bitmask words, not bytes.
+    auto copySize = std::min(static_cast<size_t>(buffer->size()), mask.size() * sizeof(cudf::bitmask_type));
     CUDF_CUDA_TRY(cudaMemcpyAsync(mask.data(), buffer->data(), copySize, cudaMemcpyHostToDevice, stream.get()));
     return mask;
   }
@@ -78,9 +79,8 @@ struct DispatchColumn {
 
     // === Step 3: create cudf::column ===
     cudf::data_type cudfType{typeId};
-    size_t nullCount = nulls == nullptr || nulls->size() == 0
-        ? 0
-        : cudf::null_count(reinterpret_cast<const cudf::bitmask_type*>(nullBuf.data()), 0, numRows, stream);
+    size_t nullCount =
+        nulls == nullptr || nulls->size() == 0 ? 0 : cudf::null_count(nullBuf.data(), 0, numRows, stream);
     return std::make_unique<cudf::column>(cudfType, numRows, std::move(dataBuf), std::move(nullBuf), nullCount);
   }
 
@@ -118,9 +118,7 @@ struct DispatchColumn {
     auto mask = getMaskBuffer(nulls);
 
     // === Step 3: create cudf::column ===
-    size_t nullCount = nulls == nullptr || nulls->size() == 0
-        ? 0
-        : cudf::null_count(reinterpret_cast<const cudf::bitmask_type*>(mask.data()), 0, numRows, stream);
+    size_t nullCount = nulls == nullptr || nulls->size() == 0 ? 0 : cudf::null_count(mask.data(), 0, numRows, stream);
 
     auto offsetColumn = getOffsetsColumn(offsets);
 

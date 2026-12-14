@@ -52,6 +52,8 @@ on:
 
 env:
   ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+  # Keep ARM CI portable across runner CPUs and supported by GCC 12.
+  ARM_BUILD_TARGET: generic
   MVN_CMD: 'build/mvn -ntp'
   WGET_CMD: 'wget -nv'
   CCACHE_DIR: "${{ github.workspace }}/.ccache"

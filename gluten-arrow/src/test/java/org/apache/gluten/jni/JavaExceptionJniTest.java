@@ -17,6 +17,7 @@
 package org.apache.gluten.jni;
 
 import org.apache.gluten.exception.GlutenException;
+import org.apache.gluten.exception.GlutenNativeException;
 
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -61,6 +62,12 @@ public final class JavaExceptionJniTest {
       Callback callback, boolean nested, Throwable failure);
 
   private static native void throwNativeException();
+
+  /**
+   * Throws a native error that the test provider describes. A non-null {@code constructionFailure}
+   * is raised in place of creating the described exception.
+   */
+  private static native void throwNativeMetadata(Throwable constructionFailure, boolean failThrow);
 
   private static native void close();
 
@@ -295,6 +302,41 @@ public final class JavaExceptionJniTest {
       Assert.assertSame(GlutenException.class, actual.getClass());
       Assert.assertNull(actual.getCause());
       Assert.assertEquals("native-only failure", actual.getMessage());
+    }
+  }
+
+  @Test
+  public void nativeMetadataReachesJavaUnchanged() {
+    try {
+      throwNativeMetadata(null, false);
+      Assert.fail("Expected the described native exception");
+    } catch (GlutenNativeException actual) {
+      Assert.assertEquals("test_function", actual.getFunctionName());
+      Assert.assertEquals("a\0b", actual.getReason());
+      Assert.assertEquals("native metadata diagnostic", actual.getMessage());
+      Assert.assertNull(actual.getCause());
+    }
+  }
+
+  @Test
+  public void nativeMetadataConstructionFailureRemainsPending() {
+    OutOfMemoryError failure = new OutOfMemoryError("injected construction failure");
+    try {
+      throwNativeMetadata(failure, false);
+      Assert.fail("Expected the construction failure");
+    } catch (OutOfMemoryError actual) {
+      Assert.assertSame(failure, actual);
+    }
+  }
+
+  @Test
+  public void failedNativeMetadataThrowUsesOriginalDiagnostic() {
+    try {
+      throwNativeMetadata(null, true);
+      Assert.fail("Expected the native fallback");
+    } catch (GlutenException actual) {
+      Assert.assertSame(GlutenException.class, actual.getClass());
+      Assert.assertEquals("native metadata diagnostic", actual.getMessage());
     }
   }
 

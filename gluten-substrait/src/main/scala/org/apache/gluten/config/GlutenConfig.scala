@@ -21,7 +21,7 @@ import org.apache.gluten.shuffle.SupportsColumnarShuffle
 
 import org.apache.spark.network.util.{ByteUnit, JavaUtils}
 import org.apache.spark.sql.internal.{GlutenConfigUtil, SQLConf}
-import org.apache.spark.util.SparkVersionUtil
+import org.apache.spark.util.{SparkResourceUtil, SparkVersionUtil}
 
 import org.apache.hadoop.security.UserGroupInformation
 
@@ -179,6 +179,9 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
 
   def scanFallbackOnExistenceDefaultsEnabled: Boolean =
     getConf(SCAN_FALLBACK_ON_EXISTENCE_DEFAULTS_ENABLED)
+
+  def scanFallbackOnIgnoreCorruptFilesEnabled: Boolean =
+    getConf(SCAN_FALLBACK_ON_IGNORE_CORRUPT_FILES_ENABLED)
 
   // Whether to use GlutenShuffleManager (experimental).
   def isUseGlutenShuffleManager: Boolean =
@@ -382,6 +385,12 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
   def enableColumnarProjectCollapse: Boolean = getConf(ENABLE_COLUMNAR_PROJECT_COLLAPSE)
 
   def enableColumnarPartialProject: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT)
+
+  // PartialFallbackRules runs post-transform and instantiates FilterExecTransformer and
+  // ProjectExecTransformer directly, bypassing Validators (FallbackByUserOptions and
+  // FallbackIfScanOnlyWithFilterPushed), so those flags are checked explicitly here.
+  def enableColumnarPartialFilter: Boolean =
+    enableColumnarPartialProject && enableColumnarFilter && enableColumnarProject && !enableScanOnly
 
   def enableColumnarPartialGenerate: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_GENERATE)
 
@@ -587,11 +596,17 @@ object GlutenConfig extends ConfigRegistry {
 
   /** Get dynamic configs. */
   def getNativeSessionConf(backendName: String, conf: Map[String, String]): Map[String, String] = {
-    val settings = backendSettings(backendName)
+    lazy val extraKeys = backendSettings(backendName).extraNativeSessionConfKeys()
     val nativeConfMap = mutable.Map[String, String](conf.filter {
       case (key, _) =>
-        nativeKeys.contains(key) || settings.extraNativeSessionConfKeys().contains(key)
+        nativeKeys.contains(key) || extraKeys.contains(key)
     }.toSeq: _*)
+    SparkResourceUtil.currentTaskOffHeapBudget().foreach {
+      budget =>
+        nativeConfMap.put(
+          GlutenCoreConfig.COLUMNAR_TASK_OFFHEAP_SIZE_IN_BYTES.key,
+          budget.bytes.toString)
+    }
 
     Seq(
       (SQLConf.CASE_SENSITIVE.key, SQLConf.CASE_SENSITIVE.defaultValueString),
@@ -1606,7 +1621,8 @@ object GlutenConfig extends ConfigRegistry {
           "offload-able. Phase one is a regular offloaded project transformer that " +
           "evaluates the offload-able expressions in native, " +
           "phase two preserves the output from phase one and evaluates the remaining " +
-          "non-offload-able expressions using vanilla Spark projections")
+          "non-offload-able expressions using vanilla Spark projections. Also applies to " +
+          "filters whose conditions contain UDFs or blacklisted expressions.")
       .booleanConf
       .createWithDefault(true)
 
@@ -1695,6 +1711,17 @@ object GlutenConfig extends ConfigRegistry {
           "populated files also fall back. Set false only if all read files contain the columns " +
           "or incorrect results for missing fields are acceptable. Native readers do not " +
           "materialize these defaults; other fallback checks still apply.")
+      .booleanConf
+      .createWithDefault(true)
+
+  val SCAN_FALLBACK_ON_IGNORE_CORRUPT_FILES_ENABLED =
+    buildConf("spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled")
+      .doc(
+        "When true, file source and Hive table scans fall back to Spark when Spark would " +
+          "skip corrupt files (spark.sql.files.ignoreCorruptFiles or the ignoreCorruptFiles " +
+          "read option, or spark.files.ignoreCorruptFiles for Hive tables before Spark 4.0), " +
+          "also when no file is corrupt. Set false to keep these scans native, where a corrupt " +
+          "file fails the query. ClickHouse MergeTree scans stay native either way.")
       .booleanConf
       .createWithDefault(true)
 

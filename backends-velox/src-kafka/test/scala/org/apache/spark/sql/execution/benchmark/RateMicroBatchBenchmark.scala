@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution.benchmark
 
 import org.apache.gluten.execution.{MicroBatchScanExecTransformer, OffloadKafkaScan, ProjectExecTransformerBase, RowToColumnarExecBase}
-import org.apache.gluten.execution.kafka.KafkaTestUtils
+import org.apache.gluten.execution.kafka.KafkaUtils
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.SparkSession
@@ -186,7 +186,7 @@ object RateMicroBatchBenchmark extends SqlBasedBenchmark {
                           startMs,
                           endMs,
                           elapsedMs)
-                        val plan = KafkaTestUtils.executedPlan(query)
+                        val plan = KafkaUtils.executedPlan(query)
                         val label = mode match {
                           case "spark" => "Spark"
                           case "hybrid" => "Gluten (Spark Kafka scan + R2C)"
@@ -209,7 +209,7 @@ object RateMicroBatchBenchmark extends SqlBasedBenchmark {
                         val conversions = plan.collect { case p: RowToColumnarExecBase => p }
                         outputLine(
                           s"LAST_BATCH engine=$mode iteration=$iteration " +
-                            s"batchId=${KafkaTestUtils.executedBatchId(query)} " +
+                            s"batchId=${KafkaUtils.executedBatchId(query)} " +
                             s"r2cRows=${conversions.map(_.metrics("numInputRows").value).sum} " +
                             s"r2cTaskTimeMs=${conversions.map(_.metrics("convertTime").value).sum}")
                         outputLine(

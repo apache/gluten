@@ -22,12 +22,13 @@ import org.apache.gluten.execution._
 import org.apache.gluten.utils.Arm
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.{DataFrame, SaveMode}
+import org.apache.spark.sql.{DataFrame, Row, SaveMode}
 import org.apache.spark.sql.delta.catalog.ClickHouseTableV2
 import org.apache.spark.sql.delta.files.TahoeFileIndex
 import org.apache.spark.sql.execution.LocalTableScanExec
 import org.apache.spark.sql.execution.datasources.mergetree.StorageMeta
 import org.apache.spark.sql.execution.datasources.v2.clickhouse.metadata.AddMergeTreeParts
+import org.apache.spark.sql.internal.SQLConf
 
 import org.apache.commons.io.filefilter.WildcardFileFilter
 import org.scalatest.DoNotDiscover
@@ -123,6 +124,27 @@ class GlutenClickHouseMergeTreeWriteSuite extends CreateMergeTreeSuite {
               .replaceAll("\n", "")
               .replaceAll(" ", "")
               .contains("\"input\":{\"filter\":{"))
+      }
+    }
+  }
+
+  test("GLUTEN-13826: a mergetree scan stays native when ignoreCorruptFiles is set") {
+    withTable("mergetree_ignore_corrupt_files") {
+      spark.sql(s"""
+                   |CREATE TABLE mergetree_ignore_corrupt_files (id bigint, name string)
+                   |USING clickhouse
+                   |LOCATION '$dataHome/mergetree_ignore_corrupt_files'
+                   |""".stripMargin)
+      spark.sql("INSERT INTO mergetree_ignore_corrupt_files VALUES (1, 'a'), (2, 'b')")
+
+      // Spark can't read MergeTree parts, so the scan must not fall back
+      withSQLConf(SQLConf.IGNORE_CORRUPT_FILES.key -> "true") {
+        val df = spark.sql("SELECT * FROM mergetree_ignore_corrupt_files")
+        checkAnswer(df, Seq(Row(1L, "a"), Row(2L, "b")))
+        val scans = collect(df.queryExecution.executedPlan) {
+          case f: FileSourceScanExecTransformer => f
+        }
+        assert(scans.exists(_.nodeName.startsWith("FileSourceScanExecTransformer mergetree")))
       }
     }
   }
