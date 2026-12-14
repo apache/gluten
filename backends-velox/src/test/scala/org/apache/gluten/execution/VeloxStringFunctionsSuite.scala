@@ -96,7 +96,10 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
         "spark.sql.legacy.timeParserPolicy" -> policy,
         "spark.sql.session.timeZone" -> "America/Los_Angeles") {
         val patterns = if (policy == "CORRECTED") {
-          Seq("XXX", "x", "v", "LLLL", "q", "QQQ", "F", "g", "VV", "O") ++
+          // Java 8 lacks pattern letters v and g, and Spark rejects LLLL there (JDK-8114833).
+          val java9Patterns =
+            if (scala.util.Properties.isJavaAtLeast("9")) Seq("v", "LLLL", "g") else Nil
+          Seq("XXX", "x", "q", "QQQ", "F", "VV", "O") ++ java9Patterns ++
             Seq("ZZ", "GGGG", "SSSSSS", "yyyy[-MM]", "")
         } else {
           Seq("XXX", "LLLL", "YYYY", "w", "F", "S", "SSSSSS", "")
@@ -108,10 +111,10 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
           runQueryAndCompare(
             s"SELECT date_format(timestamp_micros(1609070400123456 + id), '$pattern') " +
               "FROM range(2)",
-            noFallBack = false)(_ => ())
+            noFallBack = false)(checkSparkPlan[ProjectExec])
           runQueryAndCompare(
             s"SELECT from_unixtime(1609070400 + id, '$pattern') FROM range(2)",
-            noFallBack = false)(_ => ())
+            noFallBack = false)(checkSparkPlan[ProjectExec])
         }
         runQueryAndCompare(
           """SELECT date_format(timestamp_micros(1609070400123456 + id),
