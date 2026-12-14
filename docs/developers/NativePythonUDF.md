@@ -112,6 +112,14 @@ no per-shim code. `PythonUDF` (`name`/`func`/`dataType`/`children`/`evalType`/`u
 and checks that an unset environment falls back. It is skipped when the test Python environment is
 unavailable.
 
+## Temporary Velox worker perf patch
+
+`ep/build-velox/src/velox-python-worker-perf.patch` backports velox-foundation/velox#21150 to the
+Velox Python worker: it checks a batch for unconvertible arguments once instead of per row and calls
+the UDF directly in one loop, which cuts the per-row Python overhead and is what makes the native
+path beat the fallback for scalar UDFs. It is merged upstream; `get-velox.sh` applies it until the
+pinned Velox branch carries it, at which point this patch and its wiring should be removed.
+
 ## Status / follow-ups
 
 - Not yet covered: Arrow/Pandas UDFs, chained Python UDFs within one node, and non-`file://`
