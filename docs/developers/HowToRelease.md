@@ -39,7 +39,7 @@ is built against, so the native side stays reproducible for as long as the Glute
 ### Set the release version and remove leftover `-SNAPSHOT` strings
 
 ```bash
-bash dev/release/bump-version.sh 1.7.0
+bash dev/release/bump-version.sh 1.8.0
 ```
 
 `bump-version.sh` runs `versions:set` on the POMs under the repository root, `tools/gluten-it`,
@@ -112,10 +112,10 @@ docker run -it apache/gluten:vcpkg-almalinux-8-gcc13 bash
 In the docker container created by the last step, execute the following command to
 clone the repository of Gluten with a specific git tag that you want to build on.
 
-We are taking `v1.7.0-rc0` as an example git tag in this guide.
+We are taking `v1.8.0-rc0` as an example git tag in this guide.
 
 ```bash
-git clone --branch v1.7.0-rc0 https://github.com/apache/gluten.git /workspace
+git clone --branch v1.8.0-rc0 https://github.com/apache/gluten.git /workspace
 ```
 
 ### Build
@@ -129,7 +129,7 @@ bash dev/release/build-release.sh
 
 Alternatively, let CI do it. `.github/workflows/build_release.yml` runs the same
 `dev/release/build-release.sh` in the same container, and is triggered automatically when a tag
-matching `v*` is pushed — including the release candidate tag, for example `v1.7.0-rc0`. Download the
+matching `v*` is pushed — including the release candidate tag, for example `v1.8.0-rc0`. Download the
 `build-velox-backend-release-packages` artifact from that workflow run instead of building locally.
 
 ### Collect the bundle JARs into the release directory
@@ -144,14 +144,15 @@ mkdir -p release
 cp -R package/target/* release/
 ```
 
-The directory should end up holding these four JARs, matching the Spark and Scala combinations
+The directory should end up holding these five JARs, matching the Spark and Scala combinations
 `package-release.sh` expects:
 
 ```
-gluten-velox-bundle-spark3.4_2.12-linux_amd64-1.7.0.jar
-gluten-velox-bundle-spark3.5_2.12-linux_amd64-1.7.0.jar
-gluten-velox-bundle-spark4.0_2.13-linux_amd64-1.7.0.jar
-gluten-velox-bundle-spark4.1_2.13-linux_amd64-1.7.0.jar
+gluten-velox-bundle-spark3.4_2.12-linux_amd64-1.8.0.jar
+gluten-velox-bundle-spark3.5_2.12-linux_amd64-1.8.0.jar
+gluten-velox-bundle-spark4.0_2.13-linux_amd64-1.8.0.jar
+gluten-velox-bundle-spark4.1_2.13-linux_amd64-1.8.0.jar
+gluten-velox-bundle-spark4.2_2.13-linux_amd64-1.8.0.jar
 ```
 
 A missing or misnamed JAR makes `package-release.sh` fail with the Spark version it could not find.
@@ -165,7 +166,7 @@ Note, the current tag should be specified when running this script.
 
 ```bash
 cd /workspace
-bash dev/release/package-release.sh v1.7.0-rc0
+bash dev/release/package-release.sh v1.8.0-rc0
 ```
 
 ### Check the created release distribution
@@ -178,25 +179,26 @@ ls -1 release/*.tar.gz
 ```
 
 ```
-release/apache-gluten-1.7.0-src.tar.gz
-release/apache-gluten-1.7.0-bin-spark-3.4.tar.gz
-release/apache-gluten-1.7.0-bin-spark-3.5.tar.gz
-release/apache-gluten-1.7.0-bin-spark-4.0.tar.gz
-release/apache-gluten-1.7.0-bin-spark-4.1.tar.gz
+release/apache-gluten-1.8.0-src.tar.gz
+release/apache-gluten-1.8.0-bin-spark-3.4.tar.gz
+release/apache-gluten-1.8.0-bin-spark-3.5.tar.gz
+release/apache-gluten-1.8.0-bin-spark-4.0.tar.gz
+release/apache-gluten-1.8.0-bin-spark-4.1.tar.gz
+release/apache-gluten-1.8.0-bin-spark-4.2.tar.gz
 ```
 
 Each binary tarball contains a versioned top-level directory holding the bundle JAR along with
 the `LICENSE` and `NOTICE` that cover the third-party code statically linked into it.
 
 ```bash
-tar -tzf release/apache-gluten-1.7.0-bin-spark-3.5.tar.gz
+tar -tzf release/apache-gluten-1.8.0-bin-spark-3.5.tar.gz
 ```
 
 ```
-apache-gluten-1.7.0-bin-spark-3.5/
-apache-gluten-1.7.0-bin-spark-3.5/LICENSE
-apache-gluten-1.7.0-bin-spark-3.5/NOTICE
-apache-gluten-1.7.0-bin-spark-3.5/gluten-velox-bundle-spark3.5_2.12-linux_amd64-1.7.0.jar
+apache-gluten-1.8.0-bin-spark-3.5/
+apache-gluten-1.8.0-bin-spark-3.5/LICENSE
+apache-gluten-1.8.0-bin-spark-3.5/NOTICE
+apache-gluten-1.8.0-bin-spark-3.5/gluten-velox-bundle-spark3.5_2.12-linux_amd64-1.8.0.jar
 ```
 
 <!--- Moved from https://github.com/apache/gluten-site/blob/main/_docs/v1.3.0/developers/HowToRelease.md --->
@@ -212,11 +214,11 @@ Work through the steps in order. They assume the tarballs from the previous sect
 `$GLUTEN_HOME/release/`.
 
 Throughout, replace `<asf-id>` with your ASF id, `<asf-id>@apache.org` with your ASF email, and
-`1.7.0` / `1.7.0-rc0` with the version being released.
+`1.8.0` / `1.8.0-rc0` with the version being released.
 
 Note the artifact **file names carry no `rc` suffix** — `package-release.sh` strips it. A release
-candidate is identified only by the SVN directory it is staged in, `1.7.0-rc0`. That is why a
-passing vote needs no re-signing: the same files simply move to `release/gluten/1.7.0/`.
+candidate is identified only by the SVN directory it is staged in, `1.8.0-rc0`. That is why a
+passing vote needs no re-signing: the same files simply move to `release/gluten/1.8.0/`.
 
 ### 1. Confirm the tag and record the commit id
 
@@ -224,7 +226,7 @@ The tag must already exist on GitHub with draft release notes, since the source 
 from it. Record the commit id for the vote email:
 
 ```bash
-git rev-parse v1.7.0-rc0
+git rev-parse v1.8.0-rc0
 ```
 
 ### 2. Preflight the artifacts
@@ -236,11 +238,11 @@ the structure first:
 cd $GLUTEN_HOME/release/
 
 # Each binary tarball: a versioned top-level directory holding the JAR, LICENSE and NOTICE.
-for f in apache-gluten-1.7.0-bin-spark-*.tar.gz; do echo "== $f"; tar -tzf "$f"; done
+for f in apache-gluten-1.8.0-bin-spark-*.tar.gz; do echo "== $f"; tar -tzf "$f"; done
 
 # Source tarball: check the top-level directory name and that dot directories are gone.
-tar -tzf apache-gluten-1.7.0-src.tar.gz | head -20
-tar -tzf apache-gluten-1.7.0-src.tar.gz | grep -E '/\.(git|github|idea)' || echo "  clean"
+tar -tzf apache-gluten-1.8.0-src.tar.gz | head -20
+tar -tzf apache-gluten-1.8.0-src.tar.gz | grep -E '/\.(git|github|idea)' || echo "  clean"
 ```
 
 ### 3. Prepare the signing key
@@ -343,10 +345,10 @@ tarball:
 svn co --depth immediates --username <asf-id> \
   https://dist.apache.org/repos/dist/dev/gluten/ ~/svn-gluten-dev
 cd ~/svn-gluten-dev
-mkdir 1.7.0-rc0
-cp $GLUTEN_HOME/release/*.tar.gz* 1.7.0-rc0/
-svn add 1.7.0-rc0
-svn ci --username <asf-id> -m "Add Apache Gluten 1.7.0-rc0 release artifacts"
+mkdir 1.8.0-rc0
+cp $GLUTEN_HOME/release/*.tar.gz* 1.8.0-rc0/
+svn add 1.8.0-rc0
+svn ci --username <asf-id> -m "Add Apache Gluten 1.8.0-rc0 release artifacts"
 ```
 
 The project directory `https://dist.apache.org/repos/dist/dev/gluten/` only needs creating once,
@@ -354,15 +356,16 @@ for the first ever release.
 
 ### 10. Confirm the upload
 
-Visit <https://dist.apache.org/repos/dist/dev/gluten/1.7.0-rc0/> and confirm the source archive plus
+Visit <https://dist.apache.org/repos/dist/dev/gluten/1.8.0-rc0/> and confirm the source archive plus
 one binary archive per supported Spark version, each with its `.asc` and `.sha512`:
 
 ```
-apache-gluten-1.7.0-src.tar.gz{,.asc,.sha512}
-apache-gluten-1.7.0-bin-spark-3.4.tar.gz{,.asc,.sha512}
-apache-gluten-1.7.0-bin-spark-3.5.tar.gz{,.asc,.sha512}
-apache-gluten-1.7.0-bin-spark-4.0.tar.gz{,.asc,.sha512}
-apache-gluten-1.7.0-bin-spark-4.1.tar.gz{,.asc,.sha512}
+apache-gluten-1.8.0-src.tar.gz{,.asc,.sha512}
+apache-gluten-1.8.0-bin-spark-3.4.tar.gz{,.asc,.sha512}
+apache-gluten-1.8.0-bin-spark-3.5.tar.gz{,.asc,.sha512}
+apache-gluten-1.8.0-bin-spark-4.0.tar.gz{,.asc,.sha512}
+apache-gluten-1.8.0-bin-spark-4.1.tar.gz{,.asc,.sha512}
+apache-gluten-1.8.0-bin-spark-4.2.tar.gz{,.asc,.sha512}
 ```
 
 ## Verifying a Release Candidate
@@ -430,17 +433,17 @@ otherwise reviewers with the old key cached will hit a verification failure.
 
 Vote Email Template
 ```
-[VOTE] Release Apache Gluten 1.7.0 (RC0)
+[VOTE] Release Apache Gluten 1.8.0 (RC0)
 
 Hello everyone,
 
-This is a call for a vote to release Apache Gluten version 1.7.0 (RC0).
+This is a call for a vote to release Apache Gluten version 1.8.0 (RC0).
 
 The release candidates:
-https://dist.apache.org/repos/dist/dev/gluten/1.7.0-rc0/
+https://dist.apache.org/repos/dist/dev/gluten/1.8.0-rc0/
 
 Release notes:
-https://github.com/apache/gluten/releases/tag/v1.7.0-rc0
+https://github.com/apache/gluten/releases/tag/v1.8.0-rc0
 
 Git commit id for the release:
 https://github.com/apache/gluten/commit/{commit-id}
@@ -468,7 +471,7 @@ Checklist for reference:
 [ ] Other (please specify):
 
 To compile from the source, please refer to:
-https://github.com/apache/gluten/tree/v1.7.0-rc0#build-from-source
+https://github.com/apache/gluten/tree/v1.8.0-rc0#build-from-source
 
 Thanks,
 {YOUR NAME}
@@ -490,24 +493,24 @@ Send a `[RESULT][VOTE]` email to dev@gluten.apache.org summarising the binding a
 votes, and linking the vote thread.
 
 If the vote did not pass, address the findings, tag the next candidate, and repeat from step 6 into
-a new `1.7.0-rc1` staging directory. The signing key and its `KEYS` entry carry over.
+a new `1.8.0-rc1` staging directory. The signing key and its `KEYS` entry carry over.
 
 ### 13. Announce the results and the release
 
 
 Announce Email Template
 ```
-[ANNOUNCE] Apache Gluten 1.7.0 released
+[ANNOUNCE] Apache Gluten 1.8.0 released
 
 Hello everyone,
 
-The Apache Gluten 1.7.0 has been released!
+The Apache Gluten 1.8.0 has been released!
 
 A Middle Layer for Offloading JVM-Based SQL Execution to Native Engines
 
 Download Links: https://downloads.apache.org/gluten/
 
-Release Notes: https://github.com/apache/gluten/releases/tag/v1.7.0
+Release Notes: https://github.com/apache/gluten/releases/tag/v1.8.0
 
 Website: https://gluten.apache.org/
 
@@ -527,9 +530,9 @@ file names and signatures are unchanged, so nothing is re-signed.
 
 ```bash
 svn mv --username <asf-id> \
-  https://dist.apache.org/repos/dist/dev/gluten/1.7.0-rc0 \
-  https://dist.apache.org/repos/dist/release/gluten/1.7.0 \
-  -m "Transfer packages for Apache Gluten 1.7.0"
+  https://dist.apache.org/repos/dist/dev/gluten/1.8.0-rc0 \
+  https://dist.apache.org/repos/dist/release/gluten/1.8.0 \
+  -m "Transfer packages for Apache Gluten 1.8.0"
 ```
 
 ### 15. Finish up
@@ -542,11 +545,10 @@ svn mv --username <asf-id> \
 ## Alternative: Apache Trusted Releases (ATR)
 
 [Apache Trusted Releases](https://releases.apache.org/) (ATR) is the ASF's release platform. It
-went to Beta in October 2026, and several projects already release through it. It replaces the SVN
-steps: you upload artifacts to ATR instead of `dist.apache.org`, and ATR publishes them to
-`dist/release/gluten/` once the vote passes. ATR is still in Beta, so follow its own documentation
-at <https://releases.apache.org/docs/> (tutorial at <https://releases.apache.org/tutorial>) where it
-differs from this summary.
+became production software on December 1, 2026. It replaces the SVN steps: you upload artifacts to
+ATR instead of `dist.apache.org`, and ATR publishes them to `dist/release/gluten/` once the vote
+passes. Follow its own documentation at <https://releases.apache.org/docs/> (tutorial at
+<https://releases.apache.org/tutorial>) where it differs from this summary.
 
 **Choose ATR or SVN for each release candidate, never both.** ATR keeps its own record of the
 candidate. Mixing the two paths leaves the SVN copy and the ATR record out of sync.
@@ -555,8 +557,8 @@ What stays the same:
 
 - Building, packaging and the preflight (steps 1–2).
 - **Signing.** ASF policy still requires a detached GPG signature and a SHA-512 checksum for every
-  artifact, made by the release manager. ATR doesn't sign for you, so run
-  `dev/release/sign-artifacts.sh` (steps 6–8) as before.
+  artifact, made by the release manager. ATR doesn't sign for you, so sign and
+  checksum the tarballs with the commands in steps 6–8 as before.
 - **`KEYS`.** Keep your key in <https://downloads.apache.org/gluten/KEYS> (step 5), which voters
   verify against.
 - The vote on dev@gluten.apache.org with at least 3 binding PMC +1s, open for at least 72 hours.
@@ -566,7 +568,7 @@ What changes:
 | SVN step | With ATR |
 |---|---|
 | — | One-time setup: upload your OpenPGP public key at <https://releases.apache.org/keys>. For rsync uploads, add an SSH public key on the same page. API tokens are created at <https://releases.apache.org/tokens> and expire after 180 days. |
-| 9–10. `svn co` / `svn add` / `svn ci` to `dist/dev`, then check the listing | Create the candidate in ATR and upload the tarballs with their `.asc` and `.sha512` files (web UI, rsync or API). ATR runs its own checks on them (signatures, checksums, licenses). Review the results, together with `dev/release/verify-release.sh`, before calling the vote. |
+| 9–10. `svn co` / `svn add` / `svn ci` to `dist/dev`, then check the listing | Create the candidate in ATR and upload the tarballs with their `.asc` and `.sha512` files (web UI, rsync or API). ATR runs its own checks on them (signatures, checksums, licenses). Review the results, together with the verification commands in steps 2 and 8, before calling the vote. |
 | 11–12. Send `[VOTE]`, count the votes, send `[RESULT][VOTE]` | ATR can send the vote email and tally the votes. You can also keep sending the emails by hand using the templates above. |
 | 14. `svn mv dist/dev/... dist/release/...` | Finish the release in ATR, which publishes it to `dist/release/gluten/` and records a release attestation. |
 
