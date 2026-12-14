@@ -25,7 +25,7 @@ import org.apache.spark.sql.delta.commands.DeletionVectorUtils.deletionVectorsRe
 import org.apache.spark.sql.delta.files.{CdcAddFileIndex, TahoeBatchFileIndex, TahoeFileIndex, TahoeRemoveFileIndex}
 import org.apache.spark.sql.delta.stats.PreparedDeltaFileIndex
 import org.apache.spark.sql.execution.{FileSourceScanExec, SparkPlan}
-import org.apache.spark.sql.execution.datasources.FileFormat
+import org.apache.spark.sql.execution.datasources.{FileFormat, LogicalRelation}
 import org.apache.spark.sql.types.{DataType, StructType}
 import org.apache.spark.util.SparkVersionUtil
 
@@ -140,13 +140,26 @@ case class OffloadDeltaScan(enableNativeDmlRowIndexScan: Boolean) extends Offloa
       return false
     }
 
-    // Without metadata row indexes, Delta's JVM reader generates the internal DV columns.
-    // Native scans bypass that synthesis; Spark's own metadata row index remains supported.
     val useMetadataRowIndex =
       scan.relation.sparkSession.sessionState.conf
         .getConfString(DeletionVectorsUseMetadataRowIndexKey, "true")
         .toBoolean
-    !useMetadataRowIndex && scanReadsGeneratedDeletionVectorMetadataColumn(scan)
+    if (!useMetadataRowIndex) {
+      // Delta's JVM reader generates both internal DV columns in this mode.
+      return scanReadsGeneratedDeletionVectorMetadataColumn(scan)
+    }
+
+    val flag = DeltaParquetFileFormat.IS_ROW_DELETED_COLUMN_NAME
+    if (!scan.relation.dataSchema.fields.exists(_.name == flag)) {
+      return false
+    }
+    // Delta's planning strategy adds the flag to filter ordinary reads. If the original
+    // relation already exposed it, the DV is data, not a row mask, even when Spark prunes
+    // the flag from the physical output.
+    scan.logicalLink.map(_.collectLeaves()) match {
+      case Some(Seq(relation: LogicalRelation)) => relation.output.exists(_.name == flag)
+      case _ => true
+    }
   }
 
   private def containsDeletionVector(scan: FileSourceScanExec): Boolean = {

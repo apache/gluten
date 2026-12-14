@@ -27,6 +27,7 @@ import org.apache.spark.sql.delta.test.{DeltaSQLCommandTest, DeltaSQLTestUtils}
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.execution.datasources.{HadoopFsRelation, LogicalRelation}
+import org.apache.spark.sql.functions.broadcast
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.test.SharedSparkSession
 import org.apache.spark.sql.types.StructField
@@ -81,20 +82,31 @@ class DeltaDeletionVectorHandoffSuite
     val metadata = snapshot.metadata
     val fileIndex = TahoeLogFileIndex(spark, deltaLog, None)
     val readingSchema = syntheticFields.foldLeft(metadata.schema)(_.add(_))
+    val useMetadataRowIndex =
+      spark.sessionState.conf.getConf(DeltaSQLConf.DELETION_VECTORS_USE_METADATA_ROW_INDEX)
+    val format = DeltaParquetFileFormat(
+      snapshot.protocol,
+      metadata,
+      nullableRowTrackingConstantFields = false,
+      nullableRowTrackingGeneratedFields = false,
+      optimizationsEnabled = useMetadataRowIndex,
+      tablePath = Option.when(useMetadataRowIndex)(path)
+    )
     val relation = HadoopFsRelation(
       fileIndex,
       fileIndex.partitionSchema,
       readingSchema,
       bucketSpec = None,
-      DeltaParquetFileFormat(
-        snapshot.protocol,
-        metadata,
-        nullableRowTrackingConstantFields = false,
-        nullableRowTrackingGeneratedFields = false,
-        optimizationsEnabled = false),
+      format,
       options = Map.empty
     )(spark)
-    DataFrameUtils.ofRows(spark, LogicalRelation(relation))
+    val scan = LogicalRelation(relation)
+    val plan = if (useMetadataRowIndex) {
+      scan.copy(output = scan.output :+ format.createFileMetadataCol())
+    } else {
+      scan
+    }
+    DataFrameUtils.ofRows(spark, plan)
   }
 
   test("Spark 4 Delta DV scan should fall back when metadata row index is disabled") {
@@ -209,6 +221,33 @@ class DeltaDeletionVectorHandoffSuite
               .collect()
               .map(_.getByte(0))
               .toSet === Set(0.toByte))
+        }
+    }
+  }
+
+  test("Delta scans must preserve an explicitly requested deletion flag") {
+    withTempDir {
+      tempDir =>
+        val path = tempDir.getCanonicalPath
+        writeDvTable(path, Seq((1, "a"), (2, "b"), (3, "c")))
+        spark.sql(s"DELETE FROM delta.`$path` WHERE id = 2")
+
+        withSQLConf(
+          DeltaSQLConf.DELETION_VECTORS_USE_METADATA_ROW_INDEX.key -> "true",
+          SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false") {
+          val marked =
+            dataframeWithSyntheticColumns(path, DeltaParquetFileFormat.IS_ROW_DELETED_STRUCT_FIELD)
+          val flag = marked(DeltaParquetFileFormat.IS_ROW_DELETED_COLUMN_NAME)
+          val projected = marked.filter(flag === 0.toByte).select($"id", flag.as("flag"))
+          assert(!containsNativeDeltaScan(projected.queryExecution.executedPlan))
+          checkAnswer(projected, Seq(Row(1, 0.toByte), Row(3, 0.toByte)))
+          checkAnswer(marked.filter(flag === 1.toByte).select("id"), Seq(Row(2)))
+          checkAnswer(marked.select("id"), Seq(Row(1), Row(2), Row(3)))
+
+          val original = spark.read.format("delta").option("versionAsOf", 0).load(path)
+          val joined = original.join(broadcast(marked), Seq("id")).select(original("id"), flag)
+          assert(containsNativeDeltaScan(joined.queryExecution.executedPlan))
+          checkAnswer(joined, Seq(Row(1, 0.toByte), Row(2, 1.toByte), Row(3, 0.toByte)))
         }
     }
   }
