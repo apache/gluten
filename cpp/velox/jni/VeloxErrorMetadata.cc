@@ -77,13 +77,13 @@ std::optional<JniExceptionMetadata> describeVeloxError(const std::exception& err
     return std::nullopt;
   }
   const auto* properties = dynamic_cast<const ExpressionExceptionProperties*>(veloxError->properties().get());
-  const std::string_view code = veloxError->errorCode();
+  const auto& code = veloxError->errorCode();
   if (code.starts_with(kSparkErrorCodePrefix) && code.size() > kSparkErrorCodePrefix.size()) {
     return JniExceptionMetadata{
         properties == nullptr ? "" : properties->functionName,
         veloxError->message(),
         veloxError->what(),
-        std::string(code.substr(kSparkErrorCodePrefix.size()))};
+        code.substr(kSparkErrorCodePrefix.size())};
   }
   // Untagged cast failures have a value and target in the reason. A lazy input error can inherit
   // the cast's expression context without being a cast failure.
