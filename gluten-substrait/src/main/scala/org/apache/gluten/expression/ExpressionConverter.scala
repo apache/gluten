@@ -293,8 +293,12 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
 
         case "encode"
             if objName.stripSuffix("$") == "org.apache.spark.sql.catalyst.expressions.Encode" =>
+          val substraitExprName = expressionsMap.getOrElse(
+            classOf[Encode],
+            throw new GlutenNotSupportException(
+              "Encode is not supported or is disabled by the expression blacklist"))
           BackendsApiManager.getSparkPlanExecApiInstance.genEncodeTransformer(
-            ExpressionNames.ENCODE,
+            substraitExprName,
             i.arguments.take(2).map(doTransform),
             i)
 

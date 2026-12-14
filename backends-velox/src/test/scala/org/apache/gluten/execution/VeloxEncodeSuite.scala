@@ -130,6 +130,18 @@ class VeloxEncodeSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
+  test("encode respects the expression blacklist across Spark versions") {
+    withEncodeValues {
+      val query = s"SELECT encode($payload, 'UTF-8') FROM encode_values"
+      withSQLConf("spark.gluten.expression.blacklist" -> "encode") {
+        runQueryAndCompare(query, noFallBack = false)(assertFallback)
+      }
+      withSQLConf("spark.gluten.expression.blacklist" -> "") {
+        runQueryAndCompare(query)(assertNative)
+      }
+    }
+  }
+
   test("encode keeps strict coding errors on Spark") {
     assume(!SparkShimLoader.getSparkShims.legacyCodingErrorActionDefault)
     withEncodeValues {
