@@ -171,8 +171,9 @@ done
 section "4. Binary tarballs"
 # Non-Apache code that is known to end up in the bundle JAR: a class-path
 # pattern, the license, and the component's copyright line, which must then
-# appear in the tarball's LICENSE file. MIT and BSD require the copyright
-# notice itself to be reproduced, not only the component's name.
+# appear in the tarball's LICENSE file or in the licenses-binary/ texts it
+# points to. MIT and BSD require the copyright notice itself to be reproduced,
+# not only the component's name.
 BUNDLED_LICENSES=(
   "^org/checkerframework/|MIT (Checker Framework)|Copyright 2004-present by the Checker Framework developers"
   "^org/slf4j/|MIT (SLF4J)|QOS.ch"
@@ -198,10 +199,10 @@ for b in "${BINS[@]}"; do
   for spec in "${BUNDLED_LICENSES[@]}"; do
     IFS='|' read -r pattern name phrase <<<"$spec"
     if grep -qE "$pattern" <<<"$ENTRIES"; then
-      if grep -qF "$phrase" "$D/LICENSE" 2>/dev/null; then
-        pass "spark-$SPARK: bundles $name code; its copyright notice is in LICENSE"
+      if grep -rqF "$phrase" "$D/LICENSE" "$D/licenses-binary" 2>/dev/null; then
+        pass "spark-$SPARK: bundles $name code; its copyright notice is in LICENSE or licenses-binary/"
       else
-        fail "spark-$SPARK: bundles $name code, but LICENSE lacks its copyright notice and license text"
+        fail "spark-$SPARK: bundles $name code, but neither LICENSE nor licenses-binary/ has its copyright notice and license text"
       fi
     fi
   done
