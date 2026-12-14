@@ -45,6 +45,7 @@ public class ColumnarBatchSerializeResult implements Serializable {
           serialized.stream()
               .map(JniUnsafeByteBuffer::toUnsafeByteArray)
               .collect(Collectors.toList());
+      // Each buffer must fit in an int, but the total for a partition can exceed Integer.MAX_VALUE.
       sizeInBytes = offHeapData.stream().mapToLong(unsafe -> Math.toIntExact(unsafe.size())).sum();
     } else {
       onHeapData =
