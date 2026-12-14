@@ -62,9 +62,15 @@ case class GenerateExecTransformer(
       generator: Generator,
       outer: Boolean): ValidationResult = {
     if (!supportsGenerate(generator)) {
+      val jsonTupleReason = generator match {
+        case JsonTuple(Seq(_, fields @ _*)) =>
+          fields.flatMap(GenerateExecTransformer.jsonTupleFieldFallbackReason).headOption
+        case _ => None
+      }
       ValidationResult.failed(
-        s"Velox backend does not support this generator: ${generator.getClass.getSimpleName}" +
-          s", outer: $outer")
+        jsonTupleReason.getOrElse(
+          s"Velox backend does not support this generator: ${generator.getClass.getSimpleName}" +
+            s", outer: $outer"))
     } else {
       ValidationResult.succeeded
     }
@@ -161,7 +167,7 @@ object GenerateExecTransformer {
   def supportsGenerate(generator: Generator): Boolean = {
     generator match {
       case JsonTuple(Seq(_, fields @ _*)) =>
-        fields.forall(isQuotableJsonTupleField)
+        fields.forall(jsonTupleFieldFallbackReason(_).isEmpty)
       case _: Inline | _: ExplodeBase | _: Stack =>
         true
       case _ =>
@@ -173,11 +179,16 @@ object GenerateExecTransformer {
   // parser rejects empty names, names containing ' and, before Spark 4.0, names containing ?. It
   // also skips leading whitespace and reads ['*'] as a wildcard. Fall back for such fields and for
   // fields known only at runtime, which can be any of them.
-  private def isQuotableJsonTupleField(field: Expression): Boolean = {
-    field.foldable && Option(field.eval()).map(_.toString).forall {
-      name =>
-        name.nonEmpty && !name.head.isWhitespace && name != "*" && !name.contains('\'') &&
-        (SparkVersionUtil.gteSpark40 || !name.contains('?'))
+  private def jsonTupleFieldFallbackReason(field: Expression): Option[String] = {
+    if (!field.foldable) {
+      Some("json_tuple field name is not a constant")
+    } else {
+      Option(field.eval()).map(_.toString).collect {
+        case name
+            if name.isEmpty || name.head.isWhitespace || name == "*" || name.contains('\'') ||
+              (!SparkVersionUtil.gteSpark40 && name.contains('?')) =>
+          s"json_tuple field name '$name' cannot be quoted in a JSON path"
+      }
     }
   }
 }

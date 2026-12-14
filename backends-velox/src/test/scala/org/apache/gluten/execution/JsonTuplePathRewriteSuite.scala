@@ -16,8 +16,9 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.GenerateExec
+import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.functions.json_tuple
 import org.apache.spark.util.SparkVersionUtil
 
@@ -27,6 +28,11 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
   override protected val fileFormat: String = "parquet"
 
   import testImplicits._
+
+  private def checkFallbackReason(df: DataFrame, reason: String): Unit = {
+    val reasons = df.fallbackSummary().fallbackNodeToReason.flatMap(_.values)
+    assert(reasons.exists(_.contains(reason)), reasons.mkString("\n"))
+  }
 
   test("Test json_tuple with get_json_object fallback") {
     withTempView("t") {
@@ -90,6 +96,7 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
           checkGlutenPlan[GenerateExecTransformer](query)
         } else {
           checkSparkPlan[GenerateExec](query)
+          checkFallbackReason(query, s"json_tuple field name '$field' cannot be quoted")
         }
     }
   }
@@ -107,5 +114,6 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
       checkAnswer(df.selectExpr("field", "json_tuple(json_field, field)"), expected)
     }
     checkSparkPlan[GenerateExec](query)
+    checkFallbackReason(query, "json_tuple field name is not a constant")
   }
 }
