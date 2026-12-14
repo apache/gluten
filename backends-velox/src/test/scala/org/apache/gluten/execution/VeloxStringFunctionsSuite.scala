@@ -502,6 +502,18 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
         s"from $LINEITEM_TABLE limit 5")(checkGlutenPlan[ProjectExecTransformer])
   }
 
+  test("regexp_replace at the end does not replace an empty suffix") {
+    val input = "concat('a', cast(id AS string))"
+    for (pattern <- Seq("^", "")) {
+      runQueryAndCompare(
+        s"SELECT regexp_replace($input, '$pattern', '|', 3) FROM range(2)",
+        noFallBack = false)(_ => ())
+    }
+    runQueryAndCompare(
+      s"SELECT regexp_replace($input, '[0-9]', '|', 2) FROM range(2)")(
+      checkGlutenPlan[ProjectExecTransformer])
+  }
+
   test("regex invalid") {
     // Positive lookahead
     runQueryAndCompare(

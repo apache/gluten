@@ -27,7 +27,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal, RegExpReplace}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -35,6 +35,8 @@ import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.SimpleExtensionDeclaration
+
+import java.util.regex.{Pattern, PatternSyntaxException}
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -48,6 +50,8 @@ class VeloxValidatorApi extends ValidatorApi {
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
+      case replace: RegExpReplace =>
+        supportsRegexpReplacePosition(replace)
       case _ => true
     }
   }
@@ -114,6 +118,24 @@ object VeloxValidatorApi {
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20
+
+  private def supportsRegexpReplacePosition(replace: RegExpReplace): Boolean = {
+    replace.pos match {
+      case Literal(1, IntegerType) | Literal(null, _) => true
+      // At a non-default position, Velox can replace an empty suffix Spark would skip.
+      case _ =>
+        replace.regexp match {
+          case Literal(value: UTF8String, _) =>
+            try {
+              !Pattern.compile(value.toString).matcher("").matches()
+            } catch {
+              case _: PatternSyntaxException => false
+            }
+          case Literal(null, _) => true
+          case _ => false
+        }
+    }
+  }
 
   private def supportsFormatString(formatString: FormatString): Boolean = {
     val format = formatString.children.headOption match {
