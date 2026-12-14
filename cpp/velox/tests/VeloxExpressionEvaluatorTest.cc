@@ -732,7 +732,7 @@ TEST_P(VeloxExpressionEvaluatorTest, lazyInputsAndOutputsSurviveInputRelease) {
           }));
       auto input = batch(lazy);
       auto evaluator = compile(expression);
-      EXPECT_EQ(evaluator->prepareInput(input), input);
+      EXPECT_NE(evaluator->prepareInput(input), input);
       output = evaluator->evaluate(input);
     }
     test::assertEqualVectors(
