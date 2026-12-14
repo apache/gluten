@@ -57,6 +57,11 @@ There are some code style conventions need to comply. See [CppCodingStyle.md](ht
 For Velox backend, developer can just execute `dev/format-cpp-code.sh` to format C/C++ code. It requires `clang-format-15`
 installed in your development env.
 
+##### Configuration key naming
+In a config key such as `spark.gluten.sql.columnar.partialProject`, each dot-separated segment is a namespace that groups related configs
+(`sql.columnar.backend.velox.*`, `sql.columnar.shuffle.*`). Write a multi-word name inside one segment in camelCase instead of splitting it with dots.
+For example, use `spark.gluten.sql.columnar.partialProject`, not `spark.gluten.sql.columnar.partial.project`, because `partial` is not a group of configs.
+
 ### License Header
 
 An identical license header is used for all Gluten source code. If lacked or wrongly used, a check failure will be reported by Gluten CI.
