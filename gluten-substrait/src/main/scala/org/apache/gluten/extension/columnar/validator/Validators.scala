@@ -27,6 +27,7 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.analysis.PartitionSpec
 import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, MakeTimestamp, Minute, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
+import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
 import org.apache.spark.sql.execution.datasources.WriteFilesExec
@@ -178,7 +179,7 @@ object Validators {
     override def validate(plan: SparkPlan): Validator.OutCome = plan match {
       // The scan reports `SinglePartition` and Spark may have elided a shuffle above it, while the
       // native scan doesn't coalesce its splits into a single task.
-      case p: FileSourceScanExec if SparkShimLoader.getSparkShims.isSingleTaskExecutionScan(p) =>
+      case p: FileSourceScanExec if p.outputPartitioning == SinglePartition =>
         fail(s"${p.nodeName} uses single-task execution, which is not supported")
       case _ => pass()
     }
