@@ -115,8 +115,8 @@ void throwMetadataException(JNIEnv* env, const JniExceptionMetadata& metadata) {
   auto* state = getJniErrorState();
   const auto type = state->glutenNativeExceptionClass();
   const auto constructor = state->glutenNativeExceptionConstructor();
-  // Three byte arrays and the throwable. The JNI method returns right after this handler.
-  constexpr jint kMetadataLocalCapacity = 4;
+  // Four byte arrays and the throwable. The JNI method returns right after this handler.
+  constexpr jint kMetadataLocalCapacity = 5;
   if (env->EnsureLocalCapacity(kMetadataLocalCapacity) != JNI_OK) {
     return;
   }
@@ -132,7 +132,12 @@ void throwMetadataException(JNIEnv* env, const JniExceptionMetadata& metadata) {
   if (diagnostic == nullptr) {
     return;
   }
-  const auto throwable = static_cast<jthrowable>(env->NewObject(type, constructor, functionName, reason, diagnostic));
+  const auto errorCondition = toJavaBytes(env, metadata.errorCondition);
+  if (errorCondition == nullptr) {
+    return;
+  }
+  const auto throwable =
+      static_cast<jthrowable>(env->NewObject(type, constructor, functionName, reason, diagnostic, errorCondition));
   if (throwable != nullptr && !env->ExceptionCheck() && env->Throw(throwable) != JNI_OK) {
     LOG(ERROR) << "Unable to throw GlutenNativeException at JNI boundary";
   }
@@ -237,7 +242,7 @@ void gluten::JniErrorState::initialize(JNIEnv* env) {
   // Resolved when the library loads, so a missing class or constructor fails then, not while handling an error.
   glutenNativeExceptionClass_ =
       createGlobalClassReferenceOrError(env, "org/apache/gluten/exception/GlutenNativeException");
-  glutenNativeExceptionConstructor_ = getMethodIdOrError(env, glutenNativeExceptionClass_, "<init>", "([B[B[B)V");
+  glutenNativeExceptionConstructor_ = getMethodIdOrError(env, glutenNativeExceptionClass_, "<init>", "([B[B[B[B)V");
 }
 
 void gluten::JniErrorState::close() {
