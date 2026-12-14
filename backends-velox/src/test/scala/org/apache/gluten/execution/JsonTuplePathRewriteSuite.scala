@@ -93,4 +93,19 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
         }
     }
   }
+
+  test("Test json_tuple with field names known only at runtime") {
+    val json =
+      """{"": "empty", "a'b": "quote", "a?b": "mark", "*": "star", " a": "space", "a": "decoy"}"""
+    val values =
+      Seq("" -> "empty", "a'b" -> "quote", "a?b" -> "mark", "*" -> "star", " a" -> "space")
+    val df = values.map { case (field, _) => (json, field) }.toDF("json_field", "field")
+    val query = df.selectExpr("field", "json_tuple(json_field, field)")
+    val expected = values.map { case (field, value) => Row(field, value) }
+    checkAnswer(query, expected)
+    withSQLConf("spark.gluten.expression.blacklist" -> "get_json_object") {
+      checkAnswer(df.selectExpr("field", "json_tuple(json_field, field)"), expected)
+    }
+    checkSparkPlan[GenerateExec](query)
+  }
 }
