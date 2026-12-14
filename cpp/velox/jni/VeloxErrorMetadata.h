@@ -23,8 +23,8 @@ namespace gluten {
 
 // Describes a Velox error that has a Spark error condition, so the JNI boundary passes the condition to
 // Java. Velox sets "SPARK:<condition>", e.g. "SPARK:DIVIDE_BY_ZERO", as the error code of such an error,
-// and the metadata carries the condition without the prefix. Returns std::nullopt for any other error,
-// including errors with the error codes of other engines.
+// and the metadata carries the condition without the prefix. Built-in cast failures without a Spark
+// condition carry their function name and reason instead. Other errors are not described.
 std::optional<JniExceptionMetadata> describeVeloxError(const std::exception& error);
 
 } // namespace gluten
