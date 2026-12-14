@@ -17,10 +17,11 @@
 package org.apache.gluten.extension
 
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.expression.HLLNormalizeFloatingPoint
 import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxHLLAdapter}
 
 import org.apache.spark.sql.SparkSession
-import org.apache.spark.sql.catalyst.expressions.{CaseWhen, EqualTo, Expression, IsNaN, Literal, UnixMicros}
+import org.apache.spark.sql.catalyst.expressions.{Expression, Literal, UnixMicros}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, HyperLogLogPlusPlus}
 import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, LogicalPlan}
 import org.apache.spark.sql.catalyst.rules.Rule
@@ -68,13 +69,9 @@ case class HLLRewriteRule(spark: SparkSession) extends Rule[LogicalPlan] {
     // Velox hashes timestamps at millisecond precision. Preserve Spark's full input precision.
     case TimestampType => UnixMicros(child)
     // Match Spark HLL++'s equality for signed zero and all NaN bit patterns before hashing.
-    case FloatType => normalizeFloatingPoint(child, Literal(0.0f), Literal(Float.NaN))
-    case DoubleType => normalizeFloatingPoint(child, Literal(0.0d), Literal(Double.NaN))
+    case FloatType | DoubleType => HLLNormalizeFloatingPoint(child)
     case _ => child
   }
-
-  private def normalizeFloatingPoint(child: Expression, zero: Literal, nan: Literal): Expression =
-    CaseWhen(Seq(IsNaN(child) -> nan, EqualTo(child, zero) -> zero), Some(child))
 
   private def isSupportedDataType(dataType: DataType): Boolean = {
     dataType match {

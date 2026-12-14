@@ -17,6 +17,7 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.expression.HLLNormalizeFloatingPoint
 import org.apache.gluten.expression.aggregate.VeloxHLLAdapter
 import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
@@ -139,24 +140,39 @@ class VeloxHLLFallbackSuite extends WholeStageTransformerSuite {
   }
 
   test("HLL keeps microseconds and normalizes floating-point values in both engines") {
-    withSQLConf(SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false") {
-      val query = """
-                    |SELECT approx_count_distinct(timestamp_micros(id - 8)),
-                    |  approx_count_distinct(IF(id % 2 = 0, -0.0D, 0.0D)),
-                    |  approx_count_distinct(CAST(IF(id % 2 = 0, -0.0D, 0.0D) AS FLOAT)),
-                    |  approx_count_distinct(IF(id % 2 = 0, CAST('NaN' AS DOUBLE), 0.0D))
-                    |FROM range(16)
-                    |""".stripMargin
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false") {
+      // The optimizer cannot fold these inputs. z is -0.0 or 0.0, and nan is NaN with or without
+      // the sign bit set.
+      val query =
+        """
+          |SELECT approx_count_distinct(timestamp_micros(id - 8)),
+          |  approx_count_distinct(z),
+          |  approx_count_distinct(CAST(z AS FLOAT)),
+          |  approx_count_distinct(nan),
+          |  approx_count_distinct(CAST(nan AS FLOAT))
+          |FROM (
+          |  SELECT id, CAST(id % 2 - 1 AS DOUBLE) * 0.0D AS z,
+          |    IF(id % 2 = 0, n, -n) AS nan
+          |  FROM (SELECT id, CAST(IF(id >= 0, 'NaN', '0') AS DOUBLE) AS n FROM range(16)))
+          |""".stripMargin
       Seq(-1, 0).foreach {
         threshold =>
           withSQLConf(GlutenConfig.COLUMNAR_QUERY_FALLBACK_THRESHOLD.key -> threshold.toString) {
             val result = spark.sql(query)
-            checkAnswer(result, Row(16L, 1L, 1L, 2L))
+            checkAnswer(result, Row(16L, 1L, 1L, 1L, 1L))
             val aggregates = hllAggregates(result)
             assert(aggregates.nonEmpty, result.queryExecution)
             assert(
               aggregates.forall(_.isInstanceOf[HashAggregateExecTransformer] == (threshold < 0)),
               result.queryExecution)
+            val nativeNormalization = getExecutedPlan(result).exists {
+              case p: ProjectExecTransformer =>
+                p.projectList.exists(_.exists(_.isInstanceOf[HLLNormalizeFloatingPoint]))
+              case _ => false
+            }
+            assert(nativeNormalization == (threshold < 0), result.queryExecution)
           }
       }
     }

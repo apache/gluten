@@ -1464,6 +1464,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     Seq(
       Sig[HLLAdapter](ExpressionNames.APPROX_DISTINCT),
       Sig[VeloxHLLAdapter](ExpressionNames.APPROX_DISTINCT),
+      Sig[HLLNormalizeFloatingPoint](ExpressionNames.CASE_WHEN),
       Sig[UDFExpression](ExpressionNames.UDF_PLACEHOLDER),
       Sig[UserDefinedAggregateFunction](ExpressionNames.UDAF_PLACEHOLDER),
       Sig[NaNvl](ExpressionNames.NANVL),
@@ -1541,6 +1542,10 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             ExpressionConverter.replaceWithExpressionTransformer(rf.child, attributeSeq),
             rf,
             rf.scale))
+      case n: HLLNormalizeFloatingPoint =>
+        // Spark rejects non-deterministic aggregate arguments, so Velox compiles the repeated
+        // child once.
+        Some(ExpressionConverter.replaceWithExpressionTransformer(n.asCaseWhen, attributeSeq))
       case _ => None
     }
   }
