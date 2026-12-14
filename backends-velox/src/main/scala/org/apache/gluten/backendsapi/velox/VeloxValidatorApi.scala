@@ -27,7 +27,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal, StringToMap}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -48,6 +48,9 @@ class VeloxValidatorApi extends ValidatorApi {
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
+      case stringToMap: StringToMap =>
+        supportsStringToMapDelimiter(stringToMap.pairDelim) &&
+        supportsStringToMapDelimiter(stringToMap.keyValueDelim)
       case _ => true
     }
   }
@@ -114,6 +117,15 @@ object VeloxValidatorApi {
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20
+
+  // Velox splits on one ASCII byte, but Spark interprets both delimiters as regexes.
+  private def supportsStringToMapDelimiter(delimiter: Expression): Boolean = delimiter match {
+    case Literal(value: UTF8String, _) if value.numBytes() == 1 =>
+      val char = value.toString.head
+      char < 0x80 && !"\\.^$|?*+()[]{}".contains(char)
+    case Literal(null, _) => true
+    case _ => false
+  }
 
   private def supportsFormatString(formatString: FormatString): Boolean = {
     val format = formatString.children.headOption match {
