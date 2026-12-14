@@ -118,7 +118,7 @@ public class KafkaSourceSinkFactoryTest {
                 Map.of(
                     ScanTableSource.class.getName(),
                     createKafkaDynamicSource(decodingFormat),
-                    JsonSourceOptions.TABLE_OPTIONS_KEY,
+                    SourceOptionsUtils.TABLE_OPTIONS_KEY,
                     tableOptions,
                     "checkpoint.enabled",
                     false,

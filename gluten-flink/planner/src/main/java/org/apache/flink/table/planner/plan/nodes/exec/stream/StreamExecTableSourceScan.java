@@ -22,7 +22,7 @@ import org.apache.gluten.rexnode.Utils;
 import org.apache.gluten.rexnode.WatermarkExprUtils;
 import org.apache.gluten.util.LogicalTypeConverter;
 import org.apache.gluten.util.PlanNodeIdGenerator;
-import org.apache.gluten.velox.JsonSourceOptions;
+import org.apache.gluten.velox.SourceOptionsUtils;
 import org.apache.gluten.velox.VeloxSourceSinkFactory;
 
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
@@ -186,7 +186,7 @@ public class StreamExecTableSourceScan extends CommonExecTableSourceScan
         Map.of(
             ScanTableSource.class.getName(),
             tableSource,
-            JsonSourceOptions.TABLE_OPTIONS_KEY,
+            SourceOptionsUtils.TABLE_OPTIONS_KEY,
             getTableSourceSpec().getContextResolvedTable().getResolvedTable().getOptions(),
             "checkpoint.enabled",
             planner.getExecEnv().getCheckpointConfig().isCheckpointingEnabled(),

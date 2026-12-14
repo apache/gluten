@@ -167,7 +167,7 @@ class PulsarSourceSinkFactoryTest {
       Optional<WatermarkPushDownSpec> watermarkPushDownSpec, Map<String, String> tableOptions) {
     Map<String, Object> parameters = new HashMap<>();
     parameters.put(ScanTableSource.class.getName(), null);
-    parameters.put(JsonSourceOptions.TABLE_OPTIONS_KEY, tableOptions);
+    parameters.put(SourceOptionsUtils.TABLE_OPTIONS_KEY, tableOptions);
     parameters.put("checkpoint.enabled", false);
     parameters.put("watermarkPushDownSpec", watermarkPushDownSpec);
     LegacySourceTransformation<RowData> transformation =

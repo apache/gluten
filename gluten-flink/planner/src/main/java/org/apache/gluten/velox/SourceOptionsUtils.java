@@ -18,15 +18,17 @@ package org.apache.gluten.velox;
 
 import java.util.Map;
 
-public final class JsonSourceOptions {
+/** Helpers for forwarding Flink connector/table options into Velox native source parameters. */
+public final class SourceOptionsUtils {
 
   public static final String TABLE_OPTIONS_KEY = "table.options";
 
   private static final String IGNORE_PARSE_ERRORS = "json.ignore-parse-errors";
 
-  private JsonSourceOptions() {}
+  private SourceOptionsUtils() {}
 
-  static void forwardIgnoreParseErrors(
+  /** For {@code format=json} sources, copies {@code json.ignore-parse-errors} into native params. */
+  public static void forwardJsonIgnoreParseErrors(
       Map<String, Object> sourceParameters, Map<String, String> nativeTableParameters) {
     Object tableOptions = sourceParameters.get(TABLE_OPTIONS_KEY);
     if (!"json".equals(nativeTableParameters.get("format")) || !(tableOptions instanceof Map)) {
