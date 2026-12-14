@@ -52,6 +52,10 @@ object VeloxNativeErrorTranslator extends Logging {
   // Velox's message when assert_not_null finds a null in a non-nullable field.
   private val NotNullAssertViolated = "(?m)^Reason: Null value appeared in non-nullable field$".r
 
+  // Velox's message when a result overflows a long, which is also the message of the
+  // ArithmeticException Java's Math.*Exact methods throw for Spark.
+  private val LongOverflow = "(?m)^Reason: long overflow$".r
+
   /**
    * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if its
    * message is not recognized.
@@ -68,6 +72,7 @@ object VeloxNativeErrorTranslator extends Logging {
           .orElse(toDuplicatedMapKeyException(message, error))
           .orElse(toInvalidBitPositionException(message, error))
           .orElse(toNotNullAssertViolation(message, error))
+          .orElse(toLongOverflowException(message, error))
     }
     translated.foreach {
       e => logInfo(s"Translated native error by its message to ${e.getClass.getName}.")
@@ -189,6 +194,18 @@ object VeloxNativeErrorTranslator extends Logging {
           error,
           Array.empty[QueryContext],
           ""))
+    }
+  }
+
+  // Translates a Velox long overflow error into the ArithmeticException Spark throws for one.
+  private def toLongOverflowException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    LongOverflow.findFirstIn(message).map {
+      _ =>
+        val overflowError = new ArithmeticException("long overflow")
+        overflowError.initCause(error)
+        overflowError
     }
   }
 
