@@ -24,10 +24,14 @@ import org.apache.gluten.vectorized.FlinkRowToVLVectorConvertor;
 import io.github.zhztheplayer.velox4j.connector.ConnectorSplit;
 import io.github.zhztheplayer.velox4j.connector.ParallelSplit;
 import io.github.zhztheplayer.velox4j.iterator.UpIterator;
+import io.github.zhztheplayer.velox4j.plan.PlanNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
+import io.github.zhztheplayer.velox4j.plan.TableScanWithWatermarkNode;
+import io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec;
 import io.github.zhztheplayer.velox4j.query.Query;
 import io.github.zhztheplayer.velox4j.query.SerialTask;
 import io.github.zhztheplayer.velox4j.session.Session;
+import io.github.zhztheplayer.velox4j.stateful.NativeCallbackTarget;
 import io.github.zhztheplayer.velox4j.stateful.StatefulElement;
 import io.github.zhztheplayer.velox4j.stateful.StatefulRecord;
 import io.github.zhztheplayer.velox4j.stateful.StatefulWatermark;
@@ -50,13 +54,24 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Gluten legacy source function, call velox plan to execute. It sends RowVector to downstream
  * instead of RowData to avoid data conversion.
+ *
+ * <p><b>Threading vs {@link GlutenOneInputOperator}:</b> Stream operators drain Velox on the Flink
+ * task mailbox thread ({@code MailboxExecutor}). Legacy {@code SourceFunction} must drive {@link
+ * SerialTask} and {@link SourceContext} on the dedicated source {@code run()} thread only. Native
+ * {@link #onProcessingTime(long)} therefore sets a flag; the run loop performs the drain. That is
+ * not replaceable by mailbox without violating Flink's SourceContext thread contract.
+ *
+ * <p>{@link SourceContext#getCheckpointLock()} is used only around {@code collect} / {@code
+ * emitWatermark} / {@code markAsTemporarilyIdle} (Flink checkpoint coordination), not as a JNI
+ * mutex.
  */
 public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
-    implements CheckpointedFunction {
+    implements CheckpointedFunction, NativeCallbackTarget {
   private static final Logger LOG = LoggerFactory.getLogger(GlutenSourceFunction.class);
 
   private final StatefulPlanNode planNode;
@@ -72,6 +87,11 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   private final Class<OUT> outClass;
   private transient ListState<String> checkpointState;
   private transient String[] restoredCheckpointRecords = new String[0];
+
+  /** Set from native processing-time timers (JNI); drained on the source {@code run} thread. */
+  private final AtomicBoolean processingTimeDrainRequested = new AtomicBoolean(false);
+
+  private transient volatile SourceContext<OUT> sourceContext;
 
   public GlutenSourceFunction(
       StatefulPlanNode planNode,
@@ -109,19 +129,55 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
 
   @Override
   public void run(SourceContext<OUT> sourceContext) throws Exception {
+    this.sourceContext = sourceContext;
     while (isRunning) {
+      drainIfProcessingTimeRequested(sourceContext);
       UpIterator.State state = task.advance();
       switch (state) {
         case AVAILABLE:
           processAvailableElement(sourceContext);
+          drainAvailableOutputs(sourceContext);
           break;
         case BLOCKED:
           task.waitFor();
+          drainIfProcessingTimeRequested(sourceContext);
           break;
         default:
           return;
       }
       metrics.updateMetrics(task, id);
+    }
+  }
+
+  /**
+   * Invoked from Velox watermark timers via JNI (not necessarily on the source thread). Request a
+   * drain on the source run thread where {@link SourceContext} emissions are legal.
+   */
+  @Override
+  public void onProcessingTime(long timestamp) {
+    if (!isRunning) {
+      return;
+    }
+    processingTimeDrainRequested.set(true);
+  }
+
+  private void drainIfProcessingTimeRequested(SourceContext<OUT> sourceContext) {
+    if (processingTimeDrainRequested.compareAndSet(true, false)) {
+      drainAvailableOutputs(sourceContext);
+    }
+  }
+
+  /** Drains every currently available native element (records, watermarks, watermark status). */
+  private void drainAvailableOutputs(SourceContext<OUT> sourceContext) {
+    if (task == null) {
+      return;
+    }
+    while (isRunning) {
+      UpIterator.State state = task.advance();
+      if (state != UpIterator.State.AVAILABLE) {
+        break;
+      }
+      processAvailableElement(sourceContext);
     }
   }
 
@@ -169,14 +225,18 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
 
   /** Processes a watermark and emits it to the source context. */
   private void processWatermark(SourceContext<OUT> sourceContext, StatefulWatermark watermark) {
-    sourceContext.emitWatermark(new Watermark(watermark.getTimestamp()));
+    synchronized (sourceContext.getCheckpointLock()) {
+      sourceContext.emitWatermark(new Watermark(watermark.getTimestamp()));
+    }
   }
 
   /** Processes a watermark status and notifies the source context about idleness. */
   private void processWatermarkStatus(
       SourceContext<OUT> sourceContext, StatefulWatermarkStatus status) {
     if (status.isIdle()) {
-      sourceContext.markAsTemporarilyIdle();
+      synchronized (sourceContext.getCheckpointLock()) {
+        sourceContext.markAsTemporarilyIdle();
+      }
     }
     // ACTIVE: no explicit action needed; the source context will resume
     // activity tracking when the next record or watermark is emitted.
@@ -187,14 +247,18 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
     List<RowData> rows =
         FlinkRowToVLVectorConvertor.toRowData(
             record.getRowVector(), sessionResource.getAllocator(), outputTypes.get(id));
-    for (RowData row : rows) {
-      sourceContext.collect((OUT) row);
+    synchronized (sourceContext.getCheckpointLock()) {
+      for (RowData row : rows) {
+        sourceContext.collect((OUT) row);
+      }
     }
   }
 
   /** Collects a StatefulRecord directly without conversion. */
   private void collectAsStatefulRecord(SourceContext<OUT> sourceContext, StatefulRecord record) {
-    sourceContext.collect((OUT) record);
+    synchronized (sourceContext.getCheckpointLock()) {
+      sourceContext.collect((OUT) record);
+    }
   }
 
   private boolean isRowDataOutput() {
@@ -213,15 +277,32 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   @Override
   public void close() throws Exception {
     isRunning = false;
-    if (task != null) {
-      task.close();
-      task = null;
-    }
-    if (sessionResource != null) {
-      GlutenTaskSessionContext.unregisterSessionResource(id);
-      sessionResource.close();
-      sessionResource = null;
-    }
+    GlutenCloseables.runWithCleanup(
+        () -> {
+          SourceContext<OUT> ctx = sourceContext;
+          if (task != null && ctx != null) {
+            task.notifyWatermark(Long.MAX_VALUE);
+            drainAvailableOutputs(ctx);
+          }
+        },
+        () -> {
+          if (task != null) {
+            task.unbindNativeCallbackTarget();
+          }
+        },
+        () -> {
+          if (task != null) {
+            task.close();
+            task = null;
+          }
+        },
+        () -> {
+          if (sessionResource != null) {
+            GlutenTaskSessionContext.unregisterSessionResource(id);
+            sessionResource.close();
+            sessionResource = null;
+          }
+        });
   }
 
   @Override
@@ -282,6 +363,7 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
             VeloxQueryConfig.getConfig(getRuntimeContext()),
             VeloxConnectorConfig.getConfig(getRuntimeContext()));
     task = session.queryOps().execute(query);
+    task.bindNativeCallbackTarget(this);
     task.addSplit(id, activeSplit);
     task.noMoreSplits(id);
     metrics = new SourceOperatorMetrics(getRuntimeContext().getMetricGroup());

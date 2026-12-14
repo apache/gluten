@@ -255,12 +255,16 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
     task.notifyWatermark(mark.getTimestamp());
     // Process any pending elements to ensure watermark-triggered operations complete.
     processElementInternal();
+    // Chained operators (e.g. gluten-calc after Kafka source) must forward event-time
+    // to downstream; notifyWatermark alone does not update Flink's watermark gauges.
+    output.emitWatermark(mark);
   }
 
   @Override
   public void processWatermarkStatus(WatermarkStatus status) throws Exception {
     task.notifyWatermarkStatus(status.isIdle());
     processElementInternal();
+    output.emitWatermarkStatus(status);
   }
 
   @Override
