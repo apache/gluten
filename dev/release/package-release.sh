@@ -87,12 +87,12 @@ for v in $SPARK_VERSIONS; do
   rm -rf "${BIN_DIR}"
 done
 
-SRC_ZIP="${TAG}.tar.gz"
+SRC_TARBALL="${TAG}.tar.gz"
 SRC_DIR="gluten-${RELEASE_VERSION}"
 
 echo "Packaging source code..."
-wget https://github.com/apache/gluten/archive/refs/tags/${SRC_ZIP}
-tar -xzf ${SRC_ZIP}
+wget https://github.com/apache/gluten/archive/refs/tags/${SRC_TARBALL}
+tar -xzf ${SRC_TARBALL}
 
 # Rename folder to remove "rc*" for formal release.
 mv gluten-${TAG_VERSION} ${SRC_DIR}
@@ -109,7 +109,7 @@ rm -f "${SRC_DIR}/dev/vcpkg/.gitignore" \
       "${SRC_DIR}/tools/qualification-tool/.gitignore"
 
 tar -czf apache-gluten-${RELEASE_VERSION}-src.tar.gz ${SRC_DIR}
-rm -r ${SRC_ZIP} ${SRC_DIR}
+rm -r ${SRC_TARBALL} ${SRC_DIR}
 
 popd
 
