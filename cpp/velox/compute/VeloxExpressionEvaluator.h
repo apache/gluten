@@ -41,6 +41,7 @@ class VeloxExpressionEvaluator final {
       int32_t size);
 
   // Accepts CPU VeloxColumnarBatch inputs and binds equivalent schemas by ordinal.
+  // Validates nested physical children and logical row bounds, including through wrappers.
   // Loads all logical rows of lazy columns, including wrapped lazy inputs.
   // Rejects chained-loader aliases that require rows outside an earlier load.
   // Prepare before any expression consumes the batch to preserve lazy values for reuse.

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -28,6 +29,7 @@
 #include "substrait/SubstraitToVeloxExpr.h"
 #include "substrait/extended_expression.pb.h"
 #include "utils/Exception.h"
+#include "velox/expression/CastExpr.h"
 #include "velox/expression/SpecialFormRegistry.h"
 #include "velox/expression/VectorFunction.h"
 #include "velox/type/DecimalUtil.h"
@@ -140,14 +142,28 @@ TypePtr validateLiteral(const ::substrait::Expression::Literal& literal) {
   return type;
 }
 
-void validateScalarExpression(
+using LambdaBindings = std::unordered_map<std::string, TypePtr>;
+using LambdaScopes = std::vector<LambdaBindings>;
+
+std::pair<std::string, TypePtr> validateNamedLambdaVariable(const ::substrait::Expression::ScalarFunction& function) {
+  GLUTEN_CHECK(function.args_size() == 0, "Deprecated scalar function args are not supported");
+  GLUTEN_CHECK(function.options_size() == 0, "Scalar function options are not supported");
+  GLUTEN_CHECK(
+      function.arguments_size() == 1 && function.arguments(0).has_value() &&
+          function.arguments(0).value().has_literal() && function.arguments(0).value().literal().has_string(),
+      "Named lambda variables require exactly one string literal");
+  return {function.arguments(0).value().literal().string(), parseLiteralType(function.output_type())};
+}
+
+TypePtr validateScalarExpression(
     const ::substrait::Expression& expression,
     const std::unordered_map<uint64_t, std::string>& functions,
-    std::unordered_set<std::string>& lambdaNames) {
+    std::unordered_set<std::string>& lambdaNames,
+    const LambdaScopes& lambdaScopes,
+    const RowTypePtr& inputType) {
   switch (expression.rex_type_case()) {
     case ::substrait::Expression::kLiteral:
-      validateLiteral(expression.literal());
-      return;
+      return validateLiteral(expression.literal());
     case ::substrait::Expression::kSelection: {
       const auto& selection = expression.selection();
       GLUTEN_CHECK(
@@ -157,57 +173,91 @@ void validateScalarExpression(
       for (;;) {
         GLUTEN_CHECK(segment->has_struct_field(), "Only struct field reference segments are supported");
         if (!segment->struct_field().has_child()) {
-          return;
+          break;
         }
         segment = &segment->struct_field().child();
       }
+      return SubstraitVeloxExprConverter::toVeloxExpr(selection, inputType)->type();
     }
     case ::substrait::Expression::kScalarFunction: {
       const auto& function = expression.scalar_function();
       validateType(function.output_type());
       GLUTEN_CHECK(function.args_size() == 0, "Deprecated scalar function args are not supported");
       GLUTEN_CHECK(function.options_size() == 0, "Scalar function options are not supported");
-      for (const auto& argument : function.arguments()) {
-        GLUTEN_CHECK(argument.has_value(), "Only scalar value arguments are supported");
-        validateScalarExpression(argument.value(), functions, lambdaNames);
-      }
-      // These converter-only forms assume trusted argument shapes.
       const auto name = SubstraitParser::findVeloxFunction(functions, function.function_reference());
       if (name == "lambdafunction") {
         GLUTEN_CHECK(function.arguments_size() > 1, "Lambda functions require a body and at least one parameter");
+        LambdaBindings bindings;
+        std::vector<TypePtr> parameterTypes;
         for (int i = 1; i < function.arguments_size(); ++i) {
+          GLUTEN_CHECK(function.arguments(i).has_value(), "Only scalar value arguments are supported");
           const auto& parameter = function.arguments(i).value();
           GLUTEN_CHECK(
               parameter.has_scalar_function() &&
                   SubstraitParser::findVeloxFunction(functions, parameter.scalar_function().function_reference()) ==
                       "namedlambdavariable",
               "Lambda parameters must be named lambda variables");
-          lambdaNames.insert(parameter.scalar_function().arguments(0).value().literal().string());
+          auto [parameterName, parameterType] = validateNamedLambdaVariable(parameter.scalar_function());
+          GLUTEN_CHECK(
+              bindings.emplace(parameterName, parameterType).second, "Duplicate lambda parameter: " + parameterName);
+          lambdaNames.insert(parameterName);
+          parameterTypes.push_back(std::move(parameterType));
         }
-      } else if (name == "namedlambdavariable") {
+        GLUTEN_CHECK(function.arguments(0).has_value(), "Only scalar value arguments are supported");
+        auto nestedScopes = lambdaScopes;
+        nestedScopes.push_back(std::move(bindings));
+        const auto bodyType =
+            validateScalarExpression(function.arguments(0).value(), functions, lambdaNames, nestedScopes, inputType);
+        const auto declaredType = parseLiteralType(function.output_type());
         GLUTEN_CHECK(
-            function.arguments_size() == 1 && function.arguments(0).value().has_literal() &&
-                function.arguments(0).value().literal().has_string(),
-            "Named lambda variables require exactly one string literal");
+            declaredType->equivalent(*bodyType),
+            fmt::format(
+                "Lambda result type mismatch: expected {}, got {}", declaredType->toString(), bodyType->toString()));
+        return std::make_shared<FunctionType>(std::move(parameterTypes), bodyType);
+      } else if (name == "namedlambdavariable") {
+        const auto [variableName, variableType] = validateNamedLambdaVariable(function);
+        for (auto scope = lambdaScopes.rbegin(); scope != lambdaScopes.rend(); ++scope) {
+          const auto binding = scope->find(variableName);
+          if (binding != scope->end()) {
+            GLUTEN_CHECK(
+                variableType->equivalent(*binding->second),
+                fmt::format(
+                    "Lambda variable '{}' type mismatch: expected {}, got {}",
+                    variableName,
+                    binding->second->toString(),
+                    variableType->toString()));
+            return variableType;
+          }
+        }
+        throw GlutenException("Unbound lambda variable: " + variableName);
       }
-      return;
+      for (const auto& argument : function.arguments()) {
+        GLUTEN_CHECK(argument.has_value(), "Only scalar value arguments are supported");
+        validateScalarExpression(argument.value(), functions, lambdaNames, lambdaScopes, inputType);
+      }
+      return parseLiteralType(function.output_type());
     }
     case ::substrait::Expression::kCast:
-      validateType(expression.cast().type());
-      validateScalarExpression(expression.cast().input(), functions, lambdaNames);
-      return;
-    case ::substrait::Expression::kIfThen:
+      validateScalarExpression(expression.cast().input(), functions, lambdaNames, lambdaScopes, inputType);
+      return parseLiteralType(expression.cast().type());
+    case ::substrait::Expression::kIfThen: {
+      GLUTEN_CHECK(!expression.if_then().ifs().empty(), "If clause expected");
+      TypePtr outputType;
       for (const auto& branch : expression.if_then().ifs()) {
-        validateScalarExpression(branch.if_(), functions, lambdaNames);
-        validateScalarExpression(branch.then(), functions, lambdaNames);
+        validateScalarExpression(branch.if_(), functions, lambdaNames, lambdaScopes, inputType);
+        const auto thenType = validateScalarExpression(branch.then(), functions, lambdaNames, lambdaScopes, inputType);
+        if (!outputType) {
+          outputType = thenType;
+        }
       }
       if (expression.if_then().has_else_()) {
-        validateScalarExpression(expression.if_then().else_(), functions, lambdaNames);
+        validateScalarExpression(expression.if_then().else_(), functions, lambdaNames, lambdaScopes, inputType);
       }
-      return;
+      return outputType;
+    }
     case ::substrait::Expression::kSingularOrList: {
       const auto& membership = expression.singular_or_list();
-      validateScalarExpression(membership.value(), functions, lambdaNames);
+      validateScalarExpression(membership.value(), functions, lambdaNames, lambdaScopes, inputType);
       GLUTEN_CHECK(!membership.options().empty(), "Membership requires at least one literal option");
       TypePtr optionType;
       for (const auto& option : membership.options()) {
@@ -223,7 +273,7 @@ void validateScalarExpression(
                   membership.options().end(),
                   [](const auto& option) { return option.literal().has_null(); }),
           "Non-null complex membership options are not supported");
-      return;
+      return BOOLEAN();
     }
     default:
       throw GlutenException(
@@ -242,16 +292,24 @@ void validateFunctionReturnTypes(const core::ITypedExpr& expression) {
     return;
   }
   const auto* call = expression.asUnchecked<core::CallTypedExpr>();
-  if (exec::isFunctionCallToSpecialFormRegistered(call->name())) {
-    return;
-  }
   std::vector<TypePtr> inputTypes;
   inputTypes.reserve(call->inputs().size());
   for (const auto& input : call->inputs()) {
     inputTypes.push_back(input->type());
   }
-  // Velox checks simple-function return types during compilation, but not vector-function return types.
-  if (const auto expected = exec::resolveVectorFunction(call->name(), inputTypes)) {
+  TypePtr expected;
+  if (auto* specialForm = exec::specialFormRegistry().getSpecialForm(call->name())) {
+    // Cast targets are explicit rather than inferred from argument types.
+    if (dynamic_cast<exec::CastCallToSpecialForm*>(specialForm) ||
+        dynamic_cast<exec::TryCastCallToSpecialForm*>(specialForm)) {
+      return;
+    }
+    expected = specialForm->resolveType(inputTypes);
+  } else {
+    // Velox checks simple-function return types during compilation, but not vector-function return types.
+    expected = exec::resolveVectorFunction(call->name(), inputTypes);
+  }
+  if (expected) {
     GLUTEN_CHECK(
         expected->equivalent(*call->type()),
         fmt::format(
@@ -276,15 +334,20 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
     return;
   }
   switch (vector->encoding()) {
-    case VectorEncoding::Simple::LAZY:
-      visitVectorRows(vector->asUnchecked<LazyVector>()->loadedVectorShared(), rows, visitor);
+    case VectorEncoding::Simple::LAZY: {
+      const auto& loaded = vector->asUnchecked<LazyVector>()->loadedVectorShared();
+      GLUTEN_CHECK(
+          loaded && loaded->type()->equivalent(*vector->type()), "Input lazy vector materialized an incompatible type");
+      visitVectorRows(loaded, rows, visitor);
       return;
+    }
     case VectorEncoding::Simple::DICTIONARY:
     case VectorEncoding::Simple::CONSTANT: {
       const auto& values = vector->valueVector();
       if (!values) {
         return;
       }
+      GLUTEN_CHECK(values->type()->equivalent(*vector->type()), "Input wrapper base type mismatch");
       const bool constant = vector->isConstantEncoding();
       const auto* indices = vector->wrapInfo()->as<vector_size_t>();
       const auto* nulls = vector->rawNulls();
@@ -305,7 +368,17 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
       if (vector->rawNulls()) {
         nonNullRows.deselectNulls(vector->rawNulls(), rows.begin(), rows.end());
       }
-      for (const auto& child : vector->asUnchecked<RowVector>()->children()) {
+      if (!nonNullRows.hasSelections()) {
+        return;
+      }
+      const auto* row = vector->asUnchecked<RowVector>();
+      GLUTEN_CHECK(
+          row->childrenSize() == vector->type()->size() && row->children().size() == vector->type()->size(),
+          "Input row child count mismatch");
+      for (size_t i = 0; i < row->children().size(); ++i) {
+        const auto& child = row->childAt(i);
+        GLUTEN_CHECK(child != nullptr, "Input row child must not be null");
+        GLUTEN_CHECK(child->type()->equivalent(*vector->type()->childAt(i)), "Input row child type mismatch");
         visitVectorRows(child, nonNullRows, visitor);
       }
       return;
@@ -315,6 +388,9 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
       const bool array = vector->encoding() == VectorEncoding::Simple::ARRAY;
       const auto& values =
           array ? vector->asUnchecked<ArrayVector>()->elements() : vector->asUnchecked<MapVector>()->mapValues();
+      GLUTEN_CHECK(values != nullptr, "Input collection values must not be null");
+      GLUTEN_CHECK(
+          values->type()->equivalent(*vector->type()->childAt(array ? 0 : 1)), "Input collection value type mismatch");
       const auto* collection = vector->asUnchecked<ArrayVectorBase>();
       SelectivityVector entries(values->size(), false);
       rows.applyToSelected([&](vector_size_t row) {
@@ -330,7 +406,10 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
       entries.updateBounds();
       visitVectorRows(values, entries, visitor);
       if (!array) {
-        visitVectorRows(vector->asUnchecked<MapVector>()->mapKeys(), entries, visitor);
+        const auto& keys = vector->asUnchecked<MapVector>()->mapKeys();
+        GLUTEN_CHECK(keys != nullptr, "Input map keys must not be null");
+        GLUTEN_CHECK(keys->type()->equivalent(*vector->type()->childAt(0)), "Input map key type mismatch");
+        visitVectorRows(keys, entries, visitor);
       }
       return;
     }
@@ -452,10 +531,10 @@ VeloxExpressionEvaluator::VeloxExpressionEvaluator(
   for (const auto& type : expression.base_schema().struct_().types()) {
     validateType(type);
   }
-  std::unordered_set<std::string> lambdaNames;
-  validateScalarExpression(reference.expression(), functions, lambdaNames);
   auto inputTypes = SubstraitParser::parseNamedStruct(expression.base_schema());
   auto inputNames = SubstraitParser::makeNames("input", inputTypes.size());
+  std::unordered_set<std::string> lambdaNames;
+  validateScalarExpression(reference.expression(), functions, lambdaNames, {}, ROW(inputNames, inputTypes));
   for (auto& name : inputNames) {
     // Velox resolves lambda captures by name, so synthetic input names must not shadow bindings.
     while (lambdaNames.count(name)) {
@@ -514,6 +593,44 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
         return isLazyNotLoaded(*column);
       })) {
     loadLazyInputs(row);
+  }
+  const auto validate = [](const VectorPtr& vector, const SelectivityVector&) {
+    if (!vector->type()->isPrimitiveType()) {
+      return true;
+    }
+    // Scalar wrappers need type validation, not per-row remapping on every evaluation.
+    auto current = vector;
+    for (;;) {
+      VectorPtr values;
+      if (current->isLazy()) {
+        values = current->asUnchecked<LazyVector>()->loadedVectorShared();
+        GLUTEN_CHECK(
+            values && values->type()->equivalent(*current->type()),
+            "Input lazy vector materialized an incompatible type");
+      } else if (current->encoding() == VectorEncoding::Simple::DICTIONARY || current->isConstantEncoding()) {
+        values = current->valueVector();
+        if (!values) {
+          return false;
+        }
+        GLUTEN_CHECK(values->type()->equivalent(*current->type()), "Input wrapper base type mismatch");
+      } else {
+        return false;
+      }
+      current = std::move(values);
+    }
+  };
+  if (row->size() > 0) {
+    std::optional<SelectivityVector> logicalRows;
+    for (const auto& column : row->children()) {
+      if (column->type()->isPrimitiveType()) {
+        validate(column, SelectivityVector::empty());
+      } else {
+        if (!logicalRows) {
+          logicalRows.emplace(row->size());
+        }
+        visitVectorRows(column, *logicalRows, validate);
+      }
+    }
   }
 
   std::vector<VectorPtr> columns;

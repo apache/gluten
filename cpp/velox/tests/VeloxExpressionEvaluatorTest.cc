@@ -1276,6 +1276,285 @@ TEST_P(VeloxExpressionEvaluatorTest, rejectsMismatchedVectorFunctionReturnTypes)
   assertGlutenError([&] { compile(transform); }, message);
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, specialFormReturnTypesAreValidatedBeforeCompilation) {
+  for (const auto* name : {"and", "or", "try", "coalesce"}) {
+    SCOPED_TRACE(name);
+    auto expression = rtrimExpression();
+    expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_bool_();
+    expression.mutable_extensions(0)->mutable_extension_function()->set_name(std::string(name) + ":bool");
+    auto* function = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+    function->mutable_output_type()->mutable_bool_();
+    if (std::string(name) != "try") {
+      function->add_arguments()->mutable_value()->mutable_literal()->set_boolean(std::string(name) == "and");
+    }
+    auto input = makeNullableFlatVector<bool>({true, false, std::nullopt});
+    auto expected = std::string(name) == "coalesce" ? makeNullableFlatVector<bool>({true, false, false}) : input;
+    test::assertEqualVectors(expected, compile(expression)->evaluate(batch(input))->getRowVector()->childAt(0));
+    function->mutable_output_type()->mutable_i64();
+    const auto invalid = expression.referred_expr(0).expression();
+    const std::string message = "Scalar function '" + std::string(name) + "' return type mismatch";
+    assertGlutenError([&] { compile(expression); }, message);
+    function->mutable_arguments(0)->mutable_value()->mutable_literal()->set_boolean(true);
+    assertGlutenError([&] { compile(expression); }, message);
+    auto* mapping = expression.add_extensions()->mutable_extension_function();
+    mapping->set_function_anchor(2);
+    mapping->set_name("is_null:i64");
+    function->Clear();
+    function->set_function_reference(2);
+    function->mutable_output_type()->mutable_bool_();
+    function->add_arguments()->mutable_value()->CopyFrom(invalid);
+    assertGlutenError([&] { compile(expression); }, message);
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, lambdaReferencesRequireTypedLexicalBindings) {
+  auto expression = identityTransformExpression();
+  auto* mapping = expression.add_extensions()->mutable_extension_function();
+  mapping->set_function_anchor(4);
+  mapping->set_name("add:i64_i64");
+  auto* transform = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+  transform->mutable_output_type()->mutable_list()->mutable_type()->mutable_i64();
+  auto* lambda = transform->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+  const auto variable = lambda->arguments(0).value();
+  lambda->mutable_output_type()->mutable_i64();
+  auto* body = lambda->mutable_arguments(0)->mutable_value()->mutable_scalar_function();
+  body->Clear();
+  body->set_function_reference(4);
+  body->mutable_output_type()->mutable_i64();
+  auto* reference = body->add_arguments()->mutable_value();
+  reference->CopyFrom(variable);
+  reference->mutable_scalar_function()->mutable_output_type()->mutable_i64();
+  body->add_arguments()->mutable_value()->mutable_literal()->set_i64(0);
+  assertGlutenError([&] { compile(expression); }, "Lambda variable 'x' type mismatch");
+
+  expression = identityTransformExpression();
+  lambda = expression.mutable_referred_expr(0)
+               ->mutable_expression()
+               ->mutable_scalar_function()
+               ->mutable_arguments(1)
+               ->mutable_value()
+               ->mutable_scalar_function();
+  auto* declared = lambda->mutable_arguments(1)->mutable_value()->mutable_scalar_function()->mutable_output_type();
+  declared->mutable_decimal()->set_precision(10);
+  declared->mutable_decimal()->set_scale(2);
+  auto* used = lambda->mutable_arguments(0)->mutable_value()->mutable_scalar_function()->mutable_output_type();
+  used->mutable_decimal()->set_precision(10);
+  used->mutable_decimal()->set_scale(3);
+  assertGlutenError([&] { compile(expression); }, "Lambda variable 'x' type mismatch");
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsDuplicateAndUnboundLambdaVariables) {
+  auto expression = identityTransformExpression();
+  auto* lambda = expression.mutable_referred_expr(0)
+                     ->mutable_expression()
+                     ->mutable_scalar_function()
+                     ->mutable_arguments(1)
+                     ->mutable_value()
+                     ->mutable_scalar_function();
+  const auto parameter = lambda->arguments(1);
+  lambda->add_arguments()->CopyFrom(parameter);
+  assertGlutenError([&] { compile(expression); }, "Duplicate lambda parameter: x");
+  lambda->mutable_arguments()->RemoveLast();
+  lambda->mutable_arguments(0)
+      ->mutable_value()
+      ->mutable_scalar_function()
+      ->mutable_arguments(0)
+      ->mutable_value()
+      ->mutable_literal()
+      ->set_string("unbound");
+  assertGlutenError([&] { compile(expression); }, "Unbound lambda variable: unbound");
+  auto reference = parameter.value();
+  reference.mutable_scalar_function()->mutable_arguments(0)->mutable_value()->mutable_literal()->set_string("input_0");
+  expression.mutable_referred_expr(0)->mutable_expression()->CopyFrom(reference);
+  assertGlutenError([&] { compile(expression); }, "Unbound lambda variable: input_0");
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, nestedLambdaReferencesUseNearestTypedScope) {
+  for (const bool shadow : {false, true}) {
+    SCOPED_TRACE(shadow);
+    auto expression = identityTransformExpression();
+    expression.mutable_base_schema()->add_names("inner_values");
+    expression.mutable_base_schema()->mutable_struct_()->add_types()->mutable_list()->mutable_type()->mutable_i64();
+    auto inner = expression.referred_expr(0).expression();
+    auto* innerTransform = inner.mutable_scalar_function();
+    selectInput(innerTransform->mutable_arguments(0)->mutable_value(), 1);
+    auto* innerLambda = innerTransform->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+    auto* parameter = innerLambda->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+    parameter->mutable_output_type()->mutable_i64();
+    parameter->mutable_arguments(0)->mutable_value()->mutable_literal()->set_string(shadow ? "x" : "y");
+    auto* reference = innerLambda->mutable_arguments(0)->mutable_value()->mutable_scalar_function();
+    if (shadow) {
+      reference->mutable_output_type()->mutable_i64();
+      innerLambda->mutable_output_type()->mutable_i64();
+      innerTransform->mutable_output_type()->mutable_list()->mutable_type()->mutable_i64();
+    }
+    auto* outerTransform = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+    auto* outerLambda = outerTransform->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+    outerLambda->mutable_output_type()->CopyFrom(innerTransform->output_type());
+    outerTransform->mutable_output_type()->mutable_list()->mutable_type()->CopyFrom(innerTransform->output_type());
+    outerLambda->mutable_arguments(0)->mutable_value()->CopyFrom(inner);
+    auto input = std::make_shared<VeloxColumnarBatch>(makeRowVector(
+        {makeArrayVectorFromJson<int32_t>({"[1,2]", "[]", "[3]"}),
+         makeArrayVectorFromJson<int64_t>({"[10]", "[20]", "[30,40]"})}));
+    auto output = compile(expression)->evaluate(input)->getRowVector()->childAt(0);
+    if (shadow) {
+      test::assertEqualVectors(makeNestedArrayVectorFromJson<int64_t>({"[[10],[10]]", "[]", "[[30,40]]"}), output);
+      outerLambda->mutable_arguments(0)
+          ->mutable_value()
+          ->mutable_scalar_function()
+          ->mutable_arguments(1)
+          ->mutable_value()
+          ->mutable_scalar_function()
+          ->mutable_arguments(0)
+          ->mutable_value()
+          ->mutable_scalar_function()
+          ->mutable_output_type()
+          ->mutable_i32();
+      assertGlutenError([&] { compile(expression); }, "Lambda variable 'x' type mismatch");
+    } else {
+      test::assertEqualVectors(makeNestedArrayVectorFromJson<int32_t>({"[[1],[2]]", "[]", "[[3,3]]"}), output);
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, lambdaResultDeclarationsMatchTheirBodies) {
+  auto expression = identityTransformExpression();
+  auto* transform = expression.mutable_referred_expr(0)->mutable_expression()->mutable_scalar_function();
+  auto* lambda = transform->mutable_arguments(1)->mutable_value()->mutable_scalar_function();
+  lambda->mutable_output_type()->mutable_i64();
+  assertGlutenError([&] { compile(expression); }, "Lambda result type mismatch");
+  const auto variable = lambda->arguments(0).value();
+  auto* cast = lambda->mutable_arguments(0)->mutable_value()->mutable_cast();
+  cast->mutable_type()->mutable_i64();
+  cast->mutable_input()->CopyFrom(variable);
+  transform->mutable_output_type()->mutable_list()->mutable_type()->mutable_i64();
+  test::assertEqualVectors(
+      makeArrayVectorFromJson<int64_t>({"[1,2]", "[]", "[3]"}),
+      compile(expression)
+          ->evaluate(batch(makeArrayVectorFromJson<int32_t>({"[1,2]", "[]", "[3]"})))
+          ->getRowVector()
+          ->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, rejectsInvalidNestedCpuInputs) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_struct_()->add_types()->mutable_i32();
+  auto* selection = expression.mutable_referred_expr(0)->mutable_expression();
+  selectInput(selection, 0);
+  selection->mutable_selection()
+      ->mutable_direct_reference()
+      ->mutable_struct_field()
+      ->mutable_child()
+      ->mutable_struct_field()
+      ->set_field(0);
+  auto evaluator = compile(expression);
+  for (const auto* encoding : {"plain", "dictionary", "constant", "lazy"}) {
+    SCOPED_TRACE(encoding);
+    for (const auto* invalid : {"null", "type", "count", "rows"}) {
+      SCOPED_TRACE(invalid);
+      auto row = makeRowVector({"col_0"}, {makeFlatVector<int32_t>({7})});
+      VectorPtr column = row;
+      if (std::string(encoding) == "dictionary") {
+        column = wrapInDictionary(makeIndices({0}), 1, row);
+      } else if (std::string(encoding) == "constant") {
+        column = BaseVector::wrapInConstant(1, 0, row);
+      } else if (std::string(encoding) == "lazy") {
+        column = std::make_shared<LazyVector>(
+            pool(), row->type(), 1, std::make_unique<test::SimpleVectorLoader>([row](RowSet) { return row; }));
+      }
+      if (std::string(invalid) == "null") {
+        row->childAt(0).reset();
+      } else if (std::string(invalid) == "type") {
+        row->childAt(0) = makeFlatVector<int64_t>({7});
+      } else if (std::string(invalid) == "count") {
+        row->children().clear();
+      } else {
+        row->childAt(0) = makeFlatVector<int32_t>(0);
+      }
+      const auto message = std::string(invalid) == "rows" ? "Selected input fields contain too few rows" : "Input row";
+      auto input = batch(column);
+      assertGlutenError([&] { evaluator->prepareInput(input); }, message);
+    }
+  }
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, nestedCpuValidationPreservesNullRowsAndLogicalBounds) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_struct_()->add_types()->mutable_i32();
+  auto* selection = expression.mutable_referred_expr(0)->mutable_expression();
+  selectInput(selection, 0);
+  selection->mutable_selection()
+      ->mutable_direct_reference()
+      ->mutable_struct_field()
+      ->mutable_child()
+      ->mutable_struct_field()
+      ->set_field(0);
+  auto row = std::make_shared<RowVector>(
+      pool(), ROW({"col_0"}, {INTEGER()}), nullptr, 2, std::vector<VectorPtr>{makeFlatVector<int32_t>({7})});
+  row->setNull(1, true);
+  auto evaluator = compile(expression);
+  test::assertEqualVectors(
+      makeNullableFlatVector<int32_t>({7, std::nullopt}), evaluator->evaluate(batch(row))->getRowVector()->childAt(0));
+  auto dictionary = wrapInDictionary(makeIndices({1, 0}), 2, row);
+  test::assertEqualVectors(
+      makeNullableFlatVector<int32_t>({std::nullopt, 7}),
+      evaluator->evaluate(batch(dictionary))->getRowVector()->childAt(0));
+  row->setNull(0, true);
+  row->childAt(0).reset();
+  auto nulls = BaseVector::wrapInConstant(2, 1, row);
+  test::assertEqualVectors(
+      makeNullableFlatVector<int32_t>({std::nullopt, std::nullopt}),
+      evaluator->evaluate(batch(nulls))->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, nestedCollectionsRequireCompatiblePhysicalChildren) {
+  auto expression = identityTransformExpression();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+  auto evaluator = compile(expression);
+  auto array = makeArrayVectorFromJson<int32_t>({"[7]"});
+  array->elements() = makeFlatVector<int64_t>({7});
+  assertGlutenError([&] { evaluator->prepareInput(batch(array)); }, "Input collection value type mismatch");
+  array->elements().reset();
+  assertGlutenError([&] { evaluator->prepareInput(batch(array)); }, "Input collection values must not be null");
+
+  auto* mapType = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_map();
+  mapType->mutable_key()->mutable_i32();
+  mapType->mutable_value()->mutable_i32();
+  evaluator = compile(expression);
+  for (const bool asKey : {false, true}) {
+    SCOPED_TRACE(asKey);
+    auto map = makeMapVectorFromJson<int32_t, int32_t>({"{1:7}"});
+    (asKey ? map->mapKeys() : map->mapValues()) = makeFlatVector<int64_t>({7});
+    assertGlutenError(
+        [&] { evaluator->prepareInput(batch(map)); },
+        asKey ? "Input map key type mismatch" : "Input collection value type mismatch");
+  }
+  test::assertEqualVectors(
+      makeMapVectorFromJson<int32_t, int32_t>({"{1:7}"}),
+      evaluator->evaluate(batch(makeMapVectorFromJson<int32_t, int32_t>({"{1:7}"})))->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, lazyInputsMustMaterializeTheirDeclaredType) {
+  auto expression = rtrimExpression();
+  expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+  auto evaluator = compile(expression);
+  for (const bool dictionary : {false, true}) {
+    SCOPED_TRACE(dictionary);
+    VectorPtr column =
+        std::make_shared<LazyVector>(pool(), INTEGER(), 1, std::make_unique<test::SimpleVectorLoader>([this](RowSet) {
+                                       return makeFlatVector<int64_t>({7});
+                                     }));
+    if (dictionary) {
+      column = wrapInDictionary(makeIndices({0}), 1, column);
+    }
+    assertGlutenError(
+        [&] { evaluator->prepareInput(batch(column)); }, "Input lazy vector materialized an incompatible type");
+  }
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, rejectsUnexpectedNativeResultTypes) {
   class IncorrectResultTypeFunction final : public exec::VectorFunction {
    public:
