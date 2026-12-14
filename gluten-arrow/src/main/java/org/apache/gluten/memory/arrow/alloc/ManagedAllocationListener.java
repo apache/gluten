@@ -50,16 +50,7 @@ public class ManagedAllocationListener implements AllocationListener, AutoClosea
       LOG.warn("ManagedAllocationListener: already closed");
       return;
     }
-    long requiredBlocks = updateReservation(size);
-    if (requiredBlocks < 0) {
-      throw new IllegalStateException();
-    }
-    if (requiredBlocks == 0) {
-      return;
-    }
-    long toBeAcquired = requiredBlocks * BLOCK_SIZE;
-    long granted = target.borrow(toBeAcquired);
-    sharedUsage.inc(granted);
+    updateReservation(size);
   }
 
   @Override
@@ -68,33 +59,46 @@ public class ManagedAllocationListener implements AllocationListener, AutoClosea
       LOG.warn("ManagedAllocationListener: already closed");
       return;
     }
-    long requiredBlocks = updateReservation(-size);
-    if (requiredBlocks > 0) {
-      throw new IllegalStateException();
-    }
-    if (requiredBlocks == 0) {
-      return;
-    }
-    long toBeReleased = -requiredBlocks * BLOCK_SIZE;
-    long freed = target.repay(toBeReleased);
-    sharedUsage.inc(-freed);
+    updateReservation(-size);
   }
 
-  public long updateReservation(long bytesToAdd) {
-    synchronized (this) {
-      long newBytesReserved = bytesReserved + bytesToAdd;
-      final long newBlocksReserved;
-      // ceiling
-      if (newBytesReserved == 0L) {
-        // 0 is the special case in ceiling algorithm
-        newBlocksReserved = 0L;
-      } else {
-        newBlocksReserved = (newBytesReserved - 1L) / BLOCK_SIZE + 1L;
+  private void updateReservation(long bytesToAdd) {
+    // Keep grants private to this call until they cover the allocation. Borrowing can trigger
+    // spilling or GC, so releases must be able to proceed while we wait for memory.
+    long acquired = 0;
+    try {
+      // For a fixed allocation size, the number of additional blocks can only be
+      // floor(size / BLOCK_SIZE) or ceil(size / BLOCK_SIZE). Even with concurrent
+      // allocations and releases, at most two successful borrows are needed.
+      while (true) {
+        long missing;
+        synchronized (this) {
+          long newBytes = bytesReserved + bytesToAdd;
+          long newBlocks = newBytes == 0 ? 0 : (newBytes - 1) / BLOCK_SIZE + 1;
+          long required = (newBlocks - blocksReserved) * BLOCK_SIZE;
+          missing = required - acquired;
+          if (missing <= 0) {
+            bytesReserved = newBytes;
+            blocksReserved = newBlocks;
+            acquired -= required;
+            return;
+          }
+        }
+
+        // Recheck the block count after borrowing as concurrent allocations and releases
+        // may have changed how many blocks we need.
+        long granted = target.borrow(missing);
+        acquired += granted;
+        sharedUsage.inc(granted);
+        if (granted != missing) {
+          throw new IllegalStateException("Expected a full reservation");
+        }
       }
-      long requiredBlocks = newBlocksReserved - blocksReserved;
-      bytesReserved = newBytesReserved;
-      blocksReserved = newBlocksReserved;
-      return requiredBlocks;
+    } finally {
+      // Return released blocks, surplus grants, or earlier grants if a later borrow failed.
+      if (acquired > 0) {
+        sharedUsage.inc(-target.repay(acquired));
+      }
     }
   }
 
