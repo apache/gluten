@@ -16,10 +16,16 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.spark.{QueryContext, SparkArrayIndexOutOfBoundsException, SparkRuntimeException}
+import org.apache.gluten.exception.GlutenNativeException
+
+import org.apache.spark.{QueryContext, SparkArrayIndexOutOfBoundsException, SparkRuntimeException, SparkThrowable}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
+
+import java.util.concurrent.{CompletionException, ExecutionException}
+
+import scala.annotation.tailrec
 
 /**
  * Translates Velox errors into the matching Spark exceptions that NativeErrorTranslator does not
@@ -74,13 +80,31 @@ object VeloxNativeErrorTranslator extends Logging {
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
   /**
-   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if
-   * neither its error condition nor its message is recognized.
+   * Returns the Spark exception for a Velox error, preserving its cause. An attributed cast with an
+   * unrecognized reason stays native: its diagnostic can contain arbitrary input. For other errors,
+   * returns null if neither the error condition nor the message is recognized.
    */
-  def translate(error: Throwable): RuntimeException =
-    Option(error)
-      .flatMap(e => VeloxErrorConditionTranslator.translate(e).orElse(translateByMessage(e)))
-      .orNull
+  def translate(error: Throwable): RuntimeException = {
+    @tailrec
+    def translateCause(cause: Throwable, seen: Set[Throwable]): RuntimeException = cause match {
+      case null => null
+      case native: GlutenNativeException if isUntaggedCast(native) =>
+        VeloxCastErrors.translate(native)
+      case spark: RuntimeException with SparkThrowable if isUntaggedCast(spark.getCause) => spark
+      case wrapper
+          if wrapper.getCause != null && (wrapper.isInstanceOf[ExecutionException] ||
+            wrapper.isInstanceOf[CompletionException] || wrapper.getMessage == null) =>
+        // A Future copies the cause's message; don't apply unrelated message rules to cast input.
+        if (seen.contains(wrapper)) null else translateCause(wrapper.getCause, seen + wrapper)
+      case _ => translateByMessage(error).orNull
+    }
+    VeloxErrorConditionTranslator.translate(error).getOrElse(translateCause(error, Set.empty))
+  }
+
+  private def isUntaggedCast(error: Throwable): Boolean = error match {
+    case e: GlutenNativeException => e.getFunctionName == "cast" && e.getErrorCondition.isEmpty
+    case _ => false
+  }
 
   private def translateByMessage(error: Throwable): Option[RuntimeException] = {
     val translated = firstNonNullMessage(error).flatMap {
