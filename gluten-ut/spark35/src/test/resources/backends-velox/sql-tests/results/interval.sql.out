@@ -864,7 +864,7 @@ select make_ym_interval(178956970, 8)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
+org.apache.gluten.exception.GlutenNativeException
 Integer overflow in make_ym_interval(178956970, 8)
 
 
@@ -881,7 +881,7 @@ select make_ym_interval(-178956970, -9)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
+org.apache.gluten.exception.GlutenNativeException
 Integer overflow in make_ym_interval(-178956970, -9)
 
 
