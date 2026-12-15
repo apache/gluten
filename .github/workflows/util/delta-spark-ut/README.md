@@ -48,6 +48,10 @@ starts failing** (a regression).
 
 ## Temporary Delta test patches
 
+The patcher uses `cherry_pick_delta_fix` for upstream fixes. If a cherry-pick
+conflicts, the helper logs the failure, restores the affected files, and
+continues with the remaining fixes.
+
 Local workarounds live in `patches/`, one file per purpose. The patcher applies
 an explicit ordered list with `git apply` after the upstream cherry-picks,
 then verifies the expected fixture scopes and fail-fast counts.
@@ -60,17 +64,13 @@ Validate patched Scala sources with Delta's `spark/testScalastyle` task as well
 as targeted `spark/testOnly` runs. `spark/test` invokes this style gate, but
 `testOnly` does not.
 
-The pinned upstream data-skipping fixture fix is cherry-picked before the local
-patches. A reverse-application check skips it only when the checkout already
-contains the change; other application failures fail setup rather than being
-silently skipped. Remove this cherry-pick when the pinned Delta ref contains
-the fix.
-
-The fix uses `spark.range(0, 11, 1, numPartitions = 2)` in the `data skipping flags`
-and `data skipping stats before and after optimize` tests. Without a shuffle,
-one file has five IDs (0–4) and the other has six (5–10). The unequal counts catch
-a writer that reports the same count for both files. After `OPTIMIZE`, the test
-expects one file with all 11 IDs. The file-pruning checks are unchanged.
+The data-skipping cherry-pick uses `spark.range(0, 11, 1, numPartitions = 2)`
+in the `data skipping flags` and `data skipping stats before and after optimize`
+tests. Without a shuffle, one file has five IDs (0–4) and the other has six
+(5–10). The unequal counts catch a writer that reports the same count for both
+files. After `OPTIMIZE`, the test expects one file with all 11 IDs. The
+file-pruning checks are unchanged. Remove this cherry-pick when the pinned
+Delta ref contains the fix.
 
 The `dv-2b-row-fail-fast.patch` keeps the two memory-hog DV tests failing
 immediately rather than skipping them. Their known-failure entries remain
