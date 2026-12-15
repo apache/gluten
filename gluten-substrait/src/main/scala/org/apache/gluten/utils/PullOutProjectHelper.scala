@@ -222,13 +222,14 @@ trait PullOutProjectHelper {
   /**
    * Evaluate a pulled-out aggregate input only on the rows it is needed on (see
    * [[collectAggregateInputGuards]]); the aggregate never reads the NULL of the other rows. Inputs
-   * not in `inputGuards` use the aggregate's own filter.
+   * not in `inputGuards` use the aggregate's own filter. Backends that do not opt in through
+   * `BackendSettingsApi.guardFilteredAggregateInputs` keep the input unguarded.
    */
   private def guardInput(
       input: Expression,
       filter: Option[Expression],
       inputGuards: Map[Expression, Option[Expression]]): Expression = {
-    if (!isNotAttribute(input)) {
+    if (!BackendsApiManager.getSettings.guardFilteredAggregateInputs() || !isNotAttribute(input)) {
       input
     } else {
       val condition = inputGuards.get(input.canonicalized) match {

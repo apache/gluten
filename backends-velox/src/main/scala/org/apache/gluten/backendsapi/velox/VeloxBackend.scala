@@ -581,6 +581,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
 
   override def needPreComputeRangeFrameBoundary(): Boolean = true
 
+  override def guardFilteredAggregateInputs(): Boolean = true
+
   override def supportIcebergEqualityDeleteRead(): Boolean = false
 
   override def supportIcebergInitialDefaultRead(): Boolean = true
