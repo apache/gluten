@@ -46,7 +46,10 @@ case class PartialFallbackRules() extends Rule[SparkPlan] {
 object PartialFallback {
   def supportPartialFallback(plan: SparkPlan): Boolean = plan match {
     case _: ProjectExec => GlutenConfig.get.enableColumnarPartialProject
-    case _: GenerateExec => GlutenConfig.get.enableColumnarPartialGenerate
+    case g: GenerateExec =>
+      GlutenConfig.get.enableColumnarPartialGenerate ||
+      (GlutenConfig.get.enableColumnarPartialProjectGenerate &&
+        PartialGenerateRule.isProjectCandidate(g))
     case f: FilterExec =>
       GlutenConfig.get.enableColumnarPartialFilter && PartialFilterRule.isCandidate(f)
     case _ => false

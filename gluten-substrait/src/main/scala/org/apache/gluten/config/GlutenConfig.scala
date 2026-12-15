@@ -386,11 +386,16 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
 
   def enableColumnarPartialProject: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_PROJECT)
 
-  // PartialFallbackRules runs post-transform and instantiates FilterExecTransformer and
-  // ProjectExecTransformer directly, bypassing Validators (FallbackByUserOptions and
-  // FallbackIfScanOnlyWithFilterPushed), so those flags are checked explicitly here.
+  // PartialFallbackRules runs post-transform and instantiates FilterExecTransformer,
+  // GenerateExecTransformer and ProjectExecTransformer directly, bypassing Validators
+  // (FallbackByUserOptions and FallbackIfScanOnlyWithFilterPushed), so those flags are checked
+  // explicitly here for both partial filter and partial generate.
   def enableColumnarPartialFilter: Boolean =
     enableColumnarPartialProject && enableColumnarFilter && enableColumnarProject && !enableScanOnly
+
+  def enableColumnarPartialProjectGenerate: Boolean =
+    enableColumnarPartialProject && enableColumnarGenerate && enableColumnarProject &&
+      !enableScanOnly
 
   def enableColumnarPartialGenerate: Boolean = getConf(ENABLE_COLUMNAR_PARTIAL_GENERATE)
 
@@ -1627,7 +1632,7 @@ object GlutenConfig extends ConfigRegistry {
           "evaluates the offload-able expressions in native, " +
           "phase two preserves the output from phase one and evaluates the remaining " +
           "non-offload-able expressions using vanilla Spark projections. Also applies to " +
-          "filters whose conditions contain UDFs or blacklisted expressions.")
+          "filters and generators whose inputs use UDFs or blacklisted expressions.")
       .booleanConf
       .createWithDefault(true)
 

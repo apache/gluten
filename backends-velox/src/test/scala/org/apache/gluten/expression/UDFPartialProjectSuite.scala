@@ -20,10 +20,10 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, ProjectExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.Row
-import org.apache.spark.sql.catalyst.expressions.{Alias, And, ArrayTransform, AttributeReference, GreaterThan, Size}
+import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, ArrayTransform, AttributeReference, GreaterThan, ScalaUDF, Size, Upper}
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation, PushDownPredicates}
-import org.apache.spark.sql.execution.{FilterExec, ProjectExec}
+import org.apache.spark.sql.execution.{FilterExec, GenerateExec, ProjectExec}
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.functions.udf
 
@@ -73,6 +73,20 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
         x % 2 == 0
     }
     spark.udf.register("fail_if_le_five", failIfLeFive)
+    val splitUdf = udf {
+      (s: String) => if (s == null) null else s.split(" ").filter(_.nonEmpty)
+    }
+    spark.udf.register("split_udf", splitUdf)
+    val wordLengthsUdf = udf {
+      (s: String) =>
+        if (s == null) null else s.split(" ").filter(_.nonEmpty).map(w => w -> w.length).toMap
+    }
+    spark.udf.register("word_lengths_udf", wordLengthsUdf)
+    val wordStructsUdf = udf {
+      (s: String) =>
+        if (s == null) null else s.split(" ").filter(_.nonEmpty).map(w => (w, w.length))
+    }
+    spark.udf.register("word_structs_udf", wordStructsUdf)
 
   }
 
@@ -620,6 +634,194 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
           assert(getExecutedPlan(df).collect { case f: FilterExec => f }.nonEmpty)
           assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
       }
+    }
+  }
+
+  private def checkPartialGenerate(df: DataFrame): Unit = {
+    checkGlutenPlan[GenerateExecTransformer](df)
+    checkGlutenPlan[ColumnarPartialProjectExec](df)
+    assert(getExecutedPlan(df).collect { case g: GenerateExec => g }.isEmpty)
+  }
+
+  private def checkVanillaGenerate(df: DataFrame): Unit = {
+    assert(getExecutedPlan(df).collect { case g: GenerateExec => g }.nonEmpty)
+    assert(getExecutedPlan(df).collect { case g: GenerateExecTransformer => g }.isEmpty)
+    assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+  }
+
+  private val nullableWords =
+    "CASE WHEN length(l_comment) % 3 = 0 THEN split_udf(l_comment) " +
+      "WHEN length(l_comment) % 3 = 1 THEN split_udf(substr(l_comment, 1, 0)) END"
+
+  test("udf in explode") {
+    runQueryAndCompare("SELECT l_partkey, explode(split_udf(l_comment)) FROM lineitem") {
+      df =>
+        checkPartialGenerate(df)
+        assert(getExecutedPlan(df).collect { case p: ProjectExecTransformer => p }.isEmpty)
+    }
+  }
+
+  test("udf in posexplode and outer generators") {
+    Seq(
+      "posexplode(split_udf(l_comment))",
+      s"explode_outer($nullableWords)",
+      s"posexplode_outer($nullableWords)"
+    ).foreach {
+      generator =>
+        runQueryAndCompare(s"SELECT l_partkey, $generator FROM lineitem") {
+          checkPartialGenerate
+        }
+    }
+  }
+
+  test("udf in explode of a map") {
+    runQueryAndCompare("SELECT l_partkey, explode(word_lengths_udf(l_comment)) FROM lineitem") {
+      checkPartialGenerate
+    }
+  }
+
+  test("udf in inline") {
+    val nullableStructs =
+      "CASE WHEN length(l_comment) % 3 = 0 THEN word_structs_udf(l_comment) " +
+        "WHEN length(l_comment) % 3 = 1 THEN word_structs_udf(substr(l_comment, 1, 0)) END"
+    Seq(
+      "inline(word_structs_udf(l_comment))",
+      s"inline_outer($nullableStructs)"
+    ).foreach {
+      generator =>
+        runQueryAndCompare(s"SELECT l_partkey, $generator FROM lineitem") {
+          checkPartialGenerate
+        }
+    }
+  }
+
+  test("blacklisted expression in explode") {
+    withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "from_json") {
+      runQueryAndCompare(
+        "SELECT l_partkey, " +
+          "explode(from_json(concat('[\"', l_comment, '\",\"x\"]'), 'array<string>')) " +
+          "FROM lineitem") {
+        df =>
+          checkPartialGenerate(df)
+          assert(df.collect().nonEmpty)
+      }
+    }
+  }
+
+  test("record partial generate rejection reason") {
+    val rejected = runQueryAndCompare(
+      "SELECT explode(split_udf(l_comment)) FROM lineitem",
+      noFallBack = false) {
+      checkVanillaGenerate
+    }
+    assert(
+      rejected.fallbackSummary().fallbackNodeToReason.flatMap(_.values).exists(_.contains(
+        "Partial generate rejected (partial project): " +
+          "The partial projected expressions need all the columns in child output")))
+
+    val accepted =
+      runQueryAndCompare("SELECT l_partkey, explode(split_udf(l_comment)) FROM lineitem") {
+        checkPartialGenerate
+      }
+    assert(
+      !accepted.fallbackSummary().fallbackNodeToReason.flatMap(_.values)
+        .exists(_.contains("Partial generate rejected")))
+  }
+
+  test("udf in project below a udf in explode with partial generate disabled") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_GENERATE.key -> "false") {
+      runQueryAndCompare(
+        "SELECT l_partkey, explode(split_udf(c)) " +
+          "FROM (SELECT l_partkey, concat_concat(l_comment) AS c FROM lineitem)") {
+        df =>
+          checkPartialGenerate(df)
+          assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.size == 2)
+          assert(getExecutedPlan(df).collect { case p: ProjectExec => p }.isEmpty)
+      }
+    }
+  }
+
+  test("udf mixed with native expressions in explode") {
+    runQueryAndCompare(
+      "SELECT l_partkey, explode(array(concat_concat(l_comment), upper(l_comment))) " +
+        "FROM lineitem") {
+      df =>
+        checkPartialGenerate(df)
+        val plan = getExecutedPlan(df)
+        val partialProjects = plan.collect { case p: ColumnarPartialProjectExec => p }
+        val replaced = partialProjects.flatMap(_.replacedAlias)
+        assert(replaced.size == 1)
+        assert(replaced.head.child.isInstanceOf[ScalaUDF])
+        assert(plan.exists {
+          case p: ProjectExecTransformer =>
+            p.projectList.exists(_.find(_.isInstanceOf[Upper]).isDefined)
+          case _ => false
+        })
+    }
+  }
+
+  test("udf in project above a udf in explode") {
+    runQueryAndCompare(
+      "SELECT l_partkey, concat_concat(w) " +
+        "FROM (SELECT l_partkey, explode(split_udf(l_comment)) AS w FROM lineitem)") {
+      df =>
+        checkPartialGenerate(df)
+        assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.size == 2)
+        assert(getExecutedPlan(df).collect { case p: ProjectExec => p }.isEmpty)
+    }
+  }
+
+  test("udf in generator over a vanilla child stays vanilla") {
+    // Selecting every column the filter outputs keeps a native column-pruning project out of
+    // the way, so the generate's child is the vanilla filter.
+    withSQLConf(GlutenConfig.COLUMNAR_FILTER_ENABLED.key -> "false") {
+      runQueryAndCompare(
+        "SELECT l_orderkey, l_partkey, explode(split_udf(l_comment)) FROM lineitem " +
+          "WHERE l_orderkey > 5",
+        noFallBack = false) {
+        checkVanillaGenerate
+      }
+    }
+  }
+
+  test("udf in explode with a lambda over its result") {
+    runQueryAndCompare(
+      "SELECT l_partkey, explode(transform(split_udf(l_comment), x -> upper(x))) FROM lineitem") {
+      checkPartialGenerate
+    }
+  }
+
+  test("non-deterministic generator input stays vanilla") {
+    val df = spark.sql(
+      "SELECT l_partkey, explode(split_udf(concat(l_comment, cast(rand(1) as string)))) " +
+        "FROM lineitem")
+    df.collect()
+    checkVanillaGenerate(df)
+  }
+
+  test("explode without udf is unchanged") {
+    runQueryAndCompare("SELECT l_partkey, explode(array(l_orderkey, l_partkey)) FROM lineitem") {
+      df =>
+        checkGlutenPlan[GenerateExecTransformer](df)
+        assert(getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }.isEmpty)
+    }
+  }
+
+  test("partial project for generate can be disabled") {
+    Seq(
+      Seq(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false"),
+      Seq(GlutenConfig.COLUMNAR_GENERATE_ENABLED.key -> "false"),
+      Seq(GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> "false"),
+      Seq(GlutenConfig.COLUMNAR_SCAN_ONLY_ENABLED.key -> "true")
+    ).foreach {
+      confs =>
+        withSQLConf(confs: _*) {
+          runQueryAndCompare(
+            "SELECT l_partkey, explode(split_udf(l_comment)) FROM lineitem",
+            noFallBack = false) {
+            checkVanillaGenerate
+          }
+        }
     }
   }
 }

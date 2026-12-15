@@ -1181,23 +1181,23 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
       val intToArrayFunc = udf((s: Int) => Array(s))
       spark.udf.register("intToArray", intToArrayFunc)
 
-      // Testing unsupported case
-      runQueryAndCompare("SELECT explode(intToArray(c1)) from t;") {
-        df =>
-          {
-            getExecutedPlan(df).exists(plan => plan.find(_.isInstanceOf[GenerateExec]).isDefined)
-          }
-      }
+      withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false") {
+        // Testing unsupported case
+        runQueryAndCompare("SELECT explode(intToArray(c1)) from t;") {
+          df =>
+            assert(
+              getExecutedPlan(df).exists(plan => plan.find(_.isInstanceOf[GenerateExec]).isDefined))
+        }
 
-      // Testing unsupported case in case when
-      runQueryAndCompare("""
-                           |SELECT explode(case when size(intToArray(c1)) > 0
-                           |then array(c1) else array(c2) end) from t;
-                           |""".stripMargin) {
-        df =>
-          {
-            getExecutedPlan(df).exists(plan => plan.find(_.isInstanceOf[GenerateExec]).isDefined)
-          }
+        // Testing unsupported case in case when
+        runQueryAndCompare("""
+                             |SELECT explode(case when size(intToArray(c1)) > 0
+                             |then array(c1) else array(c2) end) from t;
+                             |""".stripMargin) {
+          df =>
+            assert(
+              getExecutedPlan(df).exists(plan => plan.find(_.isInstanceOf[GenerateExec]).isDefined))
+        }
       }
     }
   }

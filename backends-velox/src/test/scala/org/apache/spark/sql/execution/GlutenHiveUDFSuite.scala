@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
-import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialGenerateExec, ColumnarPartialProjectExec, GlutenQueryComparisonTest}
+import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialGenerateExec, ColumnarPartialProjectExec, GenerateExecTransformer, GlutenQueryComparisonTest}
 import org.apache.gluten.expression.UDFMappings
 import org.apache.gluten.udf.{CustomerUDF, DuplicateArray}
 import org.apache.gluten.udtf.{ConditionalOutputUDTF, CustomerUDTF, NoInputUDTF, SimpleUDTF}
@@ -133,6 +133,19 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
         df =>
           checkOperatorMatch[ColumnarPartialProjectExec](df)
           assert(!getExecutedPlan(df).exists(_.isInstanceOf[FilterExec]))
+      }
+    }
+  }
+
+  test("customer udf in explode") {
+    withTempFunction("testUDF") {
+      sql(s"CREATE TEMPORARY FUNCTION testUDF AS '${classOf[CustomerUDF].getName}'")
+      runQueryAndCompare(
+        "SELECT l_partkey, explode(array(testUDF(l_comment), l_comment)) FROM lineitem") {
+        df =>
+          checkOperatorMatch[GenerateExecTransformer](df)
+          checkOperatorMatch[ColumnarPartialProjectExec](df)
+          assert(!getExecutedPlan(df).exists(_.isInstanceOf[GenerateExec]))
       }
     }
   }
