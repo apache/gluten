@@ -17,6 +17,7 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.config.{GlutenConfig, GlutenLanceConfig}
+import org.apache.gluten.connector.write.LanceColumnarBatchDataWriterFactory
 
 import org.apache.spark.SparkConf
 import org.apache.spark.scheduler.{SparkListener, SparkListenerTaskEnd}
@@ -26,7 +27,7 @@ import org.apache.spark.sql.execution.{ColumnarToRowTransition, QueryExecution, 
 import org.apache.spark.sql.execution.datasources.v2.{AppendDataExec, OverwriteByExpressionExec}
 import org.apache.spark.sql.functions.{col, udf}
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.MetadataBuilder
+import org.apache.spark.sql.types.{MetadataBuilder, StructType}
 import org.apache.spark.sql.util.QueryExecutionListener
 import org.apache.spark.task.TaskResources
 import org.apache.spark.utils.GlutenSuiteUtils
@@ -233,6 +234,32 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
         }
         assertOffloaded[VeloxLanceAppendDataExec](plans)
         checkAnswer(read(uri), rows(0, 16050))
+    }
+  }
+
+  test("the write node passes the write configs to its writer factory") {
+    withSQLConf(
+      GlutenLanceConfig.WRITE_QUEUE_CAPACITY.key -> "1",
+      GlutenLanceConfig.WRITE_STOP_TIMEOUT.key -> "7s") {
+      withLanceTable(rows(0, 10)) {
+        uri =>
+          val plans = executedPlans {
+            rows(10, 8000, partitions = 2).write
+              .format("lance")
+              .mode("append")
+              .option("path", uri)
+              .save()
+          }
+          val node = plans.flatMap(_.collect { case w: VeloxLanceAppendDataExec => w }).head
+          // Builds the factory again on the driver, as the node did before sending it to the
+          // tasks. Scala compiles the protected method to a public one.
+          val factory = node.getClass
+            .getMethod("createBatchWriterFactory", classOf[StructType])
+            .invoke(node, node.query.schema)
+            .asInstanceOf[LanceColumnarBatchDataWriterFactory]
+          assert(factory.queueCapacity == 1 && factory.stopTimeoutMs == 7000, factory)
+          checkAnswer(read(uri), rows(0, 8010))
+      }
     }
   }
 

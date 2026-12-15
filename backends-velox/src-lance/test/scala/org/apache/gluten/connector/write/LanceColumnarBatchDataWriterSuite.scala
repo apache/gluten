@@ -16,6 +16,10 @@
  */
 package org.apache.gluten.connector.write
 
+import org.apache.gluten.config.GlutenLanceConfig
+
+import org.apache.spark.sql.internal.SQLConf
+
 import org.apache.arrow.c.{ArrowArray, ArrowArrayStream, Data}
 import org.apache.arrow.memory.{AllocationListener, BufferAllocator, OutOfMemoryException, RootAllocator}
 import org.apache.arrow.vector.{IntVector, ValueVector, VectorSchemaRoot}
@@ -27,7 +31,7 @@ import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.IOException
 import java.util.{List => JList}
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch}
 
 import scala.collection.JavaConverters._
 
@@ -40,6 +44,10 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     Field.nullable(name, arrowType)
 
   private def schema(fields: Field*): Schema = new Schema(fields.asJava)
+
+  // The defaults of writeQueueCapacity and writeStopTimeout.
+  private val queueCapacity = 4
+  private val stopTimeoutMs = 5 * 60 * 1000L
 
   private def mismatch(expected: Schema, exported: Schema): Option[String] =
     LanceColumnarBatchDataWriter.layoutMismatch(expected, exported)
@@ -64,8 +72,16 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
    * Fails like a page write in Lance: frees the stream and throws while an encode task still holds
    * a column of the last batch.
    */
-  private class FailedWrite(allocator: BufferAllocator, lance: BufferAllocator)
-    extends LanceFragmentWriter(null, schema(field("i", int32)), allocator) {
+  private class FailedWrite(
+      allocator: BufferAllocator,
+      lance: BufferAllocator,
+      stopTimeoutMs: Long = stopTimeoutMs)
+    extends LanceFragmentWriter(
+      null,
+      schema(field("i", int32)),
+      allocator,
+      queueCapacity,
+      stopTimeoutMs) {
     @volatile var held: ValueVector = _
 
     override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
@@ -112,6 +128,109 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     assert(source.getAllocatedMemory == 0)
     assert(allocator.getAllocatedMemory == 0)
     Seq(lance, allocator, source).foreach(_.close())
+  }
+
+  test("close stops waiting for Lance after writeStopTimeout") {
+    val source = new RootAllocator()
+    val allocator = new RootAllocator()
+    val lance = new RootAllocator()
+    val writer = new FailedWrite(allocator, lance, stopTimeoutMs = 200)
+    writer.ensureRunning()
+    writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 1000, source)))
+    intercept[IOException](writer.finish())
+    val startNs = System.nanoTime()
+    writer.close()
+    val waitedMs = (System.nanoTime() - startNs) / 1000000
+    assert(waitedMs >= 200 && waitedMs < 10000, waitedMs)
+    // close() gave up while Lance still held the batch, so the batch stays allocated.
+    assert(source.getAllocatedMemory > 0)
+    writer.held.close()
+    assert(source.getAllocatedMemory == 0)
+    writer.lanceAllocator.close()
+    Seq(lance, allocator, source).foreach(_.close())
+  }
+
+  /** Lance stalls without reading the stream until `resume` is counted down, then fails. */
+  private class StalledWrite(
+      allocator: BufferAllocator,
+      queueCapacity: Int,
+      stopTimeoutMs: Long = stopTimeoutMs)
+    extends LanceFragmentWriter(
+      null,
+      schema(field("i", int32)),
+      allocator,
+      queueCapacity,
+      stopTimeoutMs) {
+    val resume = new CountDownLatch(1)
+
+    override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
+      resume.await()
+      throw new IOException("stalled")
+    }
+  }
+
+  test("a write waits while writeQueueCapacity batches are queued") {
+    val source = new RootAllocator()
+    val allocator = new RootAllocator()
+    val writer = new StalledWrite(allocator, queueCapacity = 2)
+    writer.ensureRunning()
+    // Two batches fit in the queue.
+    (0 until 2).foreach {
+      _ => writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 10, source)))
+    }
+    @volatile var thirdFailure: Throwable = null
+    val third = new Thread(
+      () =>
+        try writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 10, source)))
+        catch { case t: Throwable => thirdFailure = t })
+    third.setDaemon(true)
+    third.start()
+    third.join(500)
+    assert(third.isAlive, "the third batch was queued past writeQueueCapacity")
+    // Once Lance fails, the waiting write fails too instead of blocking.
+    writer.resume.countDown()
+    third.join(10000)
+    assert(!third.isAlive)
+    assert(thirdFailure.isInstanceOf[IOException], thirdFailure)
+    writer.close()
+    assert(source.getAllocatedMemory == 0)
+    Seq(allocator, source).foreach(_.close())
+  }
+
+  test("stop gives up on a stalled Lance after writeStopTimeout") {
+    val source = new RootAllocator()
+    val allocator = new RootAllocator()
+    val writer = new StalledWrite(allocator, queueCapacity, stopTimeoutMs = 200)
+    writer.ensureRunning()
+    writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 10, source)))
+    // What abort() does when the task is stopped.
+    val startNs = System.nanoTime()
+    writer.stop()
+    val waitedMs = (System.nanoTime() - startNs) / 1000000
+    assert(waitedMs >= 200 && waitedMs < 10000, waitedMs)
+    // The queued batch is freed, but Lance is still running, so close() leaves it the stream.
+    assert(source.getAllocatedMemory == 0)
+    writer.close()
+    assert(writer.lanceAllocator.getAllocatedMemory > 0)
+    // Once Lance stops, close() frees the rest.
+    writer.resume.countDown()
+    intercept[IOException](writer.finish())
+    writer.close()
+    assert(allocator.getAllocatedMemory == 0)
+    Seq(allocator, source).foreach(_.close())
+  }
+
+  test("write configs") {
+    val conf = new SQLConf
+    assert(new GlutenLanceConfig(conf).writeQueueCapacity == queueCapacity)
+    assert(new GlutenLanceConfig(conf).writeStopTimeoutMs == stopTimeoutMs)
+    conf.setConfString(GlutenLanceConfig.WRITE_QUEUE_CAPACITY.key, "16")
+    conf.setConfString(GlutenLanceConfig.WRITE_STOP_TIMEOUT.key, "30s")
+    assert(new GlutenLanceConfig(conf).writeQueueCapacity == 16)
+    assert(new GlutenLanceConfig(conf).writeStopTimeoutMs == 30000)
+    Seq(GlutenLanceConfig.WRITE_QUEUE_CAPACITY, GlutenLanceConfig.WRITE_STOP_TIMEOUT).foreach {
+      entry => intercept[IllegalArgumentException](conf.setConfString(entry.key, "0"))
+    }
   }
 
   /** Records every reservation and release, and its thread. */

@@ -16,6 +16,7 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.config.GlutenLanceConfig
 import org.apache.gluten.connector.write.{ColumnarBatchDataWriterFactory, LanceColumnarBatchDataWriter, LanceColumnarBatchDataWriterFactory}
 
 import org.apache.spark.sql.types.StructType
@@ -23,10 +24,14 @@ import org.apache.spark.sql.types.StructType
 /** A Lance write offloaded to Velox, whose tasks export their Velox batches to Lance. */
 trait VeloxLanceWriteExec extends LanceWriteExec {
   override protected def createBatchWriterFactory(
-      schema: StructType): ColumnarBatchDataWriterFactory =
+      schema: StructType): ColumnarBatchDataWriterFactory = {
+    val conf = GlutenLanceConfig.get
     LanceColumnarBatchDataWriterFactory(
       lanceBatchWrite.getFragmentWriteSpec,
-      lanceBatchWrite.getCommitSchema.toJson)
+      lanceBatchWrite.getCommitSchema.toJson,
+      conf.writeQueueCapacity,
+      conf.writeStopTimeoutMs)
+  }
 
   override protected def unsupportedColumn: Option[String] =
     LanceColumnarBatchDataWriter.unexportableColumn(lanceBatchWrite.getCommitSchema)

@@ -24,11 +24,19 @@ import org.lance.spark.LanceRuntime
 import org.lance.spark.write.FragmentWriteSpec
 
 /** Arrow's Schema isn't serializable, so the commit schema is shipped as JSON. */
-case class LanceColumnarBatchDataWriterFactory(spec: FragmentWriteSpec, commitSchemaJson: String)
+case class LanceColumnarBatchDataWriterFactory(
+    spec: FragmentWriteSpec,
+    commitSchemaJson: String,
+    queueCapacity: Int,
+    stopTimeoutMs: Long)
   extends ColumnarBatchDataWriterFactory {
   override def createWriter(partitionId: Int, taskId: Long): DataWriter[ColumnarBatch] = {
     // lance-spark's writer factory does this too.
     LanceRuntime.enableOpenTelemetry()
-    new LanceColumnarBatchDataWriter(spec, Schema.fromJSON(commitSchemaJson))
+    new LanceColumnarBatchDataWriter(
+      spec,
+      Schema.fromJSON(commitSchemaJson),
+      queueCapacity,
+      stopTimeoutMs)
   }
 }

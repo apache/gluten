@@ -49,7 +49,9 @@ import java.util.concurrent.atomic.AtomicLong
 private[write] class LanceFragmentWriter(
     spec: FragmentWriteSpec,
     commitSchema: Schema,
-    taskAllocator: BufferAllocator)
+    taskAllocator: BufferAllocator,
+    queueCapacity: Int,
+    stopTimeoutMs: Long)
   extends Logging {
   import LanceFragmentWriter._
 
@@ -59,7 +61,7 @@ private[write] class LanceFragmentWriter(
    */
   val lanceAllocator: BufferAllocator =
     taskAllocator.newChildAllocator("LanceWrite", AllocationListener.NOOP, 0, Long.MaxValue)
-  private val queue = new ArrayBlockingQueue[Item](QueueCapacity)
+  private val queue = new ArrayBlockingQueue[Item](queueCapacity)
 
   private var stream: ArrowArrayStream = _
   private var thread: Thread = _
@@ -104,10 +106,10 @@ private[write] class LanceFragmentWriter(
       stopRequested = true
       drain()
       if (started) {
-        Uninterruptibles.joinUninterruptibly(thread, StopTimeoutMs, TimeUnit.MILLISECONDS)
+        Uninterruptibles.joinUninterruptibly(thread, stopTimeoutMs, TimeUnit.MILLISECONDS)
         if (thread.isAlive) {
           logError(
-            s"Lance write thread still running ${StopTimeoutMs / 1000}s after stop. Its batches " +
+            s"Lance write thread still running $stopTimeoutMs ms after stop. Its batches " +
               "stay allocated, which can abort the executor when the task ends.")
         }
       }
@@ -144,15 +146,17 @@ private[write] class LanceFragmentWriter(
    */
   private def awaitLanceRelease(): Unit = {
     def held = lanceAllocator.getAllocatedMemory
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(StopTimeoutMs)
-    while (held > 0 && System.nanoTime() < deadline) {
+    // Elapsed time rather than a deadline, which a very large timeout would overflow.
+    val startNs = System.nanoTime()
+    val timeoutNs = TimeUnit.MILLISECONDS.toNanos(stopTimeoutMs)
+    while (held > 0 && System.nanoTime() - startNs < timeoutNs) {
       // A killed task is still interrupted here, as in stop().
       Uninterruptibles.sleepUninterruptibly(PollIntervalMs, TimeUnit.MILLISECONDS)
     }
     val left = held
     if (left > 0) {
       logError(
-        s"$left bytes of this task's batches still held ${StopTimeoutMs / 1000}s after the Lance " +
+        s"$left bytes of this task's batches still held $stopTimeoutMs ms after the Lance " +
           "write failed. They stay allocated, which can abort the executor when the task ends.")
     }
   }
@@ -259,12 +263,8 @@ private[write] class LanceFragmentWriter(
 }
 
 private[write] object LanceFragmentWriter {
-  // Lets Lance encode while the task exports the next batch. Queued batches are still native
-  // memory and count against the task.
-  private val QueueCapacity = 4
+  // How often a waiting thread rechecks whether Lance failed, was stopped or released a batch.
   private val PollIntervalMs = 100L
-  // lance-spark's writer waits this long in abort() too.
-  private val StopTimeoutMs = TimeUnit.MINUTES.toMillis(5)
 
   sealed trait Item {
     def close(): Unit = {}

@@ -44,14 +44,20 @@ import scala.collection.JavaConverters._
  * commit schema (a mismatch fails the task rather than corrupting the table) and handed to a
  * [[LanceFragmentWriter]].
  */
-class LanceColumnarBatchDataWriter(spec: FragmentWriteSpec, commitSchema: Schema)
+class LanceColumnarBatchDataWriter(
+    spec: FragmentWriteSpec,
+    commitSchema: Schema,
+    queueCapacity: Int,
+    stopTimeoutMs: Long)
   extends DataWriter[ColumnarBatch] {
   import LanceColumnarBatchDataWriter._
 
   private val fragmentWriter = new LanceFragmentWriter(
     spec,
     commitSchema,
-    ArrowBufferAllocators.contextInstance(classOf[LanceColumnarBatchDataWriter].getSimpleName))
+    ArrowBufferAllocators.contextInstance(classOf[LanceColumnarBatchDataWriter].getSimpleName),
+    queueCapacity,
+    stopTimeoutMs)
   // Lance frees the exported batches on its own threads, so their Arrow structs come from the
   // fragment writer's allocator, which doesn't reserve task memory.
   private def allocator = fragmentWriter.lanceAllocator
