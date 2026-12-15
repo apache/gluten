@@ -20,16 +20,14 @@
 #include <arrow/c/bridge.h>
 #include <arrow/c/helpers.h>
 #include <arrow/type.h>
-#include <folly/ScopeGuard.h>
 #include <folly/json.h>
-#include <limits>
 #include <utility>
 
 #include "compute/paimon/PaimonArrow.h"
 #include "compute/paimon/PaimonFileSystem.h"
+#include "compute/paimon/PaimonMemoryPool.h"
 #include "compute/paimon/PaimonPredicate.h"
 #include "compute/paimon/PaimonSplit.h"
-#include "paimon/memory/memory_pool.h"
 #include "paimon/predicate/predicate_builder.h"
 #include "paimon/read_context.h"
 #include "paimon/reader/batch_reader.h"
@@ -57,65 +55,6 @@ T takeResult(::paimon::Result<T> result) {
   checkStatus(result.status());
   return std::move(result).value();
 }
-
-class SdkMemoryPool final : public ::paimon::MemoryPool {
- public:
-  explicit SdkMemoryPool(std::shared_ptr<memory::MemoryPool> pool) : pool_(std::move(pool)) {}
-
-  void* Malloc(uint64_t size, uint64_t alignment) override {
-    return resize(0, size, [&] { return allocator_->Malloc(size, alignment); });
-  }
-
-  void* Realloc(void* ptr, size_t oldSize, size_t newSize, uint64_t alignment) override {
-    return resize(oldSize, newSize, [&] { return allocator_->Realloc(ptr, oldSize, newSize, alignment); });
-  }
-
-  void Free(void* ptr, uint64_t size) override {
-    if (!ptr) {
-      return;
-    }
-    allocator_->Free(ptr, size);
-    if (size != 0) {
-      pool_->reportExternalFree(size);
-    }
-  }
-
-  uint64_t CurrentUsage() const override {
-    return allocator_->CurrentUsage();
-  }
-  uint64_t MaxMemoryUsage() const override {
-    return allocator_->MaxMemoryUsage();
-  }
-
- private:
-  // Reserve growth before the SDK allocates; its allocator honors requests for
-  // alignments greater than the fixed alignment of the operator's Velox pool.
-  template <typename F>
-  void* resize(uint64_t oldSize, uint64_t size, F&& allocate) {
-    VELOX_CHECK_LE(size, std::numeric_limits<int64_t>::max());
-    const auto growth = size > oldSize ? size - oldSize : 0;
-    if (growth) {
-      pool_->reportExternalAllocation(growth);
-    }
-    auto rollback = folly::makeGuard([&] {
-      if (growth) {
-        pool_->reportExternalFree(growth);
-      }
-    });
-    void* ptr = allocate();
-    if (size && !ptr) {
-      throw std::bad_alloc();
-    }
-    rollback.dismiss();
-    if (oldSize > size) {
-      pool_->reportExternalFree(oldSize - size);
-    }
-    return ptr;
-  }
-
-  const std::unique_ptr<::paimon::MemoryPool> allocator_{::paimon::GetMemoryPool()};
-  std::shared_ptr<memory::MemoryPool> pool_;
-};
 
 column_index_t findField(const RowType& type, const std::string& name, const PaimonScanSpec& spec) {
   if (auto exact = type.getChildIdxIfExists(name)) {
@@ -306,10 +245,10 @@ class PaimonSplitReader final : public FileSplitReader {
     // or its partition. The SDK reconstructs these values from this split.
     clearFileConstants(*scanSpec_);
     scanSpec_->resetCachedValues(false);
-    auto pool = std::make_shared<SdkMemoryPool>(pool_->shared_from_this());
-    auto split =
-        takeResult(::paimon::Split::Deserialize(input.serializedSplit.data(), input.serializedSplit.size(), pool));
-    pending_.emplace(PendingSplit{std::move(pool), std::move(split), {}, input.scan->predicatesFor(*scanSpec_)});
+    auto split = takeResult(sdkPool_->call([&] {
+      return ::paimon::Split::Deserialize(input.serializedSplit.data(), input.serializedSplit.size(), sdkPool_);
+    }));
+    pending_.emplace(PendingSplit{std::move(split), {}, input.scan->predicatesFor(*scanSpec_)});
     pending_->options.tokenProvider = connectorQueryCtx_->fsTokenProvider();
     pending_->options.fileReadOps = fileReadOps;
     auto& terms = pending_->predicates;
@@ -332,12 +271,12 @@ class PaimonSplitReader final : public FileSplitReader {
     RowVectorPtr row;
     dwio::common::Mutation mutation;
     do {
-      auto batch = reader_->NextBatchWithBitmap();
+      auto batch = nextBatch();
       // Some format readers open lazily. Replay only before the first batch has
       // been delivered and only for capability/type rejection, never for I/O errors.
       if (!batch.ok() && pending_ && mayRejectPredicate(batch.status())) {
         checkStatus(retryFirstBatch(batch.status()));
-        batch = reader_->NextBatchWithBitmap();
+        batch = nextBatch();
       }
       pending_.reset();
       auto data = takeResult(std::move(batch));
@@ -373,7 +312,6 @@ class PaimonSplitReader final : public FileSplitReader {
  private:
   // A format can reject a predicate lazily. Keep the split inputs only until its first batch.
   struct PendingSplit {
-    std::shared_ptr<::paimon::MemoryPool> pool;
     std::shared_ptr<::paimon::Split> split;
     filesystems::FileOptions options;
     PaimonPredicates predicates;
@@ -382,12 +320,15 @@ class PaimonSplitReader final : public FileSplitReader {
   ::paimon::Result<std::unique_ptr<::paimon::TableRead>> createTable(const PaimonPredicates& filters) const {
     auto predicate = filters.empty() ? nullptr : takeResult(::paimon::PredicateBuilder::And(filters));
     const auto& scan = *fileSplit_->asChecked<PaimonConnectorSplit>()->scan;
-    return openTable(
-        scan, pending_->pool, fileConfig_->config(), dataIoStats_, pending_->options, std::move(predicate));
+    return sdkPool_->call([&] {
+      return openTable(scan, sdkPool_, fileConfig_->config(), dataIoStats_, pending_->options, std::move(predicate));
+    });
   }
 
   ::paimon::Status installReader(std::unique_ptr<::paimon::TableRead> table) {
-    PAIMON_ASSIGN_OR_RAISE(std::unique_ptr<::paimon::BatchReader> reader, table->CreateReader(pending_->split));
+    PAIMON_ASSIGN_OR_RAISE(std::unique_ptr<::paimon::BatchReader> reader, sdkPool_->call([&] {
+      return table->CreateReader(pending_->split);
+    }));
     if (reader_) {
       reader_->Close();
     }
@@ -401,6 +342,10 @@ class PaimonSplitReader final : public FileSplitReader {
     return installReader(std::move(table));
   }
 
+  ::paimon::Result<::paimon::BatchReader::ReadBatchWithBitmap> nextBatch() {
+    return sdkPool_->call([&] { return reader_->NextBatchWithBitmap(); });
+  }
+
   ::paimon::Status retryFirstBatch(const ::paimon::Status& failure) {
     auto& terms = pending_->predicates;
     if (terms.size() == 1) {
@@ -408,7 +353,7 @@ class PaimonSplitReader final : public FileSplitReader {
     }
     auto probe = [this](const PaimonPredicates& filters) -> ::paimon::Status {
       PAIMON_RETURN_NOT_OK(reopen(filters));
-      PAIMON_ASSIGN_OR_RAISE(::paimon::BatchReader::ReadBatchWithBitmap batch, reader_->NextBatchWithBitmap());
+      PAIMON_ASSIGN_OR_RAISE(::paimon::BatchReader::ReadBatchWithBitmap batch, nextBatch());
       if (!::paimon::BatchReader::IsEofBatch(batch)) {
         ArrowArrayRelease(batch.first.first.get());
         ArrowSchemaRelease(batch.first.second.get());
@@ -420,6 +365,7 @@ class PaimonSplitReader final : public FileSplitReader {
     return reopen(terms);
   }
 
+  const std::shared_ptr<PaimonMemoryPool> sdkPool_{std::make_shared<PaimonMemoryPool>(pool_->shared_from_this())};
   BufferPtr deletedRows_;
   std::optional<PendingSplit> pending_;
   std::unique_ptr<::paimon::TableRead> tableRead_;
