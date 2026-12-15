@@ -91,11 +91,11 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
   }
 
   test("date formatting falls back for patterns that Velox formats differently") {
-    for (policy <- Seq("CORRECTED", "LEGACY")) {
+    for (policy <- Seq("EXCEPTION", "CORRECTED", "LEGACY")) {
       withSQLConf(
         "spark.sql.legacy.timeParserPolicy" -> policy,
         "spark.sql.session.timeZone" -> "America/Los_Angeles") {
-        val patterns = if (policy == "CORRECTED") {
+        val patterns = if (policy != "LEGACY") {
           // Java 8 lacks pattern letters v and g, and Spark rejects LLLL there (JDK-8114833).
           val java9Patterns =
             if (scala.util.Properties.isJavaAtLeast("9")) Seq("v", "LLLL", "g") else Nil
@@ -116,10 +116,45 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
             s"SELECT from_unixtime(1609070400 + id, '$pattern') FROM range(2)",
             noFallBack = false)(checkSparkPlan[ProjectExec])
         }
+        // Spark accepts E for formatting but not for parsing.
         runQueryAndCompare(
           """SELECT date_format(timestamp_micros(1609070400123456 + id),
-            |                   "'XQ' yyyy''MM-dd HH:mm:ss.SSS Z")
+            |                   "'XQ' EEE yyyy''MM-dd HH:mm:ss.SSS Z"),
+            |       from_unixtime(1609070400 + id, "'XQ' EEE yyyy''MM-dd HH:mm:ss.SSS Z")
             |FROM range(2)""".stripMargin)(checkGlutenPlan[ProjectExecTransformer])
+        // Spark raises an error for a pattern that it cannot build a formatter for, which Velox
+        // may format.
+        val (quoteError, letterError) =
+          if (policy != "LEGACY") ("incomplete string literal", "week-based")
+          else ("Unterminated quote", "Illegal pattern character")
+        // '' in quoted text is an escaped quote, so the text in 'abc'' is never closed.
+        val errors = Seq("yyyy'", "yyyy-MM-dd 'T", "'abc''").map(_ -> quoteError) ++
+          Seq("e", "c").map(_ -> letterError) ++
+          (if (policy != "LEGACY") Seq("yyyy#", "MMMMM").map(_ -> "Fail to recognize") else Nil)
+        for {
+          (pattern, message) <- errors
+          query <- Seq(
+            s"""SELECT date_format(timestamp_micros(1609070400123456 + id), "$pattern")""",
+            s"""SELECT from_unixtime(1609070400 + id, "$pattern")""")
+        } {
+          val df = sql(s"$query FROM range(2)")
+          checkSparkPlan[ProjectExec](df)
+          val error = intercept[Exception](df.collect())
+          assert(
+            Iterator
+              .iterate[Throwable](error)(_.getCause)
+              .takeWhile(_ != null)
+              .exists(e => String.valueOf(e.getMessage).contains(message)),
+            s"Expected an error containing '$message' but received: $error"
+          )
+        }
+        if (policy == "LEGACY") {
+          // Spark accepts these patterns only under LEGACY, where Velox formats them the same way.
+          runQueryAndCompare(
+            """SELECT date_format(timestamp_micros(1609070400123456 + id), 'yyyy# MMMMM'),
+              |       from_unixtime(1609070400 + id, 'yyyy# MMMMM')
+              |FROM range(2)""".stripMargin)(checkGlutenPlan[ProjectExecTransformer])
+        }
       }
     }
   }

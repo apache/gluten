@@ -29,6 +29,8 @@ import org.apache.gluten.vectorized.NativePlanEvaluator
 
 import org.apache.spark.sql.catalyst.expressions.{Attribute, DateFormatClass, Expression, FormatString, FromUnixTime, Literal}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
+import org.apache.spark.sql.catalyst.util.LegacyDateFormats.SIMPLE_DATE_FORMAT
+import org.apache.spark.sql.catalyst.util.TimestampFormatter
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
@@ -36,8 +38,11 @@ import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.SimpleExtensionDeclaration
 
+import java.time.ZoneOffset
+
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
+import scala.util.Try
 
 class VeloxValidatorApi extends ValidatorApi {
   import VeloxValidatorApi._
@@ -149,8 +154,15 @@ object VeloxValidatorApi {
         }
         i += count
       }
-      // Velox rejects an empty pattern, for which Spark returns an empty string.
-      format.nonEmpty
+      // Velox rejects an empty pattern, for which Spark returns an empty string. Velox may also
+      // format a pattern that Spark rejects under the current parser policy, e.g. an unterminated
+      // quote, '#', MMMMM or e, so Spark must be able to build its formatter for the pattern.
+      format.nonEmpty &&
+      Try(TimestampFormatter(
+        format,
+        ZoneOffset.UTC,
+        SIMPLE_DATE_FORMAT,
+        isParsing = false)).isSuccess
     case _ => true
   }
 
