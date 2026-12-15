@@ -28,7 +28,7 @@ import org.apache.spark.sql.execution.SparkPlan
 object EliminateRedundantGetTimestamp extends Rule[SparkPlan] {
 
   override def apply(plan: SparkPlan): SparkPlan = {
-    plan.transformExpressions {
+    plan.transformAllExpressions {
       case getTimestamp: GetTimestamp if getTimestamp.left.dataType == getTimestamp.dataType =>
         getTimestamp.left
     }

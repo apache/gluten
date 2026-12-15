@@ -168,6 +168,35 @@ class CollapseGetJsonObjectExpressionRuleSuite extends SharedSparkSession {
     }
   }
 
+  test("CollapseGetJsonObject preserves dollar signs in field names") {
+    withJsonTestTable {
+      withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+        assert(
+          checkPathAfterRule(
+            """select get_json_object(get_json_object(string_field1, '$.a$b'), "$['key$']")
+              |from json_test""".stripMargin,
+            "$.a$b['key$']"))
+        assert(
+          checkPathAfterRule(
+            "select get_json_object(string_field1, '$.a$b') from json_test",
+            "$.a$b"))
+      }
+    }
+  }
+
+  test("CollapseGetJsonObject leaves root-only and rootless paths intact") {
+    withJsonTestTable {
+      withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+        assert(
+          checkPathAfterRule("select get_json_object(string_field1, '$') from json_test", "$"))
+        val invalid =
+          "select get_json_object(get_json_object(string_field1, 'a'), '$.y') from json_test"
+        assert(checkPathAfterRule(invalid, "a"))
+        assert(!checkPathAfterRule(invalid, "$a.y"))
+      }
+    }
+  }
+
   test("CollapseGetJsonObject should not merge paths across non-GJO expressions") {
     withJsonTestTable {
       withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
