@@ -17,7 +17,7 @@
 package org.apache.gluten.backendsapi.velox
 
 import org.apache.gluten.backendsapi.{BackendsApiManager, ValidatorApi}
-import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.execution.ValidationResult
 import org.apache.gluten.substrait.`type`.TypeNode
 import org.apache.gluten.substrait.SubstraitContext
@@ -27,7 +27,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, FormatString, Literal, RegExpReplace}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression, FormatString, Literal, RegExpReplace}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -118,6 +118,9 @@ object VeloxValidatorApi {
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20
+  private val inlineMultilineFlag = Pattern.compile("""\(\?[imsU]*m""")
+  // RE2 reads \1-\7 followed by an octal digit as an octal escape, Java as a backreference.
+  private val octalOrBackreference = Pattern.compile("""\\[1-7][0-7]""")
 
   private def supportsRegexpReplacePosition(replace: RegExpReplace): Boolean = {
     replace.pos match {
@@ -126,12 +129,25 @@ object VeloxValidatorApi {
       case _ =>
         replace.regexp match {
           case Literal(value: UTF8String, _) =>
+            val regex = value.toString
+            // Unlike Java, RE2 matches ^ on empty input in multiline mode. A scoped flag
+            // such as (?im:^) is not reflected in Pattern.flags().
+            val mayDifferFromJava =
+              (regex.contains('^') && inlineMultilineFlag.matcher(regex).find()) ||
+                octalOrBackreference.matcher(regex).find()
             try {
-              !Pattern.compile(value.toString).matcher("").matches()
+              // On an empty string find() agrees with matches(), but returns at once when the
+              // regex needs a character instead of backtracking through empty alternatives.
+              !mayDifferFromJava && !Pattern.compile(regex).matcher("").find()
             } catch {
               case _: PatternSyntaxException => false
             }
           case Literal(null, _) => true
+          // Partial projection probes an expression with attributes as its children, and also
+          // replaces a position it computes in Spark with an attribute. Native validation
+          // rejects a pattern that is not a literal, so accept this only when it runs.
+          case _: AttributeReference if replace.pos.isInstanceOf[AttributeReference] =>
+            GlutenConfig.get.enableNativeValidation
           case _ => false
         }
     }
