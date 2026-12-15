@@ -16,7 +16,8 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.execution.ProjectExecTransformer
+import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.execution.{ColumnarPartialProjectExec, ProjectExecTransformer}
 
 import org.apache.spark.sql.execution.ProjectExec
 
@@ -56,6 +57,58 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
       runQueryAndCompare("SELECT get_json_object(c1, '$.c') FROM t;") {
         checkGlutenPlan[ProjectExecTransformer]
       }
+    }
+  }
+
+  test("nested get_json_object reads a JSON string value") {
+    withTempPath {
+      path =>
+        Seq("""{"a":{"v":1}}""", """{"a":"{\"v\":2}"}""", """{"a":{}}""")
+          .toDF("txt")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("tbl")
+
+        withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+          runQueryAndCompare(
+            "select get_json_object(get_json_object(txt, '$.a'), '$.v') from tbl") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
+        }
+    }
+  }
+
+  test("nested get_json_object over an input that Spark evaluates") {
+    withTempPath {
+      path =>
+        Seq((1, """{"a":{"c":1},"a":{"b":2}}"""), (2, """{"a":[{"b":1},{"b":2}]}"""))
+          .toDF("id", "txt")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("tbl")
+        spark.udf.register("id_udf", (s: String) => s)
+        // Spark's combined path would match the second key "a" or expand the wildcard.
+        def query(input: String): String =
+          s"select id, get_json_object(get_json_object($input, '$$.a'), '$$.b'), " +
+            s"get_json_object(get_json_object($input, '$$.a[*]'), '$$.b') from tbl"
+
+        withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+          runQueryAndCompare(query("id_udf(txt)")) {
+            checkGlutenPlan[ColumnarPartialProjectExec]
+          }
+          withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "regexp_replace") {
+            runQueryAndCompare(query("regexp_replace(txt, ' ', '')")) {
+              checkGlutenPlan[ColumnarPartialProjectExec]
+            }
+          }
+          withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "coalesce") {
+            runQueryAndCompare(query("txt")) {
+              checkGlutenPlan[ProjectExecTransformer]
+            }
+          }
+        }
     }
   }
 
