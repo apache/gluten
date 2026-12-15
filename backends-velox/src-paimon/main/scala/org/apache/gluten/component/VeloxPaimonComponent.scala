@@ -17,8 +17,8 @@
 package org.apache.gluten.component
 
 import org.apache.gluten.backendsapi.velox.VeloxBackend
-import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.OffloadPaimonScan
+import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.execution.{OffloadPaimonScan, VeloxPaimonReadPlanner}
 import org.apache.gluten.extension.columnar.heuristic.HeuristicTransform
 import org.apache.gluten.extension.columnar.validator.Validators
 import org.apache.gluten.extension.injector.Injector
@@ -38,11 +38,12 @@ class VeloxPaimonComponent extends Component {
   override def injectRules(injector: Injector): Unit = {
     injector.gluten.legacy.injectTransform {
       c =>
-        val offload = Seq(OffloadPaimonScan())
-        HeuristicTransform.Simple(
-          Validators.newValidator(new GlutenConfig(c.sqlConf), offload),
-          offload
-        )
+        val conf = new VeloxConfig(c.sqlConf)
+        val planner = VeloxPaimonReadPlanner(
+          conf.getConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED),
+          conf.veloxOrcScanEnabled)
+        val offload = Seq(OffloadPaimonScan(Some(planner)))
+        HeuristicTransform.Simple(Validators.newValidator(conf, offload), offload)
     }
   }
 }

@@ -37,6 +37,8 @@ trait BackendSettingsApi {
   /** The default columnar-batch type of this backend. */
   def primaryBatchType: Convention.BatchType
 
+  def validateScanFileSchemes(rootPaths: Seq[String]): Option[String] = None
+
   def validateScanExec(
       format: ReadFileFormat,
       fields: Array[StructField], // the fields to be output

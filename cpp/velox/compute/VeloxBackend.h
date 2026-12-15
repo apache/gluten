@@ -93,6 +93,11 @@ class VeloxBackend {
   std::shared_ptr<facebook::velox::connector::Connector> createDeltaConnector(
       const std::string& connectorId,
       folly::Executor* ioExecutor) const;
+#ifdef ENABLE_PAIMON_CPP
+  std::shared_ptr<facebook::velox::connector::Connector> createPaimonConnector(
+      const std::string& connectorId,
+      folly::Executor* ioExecutor) const;
+#endif
 
   std::shared_ptr<facebook::velox::connector::Connector> createValueStreamConnector(
       const std::string& connectorId,
