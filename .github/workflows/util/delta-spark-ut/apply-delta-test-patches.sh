@@ -83,6 +83,19 @@ cherry_pick_delta_fix 46bd45d57eadd7e528002a0ae7bd36ce5a456eca "#7104 (ScanRepor
 cherry_pick_delta_fix 959e00e15f41f56afc1c9bb95d160c55c6dc7068 "#7105 (9 more test suites)"
 echo "::endgroup::"
 
+echo "::group::Cherry-picking upstream Delta data-skipping fixture fix"
+DATA_SKIPPING_FIX=06e0f9299f8dee1ac2a15555dfe1084735a29274
+git -C "$DELTA_DIR" fetch --quiet --depth 2 origin "$DATA_SKIPPING_FIX"
+# A reverse-application check recognizes the fix even in shallow checkouts.
+# Unlike the older scan fixes, any other application failure must fail setup.
+if git -C "$DELTA_DIR" show --format= "$DATA_SKIPPING_FIX" |
+    git -C "$DELTA_DIR" apply --reverse --check 2>/dev/null; then
+  echo "Delta data-skipping fixture fix is already applied."
+else
+  git -C "$DELTA_DIR" cherry-pick -n "$DATA_SKIPPING_FIX"
+fi
+echo "::endgroup::"
+
 echo "::group::Applying temporary Delta test patches"
 # Keep local patches after the cherry-picks, which require an unmodified worktree
 # for the files they touch. Patch paths are relative to this script, not Delta.
@@ -92,7 +105,6 @@ for patch in \
   parquet-fixture-row-groups.patch \
   dv-predicate-pushdown-row-groups.patch \
   merge-delete-duplicate-file-layout.patch \
-  data-skipping-stats-file-layout.patch \
   dv-2b-row-fail-fast.patch; do
   echo "Applying $patch"
   if ! git -C "$DELTA_DIR" apply "$PATCH_DIR/$patch"; then
