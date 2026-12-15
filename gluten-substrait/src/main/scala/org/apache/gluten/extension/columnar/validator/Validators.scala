@@ -35,7 +35,7 @@ import org.apache.spark.sql.execution.exchange.{BroadcastExchangeExec, ShuffleEx
 import org.apache.spark.sql.execution.joins._
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer
-import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType, TimestampNTZType}
+import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StringType, StructType, TimestampNTZType, UserDefinedType}
 
 object Validators {
   implicit class ValidatorBuilderImplicits(builder: Validator.Builder) {
@@ -125,6 +125,26 @@ object Validators {
       if (FallbackTags.nonEmpty(plan)) {
         val tag = FallbackTags.get(plan)
         return fail(tag.reason())
+      }
+      pass()
+    }
+  }
+
+  private[gluten] object FallbackByCollation extends Validator {
+    private def hasUnsupportedCollation(dataType: DataType): Boolean = dataType match {
+      case string: StringType => !SparkShimLoader.getSparkShims.isBinaryCollationString(string)
+      case ArrayType(elementType, _) => hasUnsupportedCollation(elementType)
+      case MapType(keyType, valueType, _) =>
+        hasUnsupportedCollation(keyType) || hasUnsupportedCollation(valueType)
+      case struct: StructType => struct.fields.exists(f => hasUnsupportedCollation(f.dataType))
+      case udt: UserDefinedType[_] => hasUnsupportedCollation(udt.sqlType)
+      case _ => false
+    }
+
+    override def validate(plan: SparkPlan): Validator.OutCome = {
+      val attributes = plan.output ++ plan.children.flatMap(_.output)
+      if (attributes.exists(a => hasUnsupportedCollation(a.dataType))) {
+        return fail(s"${plan.nodeName} has non-binary collation in input/output schema")
       }
       pass()
     }
@@ -399,6 +419,7 @@ object Validators {
     Validator
       .builder()
       .fallbackByHint()
+      .add(FallbackByCollation)
       .fallbackIfScanOnlyWithFilterPushed(conf.enableScanOnly)
       .fallbackComplexExpressions()
       .fallbackByBackendSettings()
