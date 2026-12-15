@@ -136,8 +136,10 @@ Composite paths that the planner builds from these edges:
   `ColumnarPartialGenerateExec`, `ColumnarArrowEvalPythonExec`, `VeloxColumnarWriteFilesExec`) load
   it into
   `ArrowBufferAllocators.contextUntrackedInstance()` instead: a separate per-task root allocator
-  whose listener doesn't reserve Spark memory, because the imported buffers stay reserved by the
-  native batch (see the release note below). It's a separate root rather than a child of the task
+  that doesn't reserve Spark memory for the native buffers it imports, because they stay reserved
+  by the native batch (see the release note below). Buffers that the import allocates in Java are
+  still reserved: the validity buffer of a column without nulls, which Velox doesn't export, and
+  the values of decoded dictionaries. It's a separate root rather than a child of the task
   allocator, because Arrow repays a buffer through the listener of the allocator that owns it
   last. So these batches can't be mixed with vectors of the task allocator (e.g. loaded into one
   `VectorSchemaRoot`), and `LoadArrowDataExec`, whose batches leave the operator, still loads into

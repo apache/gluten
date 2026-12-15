@@ -22,10 +22,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Records, from inside a UDF or UDTF that a Gluten operator evaluates row by row, how much memory
- * the task's Arrow allocators hold while the operator's loaded input batch is alive. Tests use it
- * to check which allocator an operator loads its input into. Local mode only: the counters are
- * static, so they're shared by the driver and the executor in one JVM.
+ * Records how much memory the task's untracked Arrow allocator holds, or held at its peak, when
+ * user code runs inside a Gluten operator: a UDF or UDTF evaluated row by row while the operator's
+ * loaded input batch is alive, or a commit protocol called after a batch was loaded and closed.
+ * Tests use it to check which allocator an operator loads a batch into. Local mode only: the
+ * counters are static, so they're shared by the driver and the executor in one JVM.
  */
 public final class ArrowAllocatorProbe {
   private static final AtomicLong MAX_UNTRACKED = new AtomicLong();
@@ -44,7 +45,14 @@ public final class ArrowAllocatorProbe {
     MAX_UNTRACKED.accumulateAndGet(untracked, Math::max);
   }
 
-  /** The largest amount the task's untracked allocator held at one of the recorded calls. */
+  /** Like {@link #record()}, for code that runs after the loaded batch is closed. */
+  public static void recordPeak() {
+    CALLS.incrementAndGet();
+    final long peak = ArrowBufferAllocators.contextUntrackedInstance().getPeakMemoryAllocation();
+    MAX_UNTRACKED.accumulateAndGet(peak, Math::max);
+  }
+
+  /** The largest amount seen by the recorded calls. */
   public static long maxUntrackedBytes() {
     return MAX_UNTRACKED.get();
   }
