@@ -626,11 +626,12 @@ TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderMergesWithinStream) {
 TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderRespectsPreferredBatchBytes) {
   constexpr int32_t kBatchSize = 4096;
   const std::string payload512(512, 'x');
+  const StringView sv512(payload512.data(), payload512.size());
   std::vector<RowVectorPtr> inputs = {
-      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({payload512, payload512})}),
-      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({payload512, payload512})}),
-      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({payload512, payload512})}),
-      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({payload512, payload512})})};
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({sv512, sv512})})};
 
   const auto rowType = facebook::velox::asRowType(inputs[0]->type());
   // Each input payload is slightly above 1 KiB. With a 2.5 KiB byte budget,
