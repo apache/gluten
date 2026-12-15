@@ -19,6 +19,7 @@ package org.apache.spark.sql.errors
 import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 
 import org.apache.spark.SparkArithmeticException
+import org.apache.spark.util.SparkVersionUtil
 
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -42,6 +43,38 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
     assert(sparkError.getQueryContext.isEmpty)
   }
 
+  test("translates REMAINDER_BY_ZERO to the condition of the Spark version") {
+    val native = nativeError(SparkErrorCodes.RemainderByZero)
+    val translated = NativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkArithmeticException])
+    val sparkError = translated.asInstanceOf[SparkArithmeticException]
+    // Spark 4.0 and earlier raise DIVIDE_BY_ZERO for a remainder by zero.
+    val condition =
+      if (SparkVersionUtil.gteSpark41) SparkErrorCodes.RemainderByZero
+      else SparkErrorCodes.DivideByZero
+    assert(sparkError.getMessage.startsWith(s"[$condition]"), sparkError.getMessage)
+    assert(sparkError.getMessageParameters.get("config") == "\"spark.sql.ansi.enabled\"")
+    assert(sparkError.getCause eq native)
+    assert(sparkError.getQueryContext.isEmpty)
+  }
+
+  test("translates INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION on Spark 4.0+") {
+    val native = nativeError(SparkErrorCodes.IntervalArithmeticOverflowWithoutSuggestion)
+    val translated = NativeErrorTranslator.translate(native)
+    if (SparkVersionUtil.gteSpark40) {
+      assert(translated.isInstanceOf[SparkArithmeticException])
+      val sparkError = translated.asInstanceOf[SparkArithmeticException]
+      assert(
+        sparkError.getMessage.startsWith("[INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION]"),
+        sparkError.getMessage)
+      assert(sparkError.getMessageParameters.isEmpty)
+      assert(sparkError.getCause eq native)
+      assert(sparkError.getQueryContext.isEmpty)
+    } else {
+      // Spark 3.x has no sub-conditions of INTERVAL_ARITHMETIC_OVERFLOW.
+      assert(translated == null)
+    }
+  }
   test("translates error condition only on the native error itself") {
     val native = nativeError(SparkErrorCodes.DivideByZero)
     assert(NativeErrorTranslator.translate(new IllegalStateException("failed", native)) == null)
@@ -59,7 +92,7 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
   }
 
   test("returns null for unsupported error conditions") {
-    Seq("NOT_A_SUPPORTED_CONDITION", "").foreach {
+    Seq("NOT_A_SUPPORTED_CONDITION", SparkErrorCodes.ArithmeticOverflow, "").foreach {
       condition =>
         val native = nativeError(condition)
         assert(NativeErrorTranslator.translate(native) == null, condition)

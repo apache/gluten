@@ -150,6 +150,14 @@ exception users see. A Java exception raised while creating the
 failure, such as a provider exception of any type, keeps the `GlutenException`
 fallback with the original diagnostic.
 
+For the Velox backend, `VeloxNativeErrorTranslator` raises the Spark exception for
+the conditions `ARITHMETIC_OVERFLOW`, `CANNOT_PARSE_TIMESTAMP`,
+`DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`, `DIVIDE_BY_ZERO`,
+`ILLEGAL_DAY_OF_WEEK`, `INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION`,
+`INVALID_FRACTION_OF_SECOND`, `INVALID_TIMEZONE` and `REMAINDER_BY_ZERO`. It uses the
+condition and message parameters of the running Spark version. If that version has
+no matching condition, the native error is not translated.
+
 The Velox JNI input iterator uses `wrapJavaException` for both initial inputs
 and inputs added later through `addIteratorSplits`. This preserves the throwable
 before the driver, whose generic native-exception handler keeps only the message.
