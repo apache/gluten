@@ -27,6 +27,7 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.analysis.PartitionSpec
 import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, MakeTimestamp, Minute, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
+import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
 import org.apache.spark.sql.execution.datasources.WriteFilesExec
@@ -80,6 +81,11 @@ object Validators {
      */
     def fallbackByBackendSettings(): Validator.Builder = {
       builder.add(new FallbackByBackendSettings(settings))
+    }
+
+    /** Fails validation if a plan node relies on a Spark feature Gluten doesn't support yet. */
+    def fallbackByUnsupportedSparkFeatures(): Validator.Builder = {
+      builder.add(FallbackByUnsupportedSparkFeatures)
     }
 
     /**
@@ -185,6 +191,16 @@ object Validators {
       case p: OverwritePartitionsDynamicExec if !settings.supportOverwritePartitionsDynamic() =>
         fail(p)
       case p: WriteToDataSourceV2Exec if !settings.supportWriteToDataSourceV2() => fail(p)
+      case _ => pass()
+    }
+  }
+
+  private object FallbackByUnsupportedSparkFeatures extends Validator {
+    override def validate(plan: SparkPlan): Validator.OutCome = plan match {
+      // The scan reports `SinglePartition` and Spark may have elided a shuffle above it, while the
+      // native scan doesn't coalesce its splits into a single task.
+      case p: FileSourceScanExec if p.outputPartitioning == SinglePartition =>
+        fail(s"${p.nodeName} uses single-task execution, which is not supported")
       case _ => pass()
     }
   }
@@ -423,6 +439,7 @@ object Validators {
       .fallbackIfScanOnlyWithFilterPushed(conf.enableScanOnly)
       .fallbackComplexExpressions()
       .fallbackByBackendSettings()
+      .fallbackByUnsupportedSparkFeatures()
       .fallbackByUserOptions()
       .fallbackByTimestampNTZ()
       .fallbackByTestInjects()
