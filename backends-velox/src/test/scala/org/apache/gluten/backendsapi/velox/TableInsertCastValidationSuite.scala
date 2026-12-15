@@ -16,7 +16,8 @@
  */
 package org.apache.gluten.backendsapi.velox
 
-import org.apache.gluten.expression.ExpressionNames
+import org.apache.gluten.exception.GlutenNotSupportException
+import org.apache.gluten.expression.{ExpressionConverter, ExpressionNames}
 import org.apache.gluten.substrait.SubstraitContext
 
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, Cast, CheckOverflowInTableInsert, EvalMode}
@@ -70,7 +71,18 @@ class TableInsertCastValidationSuite extends AnyFunSuite {
       (DoubleType, FloatType),
       (LongType, TimestampType)
     )
-    unsupported.foreach { case (from, to) => assert(convert(from, to).isEmpty) }
+    unsupported.foreach {
+      case (from, to) =>
+        assert(convert(from, to).isEmpty)
+        val input = AttributeReference("value", from)()
+        val wrapper = CheckOverflowInTableInsert(
+          Cast(input, to, Some("UTC"), EvalMode.ANSI),
+          "target")
+        val error = intercept[GlutenNotSupportException] {
+          ExpressionConverter.replaceWithExpressionTransformer(wrapper, Seq(input))
+        }
+        assert(error.getMessage.contains("CheckOverflowInTableInsert"))
+    }
   }
 
   test("legacy and TRY wrappers are not treated as ANSI casts") {

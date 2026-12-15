@@ -18,6 +18,7 @@ package org.apache.gluten.expressions
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.execution.{BasicScanExecTransformer, BatchScanExecTransformerBase, FileSourceScanExecTransformer, FilterExecTransformerBase, GlutenQueryComparisonTest, ProjectExecTransformer}
 import org.apache.gluten.expression.{ExpressionConverter, ExpressionMappings}
 import org.apache.gluten.utils.BackendTestUtils
@@ -31,7 +32,7 @@ import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.test.SharedSparkSession
-import org.apache.spark.sql.types.{DoubleType, IntegerType, StructType}
+import org.apache.spark.sql.types.{ArrayType, DoubleType, IntegerType, LongType, StructType}
 
 class GlutenExpressionMappingSuite
   extends GlutenQueryComparisonTest
@@ -116,17 +117,16 @@ class GlutenExpressionMappingSuite
   }
 
   test("GLUTEN-7213: unsupported table-insert casts retain their fallback reason") {
-    withTable("t1", "t2") {
-      sql("create table t1 (a array<bigint>) using parquet")
-      sql("insert into t1 values(array(1L))")
-      sql("create table t2 (b array<int>) using parquet")
-
-      val msg =
-        "CheckOverflowInTableInsert is used in ANSI mode, but Gluten does not support ANSI mode."
-      import org.apache.spark.sql.execution.GlutenImplicits._
-      val fallbackSummary = sql("insert overwrite t2 select * from t1").fallbackSummary()
-      assert(fallbackSummary.fallbackNodeToReason.flatMap(_.values).exists(_.contains(msg)))
+    // SQL table resolution can decompose an array cast into supported scalar casts.
+    // Construct the unsupported whole-array wrapper explicitly to test its fallback.
+    val input = AttributeReference("a", ArrayType(LongType))()
+    val cast = Cast(input, ArrayType(IntegerType), Some("UTC"), EvalMode.ANSI)
+    val wrapper = CheckOverflowInTableInsert(cast, "b")
+    val error = intercept[GlutenNotSupportException] {
+      ExpressionConverter.replaceWithExpressionTransformer(wrapper, Seq(input))
     }
+    assert(error.getMessage.contains(
+      "CheckOverflowInTableInsert is used in ANSI mode, but Gluten does not support ANSI mode."))
   }
 
   private def hasNonFoldableIn(expression: Expression): Boolean = {

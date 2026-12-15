@@ -20,7 +20,10 @@ import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.{SparkConf, SparkException}
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.internal.SQLConf
+
+import org.apache.hadoop.fs.Path
 
 class VeloxTableInsertCastSuite extends VeloxWholeStageTransformerSuite {
   override protected val resourcePath: String = "placeholder"
@@ -45,6 +48,16 @@ class VeloxTableInsertCastSuite extends VeloxWholeStageTransformerSuite {
   private def source(from: String, values: String): Unit = {
     sql(s"CREATE TABLE insert_cast_src (v $from) USING PARQUET")
     sql(s"INSERT INTO insert_cast_src VALUES $values").collect()
+  }
+
+  private def tableFiles(path: Path): Set[String] = {
+    val fs = path.getFileSystem(spark.sessionState.newHadoopConf())
+    val files = fs.listFiles(path, true)
+    val names = Set.newBuilder[String]
+    while (files.hasNext) {
+      names += files.next().getPath.toString
+    }
+    names.result()
   }
 
   private def checkInsert(
@@ -87,6 +100,10 @@ class VeloxTableInsertCastSuite extends VeloxWholeStageTransformerSuite {
     val cases = Seq(
       ("BIGINT", "INT", "2147483648L"),
       ("BIGINT", "INT", "-2147483649L"),
+      // Keep the BIGINT and DECIMAL overflow values from Spark's InsertSuite as well.
+      ("DOUBLE", "BIGINT", s"${java.lang.Math.nextUp(Long.MaxValue.toDouble)}D"),
+      ("DOUBLE", "BIGINT", s"${java.lang.Math.nextDown(Long.MinValue.toDouble)}D"),
+      ("DECIMAL(5,2)", "DECIMAL(3,2)", "123.45"),
       ("DOUBLE", "DECIMAL(5,2)", "1000.0"),
       ("DECIMAL(12,3)", "DECIMAL(5,2)", "999.995"),
       ("DOUBLE", "DECIMAL(5,2)", "CAST('NaN' AS DOUBLE)"),
@@ -100,6 +117,11 @@ class VeloxTableInsertCastSuite extends VeloxWholeStageTransformerSuite {
             sql(s"CREATE TABLE insert_cast_dst (v $to) USING PARQUET")
             sql("INSERT INTO insert_cast_dst VALUES (1)").collect()
             val before = spark.table("insert_cast_dst").collect().toSeq
+            val location = new Path(spark.sessionState.catalog
+              .getTableMetadata(TableIdentifier("insert_cast_dst")).location)
+            val fs = location.getFileSystem(spark.sessionState.newHadoopConf())
+            val beforeFiles = tableFiles(location)
+            assert(beforeFiles.nonEmpty)
             val error = intercept[SparkException] {
               sql("INSERT INTO insert_cast_dst SELECT v FROM insert_cast_src").collect()
             }
@@ -111,6 +133,24 @@ class VeloxTableInsertCastSuite extends VeloxWholeStageTransformerSuite {
                 .exists(message.contains),
               message)
             checkAnswer(spark.table("insert_cast_dst"), before)
+            assert(
+              !fs.exists(new Path(location, "_temporary")),
+              s"Failed append left a staging directory under $location")
+            assert(
+              tableFiles(location) == beforeFiles,
+              s"Failed append changed destination files under $location")
+
+            // A valid append must still work after the aborted task, using a persisted input
+            // column so the same native cast and writer path execute again.
+            sql(s"INSERT OVERWRITE insert_cast_src SELECT CAST(2 AS $from)").collect()
+            val retry = sql("INSERT INTO insert_cast_dst SELECT v FROM insert_cast_src")
+            retry.collect()
+            checkGlutenPlan[ProjectExecTransformer](retry)
+            val expected = sql(s"SELECT CAST(2 AS $to)").collect().toSeq
+            checkAnswer(spark.table("insert_cast_dst"), before ++ expected)
+            assert(
+              !fs.exists(new Path(location, "_temporary")),
+              s"Successful retry left a staging directory under $location")
           }
       }
     }
