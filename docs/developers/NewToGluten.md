@@ -134,8 +134,9 @@ exception is left untouched; failure to throw the fallback is logged.
 A backend can register a `JniExceptionMetadataRegistration` to describe its own
 native errors to Java. The boundary asks the registered providers only when no
 Java exception is pending or carried. Providers must not call JNI; they return
-the backend's name for the function that failed, the error's reason and its
-diagnostic as owned strings. The function name can differ from the name of the
+the backend's name for the function that failed, the error's reason, its
+diagnostic and, if it has one, its Spark error condition (such as
+`DIVIDE_BY_ZERO`) as owned strings. The function name can differ from the name of the
 Spark expression. If a provider throws, the boundary inspects and releases its
 reference to that exception before releasing the registry lock, so destroying a
 registration waits for that. A provider that rethrows an exception it still
