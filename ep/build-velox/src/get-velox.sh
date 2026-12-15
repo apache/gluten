@@ -132,6 +132,13 @@ function prepare_velox_source_code {
     git checkout $TARGET_BUILD_COMMIT
   fi
 
+  # Backport velox-foundation/velox#21205 (30b1b8025fa658cb47f61daa3649a341593b8ef7)
+  # for Spark 4.3 until both pinned IBM tags include the fix.
+  if [[ "$VELOX_REPO" == https://github.com/IBM/velox.git && -n "$TARGET_BUILD_COMMIT" &&
+        ( "$VELOX_BRANCH" == dft-2026_12_07 || "$VELOX_BRANCH" == ibm-2026_12_07 ) ]]; then
+    git apply "$CURRENT_DIR/spark-overlay-int-min.patch"
+  fi
+
   #sync submodules
   git submodule sync --recursive
   git submodule update --init --recursive
