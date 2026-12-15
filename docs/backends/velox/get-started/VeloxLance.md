@@ -16,11 +16,9 @@ Appends can be offloaded too. This is experimental and off by default, see [Writ
 
 ## Requirements
 
-- **lance-spark** 0.8.0 or later on the classpath (the first release with the Arrow C stream
-  export, `LanceArrowStreamScanner`), e.g. `org.lance:lance-spark-bundle-3.5_2.12:0.9.0`. The
-  pinned version is the `lance.version` property in the root `pom.xml`. Native writes need 0.9.0
-  or later, for `LanceBatchWrite.getFragmentWriteSpec()`. Without it, writes stay on lance-spark's
-  writer.
+- **lance-spark** 0.9.0 or later on the classpath, e.g.
+  `org.lance:lance-spark-bundle-3.5_2.12:0.9.0`. The pinned version is the `lance.version` property
+  in the root `pom.xml`.
 - **Arrow:** the native write passes Arrow Java objects from Gluten to lance-spark, so both must
   use the same Arrow version. They do from Spark 3.5 on. On Spark 3.4 lance-spark uses Arrow 14 and
   Gluten Arrow 15, so writes aren't offloaded there.
@@ -125,6 +123,7 @@ Writes Velox can't handle fall back to lance-spark's writer:
 | Large strings or binaries, fixed-size binaries, unsigned integers | Fallback |
 | `void` (`NullType`) columns                                | Fallback |
 | Row-level operations (`UPDATE`, `DELETE`, `MERGE`) and column backfills | Fallback |
+| Any write on Spark 3.4                                     | Fallback |
 
 The fallback is decided at planning time. Each exported batch is also checked against the table's
 Arrow schema, so if Velox exports a type differently, the task fails and names the column instead
