@@ -52,13 +52,16 @@ public class ArrowBufferAllocators {
   }
 
   public static BufferAllocator contextInstance(String name) {
+    return contextManager(name).managed;
+  }
+
+  private static ArrowBufferAllocatorManager contextManager(String name) {
     if (!TaskResources.inSparkTask()) {
       throw new IllegalStateException("This method must be called in a Spark task.");
     }
     String id = "ArrowBufferAllocatorManager:" + name;
     return TaskResources.addResourceIfNotRegistered(
-            id, () -> new ArrowBufferAllocatorManager(name, true))
-        .managed;
+        id, () -> new ArrowBufferAllocatorManager(name));
   }
 
   public static BufferAllocator contextUntrackedInstance() {
@@ -66,9 +69,11 @@ public class ArrowBufferAllocators {
   }
 
   /**
-   * A task allocator that doesn't reserve Spark memory. Use it to import Arrow buffers whose memory
-   * is already reserved by their owner, e.g. buffers exported from a native batch, which stay
-   * allocated from the native memory pool until they are released.
+   * A task allocator that doesn't reserve Spark memory for the foreign buffers it imports. Use it
+   * for buffers whose memory is already reserved by their owner, e.g. buffers exported from a
+   * native batch, which stay allocated from the native memory pool until they are released. Buffers
+   * that Java allocates from it, e.g. the validity buffers and decoded dictionaries that an import
+   * may add, are still reserved, together with those of {@link #contextInstance(String)}.
    *
    * <p>It's a separate root, not a child of {@link #contextInstance(String)}: Arrow repays a buffer
    * through the listener of the allocator that owns it last, so a buffer shared within one tree
@@ -79,13 +84,15 @@ public class ArrowBufferAllocators {
    * so keep them in {@link #contextInstance(String)}.
    */
   public static BufferAllocator contextUntrackedInstance(String name) {
-    if (!TaskResources.inSparkTask()) {
-      throw new IllegalStateException("This method must be called in a Spark task.");
-    }
-    String untrackedName = "Untracked:" + name;
-    String id = "ArrowBufferAllocatorManager:" + untrackedName;
+    // Share the listener, so both allocators fill the same reservation blocks.
+    final AllocationListener listener = contextManager(name).listener;
+    // Not the prefix of contextInstance(name), so no name can make the two return each other.
+    String id = "UntrackedArrowBufferAllocatorManager:" + name;
     return TaskResources.addResourceIfNotRegistered(
-            id, () -> new ArrowBufferAllocatorManager(untrackedName, false))
+            id,
+            () ->
+                new ArrowBufferAllocatorManager(
+                    "Untracked:" + name, listener, new ForeignUntrackedAllocator(listener)))
         .managed;
   }
 
@@ -97,23 +104,34 @@ public class ArrowBufferAllocators {
     private static Logger LOGGER = LoggerFactory.getLogger(ArrowBufferAllocatorManager.class);
     private static final List<BufferAllocator> LEAKED = new Vector<>();
     private final String name;
+    private final AllocationListener listener;
     private final BufferAllocator managed;
 
-    public ArrowBufferAllocatorManager(String name, boolean tracked) {
+    public ArrowBufferAllocatorManager(String name) {
+      this(name, newListener());
+    }
+
+    private ArrowBufferAllocatorManager(String name, AllocationListener listener) {
+      this(name, listener, new RootAllocator(listener, Long.MAX_VALUE));
+    }
+
+    private ArrowBufferAllocatorManager(
+        String name, AllocationListener listener, BufferAllocator managed) {
       this.name = name;
-      final AllocationListener listener;
-      if (!tracked || GlutenConfig.get().memoryUntracked()) {
-        listener = AllocationListener.NOOP;
-      } else {
-        listener =
-            new ManagedAllocationListener(
-                MemoryTargets.throwOnOom(
-                    MemoryTargets.dynamicOffHeapSizingIfEnabled(
-                        MemoryTargets.newConsumer(
-                            "ArrowContextInstance", Spillers.NOOP, Collections.emptyMap()))),
-                TaskResources.getSharedUsage());
+      this.listener = listener;
+      this.managed = managed;
+    }
+
+    private static AllocationListener newListener() {
+      if (GlutenConfig.get().memoryUntracked()) {
+        return AllocationListener.NOOP;
       }
-      this.managed = new RootAllocator(listener, Long.MAX_VALUE);
+      return new ManagedAllocationListener(
+          MemoryTargets.throwOnOom(
+              MemoryTargets.dynamicOffHeapSizingIfEnabled(
+                  MemoryTargets.newConsumer(
+                      "ArrowContextInstance", Spillers.NOOP, Collections.emptyMap()))),
+          TaskResources.getSharedUsage());
     }
 
     private void close() {

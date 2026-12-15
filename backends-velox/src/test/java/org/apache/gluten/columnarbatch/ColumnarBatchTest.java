@@ -20,10 +20,12 @@ import org.apache.gluten.backendsapi.BackendsApiManager;
 import org.apache.gluten.execution.RowToVeloxColumnarExec;
 import org.apache.gluten.memory.SimpleMemoryUsageRecorder;
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
+import org.apache.gluten.memory.arrow.alloc.ForeignUntrackedAllocator;
 import org.apache.gluten.test.VeloxBackendTestBase;
 import org.apache.gluten.utils.ArrowUtil;
 import org.apache.gluten.vectorized.ArrowColumnVectors;
 
+import org.apache.arrow.memory.AllocationListener;
 import org.apache.arrow.memory.ArrowBuf;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.types.pojo.ArrowType;
@@ -49,6 +51,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Spliterator;
 import java.util.Spliterators;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntFunction;
 import java.util.stream.StreamSupport;
 
@@ -392,6 +395,7 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
           // The buffers of the loaded batch are still allocated from (and reserved by) the Velox
           // memory pool, so loading them into the untracked allocator (as operators do for the
           // batches they only read) must not reserve Spark memory for them again.
+          final long beforeUntrackedSource = usage.current();
           final ColumnarBatch untrackedSource = newNativeBigintBatch(numRows);
           final long beforeUntrackedLoad = usage.current();
           final ColumnarBatch untracked =
@@ -409,6 +413,13 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
           Assert.assertTrue(
               "The untracked allocator should hold the imported buffers",
               ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory() >= dataBytes);
+          // They are reserved once, not zero times.
+          final long reservedWhileLoaded = usage.current() - beforeUntrackedSource;
+          Assert.assertTrue(
+              String.format(
+                  "%d bytes of loaded native data only have %d bytes reserved",
+                  dataBytes, reservedWhileLoaded),
+              reservedWhileLoaded >= dataBytes);
           untracked.close();
           Assert.assertEquals(
               0L, ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory());
@@ -454,16 +465,61 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
   }
 
   @Test
-  public void testUntrackedAllocatorDoesNotReserveForJavaAllocations() {
+  public void testUntrackedAllocatorDoesNotAliasTaskAllocator() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final BufferAllocator untracked = ArrowBufferAllocators.contextUntrackedInstance();
+          Assert.assertNotSame(
+              untracked, ArrowBufferAllocators.contextInstance("Untracked:Default"));
+          return null;
+        });
+  }
+
+  @Test
+  public void testUntrackedAllocatorReservesJavaAllocations() {
     TaskResources$.MODULE$.runUnsafe(
         () -> {
           final SimpleMemoryUsageRecorder usage = TaskResources$.MODULE$.getSharedUsage();
           final long before = usage.current();
           final long size = 16L * 1024 * 1024;
           try (ArrowBuf buf = ArrowBufferAllocators.contextUntrackedInstance().buffer(size)) {
-            Assert.assertEquals(before, usage.current());
-            Assert.assertTrue(
-                ArrowBufferAllocators.contextUntrackedInstance().getAllocatedMemory() >= size);
+            Assert.assertTrue(usage.current() - before >= size);
+          }
+          Assert.assertEquals(before, usage.current());
+          return null;
+        });
+  }
+
+  @Test
+  public void testUntrackedLoadReportsOnlyJavaBuffers() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          final int numRows = 4 * 1024 * 1024;
+          final long dataBytes = numRows * 8L;
+          final AtomicLong reported = new AtomicLong();
+          final AllocationListener listener =
+              new AllocationListener() {
+                @Override
+                public void onPreAllocation(long size) {
+                  reported.addAndGet(size);
+                }
+
+                @Override
+                public void onRelease(long size) {
+                  reported.addAndGet(-size);
+                }
+              };
+          try (BufferAllocator allocator = new ForeignUntrackedAllocator(listener)) {
+            final ColumnarBatch loaded =
+                ColumnarBatches.load(allocator, newNativeBigintBatch(numRows));
+            // Velox exports no validity buffer for a column without nulls, so Arrow allocates one.
+            // The wrapped data buffer isn't reported.
+            final long javaBytes = allocator.getAllocatedMemory() - dataBytes;
+            Assert.assertTrue(javaBytes >= numRows / 8);
+            Assert.assertEquals(javaBytes, reported.get());
+            loaded.close();
+            Assert.assertEquals(0L, allocator.getAllocatedMemory());
+            Assert.assertEquals(0L, reported.get());
           }
           return null;
         });
