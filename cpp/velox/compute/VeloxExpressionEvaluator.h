@@ -56,15 +56,21 @@ class VeloxExpressionEvaluator final {
 
   // Accepts CPU VeloxColumnarBatch inputs and binds equivalent schemas by ordinal.
   // Validates nested physical children and logical row bounds, including through wrappers.
-  // Rejects incompatible physical encoding/type combinations.
+  // Rejects incompatible physical encoding/type combinations, FLAT_MAP, SEQUENCE and other unsupported encodings,
+  // including in empty batches and nested materialized children.
   // Loads all logical rows of lazy columns, including wrapped lazy inputs.
   // Keeps lazy values hidden by null or empty parents unloaded, materializing null wrappers when needed.
   // Rejects chained-loader aliases that require rows outside an earlier load.
+  // Lazy result roots are only guaranteed for requested rows; shared non-root backing must be materialized.
+  // Loads independent lazy inputs in deterministic column-traversal order.
+  // Loaders must not eagerly materialize another pending lazy input; such coupling is rejected.
   // Prepare before any expression consumes the batch to preserve lazy values for reuse.
   // Materializes nonempty complex encoded inputs and columns with differing nested names
   // into the expected type, bounding native copies to logical rows at every nested level.
   // Bounds oversized scalar columns, including cross-pool string copies.
-  // Normalizes lazy-backed scalar wrappers without initializing their unselected physical rows.
+  // Initializes caller-owned lazy wrappers after loading, without loading extra physical rows.
+  // Before loading, rejects visible lazy wrappers whose full non-null physical footprint is not selected.
+  // Bound such wrappers to their logical rows first. Hidden lazy descendants remain unloaded.
   // This may flatten encodings. Other columns are shared; empty batches are not copied.
   // Reusing the returned batch avoids repeated loading and normalization, not validation.
   // The caller's logical input values/types are unchanged.
@@ -73,7 +79,8 @@ class VeloxExpressionEvaluator final {
   // Validates and prepares once, retaining ownership of the returned batch in an opaque handle.
   // Call outside benchmark timing and pass the handle to evaluate() to skip preparation.
   // Do not mutate shared input vectors, buffers, schemas, or row counts while reusing the handle.
-  // Reuse with other evaluators requires exactly the same prepared input schema.
+  // Reuse with other evaluators requires exactly the same ordinal column types, including nested field names.
+  // Synthetic top-level field names are not part of handle compatibility.
   // The input/output pool lifetime requirements also apply to the handle.
   PreparedInput prepare(const std::shared_ptr<ColumnarBatch>& input);
 
