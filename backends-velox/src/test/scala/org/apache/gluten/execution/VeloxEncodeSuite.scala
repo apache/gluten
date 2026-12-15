@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.sql.shims.SparkShimLoader
 
-import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.expressions.{Encode, Expression}
 import org.apache.spark.sql.catalyst.expressions.objects.StaticInvoke
 import org.apache.spark.sql.execution.ProjectExec
@@ -72,6 +72,22 @@ class VeloxEncodeSuite extends VeloxWholeStageTransformerSuite {
       }.nonEmpty,
       df.queryExecution.executedPlan.toString
     )
+  }
+
+  test("encode offloads replacement mode and falls back when disabled") {
+    withSQLConf(
+      GlutenConfig.SPARK_LEGACY_CODING_ERROR_ACTION -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      val query = "SELECT encode(concat('\u00e9', CAST(id AS STRING)), 'US-ASCII') FROM range(1)"
+      val native = spark.sql(query)
+      checkAnswer(native, Row(Array[Byte](63, 48)))
+      assertNative(native)
+      withSQLConf(GlutenConfig.NATIVE_ENCODE_ENABLED.key -> "false") {
+        val fallback = spark.sql(query)
+        checkAnswer(fallback, Row(Array[Byte](63, 48)))
+        assertFallback(fallback)
+      }
+    }
   }
 
   test(

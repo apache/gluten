@@ -52,13 +52,24 @@ class VeloxConfigSuite extends AnyFunSuite {
     }
   }
 
-  test("native encode configuration serializes explicit and mixed-case coding-error settings") {
-    for (setting <- Seq("true", "false", "TRUE", "FALSE")) {
+  test("native encode configuration accepts mixed-case and padded coding-error settings") {
+    for (
+      (setting, expected) <- Seq(
+        "true" -> true,
+        "false" -> false,
+        "TRUE" -> true,
+        "FALSE" -> false,
+        " true " -> true,
+        " false " -> false,
+        "\tTrUe\n" -> true,
+        "\nFaLsE\t" -> false)
+    ) {
       val conf = new SQLConf
       conf.setConfString(GlutenConfig.SPARK_LEGACY_CODING_ERROR_ACTION, setting)
       SQLConf.withExistingConf(conf) {
         val nativeConf = GlutenConfig.getNativeSessionConf("velox", conf.getAllConfs)
-        assert(nativeConf(GlutenConfig.SPARK_LEGACY_CODING_ERROR_ACTION) == setting.toLowerCase)
+        assert(nativeConf(GlutenConfig.SPARK_LEGACY_CODING_ERROR_ACTION) == expected.toString)
+        assert(new GlutenConfig(conf).legacyCodingErrorAction == expected)
       }
     }
   }

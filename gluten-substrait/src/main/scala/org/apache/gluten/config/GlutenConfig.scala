@@ -83,6 +83,7 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
       .getConfString(
         SPARK_LEGACY_CODING_ERROR_ACTION,
         SparkShimLoader.getSparkShims.legacyCodingErrorActionDefault.toString)
+      .trim
       .toBoolean
 
   def enableColumnarBatchScan: Boolean = getConf(COLUMNAR_BATCHSCAN_ENABLED)
@@ -644,7 +645,7 @@ object GlutenConfig extends ConfigRegistry {
 
     nativeConfMap.update(
       SPARK_LEGACY_CODING_ERROR_ACTION,
-      nativeConfMap(SPARK_LEGACY_CODING_ERROR_ACTION).toBoolean.toString)
+      nativeConfMap(SPARK_LEGACY_CODING_ERROR_ACTION).trim.toBoolean.toString)
 
     Seq(
       (SPARK_UNSAFE_SORTER_SPILL_READER_BUFFER_SIZE, ByteUnit.BYTE, (v: Long) => v.toString),
