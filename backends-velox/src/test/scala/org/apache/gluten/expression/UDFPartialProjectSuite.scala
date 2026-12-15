@@ -18,6 +18,7 @@ package org.apache.gluten.expression
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, ProjectExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.memory.ArrowAllocatorProbe
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
@@ -73,6 +74,12 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
         x % 2 == 0
     }
     spark.udf.register("fail_if_le_five", failIfLeFive)
+    val probePlusOne = udf {
+      (x: Long) =>
+        ArrowAllocatorProbe.record()
+        x + 1
+    }
+    spark.udf.register("probe_plus_one", probePlusOne)
 
   }
 
@@ -102,6 +109,20 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
     runQueryAndCompare("SELECT sum(plus_one(l_orderkey) + hash(l_orderkey)) from lineitem") {
       checkGlutenPlan[ColumnarPartialProjectExec]
     }
+  }
+
+  test("partial project loads its input into the untracked allocator") {
+    // The loaded input batch is only read by the UDF and closed by the operator, so its buffers,
+    // which the native batch keeps reserved, must not be reserved in Spark again (GLUTEN-13381).
+    ArrowAllocatorProbe.reset()
+    val df = sql("SELECT probe_plus_one(l_orderkey), l_partkey FROM lineitem")
+    checkGlutenPlan[ColumnarPartialProjectExec](df)
+    val expected = sql("SELECT l_orderkey + 1, l_partkey FROM lineitem").collect()
+    checkAnswer(df, expected)
+    assert(ArrowAllocatorProbe.calls() > 0)
+    assert(
+      ArrowAllocatorProbe.maxUntrackedBytes() > 0,
+      "The UDF input should be loaded into the untracked allocator")
   }
 
   test("record partial project rejection reason") {

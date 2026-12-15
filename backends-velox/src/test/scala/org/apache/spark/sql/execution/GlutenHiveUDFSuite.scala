@@ -19,8 +19,9 @@ package org.apache.spark.sql.execution
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialGenerateExec, ColumnarPartialProjectExec, GlutenQueryComparisonTest}
 import org.apache.gluten.expression.UDFMappings
+import org.apache.gluten.memory.ArrowAllocatorProbe
 import org.apache.gluten.udf.{CustomerUDF, DuplicateArray}
-import org.apache.gluten.udtf.{ConditionalOutputUDTF, CustomerUDTF, NoInputUDTF, SimpleUDTF}
+import org.apache.gluten.udtf.{AllocatorProbeUDTF, ConditionalOutputUDTF, CustomerUDTF, NoInputUDTF, SimpleUDTF}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.internal.config
@@ -188,6 +189,23 @@ class GlutenHiveUDFSuite extends GlutenQueryComparisonTest with SQLTestUtils {
           " simpleUDTF(l_orderkey) as col0") {
         checkOperatorMatch[ColumnarPartialGenerateExec]
       }
+    }
+  }
+
+  test("partial generate loads its input into the untracked allocator") {
+    // The loaded input batch is only read by the UDTF and closed by the operator, so its buffers,
+    // which the native batch keeps reserved, must not be reserved in Spark again (GLUTEN-13381).
+    withTempFunction("probeUDTF") {
+      sql(s"CREATE TEMPORARY FUNCTION probeUDTF AS '${classOf[AllocatorProbeUDTF].getName}'")
+      ArrowAllocatorProbe.reset()
+      val df =
+        sql("select l_partkey, col0 from lineitem lateral view probeUDTF(l_orderkey) as col0")
+      checkOperatorMatch[ColumnarPartialGenerateExec](df)
+      checkAnswer(df, sql("select l_partkey, l_orderkey from lineitem").collect())
+      assert(ArrowAllocatorProbe.calls() > 0)
+      assert(
+        ArrowAllocatorProbe.maxUntrackedBytes() > 0,
+        "The UDTF input should be loaded into the untracked allocator")
     }
   }
 
