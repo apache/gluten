@@ -146,6 +146,8 @@ are (see `spark.gluten.sql.columnar.maxBatchSize`).
 | --- | --- | --- |
 | spark.gluten.sql.columnar.lance.enableNativeRead | true | Enable offloading Lance scans to the native backend. When disabled, Lance scans fall back to vanilla Spark while scans of other formats stay offloaded. |
 | spark.gluten.sql.columnar.lance.enableNativeWrite | false | Experimental. Enable offloading Lance writes to the native backend. When disabled, Lance writes fall back to lance-spark's writer. Note the Velox backend additionally requires `spark.gluten.sql.enable.enhancedFeatures` and `spark.gluten.sql.columnar.appendData` to be enabled. |
+| spark.gluten.sql.columnar.lance.writeQueueCapacity | 4 | How many exported batches each task can queue for Lance in a native write, so Lance encodes while the task exports the next one. Queued batches are native memory and count against the task. |
+| spark.gluten.sql.columnar.lance.writeStopTimeout | 5m | How long a native write waits for Lance to stop when its task is stopped, and for Lance to release the task's batches when the write fails. Each wait has this limit. See [Limitations](#limitations). |
 
 ## Limitations
 
@@ -165,9 +167,10 @@ are (see `spark.gluten.sql.columnar.maxBatchSize`).
   store: the part being filled and up to 10 in flight (`LANCE_UPLOAD_CONCURRENCY`), 5 MiB each. So
   8 tasks writing 20 columns to S3 can use about 8 × (20 × 8 + 55) MiB, or 1.7 GiB.
 - If a task is stopped while Lance is blocked, for example retrying an object store request, it
-  waits up to 5 minutes for Lance to stop. If Lance is still running after that, the task logs an
-  error and ends without freeing the batches Lance holds, because Lance may still be reading them.
-  That can abort the executor.
+  waits up to `spark.gluten.sql.columnar.lance.writeStopTimeout` (5 minutes by default) for Lance
+  to stop. If Lance is still running after that, the task logs an error and ends without freeing
+  the batches Lance holds, because Lance may still be reading them. That can abort the executor.
 - When a write fails inside Lance, for example on an upload error, Lance can still be encoding the
-  task's last batch on its own threads for a moment. The task waits up to 5 minutes for Lance to
-  let go of it, and if Lance doesn't, logs an error and ends the same way.
+  task's last batch on its own threads for a moment. The task waits up to the same
+  `writeStopTimeout` for Lance to let go of it, and if Lance doesn't, logs an error and ends the
+  same way.
