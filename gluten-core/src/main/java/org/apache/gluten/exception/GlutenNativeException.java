@@ -20,8 +20,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * A native error that its backend described at the JNI boundary. The message is the native
- * diagnostic. Java code can use the function name and reason to raise a more specific exception,
- * keeping this one as the cause.
+ * diagnostic. Java code can use the function name, reason and error condition to raise a more
+ * specific exception, keeping this one as the cause.
  *
  * <p>Native code accesses this class and calls its private byte-array constructor over JNI. The JNI
  * boundary in {@code cpp/core/jni/JniError.cc} looks them up when the library loads, so renaming or
@@ -30,16 +30,24 @@ import java.nio.charset.StandardCharsets;
 public final class GlutenNativeException extends GlutenException {
   private final String functionName;
   private final String reason;
+  private final String errorCondition;
 
   public GlutenNativeException(String functionName, String reason, String diagnostic) {
+    this(functionName, reason, diagnostic, "");
+  }
+
+  public GlutenNativeException(
+      String functionName, String reason, String diagnostic, String errorCondition) {
     super(diagnostic);
     this.functionName = functionName;
     this.reason = reason;
+    this.errorCondition = errorCondition;
   }
 
   // Called by the JNI boundary with UTF-8 bytes; NewStringUTF would need modified UTF-8.
-  private GlutenNativeException(byte[] functionName, byte[] reason, byte[] diagnostic) {
-    this(utf8(functionName), utf8(reason), utf8(diagnostic));
+  private GlutenNativeException(
+      byte[] functionName, byte[] reason, byte[] diagnostic, byte[] errorCondition) {
+    this(utf8(functionName), utf8(reason), utf8(diagnostic), utf8(errorCondition));
   }
 
   private static String utf8(byte[] bytes) {
@@ -57,5 +65,13 @@ public final class GlutenNativeException extends GlutenException {
   /** The native error message without its native context. */
   public String getReason() {
     return reason;
+  }
+
+  /**
+   * The Spark error condition of the error, such as {@code DIVIDE_BY_ZERO}, or an empty string if
+   * it has none.
+   */
+  public String getErrorCondition() {
+    return errorCondition;
   }
 }
