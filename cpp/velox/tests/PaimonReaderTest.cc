@@ -17,10 +17,12 @@
 
 #include "compute/paimon/PaimonArrow.h"
 #include "compute/paimon/PaimonFileSystem.h"
+#include "compute/paimon/PaimonMemoryPool.h"
 #include "compute/paimon/PaimonPredicate.h"
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <thread>
 #include "paimon/data/timestamp.h"
 #include "paimon/predicate/leaf_predicate.h"
 #include "paimon/predicate/predicate_builder.h"
@@ -34,6 +36,58 @@
 namespace gluten {
 namespace {
 using namespace facebook::velox;
+
+TEST(PaimonReaderTest, restoresWorkerAllocationFailureOnReaderThread) {
+  memory::MemoryManager manager;
+  constexpr int64_t kCapacity = 8 << 20;
+  auto root = manager.addRootPool("paimon-worker", kCapacity);
+  auto leaf = root->addLeafChild("reader");
+  PaimonMemoryPool pool(leaf);
+  try {
+    auto result = pool.call([&]() -> ::paimon::Result<::paimon::BatchReader::ReadBatchWithBitmap> {
+      // Arrow catches only bad_alloc on its worker and returns an error to the reader.
+      std::thread worker([&] { EXPECT_THROW(pool.Malloc(kCapacity + 1, 64), std::bad_alloc); });
+      worker.join();
+      return ::paimon::Status::OutOfMemory("Parquet read failed");
+    });
+    FAIL() << "Expected the original Velox memory limit error, got " << result.status().ToString();
+  } catch (const VeloxRuntimeError& error) {
+    EXPECT_EQ(error.errorCode(), error_code::kMemCapExceeded);
+    EXPECT_TRUE(error.isRetriable());
+    EXPECT_NE(error.message().find("Exceeded memory pool capacity"), std::string::npos);
+  }
+  EXPECT_EQ(leaf->usedBytes(), 0);
+  EXPECT_EQ(leaf->reservedBytes(), 0);
+}
+
+TEST(PaimonReaderTest, failedReallocationRetainsOriginalBufferAndAccounting) {
+  memory::MemoryManager manager;
+  constexpr int64_t kCapacity = 8 << 20;
+  auto root = manager.addRootPool("paimon-realloc", kCapacity);
+  auto leaf = root->addLeafChild("reader");
+  PaimonMemoryPool pool(leaf);
+  auto* buffer = static_cast<char*>(pool.Malloc(64, 64));
+  buffer[0] = 42;
+  ASSERT_THROW(
+      (void)pool.call([&] {
+        pool.Realloc(buffer, 64, kCapacity + 1, 64);
+        return ::paimon::Status::OK();
+      }),
+      VeloxRuntimeError);
+  EXPECT_EQ(buffer[0], 42);
+  EXPECT_EQ(pool.CurrentUsage(), 64);
+  EXPECT_EQ(leaf->usedBytes(), 64);
+  pool.Free(buffer, 64);
+  EXPECT_EQ(leaf->usedBytes(), 0);
+  EXPECT_EQ(leaf->reservedBytes(), 0);
+}
+
+TEST(PaimonReaderTest, preservesSdkFailuresWithoutVeloxAllocationError) {
+  memory::MemoryManager manager;
+  PaimonMemoryPool pool(manager.addLeafPool("paimon-sdk-error"));
+  EXPECT_TRUE(pool.call([] { return ::paimon::Status::Invalid("unsupported predicate"); }).IsInvalid());
+  EXPECT_THROW((void)pool.call([]() -> ::paimon::Status { throw std::bad_alloc(); }), std::bad_alloc);
+}
 
 PaimonScanSpec::ReadField* addField(PaimonScanSpec& spec, const std::string& name, const std::string& type) {
   auto* field = spec.add_read_fields();
