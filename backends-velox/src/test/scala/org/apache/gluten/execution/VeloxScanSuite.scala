@@ -117,25 +117,33 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
-  test("V2 Parquet scan keeps NaN above a finite footer maximum with pushdown disabled") {
-    withSQLConf(
-      SQLConf.USE_V1_SOURCE_LIST.key -> "",
-      SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> "false",
-      SQLConf.ANSI_ENABLED.key -> "false") {
-      // PyArrow wrote [1.0, 2.0, 3.0, NaN] but excluded NaN from the row group's bounds.
-      val path =
-        new Path(getClass.getResource("/datasource/parquet/nan-excluded-max.parquet").toURI)
-      val input = HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf())
-      Arm.withResource(ParquetFileReader.open(input)) {
-        reader =>
-          val blocks = reader.getFooter.getBlocks
-          assert(blocks.size() == 1)
-          assert(blocks.get(0).getColumns.get(0).getStatistics.genericGetMax == Double.box(3.0))
-      }
+  for ((version, v1Sources) <- Seq("V1" -> "parquet", "V2" -> "")) {
+    test(s"$version Parquet scan keeps NaN above a finite footer maximum with pushdown disabled") {
+      withSQLConf(
+        SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+        SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> "false",
+        // Avoid Gluten's whole-plan ANSI fallback so Spark 4 also exercises the native scan.
+        SQLConf.ANSI_ENABLED.key -> "false"
+      ) {
+        // PyArrow wrote [1.0, 2.0, 3.0, NaN] but excluded NaN from the row group's bounds.
+        val path =
+          new Path(getClass.getResource("/datasource/parquet/nan-excluded-max.parquet").toURI)
+        val input = HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf())
+        Arm.withResource(ParquetFileReader.open(input)) {
+          reader =>
+            val blocks = reader.getFooter.getBlocks
+            assert(blocks.size() == 1)
+            assert(blocks.get(0).getColumns.get(0).getStatistics.genericGetMax == Double.box(3.0))
+        }
 
-      val df = spark.read.parquet(path.toString).where("c >= 100.0")
-      checkGlutenPlan[BatchScanExecTransformer](df)
-      checkAnswer(df, Seq(Row(Double.NaN)))
+        val df = spark.read.parquet(path.toString).where("c >= 100.0")
+        if (v1Sources.nonEmpty) {
+          checkGlutenPlan[FileSourceScanExecTransformer](df)
+        } else {
+          checkGlutenPlan[BatchScanExecTransformer](df)
+        }
+        checkAnswer(df, Seq(Row(Double.NaN)))
+      }
     }
   }
 
