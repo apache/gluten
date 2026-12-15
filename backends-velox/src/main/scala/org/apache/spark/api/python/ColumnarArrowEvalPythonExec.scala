@@ -464,8 +464,8 @@ case class ColumnarArrowEvalPythonExec(
             inputCbCache.add(inputCb)
             numInputRows += inputCb.numRows
             // Only load the columns the UDFs read. The Python runner closes them once written to
-            // the worker, so they can be untracked: their buffers stay reserved by the native
-            // batch.
+            // the worker, so their native buffers can be untracked: they stay reserved by the
+            // native batch. Buffers the import allocates in Java are reserved.
             if (udfInputIndices.isEmpty) {
               new ColumnarBatch(Array.empty[ColumnVector], inputCb.numRows)
             } else {
