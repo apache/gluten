@@ -27,6 +27,7 @@ class GlutenLanceConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
   def enableNativeWrite: Boolean = getConf(ENABLE_NATIVE_WRITE)
   def writeQueueCapacity: Int = getConf(WRITE_QUEUE_CAPACITY)
   def writeStopTimeoutMs: Long = getConf(WRITE_STOP_TIMEOUT)
+  def writePollIntervalMs: Long = getConf(WRITE_POLL_INTERVAL)
 }
 
 object GlutenLanceConfig extends ConfigRegistry {
@@ -71,4 +72,13 @@ object GlutenLanceConfig extends ConfigRegistry {
       .timeConf(TimeUnit.MILLISECONDS)
       .checkValue(_ > 0, "must be positive")
       .createWithDefaultString("5m")
+
+  val WRITE_POLL_INTERVAL: ConfigEntry[Long] =
+    buildConf("spark.gluten.sql.columnar.lance.writePollInterval")
+      .doc("How often a native Lance write checks on Lance while it waits for it: whether Lance" +
+        " failed, while the task waits on a full queue, and whether Lance let go of the task's" +
+        " batches, after a failed write.")
+      .timeConf(TimeUnit.MILLISECONDS)
+      .checkValue(_ > 0, "must be positive")
+      .createWithDefaultString("100ms")
 }

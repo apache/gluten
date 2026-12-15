@@ -30,7 +30,9 @@ trait VeloxLanceWriteExec extends LanceWriteExec {
       lanceBatchWrite.getFragmentWriteSpec,
       lanceBatchWrite.getCommitSchema.toJson,
       conf.writeQueueCapacity,
-      conf.writeStopTimeoutMs)
+      conf.writeStopTimeoutMs,
+      conf.writePollIntervalMs
+    )
   }
 
   override protected def unsupportedColumn: Option[String] =
