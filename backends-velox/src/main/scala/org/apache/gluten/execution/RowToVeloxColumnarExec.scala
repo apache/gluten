@@ -202,7 +202,7 @@ object RowToVeloxColumnarExec {
                 // just enough space to add the current row.
                 offset + sizeInBytes
               } else {
-                Math.min((offset + sizeInBytes * 2), columnBatchBytes)
+                Math.min((offset + sizeInBytes) * 2, columnBatchBytes)
               }
               val tmpBuf = arrowAllocator.buffer(bufSize)
               tmpBuf.setBytes(0, arrowBuf, 0, offset)
