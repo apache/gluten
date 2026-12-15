@@ -124,8 +124,16 @@ BINS=(apache-gluten-"${VERSION}"-bin-spark-*.tar.gz)
 shopt -u nullglob
 
 [[ -f "$SRC" ]] && pass "source tarball $SRC" || fail "missing $SRC"
-[[ ${#BINS[@]} -gt 0 ]] && pass "${#BINS[@]} binary tarballs: $(printf '%s ' "${BINS[@]}" | sed -E "s/apache-gluten-${VERSION}-bin-//g; s/\.tar\.gz//g")" \
-  || fail "no apache-gluten-${VERSION}-bin-spark-*.tar.gz"
+EXPECTED_BINS=(
+  "apache-gluten-${VERSION}-bin-spark-3.4.tar.gz"
+  "apache-gluten-${VERSION}-bin-spark-3.5.tar.gz"
+  "apache-gluten-${VERSION}-bin-spark-4.0.tar.gz"
+  "apache-gluten-${VERSION}-bin-spark-4.1.tar.gz"
+  "apache-gluten-${VERSION}-bin-spark-4.2.tar.gz"
+)
+for expected in "${EXPECTED_BINS[@]}"; do
+  [[ -f "$expected" ]] && pass "$expected" || fail "missing $expected"
+done
 for t in "${TARBALLS[@]}"; do
   [[ "$t" == "$SRC" || "$t" == apache-gluten-"${VERSION}"-bin-spark-*.tar.gz ]] || warn "unexpected tarball: $t"
   [[ "$t" == *-rc* ]] && fail "file name carries an rc suffix: $t"
