@@ -115,11 +115,11 @@ class GlutenExpressionMappingSuite
     }
   }
 
-  test("GLUTEN-7213: Check fallback reason with CheckOverflowInTableInsert") {
+  test("GLUTEN-7213: unsupported table-insert casts retain their fallback reason") {
     withTable("t1", "t2") {
-      sql("create table t1 (a float) using parquet")
-      sql("insert into t1 values(1.1)")
-      sql("create table t2 (b decimal(10,4)) using parquet")
+      sql("create table t1 (a array<bigint>) using parquet")
+      sql("insert into t1 values(array(1L))")
+      sql("create table t2 (b array<int>) using parquet")
 
       val msg =
         "CheckOverflowInTableInsert is used in ANSI mode, but Gluten does not support ANSI mode."

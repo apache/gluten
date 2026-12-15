@@ -20,6 +20,15 @@ Except the unsupported operators, functions, file formats, data sources listed i
 Gluten currently doesn't support ANSI mode. If ANSI is enabled, Spark plan's execution will always fall back to vanilla Spark.
 We now have a issue tracker on ANSI support progress. Please check [issue-10134](https://github.com/apache/gluten/issues/10134).
 
+#### ANSI table inserts
+With `spark.sql.storeAssignmentPolicy=ANSI`, Spark can require an ANSI cast even when
+`spark.sql.ansi.enabled=false`. Velox offloads `CheckOverflowInTableInsert` for scalar
+numeric inputs cast to integral or decimal types, preserving the cast's ANSI mode.
+Overflow fails the write, but the native exception does not reproduce Spark's
+`CAST_OVERFLOW_IN_TABLE_INSERT` error class or its destination-column context.
+Complex-type casts and other unsupported wrapper shapes still fall back to Spark.
+The existing whole-plan ANSI fallback policy is unchanged.
+
 #### Case Sensitive mode
 Gluten only supports spark default case-insensitive mode. If case-sensitive mode is enabled, user may get incorrect result.
 

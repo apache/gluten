@@ -1488,6 +1488,26 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       expr: Expression,
       attributeSeq: Seq[Attribute]): Option[ExpressionTransformer] = {
     expr match {
+      case insert: CheckOverflowInTableInsert =>
+        insert.child match {
+          case cast: Cast
+              if ExpressionUtils.withAnsiEvalMode(cast) &&
+                cast.child.dataType.isInstanceOf[NumericType] &&
+                (Set[DataType](
+                  ByteType,
+                  ShortType,
+                  IntegerType,
+                  LongType).contains(cast.dataType) ||
+                  cast.dataType.isInstanceOf[DecimalType]) =>
+            // These scalar pairs have checked ANSI casts in Velox. Preserve the cast's own
+            // evaluation mode even when session ANSI is off. Native overflow errors do not
+            // carry Spark's table-insert error class or destination-column context.
+            Some(ChildTransformer(
+              substraitExprName,
+              ExpressionConverter.replaceWithExpressionTransformer(cast, attributeSeq),
+              insert))
+          case _ => None
+        }
       case SparkRightShape(str, len, original) =>
         // `substraitExprName` is the outer `if`. If any function in Spark's replacement or in the
         // converted expression is blacklisted, keep Spark's replacement, which Gluten converts or
