@@ -240,7 +240,8 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
   test("the write node passes the write configs to its writer factory") {
     withSQLConf(
       GlutenLanceConfig.WRITE_QUEUE_CAPACITY.key -> "1",
-      GlutenLanceConfig.WRITE_STOP_TIMEOUT.key -> "7s") {
+      GlutenLanceConfig.WRITE_STOP_TIMEOUT.key -> "7s",
+      GlutenLanceConfig.WRITE_POLL_INTERVAL.key -> "50ms") {
       withLanceTable(rows(0, 10)) {
         uri =>
           val plans = executedPlans {
@@ -257,7 +258,9 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
             .getMethod("createBatchWriterFactory", classOf[StructType])
             .invoke(node, node.query.schema)
             .asInstanceOf[LanceColumnarBatchDataWriterFactory]
-          assert(factory.queueCapacity == 1 && factory.stopTimeoutMs == 7000, factory)
+          assert(factory.queueCapacity == 1, factory)
+          assert(factory.stopTimeoutMs == 7000, factory)
+          assert(factory.pollIntervalMs == 50, factory)
           checkAnswer(read(uri), rows(0, 8010))
       }
     }

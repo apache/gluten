@@ -147,6 +147,7 @@ are (see `spark.gluten.sql.columnar.maxBatchSize`).
 | spark.gluten.sql.columnar.lance.enableNativeWrite | false | Experimental. Enable offloading Lance writes to the native backend. When disabled, Lance writes fall back to lance-spark's writer. Note the Velox backend additionally requires `spark.gluten.sql.enable.enhancedFeatures` and `spark.gluten.sql.columnar.appendData` to be enabled. |
 | spark.gluten.sql.columnar.lance.writeQueueCapacity | 4 | How many exported batches each task can queue for Lance in a native write, so Lance encodes while the task exports the next one. Queued batches are native memory and count against the task. |
 | spark.gluten.sql.columnar.lance.writeStopTimeout | 5m | How long a native write waits for Lance to stop when its task is stopped, and for Lance to release the task's batches when the write fails. Each wait has this limit. See [Limitations](#limitations). |
+| spark.gluten.sql.columnar.lance.writePollInterval | 100ms | How often a native write checks on Lance while it waits for it: whether Lance failed, while the task waits on a full queue, and whether Lance let go of the task's batches, after a failed write. |
 
 ## Limitations
 

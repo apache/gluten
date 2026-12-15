@@ -28,7 +28,8 @@ case class LanceColumnarBatchDataWriterFactory(
     spec: FragmentWriteSpec,
     commitSchemaJson: String,
     queueCapacity: Int,
-    stopTimeoutMs: Long)
+    stopTimeoutMs: Long,
+    pollIntervalMs: Long)
   extends ColumnarBatchDataWriterFactory {
   override def createWriter(partitionId: Int, taskId: Long): DataWriter[ColumnarBatch] = {
     // lance-spark's writer factory does this too.
@@ -37,6 +38,7 @@ case class LanceColumnarBatchDataWriterFactory(
       spec,
       Schema.fromJSON(commitSchemaJson),
       queueCapacity,
-      stopTimeoutMs)
+      stopTimeoutMs,
+      pollIntervalMs)
   }
 }

@@ -48,7 +48,8 @@ class LanceColumnarBatchDataWriter(
     spec: FragmentWriteSpec,
     commitSchema: Schema,
     queueCapacity: Int,
-    stopTimeoutMs: Long)
+    stopTimeoutMs: Long,
+    pollIntervalMs: Long)
   extends DataWriter[ColumnarBatch] {
   import LanceColumnarBatchDataWriter._
 
@@ -57,7 +58,9 @@ class LanceColumnarBatchDataWriter(
     commitSchema,
     ArrowBufferAllocators.contextInstance(classOf[LanceColumnarBatchDataWriter].getSimpleName),
     queueCapacity,
-    stopTimeoutMs)
+    stopTimeoutMs,
+    pollIntervalMs
+  )
   // Lance frees the exported batches on its own threads, so their Arrow structs come from the
   // fragment writer's allocator, which doesn't reserve task memory.
   private def allocator = fragmentWriter.lanceAllocator

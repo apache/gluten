@@ -30,7 +30,7 @@ import org.lance.spark.utils.BlobUtils
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.IOException
-import java.util.{List => JList}
+import java.util.{Collections, List => JList}
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch}
 
 import scala.collection.JavaConverters._
@@ -45,9 +45,10 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
 
   private def schema(fields: Field*): Schema = new Schema(fields.asJava)
 
-  // The defaults of writeQueueCapacity and writeStopTimeout.
+  // The defaults of writeQueueCapacity, writeStopTimeout and writePollInterval.
   private val queueCapacity = 4
   private val stopTimeoutMs = 5 * 60 * 1000L
+  private val pollIntervalMs = 100L
 
   private def mismatch(expected: Schema, exported: Schema): Option[String] =
     LanceColumnarBatchDataWriter.layoutMismatch(expected, exported)
@@ -75,13 +76,15 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
   private class FailedWrite(
       allocator: BufferAllocator,
       lance: BufferAllocator,
-      stopTimeoutMs: Long = stopTimeoutMs)
+      stopTimeoutMs: Long = stopTimeoutMs,
+      pollIntervalMs: Long = pollIntervalMs)
     extends LanceFragmentWriter(
       null,
       schema(field("i", int32)),
       allocator,
       queueCapacity,
-      stopTimeoutMs) {
+      stopTimeoutMs,
+      pollIntervalMs) {
     @volatile var held: ValueVector = _
 
     override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
@@ -134,7 +137,9 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     val source = new RootAllocator()
     val allocator = new RootAllocator()
     val lance = new RootAllocator()
-    val writer = new FailedWrite(allocator, lance, stopTimeoutMs = 200)
+    // A poll interval longer than the timeout doesn't stretch the wait.
+    val writer =
+      new FailedWrite(allocator, lance, stopTimeoutMs = 200, pollIntervalMs = 60 * 1000L)
     writer.ensureRunning()
     writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 1000, source)))
     intercept[IOException](writer.finish())
@@ -150,6 +155,90 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     Seq(lance, allocator, source).foreach(_.close())
   }
 
+  /** Waits up to 10 s for `thread` to be in a timed wait or sleep inside `method`. */
+  private def awaitTimedWait(thread: => Thread, method: String): Boolean = {
+    val deadlineNs = System.nanoTime() + 10L * 1000 * 1000 * 1000
+    def waiting: Boolean = {
+      val t = thread
+      t != null && t.getState == Thread.State.TIMED_WAITING &&
+      t.getStackTrace.exists(_.getMethodName.contains(method))
+    }
+    while (!waiting && System.nanoTime() < deadlineNs) {
+      Thread.sleep(10)
+    }
+    waiting
+  }
+
+  test("close rechecks a failed write every writePollInterval") {
+    val source = new RootAllocator()
+    val allocator = new RootAllocator()
+    val lance = new RootAllocator()
+    val writer = new FailedWrite(allocator, lance, pollIntervalMs = 2000)
+    writer.ensureRunning()
+    writer.write(new LanceFragmentWriter.ExportedBatch(exportInts(source, 1000, source)))
+    intercept[IOException](writer.finish())
+    // Lance lets go of the batch once close() is waiting, but close() only sees that at its next
+    // check.
+    val closing = Thread.currentThread()
+    val releasing = new Thread(
+      () => {
+        awaitTimedWait(closing, "awaitLanceRelease")
+        writer.held.close()
+      })
+    releasing.setDaemon(true)
+    releasing.start()
+    val startNs = System.nanoTime()
+    writer.close()
+    val waitedMs = (System.nanoTime() - startNs) / 1000000
+    assert(waitedMs >= 2000 && waitedMs < 10000, waitedMs)
+    releasing.join()
+    assert(source.getAllocatedMemory == 0)
+    assert(allocator.getAllocatedMemory == 0)
+    Seq(lance, allocator, source).foreach(_.close())
+  }
+
+  /** Reads the stream like Lance until it ends or fails. */
+  private class ReadingWrite(
+      allocator: BufferAllocator,
+      lance: BufferAllocator,
+      pollIntervalMs: Long)
+    extends LanceFragmentWriter(
+      null,
+      schema(field("i", int32)),
+      allocator,
+      queueCapacity,
+      stopTimeoutMs,
+      pollIntervalMs) {
+    @volatile var lanceThread: Thread = _
+
+    override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
+      lanceThread = Thread.currentThread()
+      val reader = Data.importArrayStream(lance, ArrowArrayStream.wrap(stream.memoryAddress()))
+      try {
+        while (reader.loadNextBatch()) {}
+      } finally {
+        reader.close()
+      }
+      Collections.emptyList()
+    }
+  }
+
+  test("stop wakes Lance while it waits for the next batch") {
+    val allocator = new RootAllocator()
+    val lance = new RootAllocator()
+    val writer = new ReadingWrite(allocator, lance, pollIntervalMs = 60 * 1000L)
+    writer.ensureRunning()
+    assert(awaitTimedWait(writer.lanceThread, "poll"), "Lance never waited for a batch")
+    val startNs = System.nanoTime()
+    writer.stop()
+    val waitedMs = (System.nanoTime() - startNs) / 1000000
+    // Lance stops now, not at its next check a minute later.
+    assert(waitedMs < 10000, waitedMs)
+    writer.close()
+    assert(allocator.getAllocatedMemory == 0)
+    Seq(lance, allocator).foreach(_.close())
+  }
+
   /** Lance stalls without reading the stream until `resume` is counted down, then fails. */
   private class StalledWrite(
       allocator: BufferAllocator,
@@ -160,7 +249,8 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
       schema(field("i", int32)),
       allocator,
       queueCapacity,
-      stopTimeoutMs) {
+      stopTimeoutMs,
+      pollIntervalMs) {
     val resume = new CountDownLatch(1)
 
     override protected def writeFragments(stream: ArrowArrayStream): JList[FragmentMetadata] = {
@@ -224,11 +314,17 @@ class LanceColumnarBatchDataWriterSuite extends AnyFunSuite {
     val conf = new SQLConf
     assert(new GlutenLanceConfig(conf).writeQueueCapacity == queueCapacity)
     assert(new GlutenLanceConfig(conf).writeStopTimeoutMs == stopTimeoutMs)
+    assert(new GlutenLanceConfig(conf).writePollIntervalMs == pollIntervalMs)
     conf.setConfString(GlutenLanceConfig.WRITE_QUEUE_CAPACITY.key, "16")
     conf.setConfString(GlutenLanceConfig.WRITE_STOP_TIMEOUT.key, "30s")
+    conf.setConfString(GlutenLanceConfig.WRITE_POLL_INTERVAL.key, "50ms")
     assert(new GlutenLanceConfig(conf).writeQueueCapacity == 16)
     assert(new GlutenLanceConfig(conf).writeStopTimeoutMs == 30000)
-    Seq(GlutenLanceConfig.WRITE_QUEUE_CAPACITY, GlutenLanceConfig.WRITE_STOP_TIMEOUT).foreach {
+    assert(new GlutenLanceConfig(conf).writePollIntervalMs == 50)
+    Seq(
+      GlutenLanceConfig.WRITE_QUEUE_CAPACITY,
+      GlutenLanceConfig.WRITE_STOP_TIMEOUT,
+      GlutenLanceConfig.WRITE_POLL_INTERVAL).foreach {
       entry => intercept[IllegalArgumentException](conf.setConfString(entry.key, "0"))
     }
   }

@@ -51,7 +51,8 @@ private[write] class LanceFragmentWriter(
     commitSchema: Schema,
     taskAllocator: BufferAllocator,
     queueCapacity: Int,
-    stopTimeoutMs: Long)
+    stopTimeoutMs: Long,
+    pollIntervalMs: Long)
   extends Logging {
   import LanceFragmentWriter._
 
@@ -105,6 +106,8 @@ private[write] class LanceFragmentWriter(
     if (!stopRequested) {
       stopRequested = true
       drain()
+      // Wakes Lance if it is waiting for a batch, so it doesn't stop only at its next check.
+      queue.offer(Stop)
       if (started) {
         Uninterruptibles.joinUninterruptibly(thread, stopTimeoutMs, TimeUnit.MILLISECONDS)
         if (thread.isAlive) {
@@ -149,9 +152,14 @@ private[write] class LanceFragmentWriter(
     // Elapsed time rather than a deadline, which a very large timeout would overflow.
     val startNs = System.nanoTime()
     val timeoutNs = TimeUnit.MILLISECONDS.toNanos(stopTimeoutMs)
-    while (held > 0 && System.nanoTime() - startNs < timeoutNs) {
-      // A killed task is still interrupted here, as in stop().
-      Uninterruptibles.sleepUninterruptibly(PollIntervalMs, TimeUnit.MILLISECONDS)
+    val pollNs = TimeUnit.MILLISECONDS.toNanos(pollIntervalMs)
+    var waitedNs = 0L
+    while (held > 0 && waitedNs < timeoutNs) {
+      // A killed task is still interrupted here, as in stop(). Never sleeps past the timeout.
+      Uninterruptibles.sleepUninterruptibly(
+        math.min(pollNs, timeoutNs - waitedNs),
+        TimeUnit.NANOSECONDS)
+      waitedNs = System.nanoTime() - startNs
     }
     val left = held
     if (left > 0) {
@@ -192,7 +200,7 @@ private[write] class LanceFragmentWriter(
   /** Fails fast if Lance has died, instead of blocking on a full queue. */
   private def enqueue(item: Item): Unit = {
     try {
-      while (!queue.offer(item, PollIntervalMs, TimeUnit.MILLISECONDS)) {
+      while (!queue.offer(item, pollIntervalMs, TimeUnit.MILLISECONDS)) {
         checkWriter()
       }
     } catch {
@@ -242,13 +250,15 @@ private[write] class LanceFragmentWriter(
         if (stopRequested) {
           throw new IOException("Lance write aborted")
         }
-        item = queue.poll(PollIntervalMs, TimeUnit.MILLISECONDS)
+        item = queue.poll(pollIntervalMs, TimeUnit.MILLISECONDS)
       }
       queueWaitNs.addAndGet(System.nanoTime() - waitStartNs)
       item match {
         case End =>
           streamEnded = true
           false
+        case Stop =>
+          throw new IOException("Lance write aborted")
         case batch: ExportedBatch =>
           batch.importInto(lanceAllocator, getVectorSchemaRoot)
           LanceNullSlots.zero(getVectorSchemaRoot, lanceAllocator)
@@ -263,9 +273,6 @@ private[write] class LanceFragmentWriter(
 }
 
 private[write] object LanceFragmentWriter {
-  // How often a waiting thread rechecks whether Lance failed, was stopped or released a batch.
-  private val PollIntervalMs = 100L
-
   sealed trait Item {
     def close(): Unit = {}
   }
@@ -296,4 +303,7 @@ private[write] object LanceFragmentWriter {
   }
 
   case object End extends Item
+
+  /** Put on the queue by stop(). */
+  case object Stop extends Item
 }
