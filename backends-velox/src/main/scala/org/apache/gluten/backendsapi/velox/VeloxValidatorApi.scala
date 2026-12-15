@@ -48,8 +48,12 @@ class VeloxValidatorApi extends ValidatorApi {
     expr match {
       case cast: Cast if cast.evalMode == EvalMode.ANSI =>
         (cast.child.dataType, cast.dataType) match {
-          case (_: ArrayType, _: ArrayType) | (_: MapType, _: MapType) =>
-            // Velox uses a legacy cast for the whole collection and can wrap overflowing values.
+          case (_: ArrayType, _: ArrayType) | (_: MapType, _: MapType) |
+              (_: StructType, _: StructType) =>
+            // SparkCastCallToSpecialForm::isAnsiSupported rejects complex casts, so Velox uses
+            // legacy semantics. Keep Spark's upcast and nullability checks even when this makes
+            // a non-throwing cast fall back.
+            // TODO: Revisit after https://github.com/velox-foundation/velox/pull/19311.
             Cast.canUpCast(cast.child.dataType, cast.dataType)
           case _ => true
         }

@@ -89,7 +89,9 @@ spark.sql.ansi.enabled=false
 
 Gluten's Delta tests run with ANSI mode off in CI. The nightly Delta Lake job turns ANSI mode off in the test setup that loads Gluten. That setup and some Gluten Delta suites also set `spark.gluten.sql.ansiFallback.enabled=false`. On Spark 3.x, turning ANSI mode on makes every query fall back in the same way. From code.
 
-Keeping ANSI on and setting `spark.gluten.sql.ansiFallback.enabled=false` removes that fallback. Gluten passes ANSI mode to Velox. Velox does not implement ANSI behavior for every expression, so some invalid input returns a result where Spark fails ([#10134](https://github.com/apache/gluten/issues/10134)). The nightly Delta Lake job tests this combination in suites that explicitly enable ANSI. ANSI casts between ARRAY types or between MAP types fall back to Spark unless Spark considers them safe upcasts. For example, when a MERGE uses an ANSI cast from `ARRAY<BIGINT>` to `ARRAY<INT>`, an overflow fails the MERGE without committing. Cast overflow errors raised in Velox have a different exception type (see [Error types](#error-types)).
+Keeping ANSI on and setting `spark.gluten.sql.ansiFallback.enabled=false` removes that fallback. Gluten passes ANSI mode to Velox. Velox does not implement ANSI behavior for every expression, so some invalid input returns a result where Spark fails ([#10134](https://github.com/apache/gluten/issues/10134)). The nightly Delta Lake job tests this combination in suites that explicitly enable ANSI. Cast overflow errors raised in Velox have a different exception type (see [Error types](#error-types)).
+
+ANSI casts from ARRAY to ARRAY, MAP to MAP or STRUCT to STRUCT fall back to Spark unless Spark considers them safe upcasts, including nested types and nullability. This also keeps some non-throwing conversions on Spark, such as `ARRAY<TIMESTAMP>` to `ARRAY<DATE>`. When a MERGE narrows `ARRAY<BIGINT>` to `ARRAY<INT>` with an ANSI cast, overflow fails the MERGE without committing. If Delta rebuilds a struct by casting its fields individually, Gluten validates those field casts separately.
 
 ## Support Status
 The following values show the Delta Lake support status:

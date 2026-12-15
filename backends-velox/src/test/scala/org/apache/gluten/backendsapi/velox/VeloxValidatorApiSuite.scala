@@ -23,7 +23,7 @@ import org.scalatest.funsuite.AnyFunSuite
 
 class VeloxValidatorApiSuite extends AnyFunSuite {
 
-  test("ANSI collection casts fall back on narrowing but not widening") {
+  test("ANSI complex-type casts fall back on narrowing but not widening") {
     val validator = new VeloxValidatorApi
     def supported(from: DataType, to: DataType, mode: EvalMode.Value): Boolean = {
       val cast = Cast(BoundReference(0, from, nullable = true), to, None, mode)
@@ -33,7 +33,9 @@ class VeloxValidatorApiSuite extends AnyFunSuite {
     for (
       (wide, narrow) <- Seq(
         ArrayType(LongType) -> ArrayType(IntegerType),
-        MapType(StringType, LongType) -> MapType(StringType, IntegerType))
+        MapType(StringType, LongType) -> MapType(StringType, IntegerType),
+        new StructType().add("v", LongType) -> new StructType().add("v", IntegerType)
+      )
     ) {
       assert(!supported(wide, narrow, EvalMode.ANSI))
       assert(supported(narrow, wide, EvalMode.ANSI))
