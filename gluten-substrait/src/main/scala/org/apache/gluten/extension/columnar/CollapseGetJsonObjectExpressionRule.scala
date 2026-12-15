@@ -17,13 +17,12 @@
 package org.apache.gluten.extension.columnar
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.expression.ExpressionMappings
+import org.apache.gluten.expression.{CollapsedGetJsonObject, ExpressionNames}
 
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.plans.logical.{Filter, LogicalPlan, Project}
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 
 /**
  * The rule is aimed to collapse nested `get_json_object` functions as one for optimization, e.g.
@@ -31,18 +30,18 @@ import org.apache.spark.sql.catalyst.trees.TreeNodeTag
  * path misses, retry the original calls: an intermediate value may be a JSON string that only the
  * inner call decodes. And we should notice that some case can not be applied to this rule:
  *   - get_json_object(get_json_object('{"a.b": 0}', '$.a), '$.b'), the json key contains dot
- *     character(.) and it's same as the collapsed json path;
- *   - if Spark evaluates the collapsed call, the combined path can match a later duplicate key or
- *     expand a wildcard.
+ *     character(.) and it's same as the collapsed json path.
+ *
+ * Spark fallback evaluates the original calls, never the collapsed path. Skip blacklisted native
+ * coalesce or JSON lookups rather than introducing a retry that must run in Spark.
  */
 case class CollapseGetJsonObjectExpressionRule(spark: SparkSession) extends Rule[LogicalPlan] {
-  // Marks the original calls kept as a fallback, which later passes must not rewrite again.
-  private val fallbackTag = TreeNodeTag[Unit]("collapseGetJsonObjectFallback")
-
   override def apply(plan: LogicalPlan): LogicalPlan = {
     if (
       plan.resolved
       && GlutenConfig.get.enableCollapseNestedGetJsonObject
+      && GlutenConfig.get.expressionBlacklist
+        .intersect(Set(ExpressionNames.COALESCE, ExpressionNames.GET_JSON_OBJECT)).isEmpty
     ) {
       visitPlan(plan)
     } else {
@@ -73,7 +72,8 @@ case class CollapseGetJsonObjectExpressionRule(spark: SparkSession) extends Rule
   private def optimizeNestedFunctions(
       expr: Expression,
       path: String = "",
-      isNested: Boolean = false): Expression = {
+      isNested: Boolean = false,
+      keepOriginal: Boolean = true): Expression = {
 
     def getPathLiteral(path: Expression): Option[String] = path match {
       case l: Literal =>
@@ -85,26 +85,27 @@ case class CollapseGetJsonObjectExpressionRule(spark: SparkSession) extends Rule
     }
 
     expr match {
-      // Keep a fallback as is, unless an outer lookup extends its path.
-      case g: GetJsonObject if path.isEmpty && g.getTagValue(fallbackTag).isDefined => g
-      // Do not copy a nondeterministic input or a subquery into the fallback. Check every node,
+      // Re-collapse an inlined input without ever rewriting the Spark fallback.
+      case c: CollapsedGetJsonObject =>
+        val updated = c.copy(collapsed = optimizeNestedFunctions(c.collapsed, keepOriginal = false))
+        if (path.nonEmpty) GetJsonObject(updated, Literal("$" + path)) else updated
+      // Do not copy a nondeterministic input or a subquery into the retry. Check every node,
       // as an expression such as Invoke can be deterministic with a nondeterministic child.
       case g: GetJsonObject
-          if g.find(!_.deterministic).isDefined || SubqueryExpression.hasSubquery(g) ||
-            runsInSpark(g) =>
+          if path.isEmpty &&
+            (g.find(!_.deterministic).isDefined || SubqueryExpression.hasSubquery(g)) =>
         g.mapChildren(c => optimizeNestedFunctions(c))
       case g: GetJsonObject =>
         val gPath = getPathLiteral(g.path)
         val newPath = gPath.map(_.substring(1) + path).getOrElse("")
-        val res = optimizeNestedFunctions(g.json, newPath, isNested = true)
+        val res =
+          optimizeNestedFunctions(g.json, newPath, isNested = true, keepOriginal = keepOriginal)
         if (gPath.nonEmpty) {
-          // Keep one fallback for the entire chain, not one for every path segment.
+          // Retain one original chain, not one retry for every path segment.
           g.json match {
-            case inner: GetJsonObject if path.isEmpty && getPathLiteral(inner.path).nonEmpty =>
-              // Tag a copy, as the original may be shared with another plan.
-              val fallback = g.copy()
-              fallback.setTagValue(fallbackTag, ())
-              Coalesce(Seq(res, fallback))
+            case inner: GetJsonObject
+                if keepOriginal && path.isEmpty && getPathLiteral(inner.path).nonEmpty =>
+              CollapsedGetJsonObject(res, g)
             case _ => res
           }
         } else {
@@ -123,7 +124,8 @@ case class CollapseGetJsonObjectExpressionRule(spark: SparkSession) extends Rule
         // A non-GJO function (e.g. regexp_extract, substring) transforms the JSON string,
         // so we cannot merge the outer GJO path with any inner GJO path across it.
         // Each child starts fresh optimization with empty path.
-        val newChildren = expr.children.map(x => optimizeNestedFunctions(x))
+        val newChildren =
+          expr.children.map(x => optimizeNestedFunctions(x))
         val newExpr = expr.withNewChildren(newChildren)
         if (isNested && path.nonEmpty) {
           val pathExpr = Literal.apply("$" + path)
@@ -134,18 +136,4 @@ case class CollapseGetJsonObjectExpressionRule(spark: SparkSession) extends Rule
     }
   }
 
-  /**
-   * Partial projection evaluates a UDF or a blacklisted expression in Spark, together with a
-   * coalesce around it. There the combined path can match a later duplicate key or expand a
-   * wildcard, so such a chain is not collapsed.
-   */
-  private def runsInSpark(g: GetJsonObject): Boolean = {
-    // Look up the backend's mappings only if an expression is blacklisted.
-    val blacklisted =
-      if (GlutenConfig.get.expressionBlacklist.isEmpty) Map.empty[Class[_], String]
-      else ExpressionMappings.blacklistExpressionMap
-    blacklisted.contains(classOf[Coalesce]) || g
-      .find(e => e.isInstanceOf[UserDefinedExpression] || blacklisted.contains(e.getClass))
-      .isDefined
-  }
 }
