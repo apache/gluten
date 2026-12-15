@@ -214,16 +214,29 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     withTempPath {
       path =>
         Seq(
-          ("A", "A", new String(Array(0.toChar))),
-          (eAcute, eAcute, new String(Array(0.toChar))),
-          ("A" + eAcute, "A" + eAcute, new String(Array(0.toChar, 'Z'))),
-          ("AB", "AB", "X")
-        ).toDF("input", "matching", "replacement").write.parquet(path.getCanonicalPath)
+          (1, "A", "A", new String(Array(0.toChar))),
+          (2, eAcute, eAcute, new String(Array(0.toChar))),
+          (3, "A" + eAcute, "A" + eAcute, new String(Array(0.toChar, 'Z'))),
+          (4, "AB", "AB", "X")
+        ).toDF("id", "input", "matching", "replacement")
+          .write
+          .parquet(path.getCanonicalPath)
 
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("translate_input")
-        runQueryAndCompare(
-          "SELECT hex(translate(input, matching, replacement)) FROM translate_input") {
-          checkGlutenPlan[ProjectExecTransformer]
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // Retain a column outside translate so partial JVM projection is possible.
+          runQueryAndCompare(
+            "SELECT id, hex(translate(input, matching, replacement)) FROM translate_input") {
+            df =>
+              checkGlutenPlan[ProjectExecTransformer](df)
+              val partialProjects = getExecutedPlan(df).collect {
+                case p: ColumnarPartialProjectExec => p
+              }
+              assert(
+                partialProjects.isEmpty,
+                "Translate must not use partial JVM projection:\n" +
+                  partialProjects.mkString("\n"))
+          }
         }
     }
   }
