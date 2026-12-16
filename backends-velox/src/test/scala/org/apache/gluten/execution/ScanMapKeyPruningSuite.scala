@@ -631,8 +631,9 @@ class ScanMapKeyPruningSuite extends VeloxWholeStageTransformerSuite {
                 ))
           }
           val toRow = CatalystTypeConverters.createToScalaConverter(pruned.schema)
-          val actual = pruned.executeCollect().map(toRow(_).asInstanceOf[Row]).toSet
-          var expected: Set[Row] = null
+          val actual =
+            pruned.executeCollect().map(toRow(_).asInstanceOf[Row]).sortBy(_.getInt(0)).toSeq
+          var expected: Seq[Row] = null
           withSQLConf(vanillaSparkConfs(): _*) {
             expected = spark.read
               .orc(path)
@@ -641,7 +642,8 @@ class ScanMapKeyPruningSuite extends VeloxWholeStageTransformerSuite {
                 "map_filter(m, (k, v) -> k IN ('a', 'b', 'x')) AS m",
                 "map_filter(n, (k, v) -> k IN (3, -4)) AS n")
               .collect()
-              .toSet
+              .sortBy(_.getInt(0))
+              .toSeq
           }
           assert(actual == expected, s"declaration not applied:\n$pruned")
         }
