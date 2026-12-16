@@ -50,7 +50,7 @@ object NativeErrorTranslator extends Logging {
   }
 
   /** Whether this translator translates native errors with the given error condition. */
-  def supports(condition: String): Boolean = translators.isDefinedAt(condition)
+  private[errors] def supports(condition: String): Boolean = translators.isDefinedAt(condition)
 
   /**
    * Returns the Spark exception for a native error with a supported error condition, with the
@@ -89,7 +89,8 @@ object NativeErrorTranslator extends Logging {
       case NonFatal(t) =>
         logWarning(
           s"Failed to translate native error with error condition $condition from function " +
-            s"'$function': ${t.getClass.getName}.")
+            s"'$function'.",
+          t)
         null
     }
   }

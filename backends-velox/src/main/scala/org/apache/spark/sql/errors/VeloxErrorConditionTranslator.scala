@@ -89,8 +89,9 @@ private[errors] object VeloxErrorConditionTranslator extends Logging {
       case NegateOverflow(value) => negateOverflowMessage(value)
       // Spark's round on an integral value reports the overflow of java.math.BigDecimal.
       case RoundOverflow() => Some("Overflow")
-      // Spark's ceil and floor on a double report MathUtils.doubleToLong's overflow.
-      case DoubleToLongOverflow() => Some("long overflow")
+      // Spark 4.3+'s ceil and floor on a double report MathUtils.doubleToLong's overflow. Spark
+      // 4.2 and earlier saturate the result instead.
+      case DoubleToLongOverflow() if SparkVersionUtil.gteSpark43 => Some("long overflow")
       case _ => None
     }
     message.map {

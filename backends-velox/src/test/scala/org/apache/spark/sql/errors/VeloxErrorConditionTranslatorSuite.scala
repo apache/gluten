@@ -18,14 +18,15 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.GlutenNativeException
 
-import org.apache.spark.{SparkArithmeticException, SparkDateTimeException, SparkIllegalArgumentException, SparkThrowable}
+import org.apache.spark.{SparkArithmeticException, SparkDateTimeException, SparkIllegalArgumentException}
 import org.apache.spark.util.SparkVersionUtil
 
 import org.scalatest.funsuite.AnyFunSuite
 
-class VeloxErrorConditionTranslatorSuite extends AnyFunSuite {
+class VeloxErrorConditionTranslatorSuite extends AnyFunSuite with NativeErrorTranslatorAssertions {
 
-  private val ansiConfig = "\"spark.sql.ansi.enabled\""
+  override protected def translate(error: Throwable): RuntimeException =
+    VeloxNativeErrorTranslator.translate(error)
 
   private def nativeError(
       condition: String,
@@ -37,30 +38,6 @@ class VeloxErrorConditionTranslatorSuite extends AnyFunSuite {
       s"Exception: VeloxUserError\nReason: $reason\nRetriable: False",
       condition)
 
-  // Asserts that the native error is translated into `sparkErrorClass` with the condition and
-  // message parameters that Spark raises, and keeps the native error as its cause.
-  private def assertTranslated(
-      native: GlutenNativeException,
-      sparkErrorClass: Class[_],
-      condition: String,
-      parameters: Map[String, String]): Unit = {
-    val translated = VeloxNativeErrorTranslator.translate(native)
-    assert(translated != null, native.getReason)
-    assert(translated.getClass == sparkErrorClass, native.getReason)
-    assert(translated.getMessage.startsWith(s"[$condition]"), translated.getMessage)
-    val sparkError = translated.asInstanceOf[SparkThrowable]
-    val actualParameters = sparkError.getMessageParameters
-    assert(actualParameters.size == parameters.size, actualParameters)
-    parameters.foreach {
-      case (name, value) => assert(actualParameters.get(name) == value, actualParameters)
-    }
-    assert(translated.getCause eq native)
-    assert(sparkError.getQueryContext.isEmpty)
-  }
-
-  private def assertNotTranslated(native: GlutenNativeException): Unit =
-    assert(VeloxNativeErrorTranslator.translate(native) == null, native.getReason)
-
   // Spark 4.2+ reports a JDK overflow message such as "integer overflow" as "overflow".
   private def overflowMessage(message: String): String =
     if (SparkVersionUtil.gteSpark42 && message.endsWith(" overflow")) "overflow" else message
@@ -69,9 +46,7 @@ class VeloxErrorConditionTranslatorSuite extends AnyFunSuite {
     Seq(
       ("abs", "Arithmetic overflow: abs(-2147483648)", "integer overflow"),
       ("unaryminus", "Arithmetic overflow: -(-9223372036854775808)", "long overflow"),
-      ("round", "Arithmetic overflow: round(2147483647, -1)", "Overflow"),
-      ("ceil", "Arithmetic overflow: ceil(1e+19)", "long overflow"),
-      ("floor", "Arithmetic overflow: floor(-1e+19)", "long overflow")
+      ("round", "Arithmetic overflow: round(2147483647, -1)", "Overflow")
     ).foreach {
       case (function, reason, message) =>
         assertTranslated(
@@ -80,6 +55,26 @@ class VeloxErrorConditionTranslatorSuite extends AnyFunSuite {
           SparkErrorCodes.ArithmeticOverflow,
           Map("message" -> overflowMessage(message), "alternative" -> "", "config" -> ansiConfig)
         )
+    }
+  }
+
+  test("translates ARITHMETIC_OVERFLOW of ceil and floor on a DOUBLE on Spark 4.3+") {
+    Seq(
+      ("ceil", "Arithmetic overflow: ceil(1e+19)"),
+      ("floor", "Arithmetic overflow: floor(-1e+19)")
+    ).foreach {
+      case (function, reason) =>
+        val native = nativeError(SparkErrorCodes.ArithmeticOverflow, reason, function)
+        if (SparkVersionUtil.gteSpark43) {
+          assertTranslated(
+            native,
+            classOf[SparkArithmeticException],
+            SparkErrorCodes.ArithmeticOverflow,
+            Map("message" -> "overflow", "alternative" -> "", "config" -> ansiConfig))
+        } else {
+          // Spark 4.2 and earlier saturate the result instead of raising an error.
+          assertNotTranslated(native)
+        }
     }
   }
 
