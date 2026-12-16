@@ -2017,6 +2017,8 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenMemorySourceStressSuite]
   enableSuite[GlutenMultiStatefulOperatorsSuite]
   enableSuite[GlutenRealTimeTransformWithStateSuite]
+    // GLUTEN-13517 Spark 4.3 UT enablement: timing-dependent, timed out in one of four CI runs.
+    .exclude("processing time timers single key multiple registered timers")
   enableSuite[GlutenReportSinkMetricsSuite]
   enableSuite[GlutenRocksDBStateStoreFlatMapGroupsWithStateSuite]
   enableSuite[GlutenRocksDBStateStoreStreamingAggregationSuite]
