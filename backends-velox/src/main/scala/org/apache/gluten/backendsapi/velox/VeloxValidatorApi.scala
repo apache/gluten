@@ -19,6 +19,7 @@ package org.apache.gluten.backendsapi.velox
 import org.apache.gluten.backendsapi.{BackendsApiManager, ValidatorApi}
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.execution.ValidationResult
+import org.apache.gluten.sql.shims.{SparkShimDescriptor, SparkShimLoader}
 import org.apache.gluten.substrait.`type`.TypeNode
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.ExpressionNode
@@ -27,7 +28,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression, FormatString, Literal, RegExpReplace}
+import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, AttributeReference, Expression, FormatString, Literal, RegExpReplace}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -50,6 +51,9 @@ class VeloxValidatorApi extends ValidatorApi {
       // Both format_string and printf resolve to Spark's FormatString expression.
       case formatString: FormatString =>
         supportsFormatString(formatString)
+      case setOp @ (_: ArrayDistinct | _: ArrayUnion | _: ArrayIntersect | _: ArrayExcept)
+          if needsArraySetOpSignedZeroFallback =>
+        !hasFloatingPoint(setOp.dataType)
       case replace: RegExpReplace =>
         supportsRegexpReplacePosition(replace)
       case _ => true
@@ -115,6 +119,21 @@ class VeloxValidatorApi extends ValidatorApi {
 }
 
 object VeloxValidatorApi {
+  // Velox treats -0.0 and 0.0 as equal and keeps the first one, at any depth. Spark keeps both at
+  // the top level, or returns 0.0 at any depth since SPARK-59602 (4.0.5, 4.1.4, 4.2.1). Spark 4.2.0
+  // normalizes the elements in the optimizer instead (SPARK-54918), which Gluten tracks in
+  // GLUTEN-13439.
+  private val needsArraySetOpSignedZeroFallback: Boolean =
+    SparkShimDescriptor(SparkShimLoader.getSparkVersion) != SparkShimDescriptor(4, 2, 0)
+
+  // The types that Spark's NormalizeFloatingNumbers normalizes.
+  private def hasFloatingPoint(dataType: DataType): Boolean = dataType match {
+    case FloatType | DoubleType => true
+    case ArrayType(elementType, _) => hasFloatingPoint(elementType)
+    case StructType(fields) => fields.exists(field => hasFloatingPoint(field.dataType))
+    case _ => false
+  }
+
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20
