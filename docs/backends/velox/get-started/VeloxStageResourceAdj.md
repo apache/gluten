@@ -12,19 +12,15 @@ One major advantage of Apache Gluten is its ability to significantly reduce memo
 To address this issue, Apache Gluten introduces a stage-level resource auto-adjustment framework. This feature dynamically optimizes task and executor resource profiles, such as heap and off-heap memory allocation, based on the specific characteristics of each stage, including the presence of fallback operators. Additionally, this framework is designed with future enhancements in mind, allowing for adjustments to accommodate other requirements, such as heavy shuffle workloads(to be supported in the future).
 
 ### **Prerequisites**
-1. **Enable Adaptive Query Execution (AQE)**:
-   ```properties  
-   spark.sql.adaptive.enabled=true  
-   ```  
-2. **Enable Executor Dynamic Allocation**:
+1. **Enable Executor Dynamic Allocation**:
    ```properties  
    spark.dynamicAllocation.enabled=true  
    ```  
-3. ** Enable Off-Heap Memory**:
+2. ** Enable Off-Heap Memory**:
    ```properties  
    spark.memory.offHeap.enabled=true
    ```
-4. **Resource Scheduler Compatibility**:  
+3. **Resource Scheduler Compatibility**:
    Ensure the underlying cluster resource manager (e.g., YARN, Kubernetes) supports dynamic resource allocation.
 
 ### **Key Configurations**
@@ -33,7 +29,7 @@ Add the following configurations to your Spark application:
 
 | Parameters                                                        | Description                                                                                                                                                   | Default |
 |-------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| spark.gluten.auto.adjustStageResource.enabled                     | Experimental: If enabled, gluten will try to set the stage resource according to stage execution plan. NOTE: Only works when aqe is enabled at the same time. | false   |
+| spark.gluten.auto.adjustStageResource.enabled                     | Experimental: If enabled, gluten will try to set the stage resource according to stage execution plan.                                                        | false   |
 | spark.gluten.auto.adjustStageResources.heap.ratio                 | Experimental: Increase executor heap memory when match adjust stage resource rule.                                                                            | 2.0d    |
 | spark.gluten.auto.adjustStageResources.fallenNode.ratio.threshold | Experimental: Increase executor heap memory when stage contains fallen node count exceeds the total node count ratio.                                         | 0.5d    |
 
