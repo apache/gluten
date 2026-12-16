@@ -16,12 +16,16 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.{GlutenConfig, SortShuffleWriterType}
+import org.apache.gluten.config.{GlutenConfig, HashShuffleWriterType, ShuffleWriterType, SortShuffleWriterType}
 
-import org.apache.spark.SparkConf
+import org.apache.spark.{SparkConf, TaskContext}
 import org.apache.spark.shuffle.ShuffleChecksumTestUtil
+import org.apache.spark.sql.Dataset
+import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
-import org.apache.spark.sql.functions.col
+import org.apache.spark.sql.functions.{col, sum, udf}
+
+import scala.util.{Failure, Success, Try}
 
 class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
   override protected val resourcePath: String = "/tpch-data-parquet"
@@ -65,5 +69,113 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     assert(
       checksums1.zip(checksums3).exists { case (a, b) => a != b },
       s"Checksums should differ for different data: ${checksums1.toSeq} vs ${checksums3.toSeq}")
+  }
+
+  private val fullRetryKey = "spark.sql.shuffle.orderIndependentChecksum.enableFullRetryOnMismatch"
+  private val queryLevelRollbackKey =
+    "spark.sql.shuffle.orderIndependentChecksum.enableQueryLevelRollbackOnMismatch"
+
+  private def onlyColumnarExchange(df: Dataset[_]): ColumnarShuffleExchangeExec = {
+    val exchanges = df.queryExecution.executedPlan.collect {
+      case e: ColumnarShuffleExchangeExec => e
+    }
+    assert(exchanges.size == 1, df.queryExecution.executedPlan)
+    exchanges.head
+  }
+
+  private def dependencyFlag(name: String, df: Dataset[_]): Boolean =
+    ShuffleChecksumTestUtil.dependencyFlag(onlyColumnarExchange(df).columnarShuffleDependency, name)
+
+  /**
+   * Runs a query whose map output depends on the map stage attempt, and fails one result task once
+   * with a fetch failure so that the map stage runs again. Returns the result, or the error that
+   * failed the job.
+   */
+  private def collectAcrossMapStageRetry(writerType: ShuffleWriterType): Try[Seq[Long]] = {
+    // Declared deterministic, but returns different values on a map stage retry, as a map task
+    // over unordered input can.
+    val tagWithStageAttempt =
+      udf((id: Long) => id * 10 + TaskContext.get().stageAttemptNumber())
+    val numPartitions = 5
+    val df = spark
+      .range(0, 1000, 1, 4)
+      .select(tagWithStageAttempt(col("id")).as("v"))
+      .repartition(numPartitions, col("v"))
+    val exchange = onlyColumnarExchange(df)
+    assert(exchange.getShuffleWriterType == writerType)
+    val shuffleId = exchange.shuffleId
+    // Runs the job outside SQL execution, as a `Dataset.rdd` job does: the map tasks then see no
+    // session configuration, so the shuffle dependency must carry the checksum decision.
+    Try {
+      df.queryExecution.toRdd
+        .mapPartitionsWithIndex {
+          (partition, rows) =>
+            if (TaskContext.get().stageAttemptNumber() == 0 && partition == numPartitions - 1) {
+              ShuffleChecksumTestUtil.failAllMapOutputsAfterAnotherTaskFinished(shuffleId)
+            }
+            rows.map(_.getLong(0))
+        }
+        .collect()
+        .toSeq
+    }
+  }
+
+  testWithMinSparkVersion(
+    "a checksum mismatch after a map stage retry rolls back the consumer stage",
+    "4.1") {
+    Seq(
+      HashShuffleWriterType -> Int.MaxValue.toString,
+      SortShuffleWriterType -> "1"
+    ).foreach {
+      case (writerType, sortPartitionsThreshold) =>
+        withSQLConf(
+          GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key -> sortPartitionsThreshold) {
+          withSQLConf(fullRetryKey -> "true") {
+            collectAcrossMapStageRetry(writerType) match {
+              case Success(values) =>
+                fail(
+                  s"${writerType.name} shuffle: the job returned ${values.size} rows from map " +
+                    s"stage attempts ${values.map(_ % 10).distinct.sorted.mkString(", ")}")
+              case Failure(e) =>
+                // A result task that already finished read the first map attempt, and Spark
+                // cannot roll back a finished result task, so it fails the job.
+                assert(e.getMessage.contains("cannot rollback the ResultStage"), e.getMessage)
+            }
+          }
+          // Without full retry, the scheduler re-runs the lost map output and the unfinished
+          // result tasks, but does not roll back result tasks that already finished.
+          withSQLConf(fullRetryKey -> "false") {
+            val values = collectAcrossMapStageRetry(writerType).get
+            assert(values.exists(_ % 10 == 1), "the map stage did not run again")
+          }
+        }
+    }
+  }
+
+  testWithMinSparkVersion("the shuffle dependency follows the full-retry setting", "4.1") {
+    def hashShuffle: Dataset[_] = spark.range(100).repartition(5, col("id"))
+    withSQLConf(fullRetryKey -> "true") {
+      assert(dependencyFlag("checksumMismatchFullRetryEnabled", hashShuffle))
+      // The hash shuffle writer computes no row-based checksum for a single partition, so a
+      // mismatch could never be seen there.
+      val singlePartition = spark.range(0, 100, 1, 4).agg(sum("id"))
+      assert(onlyColumnarExchange(singlePartition).outputPartitioning == SinglePartition)
+      assert(!dependencyFlag("checksumMismatchFullRetryEnabled", singlePartition))
+    }
+    withSQLConf(fullRetryKey -> "false") {
+      assert(!dependencyFlag("checksumMismatchFullRetryEnabled", hashShuffle))
+    }
+  }
+
+  testWithMinSparkVersion(
+    "the shuffle dependency follows the query-level rollback setting",
+    "4.2") {
+    Seq(true, false).foreach {
+      enabled =>
+        withSQLConf(fullRetryKey -> "true", queryLevelRollbackKey -> enabled.toString) {
+          val df = spark.range(100).repartition(5, col("id"))
+          assert(dependencyFlag("checksumMismatchQueryLevelRollbackEnabled", df) == enabled)
+        }
+    }
   }
 }

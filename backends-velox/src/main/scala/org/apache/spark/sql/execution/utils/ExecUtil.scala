@@ -25,10 +25,11 @@ import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.vectorized.{ArrowColumnVectors, NativeColumnarToRowInfo, NativeColumnarToRowJniWrapper, NativePartitioning}
 
-import org.apache.spark.{Partitioner, RangePartitioner, ShuffleDependency}
+import org.apache.spark.{Partitioner, RangePartitioner, ShuffleDependency, SparkEnv}
 import org.apache.spark.rdd.RDD
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.shuffle.{ColumnarShuffleDependency, GlutenShuffleUtils}
+import org.apache.spark.shuffle.sort.ColumnarShuffleManager
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Attribute, BoundReference, UnsafeProjection, UnsafeRow}
 import org.apache.spark.sql.catalyst.expressions.codegen.LazilyGeneratedOrdering
@@ -221,7 +222,12 @@ object ExecUtil {
         shuffleWriterProcessor = ShuffleExchangeExec.createShuffleWriteProcessor(writeMetrics),
         nativePartitioning = nativePartitioning,
         metrics = metrics,
-        shuffleWriterType = shuffleWriterType
+        shuffleWriterType = shuffleWriterType,
+        // Only the local columnar shuffle writer computes the row-based checksum, and its hash
+        // writer does not for a single partition.
+        rowBasedChecksumSupported =
+          SparkEnv.get.shuffleManager.isInstanceOf[ColumnarShuffleManager] &&
+            newPartitioning != SinglePartition
       )
 
     dependency
