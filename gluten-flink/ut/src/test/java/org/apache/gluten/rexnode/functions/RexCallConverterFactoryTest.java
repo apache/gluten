@@ -20,13 +20,19 @@ import org.apache.gluten.rexnode.RexConversionContext;
 
 import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.CastTypedExpr;
+import io.github.zhztheplayer.velox4j.expression.ConstantTypedExpr;
+import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
+import io.github.zhztheplayer.velox4j.type.VarCharType;
+import io.github.zhztheplayer.velox4j.variant.BigIntValue;
 
 import org.apache.flink.table.planner.calcite.FlinkRexBuilder;
 import org.apache.flink.table.planner.calcite.FlinkTypeFactory;
 import org.apache.flink.table.planner.calcite.FlinkTypeSystem;
 import org.apache.flink.table.planner.functions.sql.FlinkSqlOperatorTable;
 
+import org.apache.calcite.avatica.util.TimeUnit;
+import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexLiteral;
@@ -43,6 +49,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.Collections;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -234,5 +241,162 @@ public class RexCallConverterFactoryTest {
     assertThatThrownBy(() -> RexCallConverterFactory.getConverter(call, context))
         .isInstanceOf(RuntimeException.class)
         .hasMessageContaining("No suitable converter found for: -");
+  }
+
+  @Test
+  public void testExtractOverTimestampLtzRoutesToLtzEntry() {
+    RexNode ltz =
+        rexBuilder.makeInputRef(
+            typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6), 0);
+    RexNode unit = rexBuilder.makeFlag(TimeUnit.HOUR);
+    RexCall call = (RexCall) rexBuilder.makeCall(SqlStdOperatorTable.EXTRACT, unit, ltz);
+    RexConversionContext namedContext = new RexConversionContext(List.of("ltz"));
+    TypedExpr expr =
+        RexCallConverterFactory.getConverter(call, namedContext).toTypedExpr(call, namedContext);
+    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("extract_ltz");
+  }
+
+  @Test
+  public void testExtractOverTimestampKeepsWallClockEntry() {
+    RexNode ts = rexBuilder.makeInputRef(typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6), 0);
+    RexNode unit = rexBuilder.makeFlag(TimeUnit.HOUR);
+    RexCall call = (RexCall) rexBuilder.makeCall(SqlStdOperatorTable.EXTRACT, unit, ts);
+    RexConversionContext namedContext = new RexConversionContext(List.of("ts"));
+    TypedExpr expr =
+        RexCallConverterFactory.getConverter(call, namedContext).toTypedExpr(call, namedContext);
+    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("extract");
+  }
+
+  @Test
+  public void testDateFormatOverTimestampKeepsWallClockEntry() {
+    RexNode ts = rexBuilder.makeInputRef(typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6), 0);
+    assertDateFormatFunction(ts, "date_format");
+  }
+
+  @Test
+  public void testDateFormatOverTimestampLtzRoutesToLtzEntry() {
+    RexNode ltz =
+        rexBuilder.makeInputRef(
+            typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6), 0);
+    assertDateFormatFunction(ltz, "date_format_ltz");
+  }
+
+  private RexNode ts(boolean localZoned, int precision) {
+    return rexBuilder.makeInputRef(
+        typeFactory.createSqlType(
+            localZoned ? SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE : SqlTypeName.TIMESTAMP,
+            precision),
+        0);
+  }
+
+  private TypedExpr convertCast(RexNode from, RelDataType to) {
+    RexCall call = (RexCall) rexBuilder.makeAbstractCast(to, from);
+    RexConversionContext namedContext = new RexConversionContext(List.of("f0"));
+    return RexCallConverterFactory.getConverter(call, namedContext).toTypedExpr(call, namedContext);
+  }
+
+  private static String functionName(TypedExpr expr) {
+    assertThat(expr).isInstanceOf(CallTypedExpr.class);
+    return ((CallTypedExpr) expr).getFunctionName();
+  }
+
+  @Test
+  public void testCastTimestampToStringRoutesToFlinkFunction() {
+    RelDataType varchar = typeFactory.createSqlType(SqlTypeName.VARCHAR);
+
+    TypedExpr expr = convertCast(ts(false, 6), varchar);
+    assertThat(functionName(expr)).isEqualTo("timestamp_to_string");
+    assertThat(expr.getInputs()).hasSize(1);
+    assertThat(expr.getReturnType()).isInstanceOf(VarCharType.class);
+    assertThat(functionName(convertCast(ts(true, 3), varchar))).isEqualTo("timestamp_to_string");
+  }
+
+  @Test
+  public void testCastStringToTimestampParsesAndTruncates() {
+    RexNode s = rexBuilder.makeInputRef(typeFactory.createSqlType(SqlTypeName.VARCHAR), 0);
+
+    assertThat(functionName(convertCast(s, typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 9))))
+        .isEqualTo("string_to_timestamp");
+
+    CallTypedExpr truncated =
+        (CallTypedExpr) convertCast(s, typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3));
+    assertThat(functionName(truncated)).isEqualTo("truncate_timestamp");
+    assertThat(functionName(truncated.getInputs().get(0))).isEqualTo("string_to_timestamp");
+    assertThat(((ConstantTypedExpr) truncated.getInputs().get(1)).getValue())
+        .isEqualTo(new BigIntValue(3L));
+
+    CallTypedExpr ltz =
+        (CallTypedExpr)
+            convertCast(
+                s, typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6));
+    assertThat(functionName(ltz)).isEqualTo("truncate_timestamp");
+    assertThat(functionName(ltz.getInputs().get(0))).isEqualTo("string_to_timestamp_ltz");
+  }
+
+  @Test
+  public void testCastBetweenTimestampKindsConvertsTimezoneAndTruncates() {
+    assertThat(
+            functionName(
+                convertCast(
+                    ts(false, 3),
+                    typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6))))
+        .isEqualTo("timestamp_to_ltz");
+    assertThat(
+            functionName(
+                convertCast(ts(true, 3), typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6))))
+        .isEqualTo("ltz_to_timestamp");
+
+    assertThat(convertCast(ts(false, 3), typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6)))
+        .isInstanceOf(FieldAccessTypedExpr.class);
+
+    CallTypedExpr sameKind =
+        (CallTypedExpr)
+            convertCast(ts(false, 6), typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3));
+    assertThat(functionName(sameKind)).isEqualTo("truncate_timestamp");
+    assertThat(sameKind.getInputs().get(0)).isInstanceOf(FieldAccessTypedExpr.class);
+
+    CallTypedExpr otherKind =
+        (CallTypedExpr)
+            convertCast(
+                ts(false, 6),
+                typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3));
+    assertThat(functionName(otherKind)).isEqualTo("truncate_timestamp");
+    assertThat(functionName(otherKind.getInputs().get(0))).isEqualTo("timestamp_to_ltz");
+  }
+
+  @Test
+  public void testCastDateToTimestampRoutesByTargetKind() {
+    RexNode date = rexBuilder.makeInputRef(typeFactory.createSqlType(SqlTypeName.DATE), 0);
+
+    assertThat(functionName(convertCast(date, typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3))))
+        .isEqualTo("date_to_timestamp");
+    assertThat(
+            functionName(
+                convertCast(
+                    date,
+                    typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3))))
+        .isEqualTo("date_to_timestamp_ltz");
+  }
+
+  @Test
+  public void testCastTimestampToDateRoutesToFlinkFunction() {
+    RelDataType date = typeFactory.createSqlType(SqlTypeName.DATE);
+
+    assertThat(functionName(convertCast(ts(false, 3), date))).isEqualTo("timestamp_to_date");
+    assertThat(functionName(convertCast(ts(true, 3), date))).isEqualTo("timestamp_to_date");
+  }
+
+  private void assertDateFormatFunction(RexNode timestamp, String expectedName) {
+    RexNode format =
+        rexBuilder.makeLiteral("yyyy-MM-dd", typeFactory.createSqlType(SqlTypeName.VARCHAR), false);
+    RexCall call =
+        (RexCall) rexBuilder.makeCall(FlinkSqlOperatorTable.DATE_FORMAT, timestamp, format);
+    RexConversionContext namedContext = new RexConversionContext(List.of("ts"));
+    RexCallConverter converter = RexCallConverterFactory.getConverter(call, namedContext);
+    assertThat(converter).isInstanceOf(LtzRoutingRexCallConverter.class);
+    TypedExpr expr = converter.toTypedExpr(call, namedContext);
+    assertThat(expr).isInstanceOf(CallTypedExpr.class);
+    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo(expectedName);
+    assertThat(expr.getInputs()).hasSize(2);
   }
 }
