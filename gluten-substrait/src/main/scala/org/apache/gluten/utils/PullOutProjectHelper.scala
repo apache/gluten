@@ -197,15 +197,14 @@ trait PullOutProjectHelper {
   protected def rewriteAggregateExpression(
       ae: AggregateExpression,
       expressionMap: mutable.HashMap[Expression, NamedExpression],
-      inputGuards: Map[Expression, Option[Expression]] = Map.empty): AggregateExpression = {
+      inputGuards: Option[Map[Expression, Option[Expression]]] = None): AggregateExpression = {
     ae.mode match {
       case Partial | Complete =>
         val newAggFuncChildren = ae.aggregateFunction.children.map {
           case literal: Literal => literal
           case other =>
-            replaceExpressionWithAttribute(
-              guardInput(other, ae.filter, inputGuards),
-              expressionMap)
+            val input = inputGuards.map(guardInput(other, ae.filter, _)).getOrElse(other)
+            replaceExpressionWithAttribute(input, expressionMap)
         }
         val newAggFunc = ae.aggregateFunction
           .withNewChildren(newAggFuncChildren)
@@ -224,6 +223,9 @@ trait PullOutProjectHelper {
    * [[collectAggregateInputGuards]]); the aggregate never reads the NULL of the other rows. Inputs
    * not in `inputGuards` use the aggregate's own filter. Backends that do not opt in through
    * `BackendSettingsApi.guardFilteredAggregateInputs` keep the input unguarded.
+   *
+   * Only the Aggregate path guards inputs. Spark already computes window-aggregate inputs on every
+   * row below the Window, so the window path passes no guards.
    */
   private def guardInput(
       input: Expression,

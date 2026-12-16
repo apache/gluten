@@ -177,7 +177,7 @@ object PullOutPreProject extends RewriteSingleNode with PullOutProjectHelper {
       val inputGuards = collectAggregateInputGuards(agg.aggregateExpressions)
       val newAggregateExpressions =
         agg.aggregateExpressions.toIndexedSeq.map(
-          rewriteAggregateExpression(_, expressionMap, inputGuards))
+          rewriteAggregateExpression(_, expressionMap, Some(inputGuards)))
 
       val newAgg = copyBaseAggregateExec(agg)(
         newGroupingExpressions = newGroupingExpressions,
