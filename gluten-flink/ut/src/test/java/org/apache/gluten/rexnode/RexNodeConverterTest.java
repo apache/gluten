@@ -422,6 +422,38 @@ public class RexNodeConverterTest {
   }
 
   @Test
+  public void testTimestampLiteralKeepsSubMillisecondNanos() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeTimestampLiteral(new TimestampString("2026-09-11 10:00:00.123456"), 6);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(variant).isInstanceOf(TimestampValue.class);
+    assertThat(((TimestampValue) variant).getSeconds()).isEqualTo(1789120800L);
+    assertThat(((TimestampValue) variant).getNanos()).isEqualTo(123456000L);
+  }
+
+  @Test
+  public void testTimestampLiteralKeepsNanosecondDigits() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeTimestampLiteral(
+                new TimestampString("2026-09-11 10:00:00.123456789"), 9);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(((TimestampValue) variant).getNanos()).isEqualTo(123456789L);
+  }
+
+  @Test
+  public void testTimestampLtzLiteralKeepsSubMillisecondNanos() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeTimestampWithLocalTimeZoneLiteral(
+                new TimestampString("2026-09-11 10:00:00.123456"), 6);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(((TimestampValue) variant).getSeconds()).isEqualTo(1789120800L);
+    assertThat(((TimestampValue) variant).getNanos()).isEqualTo(123456000L);
+  }
+
+  @Test
   public void testNullLtzLiteralConvertsToNullVariant() {
     // TO_TIMESTAMP_LTZ never folds to NULL (the TableException aborts
     // folding), but a NULL LTZ literal from any path must not NPE the planner.

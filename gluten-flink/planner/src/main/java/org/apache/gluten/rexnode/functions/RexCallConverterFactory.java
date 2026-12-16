@@ -89,12 +89,15 @@ public class RexCallConverterFactory {
                   () -> new IntervalArithmeticRexCallConverter("plus", true))),
           Map.entry("MOD", Arrays.asList(() -> new ModRexCallConverter())),
           Map.entry("Reinterpret", Arrays.asList(() -> new ReinterpretRexCallConverter())),
-          Map.entry("CAST", Arrays.asList(() -> new DefaultRexCallConverter("cast"))),
+          Map.entry("CAST", Arrays.asList(() -> new TimestampCastRexCallConverter())),
           Map.entry("CASE", Arrays.asList(() -> new DefaultRexCallConverter("if"))),
           Map.entry("AND", Arrays.asList(() -> new DefaultRexCallConverter("and"))),
           Map.entry("SPLIT_INDEX", Arrays.asList(() -> new SplitIndexRexCallConverter())),
           Map.entry("SEARCH", Arrays.asList(() -> new SearchRexCallConverter())),
-          Map.entry("DATE_FORMAT", Arrays.asList(() -> new DefaultRexCallConverter("date_format"))),
+          Map.entry(
+              "DATE_FORMAT",
+              Arrays.asList(
+                  () -> new LtzRoutingRexCallConverter("date_format", "date_format_ltz", 0))),
           Map.entry("FROM_UNIXTIME", Arrays.asList(() -> new FromUnixtimeRexCallConverter())),
           Map.entry("UNIX_TIMESTAMP", Arrays.asList(() -> new UnixTimestampRexCallConverter())),
           Map.entry(
@@ -145,7 +148,9 @@ public class RexCallConverterFactory {
           Map.entry("MD5", Arrays.asList(() -> new DefaultRexCallConverter("md5"))),
           Map.entry("SHA1", Arrays.asList(() -> new DefaultRexCallConverter("sha1"))),
           Map.entry("count_char", Arrays.asList(() -> new DefaultRexCallConverter("count_char"))),
-          Map.entry("EXTRACT", Arrays.asList(() -> new DefaultRexCallConverter("extract"))),
+          Map.entry(
+              "EXTRACT",
+              Arrays.asList(() -> new LtzRoutingRexCallConverter("extract", "extract_ltz", 1))),
           Map.entry("IS TRUE", Arrays.asList(() -> new DefaultRexCallConverter("is_true"))),
           Map.entry("IS FALSE", Arrays.asList(() -> new DefaultRexCallConverter("is_false"))),
           Map.entry("IS NOT TRUE", Arrays.asList(() -> new DefaultRexCallConverter("is_not_true"))),
