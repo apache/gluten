@@ -282,7 +282,7 @@ object ColumnarPartialProjectExec {
     ExpressionMappings.blacklistExpressionMap.contains(e.getClass)
   }
 
-  private def containsUDFOrBlacklistExpression(expr: Expression): Boolean = {
+  private[gluten] def containsUDFOrBlacklistExpression(expr: Expression): Boolean = {
     if (expr == null) return false
     expr match {
       case _: ScalaUDF => true

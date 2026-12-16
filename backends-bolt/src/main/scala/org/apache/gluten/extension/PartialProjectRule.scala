@@ -17,13 +17,14 @@
 package org.apache.gluten.extension
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ColumnarPartialProjectExec, WholeStageTransformer}
+import org.apache.gluten.execution.{ColumnarPartialProjectExec, FilterExecTransformer, ProjectExecTransformer, WholeStageTransformer}
 import org.apache.gluten.utils.PlanUtil
 
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, PredicateHelper}
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{ProjectExec, SparkPlan}
+import org.apache.spark.sql.execution.{FilterExec, ProjectExec, SparkPlan}
 
-case class PartialProjectRule() extends Rule[SparkPlan] {
+case class PartialProjectRule() extends Rule[SparkPlan] with PredicateHelper {
   override def apply(plan: SparkPlan): SparkPlan = {
     if (!GlutenConfig.get.enableColumnarPartialProject) {
       return plan
@@ -36,17 +37,53 @@ case class PartialProjectRule() extends Rule[SparkPlan] {
     wrapped
       .transformUp {
         case parent: SparkPlan
-            if parent.children.exists(_.isInstanceOf[ProjectExec]) &&
+            if parent.children.exists {
+              case _: ProjectExec | _: FilterExec => true
+              case _ => false
+            } &&
               (PlanUtil.isGlutenColumnarOp(parent) || PartialFallback.supportPartialFallback(
                 parent)) =>
           parent.mapChildren {
             case p: ProjectExec if PlanUtil.isGlutenColumnarOp(p.child) =>
               tryAddColumnarPartialProjectExec(p)
+            case f: FilterExec
+                if GlutenConfig.get.enableColumnarPartialFilter &&
+                  PlanUtil.isGlutenColumnarOp(f.child) && f.condition.deterministic =>
+              tryPartialFilter(f)
             case other => other
           }
       }
       .children
       .head
+  }
+
+  private def tryPartialFilter(filter: FilterExec): SparkPlan = {
+    // Run leading native predicates first. Keep the rest together so Spark can
+    // short-circuit UDFs and blacklisted expressions in their original order.
+    val (native, remaining) = splitConjunctivePredicates(filter.condition)
+      .span(e => !ColumnarPartialProjectExec.containsUDFOrBlacklistExpression(e))
+    if (remaining.isEmpty) {
+      return filter
+    }
+
+    val input = if (native.isEmpty) {
+      filter.child
+    } else {
+      val preFilter = FilterExecTransformer(native.reduceLeft(And), filter.child)
+      if (!preFilter.doValidate().ok()) {
+        return filter
+      }
+      preFilter
+    }
+
+    val predicate = Alias(remaining.reduceLeft(And), "_SparkPartialFilter")()
+    val partial = ColumnarPartialProjectExec(filter.output :+ predicate, input)(Seq(predicate))
+    val postFilter = FilterExecTransformer(predicate.toAttribute, partial)
+    val project = ProjectExecTransformer(filter.output, postFilter)
+    if (partial.doValidate().ok() && postFilter.doValidate().ok() && project.doValidate().ok()) {
+      filter.logicalLink.foreach(project.setLogicalLink)
+      project
+    } else filter
   }
 
   private def tryAddColumnarPartialProjectExec(plan: ProjectExec): SparkPlan = {
