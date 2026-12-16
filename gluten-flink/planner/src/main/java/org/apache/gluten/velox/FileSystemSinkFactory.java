@@ -244,8 +244,14 @@ public class FileSystemSinkFactory implements VeloxSourceSinkFactory {
     Configuration tableOptions = getTableOptions(partitionCommitter, fileWriterOperator);
     Map<String, String> tableParams = new HashMap<>(tableOptions.toMap());
     tableParams.putIfAbsent("path", getLocationPath(partitionCommitter, fileWriterOperator));
-    tableParams.putIfAbsent("format", resolveWriteFormat(fileWriterOperator));
+    String writeFormat = resolveWriteFormat(fileWriterOperator);
+    tableParams.putIfAbsent("format", writeFormat);
     tableParams.put("connector", "filesystem");
+    // Velox defaults INT96 for filesystem+parquet; set explicitly so table DDL can
+    // override and behavior stays documented (Velox PR #128 / bigo-sg/velox).
+    if ("parquet".equalsIgnoreCase(writeFormat)) {
+      tableParams.putIfAbsent("parquet.write.int96.timestamp", "true");
+    }
     return tableParams;
   }
 
