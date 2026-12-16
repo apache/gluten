@@ -30,6 +30,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat.{DwrfReadFormat, OrcReadFormat, ParquetReadFormat}
 import org.apache.gluten.utils._
 
+import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.catalog.BucketSpec
 import org.apache.spark.sql.catalyst.expressions.{Alias, CumeDist, DenseRank, Descending, Expression, Lag, Lead, NamedExpression, NthValue, NTile, PercentRank, RangeFrame, Rank, RowNumber, SortOrder, SpecialFrameBoundary, SpecifiedWindowFrame}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, ApproximatePercentile, HyperLogLogPlusPlus, Percentile}
@@ -40,6 +41,7 @@ import org.apache.spark.sql.execution.{ColumnarCachedBatchSerializer, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.execution.datasources.FileFormat
+import org.apache.spark.sql.execution.datasources.orc.{OrcFileFormat, OrcOptions}
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFileFormat, ParquetOptions}
 import org.apache.spark.sql.hive.execution.HiveFileFormat
 import org.apache.spark.sql.internal.SQLConf
@@ -285,6 +287,17 @@ object BoltBackendSettings extends BackendSettingsApi {
     }
   }
 
+  private[bolt] def orcCompression(options: Map[String, String]): String =
+    new OrcOptions(options, SQLConf.get).compressionCodec.toLowerCase(java.util.Locale.ROOT)
+
+  private[bolt] val orcWriteOptions = Set(
+    "orc.stripe.size",
+    "orc.compress.size",
+    "orc.row.index.stride",
+    "orc.bloom.filter.columns",
+    "orc.bloom.filter.fpp",
+    "orc.dictionary.key.threshold")
+
   override def supportWriteFilesExec(
       format: FileFormat,
       fields: Array[StructField],
@@ -317,6 +330,13 @@ object BoltBackendSettings extends BackendSettingsApi {
     }
 
     def validateCompressionCodec(): Option[String] = {
+      if (format.isInstanceOf[OrcFileFormat]) {
+        val codec = orcCompression(options)
+        return codec match {
+          case "none" | "snappy" | "zlib" | "zstd" | "lz4" => None
+          case _ => Some(s"Unsupported Bolt ORC compression codec: $codec")
+        }
+      }
       // Bolt doesn't support brotli and lzo.
       val unSupportedCompressions = Set("brotli", "lzo", "lz4raw", "lz4_raw")
       val compressionCodec = WriteFilesExecTransformer.getCompressionCodec(options)
@@ -330,6 +350,14 @@ object BoltBackendSettings extends BackendSettingsApi {
     // Validate if all types are supported.
     def validateDataTypes(): Option[String] = {
       val unsupportedTypes = format match {
+        case _: OrcFileFormat =>
+          fields.flatMap {
+            _.dataType match {
+              case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType |
+                  DoubleType | StringType | BinaryType | DateType | _: DecimalType => None
+              case other => Some(other.typeName)
+            }
+          }
         case _: ParquetFileFormat =>
           fields.flatMap {
             case StructField(_, _: YearMonthIntervalType, _, _) =>
@@ -363,12 +391,25 @@ object BoltBackendSettings extends BackendSettingsApi {
 
     def validateFileFormat(): Option[String] = {
       format match {
+        case _: OrcFileFormat if bucketSpec.nonEmpty =>
+          Some("Bucketed ORC writes are not supported in Bolt.")
+        case _: OrcFileFormat =>
+          val hadoopConf = SparkSession.getActiveSession.map(_.sessionState.newHadoopConf())
+          val unsupported = options.keysIterator
+            .map(_.toLowerCase(java.util.Locale.ROOT))
+            .find(
+              key =>
+                key.startsWith("orc.") && key != "orc.compress" && !orcWriteOptions.contains(key))
+          unsupported.orElse {
+            // Encryption and masking can be configured outside the data source options.
+            Seq("orc.encrypt", "orc.mask").find(key => hadoopConf.exists(_.get(key) != null))
+          }.map(key => s"Unsupported Bolt ORC write option: $key")
         case _: ParquetFileFormat => None // Parquet is directly supported
         case h: HiveFileFormat if GlutenConfig.get.enableHiveFileFormatWriter =>
           validateHiveFileFormat(h) // Parquet via Hive SerDe
         case _ =>
           Some(
-            "Only ParquetFileFormat and HiveFileFormat are supported."
+            "Only ParquetFileFormat, OrcFileFormat and HiveFileFormat are supported."
           ) // Unsupported format
       }
     }
