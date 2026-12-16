@@ -330,7 +330,9 @@ public class RexCallConverterFactoryTest {
             convertCast(
                 s, typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6));
     assertThat(functionName(ltz)).isEqualTo("truncate_timestamp");
-    assertThat(functionName(ltz.getInputs().get(0))).isEqualTo("string_to_timestamp_ltz");
+    CallTypedExpr kindConversion = (CallTypedExpr) ltz.getInputs().get(0);
+    assertThat(functionName(kindConversion)).isEqualTo("timestamp_to_ltz");
+    assertThat(functionName(kindConversion.getInputs().get(0))).isEqualTo("string_to_timestamp");
   }
 
   @Test
@@ -370,12 +372,12 @@ public class RexCallConverterFactoryTest {
 
     assertThat(functionName(convertCast(date, typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3))))
         .isEqualTo("date_to_timestamp");
-    assertThat(
-            functionName(
-                convertCast(
-                    date,
-                    typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3))))
-        .isEqualTo("date_to_timestamp_ltz");
+    CallTypedExpr ltz =
+        (CallTypedExpr)
+            convertCast(
+                date, typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3));
+    assertThat(functionName(ltz)).isEqualTo("timestamp_to_ltz");
+    assertThat(functionName(ltz.getInputs().get(0))).isEqualTo("date_to_timestamp");
   }
 
   @Test
