@@ -332,10 +332,12 @@ object VeloxBackendSettings extends BackendSettingsApi {
     // The types that Velox reads as Hive does. Velox fails on a malformed DATE or TIMESTAMP where
     // Hive reads NULL, decodes BINARY only from strict base64, doesn't truncate CHAR and VARCHAR
     // values to their length, and differs from Hive for a MAP with duplicate keys and a NULL
-    // STRUCT. It parses every column of a row, so a column that the query doesn't read counts too.
+    // STRUCT. For FLOAT and DOUBLE, it reads inf, INF and infinity as Infinity where Hive reads
+    // NULL, and hexadecimal values such as 0x1.8p1 as NULL where Hive reads a number. It parses
+    // every column of a row, so a column that the query doesn't read counts too.
     def isSupportedType(dataType: DataType): Boolean = dataType match {
-      case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType | DoubleType |
-          _: DecimalType | _: StringType =>
+      case BooleanType | ByteType | ShortType | IntegerType | LongType | _: DecimalType |
+          _: StringType =>
         true
       case ArrayType(elementType, _) => isSupportedType(elementType)
       case _ => false

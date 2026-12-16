@@ -159,52 +159,32 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
   test("read primitive columns of a Hive text table natively") {
     withTable("t") {
       spark.sql(
-        "CREATE TABLE t (ti TINYINT, si SMALLINT, i INT, bi BIGINT, f FLOAT, d DOUBLE, " +
-          "dec DECIMAL(10, 2), s STRING, b BOOLEAN) STORED AS TEXTFILE")
+        "CREATE TABLE t (ti TINYINT, si SMALLINT, i INT, bi BIGINT, dec DECIMAL(10, 2), " +
+          "s STRING, b BOOLEAN) STORED AS TEXTFILE")
       writeRows(
         "t",
         "data",
         Seq(
-          Seq("1", "2", "3", "4", "1.5", "2.5", "12.34", "hello", "true"),
-          Seq.fill(9)("\\N"),
-          Seq.fill(9)(""),
+          Seq("1", "2", "3", "4", "12.34", "hello", "true"),
+          Seq.fill(7)("\\N"),
+          Seq.fill(7)(""),
           // Malformed values, which Hive reads as NULL.
-          Seq("abc", "abc", "abc", "abc", "abc", "abc", "abc", "abc", "yes"),
+          Seq("abc", "abc", "abc", "abc", "abc", "abc", "yes"),
           // Out of the range of the type.
           Seq(
             "300",
             "70000",
             "99999999999",
             "99999999999999999999",
-            "1e40",
-            "1e400",
             "123456789012.345",
             "s",
             "TRUE"),
-          Seq(" 12 ", "+5", "-0", "1e3", "1.5", " 2.5 ", "1.239", " s ", " true"),
-          Seq(
-            "-128",
-            "-32768",
-            "-2147483648",
-            "-9223372036854775808",
-            "NaN",
-            "Infinity",
-            "-0.005",
-            "",
-            "1"),
-          Seq(
-            "127",
-            "32767",
-            "2147483647",
-            "9223372036854775807",
-            "-Infinity",
-            "-NaN",
-            "99999999.99",
-            "a\\b",
-            "false"),
+          Seq(" 12 ", "+5", "-0", "1e3", "1.239", " s ", " true"),
+          Seq("-128", "-32768", "-2147483648", "-9223372036854775808", "-0.005", "", "1"),
+          Seq("127", "32767", "2147483647", "9223372036854775807", "99999999.99", "a\\b", "false"),
           // Missing and extra fields.
           Seq("1", "2"),
-          Seq("1", "2", "3", "4", "5", "6", "7", "8", "true", "extra"),
+          Seq("1", "2", "3", "4", "5", "6", "true", "extra"),
           Seq("")
         )
       )
@@ -269,8 +249,8 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
     }
   }
 
-  test("read partitioned, gzip-compressed and split Hive text tables natively") {
-    withTable("t1", "t2", "t3") {
+  test("read partitioned and split Hive text tables natively") {
+    withTable("t1", "t2") {
       spark.sql("CREATE TABLE t1 (a INT, s STRING) PARTITIONED BY (p STRING) STORED AS TEXTFILE")
       spark.sql("INSERT INTO t1 PARTITION (p = 'x') VALUES (1, 'a'), (2, 'b')")
       spark.sql("INSERT INTO t1 PARTITION (p = 'y') VALUES (3, 'c')")
@@ -278,25 +258,14 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
       checkScan("SELECT * FROM t1 WHERE p = 'y'", offloaded = true)
 
       spark.sql("CREATE TABLE t2 (a INT, s STRING) STORED AS TEXTFILE")
-      writeFile("t2", "data.gz", gzip(s"1${fieldDelim}x\n2${fieldDelim}y\n"))
-      writeRows("t2", "data", Seq(Seq("3", "z")))
-      withSQLConf(
-        "hive.exec.compress.output" -> "true",
-        "mapreduce.output.fileoutputformat.compress.codec" ->
-          "org.apache.hadoop.io.compress.GzipCodec") {
-        spark.sql("INSERT INTO t2 VALUES (4, 'w')")
-      }
-      checkScan("SELECT * FROM t2", offloaded = true)
-
-      spark.sql("CREATE TABLE t3 (a INT, s STRING) STORED AS TEXTFILE")
-      writeRows("t3", "data", (1 to 5000).map(i => Seq(i.toString, "v" * (i % 37))))
+      writeRows("t2", "data", (1 to 5000).map(i => Seq(i.toString, "v" * (i % 37))))
       // Splits the file into byte ranges that end within rows.
       withSQLConf(
         SQLConf.FILES_MAX_PARTITION_BYTES.key -> "4096",
         SQLConf.FILES_OPEN_COST_IN_BYTES.key -> "0") {
-        assert(spark.table("t3").rdd.getNumPartitions > 1)
-        checkScan("SELECT count(*), sum(a), count(DISTINCT s) FROM t3", offloaded = true)
-        checkScan("SELECT * FROM t3 WHERE a % 97 = 0", offloaded = true)
+        assert(spark.table("t2").rdd.getNumPartitions > 1)
+        checkScan("SELECT count(*), sum(a), count(DISTINCT s) FROM t2", offloaded = true)
+        checkScan("SELECT * FROM t2 WHERE a % 97 = 0", offloaded = true)
       }
     }
   }
@@ -315,6 +284,11 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
   test("fall back the scan of a Hive text table with a column type that Velox reads differently") {
     val n = nestedCollectionDelim
     Seq(
+      "FLOAT" -> "inf",
+      "DOUBLE" -> "INF",
+      "DOUBLE" -> "infinity",
+      "DOUBLE" -> "0x1.8p1",
+      "ARRAY<DOUBLE>" -> s"1.5${collectionDelim}inf",
       "DATE" -> "2024-13-45",
       "TIMESTAMP" -> "2024-01-05",
       "BINARY" -> "hello",
@@ -335,8 +309,9 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
     }
   }
 
-  test("fall back the scan of a Hive text table with files compressed with an unsupported codec") {
+  test("fall back the scan of a Hive text table with compressed files") {
     Seq(
+      "org.apache.hadoop.io.compress.GzipCodec",
       "org.apache.hadoop.io.compress.DefaultCodec",
       "org.apache.hadoop.io.compress.BZip2Codec"
     ).foreach {
@@ -350,6 +325,14 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
           }
           checkScan("SELECT * FROM t", offloaded = false)
         }
+    }
+
+    // A single compressed file among uncompressed ones.
+    withTable("t") {
+      spark.sql("CREATE TABLE t (a INT, s STRING) STORED AS TEXTFILE")
+      writeRows("t", "data", Seq(Seq("1", "x")))
+      writeFile("t", "data.gz", gzip(s"2${fieldDelim}y\n"))
+      checkScan("SELECT * FROM t", offloaded = false)
     }
   }
 

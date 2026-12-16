@@ -95,13 +95,20 @@ case class HiveTableScanExecTransformer(
     if (!result.ok()) {
       return result
     }
-    textPartitionWithOtherProperties
+    val validatorApi = BackendsApiManager.getValidatorApiInstance
+    val otherPropertiesPartition =
+      if (validatorApi.needsSameTextSerDePropertiesForPartitions) {
+        textPartitionWithOtherProperties
+      } else {
+        None
+      }
+    otherPropertiesPartition
       .map(
         partition =>
           ValidationResult.failed(
             s"Hive text partition ${partition.getName} has other SerDe properties than its table."))
       .orElse(
-        BackendsApiManager.getValidatorApiInstance.supportedTextCompressionCodecs
+        validatorApi.supportedTextCompressionCodecs
           .flatMap(hivePartitionConverter.unsupportedCompressionCodec(textFileLocations, _))
           .map(
             codec =>
