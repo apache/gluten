@@ -23,7 +23,7 @@ import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression._
 
 import org.apache.spark.sql.catalyst.expressions._
-import org.apache.spark.sql.types.{IntegerType, LongType, TimestampType}
+import org.apache.spark.sql.types.{IntegerType, LongType, TimestampNTZType, TimestampType}
 
 import java.lang.{Integer => JInteger}
 import java.util.{ArrayList => JArrayList}
@@ -120,7 +120,29 @@ case class ToUnixTimestampTransformer(
   override def children: Seq[ExpressionTransformer] = {
     timeExpTransformer.dataType match {
       case _: TimestampType => Seq(timeExpTransformer)
+      case TimestampNTZType => Seq(timeExpTransformer)
       case _ => Seq(timeExpTransformer, formatTransformer)
     }
+  }
+}
+
+/**
+ * Transformer for Spark's `from_json`. Velox matches JSON keys against the field names of the
+ * result type exactly (as Spark does), so the struct field names must not be lowercased.
+ */
+case class VeloxFromJsonTransformer(
+    substraitExprName: String,
+    children: Seq[ExpressionTransformer],
+    original: Expression)
+  extends ExpressionTransformer {
+  override def doTransform(context: SubstraitContext): ExpressionNode = {
+    val funcName: String =
+      ConverterUtils.makeFuncName(substraitExprName, original.children.map(_.dataType))
+    val functionId = context.registerFunction(funcName)
+    val childNodes = new JArrayList[ExpressionNode]()
+    children.foreach(c => childNodes.add(c.doTransform(context)))
+    val typeNode =
+      ConverterUtils.getTypeNode(dataType, nullable, preserveStructFieldNames = true)
+    ExpressionBuilder.makeScalarFunction(functionId, childNodes, typeNode)
   }
 }

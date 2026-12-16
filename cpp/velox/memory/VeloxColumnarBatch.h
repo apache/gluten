@@ -50,14 +50,18 @@ class VeloxColumnarBatch final : public ColumnarBatch {
 
   int64_t numBytes() override;
 
-  std::shared_ptr<ArrowSchema> exportArrowSchema() override;
-  std::shared_ptr<ArrowArray> exportArrowArray() override;
+  std::shared_ptr<ArrowSchema> exportArrowSchema(bool exportToLargeVarTypes = false) override;
+  std::shared_ptr<ArrowArray> exportArrowArray(bool exportToLargeVarTypes = false) override;
   std::vector<char> toUnsafeRow(int32_t rowId) const override;
   std::shared_ptr<VeloxColumnarBatch> select(
       facebook::velox::memory::MemoryPool* pool,
       const std::vector<int32_t>& columnIndices);
   facebook::velox::RowVectorPtr getRowVector() const;
   facebook::velox::RowVectorPtr getFlattenedRowVector();
+
+  /// Returns the position in 'columnIndices' of the first listed column that has a null in this batch, or -1 if none
+  /// has. A null row counts as a null in every column.
+  int32_t firstNullColumnIndex(const std::vector<int32_t>& columnIndices) const;
 
  private:
   void ensureFlattened();

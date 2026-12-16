@@ -13,56 +13,54 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
+# Posts "Run Gluten Clickhouse CI on x86", the comment that starts the ClickHouse CI, on
+# pull requests that change the paths in clickhouse_be_trigger_signal.yml. The ASF
+# disables pull_request_target, so this runs on workflow_run, from the default branch's
+# copy of this file. Never check out or run pull request code here. A pull request can
+# change the signal run, so the number in its artifact must belong to an open pull
+# request whose head is the signal run's head_sha.
 name: Clickhouse Backend Trigger
 
 on:
-  pull_request_target:
-    paths:
-      - 'pom.xml'
-      - 'backends-clickhouse/**'
-      - 'gluten-celeborn/**'
-      - 'gluten-iceberg/**'
-      - 'gluten-core/**'
-      - 'gluten-substrait/**'
-      - 'gluten-ut/**'
-      - 'shims/**'
-      - 'tools/gluten-it/**'
-      - 'cpp-ch/**'
-      - 'gluten-delta/**'
-      - 'gluten-ui/**'
-      - 'gluten-kafka/**'
-      - '!shims/spark40/**'
-      - '!shims/spark41/**'
-      - '!gluten-ut/spark40/**'
-      - '!gluten-ut/spark41/**'
+  workflow_run:
+    workflows: ["Clickhouse Backend Trigger Signal"]
+    types: [completed]
+
+permissions: {}
 
 jobs:
   add-comment:
-    runs-on: ubuntu-latest
-    permissions: write-all
+    if: >-
+      github.repository == 'apache/gluten' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-slim
+    permissions:
+      actions: read
+      pull-requests: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-      - name: Sleep for Dev PR workflow done
-        run: |
-          sleep 15
-      - name: Add comment to PR
-        uses: actions/github-script@v9
+      - name: Download the pull request number
+        uses: actions/download-artifact@v8
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const issueNumber = context.payload.number;
-            let body;
-            if (issueNumber % 10 === 11) {
-              body = "Run Gluten ClickHouse CI on ARM";
-            } else {
-              body = "Run Gluten Clickhouse CI on x86";
-            }
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              body: body
-            });
-
+          name: pr-number
+          path: ${{ runner.temp }}/signal
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Add comment to PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_FILE: ${{ runner.temp }}/signal/pr-number
+        run: |
+          pr=$(head -c 16 "$PR_FILE")
+          if ! [[ "$pr" =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "::error::The signal artifact does not hold a pull request number"
+            exit 1
+          fi
+          head=$(gh api "repos/$REPO/pulls/$pr" --jq 'select(.state == "open") | .head.sha')
+          if [ "$head" != "$HEAD_SHA" ]; then
+            echo "#$pr is closed or its head is not $HEAD_SHA; skipping"
+            exit 0
+          fi
+          gh pr comment "$pr" --repo "$REPO" --body "Run Gluten Clickhouse CI on x86"

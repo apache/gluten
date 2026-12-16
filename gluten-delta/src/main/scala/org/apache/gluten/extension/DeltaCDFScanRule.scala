@@ -70,7 +70,7 @@ case class DeltaCDFScanRule(spark: SparkSession, offloadEnabled: () => Boolean)
   }
 
   // Leave the relation untouched on any failure so Delta's own CDF path runs. This rule executes
-  // during analysis, so an escaping exception would fail the query outright -- including for
+  // during optimization, so an escaping exception would fail the query outright -- including for
   // metadata-only calls such as `explain()` -- where vanilla Spark would have succeeded. Offload is
   // an optimization; it must never be the reason a CDF query stops working.
   private def expandOrDecline(

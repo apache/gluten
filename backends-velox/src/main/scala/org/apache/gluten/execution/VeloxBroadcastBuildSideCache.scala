@@ -21,10 +21,10 @@ import org.apache.gluten.backendsapi.velox.VeloxBackendSettings
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.vectorized.HashJoinBuilder
 
-import org.apache.spark.SparkEnv
+import org.apache.spark.{SparkEnv, TaskContext}
 import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.internal.Logging
-import org.apache.spark.sql.execution.ColumnarBuildSideRelation
+import org.apache.spark.sql.execution.{ColumnarBuildSideRelation, SQLExecution}
 import org.apache.spark.sql.execution.joins.BuildSideRelation
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.task.TaskResources
@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit
 case class BroadcastHashTable(
     pointer: Long,
     relation: BuildSideRelation,
-    droppedDuplicates: Boolean)
+    buildKey: HashTableBuildKey)
 
 /**
  * `VeloxBroadcastBuildSideCache` is used for controlling to build bhj hash table once.
@@ -83,25 +83,50 @@ object VeloxBroadcastBuildSideCache
         }
       ).build[String, SerializedBroadcastHashTable]()
 
+  /**
+   * The cache key of the hash table of `buildHashTableId` in SQL execution `executionId`.
+   *
+   * Runs of the same physical plan share `buildHashTableId`, but each run cleans up its tables when
+   * it ends, asynchronously. Keying by execution as well keeps the cleanup of one run from dropping
+   * the table that the next run is building or probing.
+   */
+  def executionCacheKey(buildHashTableId: String, executionId: String): String =
+    s"$buildHashTableId:$executionId"
+
+  /**
+   * The cache key of the hash table of `buildHashTableId` in the SQL execution of the current task.
+   * This is also called from c++ side.
+   */
+  def taskCacheKey(buildHashTableId: String): String = {
+    val taskContext = TaskContext.get()
+    val executionId =
+      if (taskContext == null) null
+      else taskContext.getLocalProperty(SQLExecution.EXECUTION_ID_KEY)
+    executionCacheKey(buildHashTableId, executionId)
+  }
+
   def getOrBuildBroadcastHashTable(
       broadcast: Broadcast[BuildSideRelation],
       broadcastContext: BroadcastHashJoinContext): BroadcastHashTable = {
 
+    val cacheKey = taskCacheKey(broadcastContext.buildHashTableId)
     buildSideRelationCache
       .get(
-        broadcastContext.buildHashTableId,
+        cacheKey,
         (_: String) => {
-          val (pointer, relation, droppedDuplicates) = broadcast.value match {
+          // The native side caches the table under the id of the context.
+          val context = broadcastContext.copy(buildHashTableId = cacheKey)
+          val (pointer, relation, buildKey) = broadcast.value match {
             case columnar: ColumnarBuildSideRelation =>
-              columnar.buildHashTable(broadcastContext)
+              columnar.buildHashTable(context)
             case unsafe: UnsafeColumnarBuildSideRelation =>
-              unsafe.buildHashTable(broadcastContext)
+              unsafe.buildHashTable(context)
           }
 
           broadcastContext.hashTableMemorySizeMetric.foreach(
             _ += HashJoinBuilder.getHashTableMemoryUsage(pointer))
 
-          BroadcastHashTable(pointer, relation, droppedDuplicates)
+          BroadcastHashTable(pointer, relation, buildKey)
         }
       )
   }
@@ -125,9 +150,9 @@ object VeloxBroadcastBuildSideCache
       return cached
     }
 
-    def resetRelation(droppedDuplicates: Boolean): Unit = relation match {
-      case r: ColumnarBuildSideRelation => r.reset(droppedDuplicates)
-      case r: UnsafeColumnarBuildSideRelation => r.reset(droppedDuplicates)
+    def resetRelation(buildKey: HashTableBuildKey): Unit = relation match {
+      case r: ColumnarBuildSideRelation => r.reset(buildKey)
+      case r: UnsafeColumnarBuildSideRelation => r.reset(buildKey)
       case _ =>
     }
 
@@ -149,8 +174,8 @@ object VeloxBroadcastBuildSideCache
           "DriverBroadcastHashTableBuild"
         )
 
-        resetRelation(broadcastContext.droppedDuplicates)
-        val (hashTableHandle, _, droppedDuplicates) = relation match {
+        resetRelation(broadcastContext.hashTableBuildKey)
+        val (hashTableHandle, _, buildKey) = relation match {
           case r: ColumnarBuildSideRelation =>
             r.buildHashTableWithRuntime(broadcastContext, runtime)
           case r: UnsafeColumnarBuildSideRelation =>
@@ -166,7 +191,6 @@ object VeloxBroadcastBuildSideCache
               hashTableHandle,
               broadcastId,
               relation,
-              droppedDuplicates,
               numRows)
           val serializeTimeMs = System.currentTimeMillis() - startSerializeTime
 
@@ -183,7 +207,7 @@ object VeloxBroadcastBuildSideCache
           driverSerializedCache.put(broadcastId, result)
           result
         } finally {
-          resetRelation(droppedDuplicates)
+          resetRelation(buildKey)
         }
       }
     }
@@ -193,32 +217,35 @@ object VeloxBroadcastBuildSideCache
   def deserializeOnExecutor(
       serialized: SerializedBroadcastHashTable,
       broadcastHashTableId: String,
+      buildKey: HashTableBuildKey,
       deserializeHashTableTimeMetric: Option[org.apache.spark.sql.execution.metric.SQLMetric] =
         None): BroadcastHashTable = {
 
+    val cacheKey = taskCacheKey(broadcastHashTableId)
     buildSideRelationCache.get(
-      broadcastHashTableId,
+      cacheKey,
       (_: String) => {
-        logInfo(s"Deserializing hash table on executor for broadcast ID: $broadcastHashTableId")
+        logInfo(s"Deserializing hash table on executor for broadcast ID: $cacheKey")
         val startTime = System.currentTimeMillis()
-        val hashTableHandle = serialized.deserialize(broadcastHashTableId)
+        val hashTableHandle = serialized.deserialize(cacheKey)
         val timeMs = System.currentTimeMillis() - startTime
         deserializeHashTableTimeMetric.foreach(_ += timeMs)
         BroadcastHashTable(
           hashTableHandle,
           serialized.buildSideRelation,
-          serialized.droppedDuplicates)
+          buildKey)
       }
     )
   }
 
-  /** This is called from c++ side. */
-  def get(broadcastHashtableId: String): Long = {
-    Option(buildSideRelationCache.getIfPresent(broadcastHashtableId))
+  /** This is called from c++ side, with a key from [[taskCacheKey]]. */
+  def get(cacheKey: String): Long = {
+    Option(buildSideRelationCache.getIfPresent(cacheKey))
       .map(_.pointer)
-      .getOrElse(0)
+      .getOrElse(0L)
   }
 
+  /** `broadcastHashtableId` is a key from [[executionCacheKey]]. */
   def invalidateBroadcastHashtable(broadcastHashtableId: String): Unit = {
     // Cleanup operations on the backend are idempotent.
     buildSideRelationCache.invalidate(broadcastHashtableId)
@@ -243,9 +270,9 @@ object VeloxBroadcastBuildSideCache
       if (value.relation != null) {
         value.relation match {
           case columnar: ColumnarBuildSideRelation =>
-            columnar.reset(value.droppedDuplicates)
+            columnar.reset(value.buildKey)
           case unsafe: UnsafeColumnarBuildSideRelation =>
-            unsafe.reset(value.droppedDuplicates)
+            unsafe.reset(value.buildKey)
         }
       }
 

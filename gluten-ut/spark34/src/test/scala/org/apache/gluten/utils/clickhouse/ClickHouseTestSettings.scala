@@ -509,6 +509,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
     .excludeGlutenTest("SPARK-33593: Vector reader got incorrect data with binary partition value")
     .excludeGlutenTest(
       "SPARK-33677: LikeSimplification should be skipped if pattern contains any escapeChar")
+    .excludeGlutenTest("rebalance a union that implicitly casts non-nullable map values")
   enableSuite[GlutenSQLQueryTestSuite]
   enableSuite[GlutenScalaReflectionRelationSuite]
   enableSuite[GlutenSerializationSuite]

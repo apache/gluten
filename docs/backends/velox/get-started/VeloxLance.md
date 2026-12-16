@@ -33,12 +33,13 @@ Enable the `lance` profile alongside the Velox backend:
 mvn clean package -Pbackends-velox -Pspark-3.5 -Plance -DskipTests
 ```
 
-The read-only offload is entirely Velox-specific, so it lives under `backends-velox/src-lance`
-(mirroring `backends-velox/src-iceberg`) rather than in a top-level module. Add `-Plance-test` to
-also compile and run the Lance test suite:
+The code is split in two. The `gluten-lance` module holds the parts that do not depend on
+Velox, such as the scan and its offload rule. `backends-velox/src-lance` registers them
+with the Velox backend and holds the tests that run them on Velox. Add `-Plance-test` to also
+compile and run the Lance tests:
 
 ```
-mvn test -pl backends-velox -Pbackends-velox -Pspark-3.5 -Plance -Plance-test \
+./build/mvn test -pl gluten-lance,backends-velox -am -Pbackends-velox -Pspark-3.5 -Plance -Plance-test \
   -Dtest=none -DwildcardSuites=org.apache.gluten.execution.VeloxLanceSuite
 ```
 
@@ -58,16 +59,27 @@ serve it:
 | Query shape                    | Behavior |
 |--------------------------------|----------|
 | Projection / filter            | Offload  |
+| Vector (`FixedSizeList`) columns | Offload  |
 | Pushed-down aggregation (e.g. `COUNT(*)`) | Fallback |
 | Full-text query (`_score`)     | Fallback |
+
+Vector columns are Arrow `FixedSizeList`s, which neither Spark's `ArrowColumnVector` nor Velox
+reads, so the scan rewrites them as variable-size lists, the `ArrayType` lance-spark already
+exposes. The vector values are not copied; each vector column only gets an offsets buffer. This
+also applies to vectors nested in a struct or a list.
 
 The offload decision is made at plan time (`LanceScanTransformer.isExportable`), so a
 non-offloadable scan is detected before execution rather than failing inside Velox.
 
 ## Configuration
 
-Catalog and read options are transparent to Gluten; configure lance-spark as usual. The offload
-engages automatically whenever lance-spark is present on the classpath.
+Catalog and read options are transparent to Gluten; configure lance-spark as usual.
+
+### Gluten Options
+
+| Gluten option | Default | Description |
+| --- | --- | --- |
+| spark.gluten.sql.columnar.lance.enableNativeRead | true | Enable offloading Lance scans to the native backend. When disabled, Lance scans fall back to vanilla Spark while scans of other formats stay offloaded. |
 
 ## Limitations
 

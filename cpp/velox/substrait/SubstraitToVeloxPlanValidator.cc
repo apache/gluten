@@ -18,6 +18,7 @@
 #include "SubstraitToVeloxPlanValidator.h"
 #include <google/protobuf/wrappers.pb.h>
 #include <re2/re2.h>
+#include <limits>
 #include <string>
 #include "TypeUtils.h"
 #include "udf/UdfLoader.h"
@@ -56,7 +57,34 @@ const char* extractFileName(const char* file) {
 const std::unordered_set<std::string> kRegexFunctions =
     {"regexp_extract", "regexp_extract_all", "regexp_replace", "regexp_instr", "rlike", "split"};
 
-const std::unordered_set<std::string> kBlackList = {"split_part", "sequence", "approx_percentile"};
+const std::unordered_set<std::string> kBlackList = {"split_part", "approx_percentile"};
+
+constexpr int32_t kMaxQualifiedIntegralRoundScale = 400;
+
+// DATE and the interval types share a TypeKind with the integer types, so compare exact types.
+bool isIntegerType(const TypePtr& type) {
+  return TINYINT()->equivalent(*type) || SMALLINT()->equivalent(*type) || INTEGER()->equivalent(*type) ||
+      BIGINT()->equivalent(*type);
+}
+
+bool isNonZeroIntegerLiteral(const ::substrait::Expression& expression) {
+  if (!expression.has_literal()) {
+    return false;
+  }
+  const auto& literal = expression.literal();
+  switch (literal.literal_type_case()) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI8:
+      return literal.i8() != 0;
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI16:
+      return literal.i16() != 0;
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
+      return literal.i32() != 0;
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
+      return literal.i64() != 0;
+    default:
+      return false;
+  }
+}
 } // namespace
 
 bool SubstraitToVeloxPlanValidator::parseVeloxType(
@@ -116,38 +144,51 @@ bool SubstraitToVeloxPlanValidator::flattenDualLevel(const TypePtr& type, std::v
 
 bool SubstraitToVeloxPlanValidator::validateRound(
     const ::substrait::Expression::ScalarFunction& scalarFunction,
-    const RowTypePtr& inputType) {
+    const std::vector<core::TypedExprPtr>& params) {
   const auto& arguments = scalarFunction.arguments();
   if (arguments.size() < 2) {
     return false;
   }
-
-  if (!arguments[1].value().has_literal()) {
-    LOG_VALIDATION_MSG("Round scale is expected.");
+  if (params.empty() || !params[0]) {
+    LOG_VALIDATION_MSG("Round value expression is unavailable.");
     return false;
   }
-
-  // Velox has different result with Spark on negative scale.
-  auto typeCase = arguments[1].value().literal().literal_type_case();
-  switch (typeCase) {
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI32: {
-      int32_t scale = arguments[1].value().literal().i32();
-      if (scale < 0) {
-        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale) + " is negative.");
+  if (!arguments[1].value().has_literal()) {
+    LOG_VALIDATION_MSG("Round scale must be a literal integer for native execution.");
+    return false;
+  }
+  const auto& valueType = params[0]->type();
+  const auto& scale = arguments[1].value().literal();
+  if (valueType->isDecimal()) {
+    if (scale.has_null() && scale.null().has_i32()) {
+      return true;
+    }
+    if (scale.has_i32() && scale.i32() != std::numeric_limits<int32_t>::min() &&
+        scale.i32() != std::numeric_limits<int32_t>::min() + 1) {
+      return true;
+    }
+    LOG_VALIDATION_MSG("Decimal ROUND does not support INTEGER scales INT_MIN and INT_MIN + 1.");
+    return false;
+  }
+  if (scale.has_null() && scale.null().has_i32() && isIntegerType(valueType)) {
+    return true;
+  }
+  switch (scale.literal_type_case()) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
+      if (scale.i32() < 0) {
+        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale.i32()) + " is negative.");
         return false;
       }
       return true;
-    }
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI64: {
-      int64_t scale = arguments[1].value().literal().i64();
-      if (scale < 0) {
-        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale) + " is negative.");
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
+      if (scale.i64() < 0) {
+        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale.i64()) + " is negative.");
         return false;
       }
       return true;
-    }
     default:
-      LOG_VALIDATION_MSG("Round scale validation is not supported for type case " + std::to_string(typeCase));
+      LOG_VALIDATION_MSG(
+          "Round scale validation is not supported for type case " + std::to_string(scale.literal_type_case()));
       return false;
   }
 }
@@ -195,6 +236,28 @@ bool SubstraitToVeloxPlanValidator::validateRegexExpr(
   return true;
 }
 
+bool SubstraitToVeloxPlanValidator::validateSequence(
+    const ::substrait::Expression::ScalarFunction& scalarFunction,
+    const std::vector<core::TypedExprPtr>& params) {
+  for (const auto& param : params) {
+    if (!isIntegerType(param->type())) {
+      LOG_VALIDATION_MSG(
+          "Function 'sequence' is not fully supported. Cause: sequence only supports tinyint, smallint, integer and "
+          "bigint arguments; date and timestamp arguments are not supported in Velox");
+      return false;
+    }
+  }
+  // Velox rejects a zero step even when start equals stop, where Spark returns [start]. Only a literal step is
+  // known to be non-zero at planning time.
+  if (params.size() == 3 && !isNonZeroIntegerLiteral(scalarFunction.arguments()[2].value())) {
+    LOG_VALIDATION_MSG(
+        "Function 'sequence' is not fully supported. Cause: sequence only supports an omitted step or a non-zero "
+        "literal step in Velox");
+    return false;
+  }
+  return true;
+}
+
 bool SubstraitToVeloxPlanValidator::validateScalarFunction(
     const ::substrait::Expression::ScalarFunction& scalarFunction,
     const RowTypePtr& inputType) {
@@ -213,10 +276,13 @@ bool SubstraitToVeloxPlanValidator::validateScalarFunction(
   std::vector<std::string> types = SubstraitParser::getSubFunctionTypes(function);
 
   if (name == "round") {
-    return validateRound(scalarFunction, inputType);
+    return validateRound(scalarFunction, params);
   }
   if (name == "extract") {
     return validateExtractExpr(params);
+  }
+  if (name == "sequence") {
+    return validateSequence(scalarFunction, params);
   }
 
   // Validate regex functions.
