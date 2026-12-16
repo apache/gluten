@@ -237,6 +237,14 @@ class VeloxShuffleReaderTest : public ::testing::Test, public test::VectorTestBa
     return makeRowVector({arrayVector});
   }
 
+  int64_t deserializedPageBytes(const RowVectorPtr& rowVector) {
+    auto page = serializePage(rowVector);
+    auto deserializer = makeDeserializer(
+        std::make_shared<FakeInputStream>(std::move(page)), asRowType(rowVector->type()), /*batchSize=*/4096);
+    auto batch = deserializer->next();
+    return static_cast<int64_t>(VeloxColumnarBatch::from(pool(), batch)->getRowVector()->estimateFlatSize());
+  }
+
   int64_t deserializeTime_{0};
 };
 
@@ -376,7 +384,7 @@ TEST_F(VeloxShuffleReaderTest, RespectsPreferredBatchBytes) {
     payload.insert(payload.end(), page.begin(), page.end());
   }
 
-  const int64_t singlePageBytes = static_cast<int64_t>(inputs[0]->estimateFlatSize());
+  const int64_t singlePageBytes = deserializedPageBytes(inputs[0]);
   const int64_t preferredBatchBytes = singlePageBytes * 2 + singlePageBytes / 2;
   auto deserializer = makeDeserializer(
       std::make_shared<FakeInputStream>(std::move(payload)),
@@ -411,7 +419,7 @@ TEST_F(VeloxShuffleReaderTest, SingleOversizedPageEmittedAsIs) {
   auto pageSmall = serializePage(small);
   payload.insert(payload.end(), pageSmall.begin(), pageSmall.end());
 
-  const int64_t preferredBatchBytes = static_cast<int64_t>(large->estimateFlatSize()) / 2;
+  const int64_t preferredBatchBytes = deserializedPageBytes(large) / 2;
   auto deserializer = makeDeserializer(
       std::make_shared<FakeInputStream>(std::move(payload)),
       asRowType(large->type()),
