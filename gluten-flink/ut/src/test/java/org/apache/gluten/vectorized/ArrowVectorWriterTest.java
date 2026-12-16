@@ -25,11 +25,13 @@ import org.apache.flink.table.data.GenericRowData;
 import org.apache.flink.table.data.MapData;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
+import org.apache.flink.table.data.TimestampData;
 import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.VarCharType;
 
 import org.apache.arrow.memory.BufferAllocator;
@@ -43,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class ArrowVectorWriterTest {
   private static final RowType ROW_TYPE =
@@ -164,5 +167,45 @@ public class ArrowVectorWriterTest {
         assertThat(field.getValueCount()).isEqualTo(1);
       }
     }
+  }
+
+  @Test
+  public void testTimestampKeepsNanoseconds() {
+    TimestampData in = TimestampData.fromEpochMillis(1704170096123L, 456789);
+    assertThat(writeAndRead(new TimestampType(9), in)).isEqualTo(in);
+  }
+
+  @Test
+  public void testNegativeTimestampKeepsNanoseconds() {
+    TimestampData in = TimestampData.fromEpochMillis(-1704170096123L, 456789);
+    assertThat(writeAndRead(new TimestampType(9), in)).isEqualTo(in);
+  }
+
+  @Test
+  public void testTimestampInArrayKeepsNanoseconds() {
+    TimestampData in = TimestampData.fromEpochMillis(1704170096123L, 456789);
+    ArrayData array =
+        (ArrayData)
+            writeAndRead(
+                new ArrayType(new TimestampType(9)), new GenericArrayData(new Object[] {in, null}));
+
+    assertThat(array.getTimestamp(0, 9)).isEqualTo(in);
+    assertThat(array.isNullAt(1)).isTrue();
+  }
+
+  @Test
+  public void testTimestampUpToPrecisionSixKeepsMicrosecondsAndRange() {
+    // 9999-12-31 23:59:59.999999 is within Flink's range but beyond what
+    // nanoseconds can hold; a precision up to 6 travels as microseconds.
+    TimestampData in = TimestampData.fromEpochMillis(253402300799999L, 999_000);
+    assertThat(writeAndRead(new TimestampType(6), in)).isEqualTo(in);
+    assertThat(writeAndRead(new TimestampType(3), in)).isEqualTo(in);
+  }
+
+  @Test
+  public void testTimestampOutsideArrowNanosecondRangeIsRejected() {
+    TimestampData far = TimestampData.fromEpochMillis(10_000_000_000_000L);
+    assertThatThrownBy(() -> writeAndRead(new TimestampType(9), far))
+        .isInstanceOf(ArithmeticException.class);
   }
 }

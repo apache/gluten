@@ -145,7 +145,9 @@ public class RexCallConverterFactory {
           Map.entry("MD5", Arrays.asList(() -> new DefaultRexCallConverter("md5"))),
           Map.entry("SHA1", Arrays.asList(() -> new DefaultRexCallConverter("sha1"))),
           Map.entry("count_char", Arrays.asList(() -> new DefaultRexCallConverter("count_char"))),
-          Map.entry("EXTRACT", Arrays.asList(() -> new DefaultRexCallConverter("extract"))),
+          Map.entry(
+              "EXTRACT",
+              Arrays.asList(() -> new LtzRoutingRexCallConverter("extract", "extract_ltz", 1))),
           Map.entry("IS TRUE", Arrays.asList(() -> new DefaultRexCallConverter("is_true"))),
           Map.entry("IS FALSE", Arrays.asList(() -> new DefaultRexCallConverter("is_false"))),
           Map.entry("IS NOT TRUE", Arrays.asList(() -> new DefaultRexCallConverter("is_not_true"))),

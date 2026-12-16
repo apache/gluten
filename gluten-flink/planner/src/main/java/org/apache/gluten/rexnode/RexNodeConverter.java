@@ -53,6 +53,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.NlsString;
 import org.apache.calcite.util.TimeString;
+import org.apache.calcite.util.TimestampString;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -360,10 +361,12 @@ public class RexNodeConverter {
         // serializer. A NULL literal maps to a null variant (planner no
         // longer NPEs; velox4j serialization of inner nulls is a known gap).
         Long epochMillis = literal.getValueAs(Long.class);
-        return epochMillis == null
-            ? new VarCharValue(null)
-            : TimestampValue.create(
-                Math.floorDiv(epochMillis, 1000L), Math.floorMod(epochMillis, 1000L) * 1_000_000L);
+        if (epochMillis == null) {
+          return new VarCharValue(null);
+        }
+        long nanosOfSecond =
+            Math.floorMod(epochMillis, 1000L) * 1_000_000L + subMilliNanos(literal);
+        return TimestampValue.create(Math.floorDiv(epochMillis, 1000L), nanosOfSecond);
       case TIME:
         // Calcite stores TIME literals as the millisecond-of-day Integer —
         // the same encoding the velox side uses for TIME.
@@ -372,6 +375,15 @@ public class RexNodeConverter {
         throw new RuntimeException(
             "Unsupported rex node type: " + literal.getType().getSqlTypeName());
     }
+  }
+
+  private static long subMilliNanos(RexLiteral literal) {
+    String text = literal.getValueAs(TimestampString.class).toString();
+    int dot = text.indexOf('.');
+    if (dot < 0 || text.length() - dot - 1 <= 3) {
+      return 0L;
+    }
+    return Long.parseLong((text.substring(dot + 4) + "000000").substring(0, 6));
   }
 
   public static TypedExpr toTypedExpr(Set<Range> ranges, RelDataType relDataType) {

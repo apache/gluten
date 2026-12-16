@@ -17,93 +17,50 @@
 package org.apache.gluten.rexnode.functions;
 
 import org.apache.gluten.rexnode.RexConversionContext;
+import org.apache.gluten.rexnode.RexNodeConverter;
 
 import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.ConstantTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
-import io.github.zhztheplayer.velox4j.type.IntegerType;
-import io.github.zhztheplayer.velox4j.variant.IntegerValue;
+import io.github.zhztheplayer.velox4j.type.BigIntType;
+import io.github.zhztheplayer.velox4j.type.DateType;
+import io.github.zhztheplayer.velox4j.type.TimestampType;
+import io.github.zhztheplayer.velox4j.type.Type;
+import io.github.zhztheplayer.velox4j.type.VarCharType;
+import io.github.zhztheplayer.velox4j.variant.BigIntValue;
 
-import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexNode;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
- * Converts Flink CAST, routing the forms whose Flink semantics differ from velox's generic CAST
- * once {@code adjust_timestamp_to_session_timezone} is off. The planner maps Timestamp_LTZ to velox
- * TIMESTAMP (type erased, value kept as the UTC instant), and the generic CAST's presto hooks only
- * apply the session timezone with that flag on — so every conversion that needs a zone for an LTZ
- * operand or result is routed by name, by Flink source/target type, to a flinksql entry that reads
- * the session timezone directly:
+ * Converts the Flink CAST shapes that involve a timestamp type to the velox flinksql functions
+ * carrying Flink's semantics (the generic velox {@code cast} follows Spark: it applies the session
+ * timezone to the no-timezone type).
+ *
+ * <p>The CAST shapes without a timestamp type stay on the generic velox {@code cast}.
+ *
+ * <p>While the planner's type mapping erased a TIMESTAMP_LTZ to a velox TIMESTAMP, these routes
+ * were keyed by the Flink type names with the precision passed as an explicit argument. The velox4j
+ * Flink timestamp types now carry both the time-zone kind and the precision ({@code
+ * FlinkTimestampType} / {@code FlinkTimestampLtzType}), so the routes read them from the operand
+ * types, and cover every shape with a timestamp source or target:
  *
  * <ul>
- *   <li>CAST(TIMESTAMP_LTZ AS DATE) → {@code date_from_instant} (session-zone date of the instant)
- *   <li>CAST(TIMESTAMP_LTZ AS VARCHAR) → {@code ltz_to_string(source precision)} (instant rendered
- *       in the session timezone, Flink's TIMESTAMP_LTZ string form)
- *   <li>CAST(VARCHAR AS TIMESTAMP_LTZ) → {@code string_to_ltz(target precision)} (session wall
- *       clock parsed into the instant and truncated to the target precision)
- *   <li>CAST(TIMESTAMP_LTZ AS TIMESTAMP) → {@code ltz_to_timestamp} (the instant's session-timezone
- *       wall clock; Flink's timestampWithLocalZoneToTimestamp)
- *   <li>CAST(TIMESTAMP AS TIMESTAMP_LTZ) → {@code timestamp_to_ltz} (the instant denoted by the
- *       session-timezone wall clock; Flink's timestampToTimestampWithLocalZone)
+ *   <li>timestamp to string: the wall clock, or the session-timezone wall clock of a TIMESTAMP_LTZ;
+ *       the fraction keeps the declared precision.
+ *   <li>string to timestamp: the string is parsed at the target precision (the fraction is floored
+ *       while parsing), as the literal wall clock or as a session-timezone local time for a
+ *       TIMESTAMP_LTZ target.
+ *   <li>date to timestamp: the date's midnight as a wall clock, or as a session-timezone local time
+ *       for a TIMESTAMP_LTZ target.
+ *   <li>timestamp to timestamp: the session-timezone conversion between the two kinds, plus the
+ *       floor to a lower target precision.
+ *   <li>timestamp to date: the wall-clock date, or the session-timezone date of a TIMESTAMP_LTZ.
  * </ul>
- *
- * <p>Every other CAST keeps the default conversion. These routes are the same type-erasure stopgap
- * DATE_FORMAT uses ({@code date_format_ltz}).
  */
 public class CastRexCallConverter extends BaseRexCallConverter {
-  private static final String LTZ = "TIMESTAMP_WITH_LOCAL_TIME_ZONE";
-
-  /** Which Flink type supplies the precision argument of a route (the erased type cannot). */
-  private enum PrecisionSource {
-    NONE,
-    SOURCE,
-    TARGET
-  }
-
-  /** A flinksql entry reading the session timezone, and where its precision argument comes from. */
-  private static final class Route {
-    private final String function;
-    private final PrecisionSource precisionSource;
-
-    private Route(String function, PrecisionSource precisionSource) {
-      this.function = function;
-      this.precisionSource = precisionSource;
-    }
-  }
-
-  private static Route route(String function) {
-    return new Route(function, PrecisionSource.NONE);
-  }
-
-  /** Flink source type -> Flink target type -> the flinksql route. */
-  private static final Map<String, Map<String, Route>> LTZ_ROUTES =
-      Map.of(
-          LTZ,
-          Map.of(
-              "DATE",
-              route("date_from_instant"),
-              "VARCHAR",
-              new Route("ltz_to_string", PrecisionSource.SOURCE),
-              "CHAR",
-              new Route("ltz_to_string", PrecisionSource.SOURCE),
-              "TIMESTAMP",
-              route("ltz_to_timestamp")),
-          "VARCHAR",
-          Map.of(LTZ, new Route("string_to_ltz", PrecisionSource.TARGET)),
-          "CHAR",
-          Map.of(LTZ, new Route("string_to_ltz", PrecisionSource.TARGET)),
-          // The no-timezone TIMESTAMP as a source: only its cast to LTZ needs a
-          // route (the wall clock read in the session zone); every other cast
-          // from it keeps the default wall-clock conversion.
-          "TIMESTAMP",
-          Map.of(LTZ, route("timestamp_to_ltz")));
-
-  private final DefaultRexCallConverter defaultConverter = new DefaultRexCallConverter("cast");
 
   public CastRexCallConverter() {
     super("cast");
@@ -111,25 +68,63 @@ public class CastRexCallConverter extends BaseRexCallConverter {
 
   @Override
   public TypedExpr toTypedExpr(RexCall callNode, RexConversionContext context) {
-    if (callNode.getOperands().size() == 1) {
-      RexNode operand = callNode.getOperands().get(0);
-      String source = operand.getType().getSqlTypeName().getName();
-      String target = callNode.getType().getSqlTypeName().getName();
-      Route route = LTZ_ROUTES.getOrDefault(source, Map.of()).get(target);
-      if (route != null) {
-        List<TypedExpr> args = new ArrayList<>(getParams(callNode, context));
-        if (route.precisionSource != PrecisionSource.NONE) {
-          RelDataType sizedType =
-              route.precisionSource == PrecisionSource.SOURCE
-                  ? operand.getType()
-                  : callNode.getType();
-          args.add(
-              new ConstantTypedExpr(
-                  new IntegerType(), new IntegerValue(sizedType.getPrecision()), null));
-        }
-        return new CallTypedExpr(getResultType(callNode), args, route.function);
+    RexNode operand = callNode.getOperands().get(0);
+    Type sourceType = RexNodeConverter.toType(operand.getType());
+    Type resultType = getResultType(callNode);
+    TypedExpr source = RexNodeConverter.toTypedExpr(operand, context);
+
+    if (resultType instanceof TimestampType) {
+      TimestampType target = (TimestampType) resultType;
+      if (sourceType instanceof VarCharType) {
+        // Flink's CAST parses the string at the target precision: the
+        // fraction is floored while parsing, so no truncation follows.
+        source =
+            new CallTypedExpr(
+                resultType,
+                List.of(source, precision(target.getPrecision())),
+                target.isLocalZoned() ? "string_to_timestamp_ltz" : "string_to_timestamp");
+        return source;
+      } else if (sourceType instanceof DateType) {
+        source =
+            new CallTypedExpr(
+                resultType,
+                List.of(source),
+                target.isLocalZoned() ? "date_to_timestamp_ltz" : "date_to_timestamp");
+      } else if (sourceType instanceof TimestampType) {
+        source = convertKind(source, sourceType, resultType);
+      } else {
+        return new CallTypedExpr(resultType, List.of(source), functionName);
       }
+      return truncate(source, sourceType, target);
     }
-    return defaultConverter.toTypedExpr(callNode, context);
+    if (sourceType instanceof TimestampType) {
+      String functionName =
+          resultType instanceof DateType ? "timestamp_to_date" : "timestamp_to_string";
+      return new CallTypedExpr(resultType, List.of(source), functionName);
+    }
+    return new CallTypedExpr(resultType, List.of(source), functionName);
+  }
+
+  private static TypedExpr convertKind(TypedExpr source, Type sourceType, Type resultType) {
+    boolean fromLtz = ((TimestampType) sourceType).isLocalZoned();
+    boolean toLtz = ((TimestampType) resultType).isLocalZoned();
+    if (fromLtz == toLtz) {
+      return source;
+    }
+    return new CallTypedExpr(
+        resultType, List.of(source), toLtz ? "timestamp_to_ltz" : "ltz_to_timestamp");
+  }
+
+  private static TypedExpr truncate(TypedExpr source, Type sourceType, TimestampType target) {
+    int sourcePrecision =
+        sourceType instanceof TimestampType ? ((TimestampType) sourceType).getPrecision() : 0;
+    return sourcePrecision > target.getPrecision()
+        ? new CallTypedExpr(
+            target, List.of(source, precision(target.getPrecision())), "truncate_timestamp")
+        : source;
+  }
+
+  private static ConstantTypedExpr precision(int value) {
+    return new ConstantTypedExpr(new BigIntType(), new BigIntValue((long) value), null);
   }
 }

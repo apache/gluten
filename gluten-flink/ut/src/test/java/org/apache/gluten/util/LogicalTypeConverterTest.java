@@ -16,6 +16,8 @@
  */
 package org.apache.gluten.util;
 
+import io.github.zhztheplayer.velox4j.type.FlinkTimestampLtzType;
+import io.github.zhztheplayer.velox4j.type.FlinkTimestampType;
 import io.github.zhztheplayer.velox4j.type.IntegerType;
 import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.Type;
@@ -59,6 +61,18 @@ public class LogicalTypeConverterTest {
 
   // L5: the neighboring anchor types keep mapping to Timestamp — TIME is
   // not conflated with the timestamp family.
+  @Test
+  public void testTimestampKeepsFlinkPrecision() {
+    Type timestamp =
+        LogicalTypeConverter.toVLType(new org.apache.flink.table.types.logical.TimestampType(6));
+    assertThat(timestamp).isInstanceOf(FlinkTimestampType.class);
+    assertThat(((FlinkTimestampType) timestamp).getPrecision()).isEqualTo(6);
+
+    Type ltz = LogicalTypeConverter.toVLType(new LocalZonedTimestampType(3));
+    assertThat(ltz).isInstanceOf(FlinkTimestampLtzType.class);
+    assertThat(((FlinkTimestampLtzType) ltz).getPrecision()).isEqualTo(3);
+  }
+
   @Test
   public void testTimestampAnchorsMapToTimestamp() {
     Type timestamp =
