@@ -17,9 +17,11 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.BoltWholeStageTransformerSuite
 
-import org.apache.spark.SparkConf
+import org.apache.spark.sql.{GlutenQueryTest, SparkSession}
+import org.apache.spark.sql.catalyst.plans.physical.HashPartitioning
+import org.apache.spark.sql.classic.ClassicTypes.ClassicSparkSession
+import org.apache.spark.sql.execution.datasources.BucketingUtils
 import org.apache.spark.util.Utils
 
 import org.apache.hadoop.fs.Path
@@ -28,17 +30,28 @@ import org.apache.orc.impl.RecordReaderImpl
 
 import java.io.File
 
-class BoltOrcWriteSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-orc"
-  override protected val fileFormat: String = "orc"
+class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
+  override protected lazy val spark: ClassicSparkSession = SparkSession.builder()
+    .master("local[1]")
+    .config("spark.plugins", "org.apache.gluten.GlutenPlugin")
+    .config("spark.ui.enabled", "false")
+    .config("spark.memory.offHeap.enabled", "true")
+    .config("spark.memory.offHeap.size", "1024MB")
+    .config("spark.sql.ansi.enabled", "false")
+    .config(GlutenConfig.NATIVE_WRITER_ENABLED.key, "true")
+    .enableHiveSupport()
+    .getOrCreate()
+    .asInstanceOf[ClassicSparkSession]
 
-  override protected def sparkConf: SparkConf =
-    super.sparkConf
-      .set("spark.sql.ansi.enabled", "false")
-      .set(GlutenConfig.NATIVE_WRITER_ENABLED.key, "true")
+  override protected def afterAll(): Unit = {
+    try spark.stop()
+    finally super.afterAll()
+  }
 
   private def checkFiles(dir: File)(check: Reader => Unit): Unit = {
-    val files = dir.listFiles().filter(_.getName.endsWith(".orc"))
+    // Hive bucket files have no .orc suffix.
+    val files = dir.listFiles().filter(
+      f => f.isFile && !f.getName.startsWith("_") && !f.getName.startsWith("."))
     assert(files.nonEmpty)
     files.foreach {
       file =>
@@ -135,6 +148,59 @@ class BoltOrcWriteSuite extends BoltWholeStageTransformerSuite {
             checkAnswer(spark.table("bolt_orc_write"), spark.range(5).toDF())
           }
         }
+    }
+  }
+
+  test("converted Hive ORC writes use Hive bucket IDs and sort order") {
+    withSQLConf(
+      "spark.sql.hive.convertMetastoreOrc" -> "true",
+      "hive.exec.dynamic.partition.mode" -> "nonstrict") {
+      withTable("hive_orc_buckets") {
+        sql("""CREATE TABLE hive_orc_buckets (i INT, j STRING) PARTITIONED BY (k STRING)
+              |CLUSTERED BY (i, j) SORTED BY (i) INTO 4 BUCKETS STORED AS ORC""".stripMargin)
+        val source = """SELECT cast(46 - id AS INT) i, cast(id % 7 AS STRING) j,
+                       |cast(id % 2 AS STRING) k FROM range(96)""".stripMargin
+        sql(s"INSERT INTO hive_orc_buckets $source")
+        withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+          val expected = sql(source)
+          checkAnswer(spark.table("hive_orc_buckets"), expected)
+          for (k <- 0 to 1) {
+            val dir = new File(tableDir("hive_orc_buckets"), s"k=$k")
+            checkFiles(dir)(
+              r => assert(r.getWriterVersion == OrcFile.WriterVersion.ORC_CPP_ORIGINAL))
+            testBucketing(
+              dir,
+              "orc",
+              4,
+              Seq("i", "j"),
+              Seq("i"),
+              expected,
+              bucketIdExpression,
+              getBucketIdFromFileName)
+          }
+        }
+      }
+    }
+  }
+
+  test("Spark bucketed ORC writes retain Spark's bucket hash and file names") {
+    withTable("spark_orc_buckets") {
+      sql("CREATE TABLE spark_orc_buckets (id BIGINT) USING ORC CLUSTERED BY (id) INTO 4 BUCKETS")
+      sql("INSERT INTO spark_orc_buckets SELECT id FROM range(32)")
+      val dir = tableDir("spark_orc_buckets")
+      checkFiles(dir)(r => assert(r.getWriterVersion != OrcFile.WriterVersion.ORC_CPP_ORIGINAL))
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        checkAnswer(spark.table("spark_orc_buckets"), spark.range(32).toDF())
+        testBucketing(
+          dir,
+          "orc",
+          4,
+          Seq("id"),
+          Nil,
+          spark.range(32).toDF(),
+          (cols, n) => HashPartitioning(cols, n).partitionIdExpression,
+          BucketingUtils.getBucketId)
+      }
     }
   }
 

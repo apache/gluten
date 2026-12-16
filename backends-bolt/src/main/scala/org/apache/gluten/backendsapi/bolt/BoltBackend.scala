@@ -391,8 +391,6 @@ object BoltBackendSettings extends BackendSettingsApi {
 
     def validateFileFormat(): Option[String] = {
       format match {
-        case _: OrcFileFormat if bucketSpec.nonEmpty =>
-          Some("Bucketed ORC writes are not supported in Bolt.")
         case _: OrcFileFormat =>
           val hadoopConf = SparkSession.getActiveSession.map(_.sessionState.newHadoopConf())
           val unsupported = options.keysIterator
@@ -430,10 +428,7 @@ object BoltBackendSettings extends BackendSettingsApi {
       val isHiveCompatibleBucketTable = bucketSpec.nonEmpty && options
         .getOrElse("__hive_compatible_bucketed_table_insertion__", "false")
         .equals("true")
-      // Currently, the bolt backend only supports bucketed tables compatible with Hive and
-      // is limited to partitioned tables. Therefore, we should add this condition restriction.
-      // After bolt supports bucketed non-partitioned tables, we can remove the restriction on
-      // partitioned tables.
+      // Bolt uses Hive's bucket hash and file naming for both Parquet and ORC.
       if (bucketSpec.isEmpty || isHiveCompatibleBucketTable) {
         None
       } else {

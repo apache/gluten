@@ -126,45 +126,13 @@ Once inside the `spark-shell`, run the following Scala code. It creates a small 
 
 ### 3.3. Verify native ORC writes
 
-Use a separate test session with the Bolt backend. Spark 4 enables ANSI mode
-by default, which triggers Gluten's ANSI fallback. Disable ANSI mode in the
-test session to exercise the native writer.
+For a Spark 4 smoke test, disable ANSI mode in the test session to avoid Gluten's
+ANSI fallback. Enable `spark.gluten.sql.native.writer.enabled`, write a non-empty
+DataFrame with `df.write.orc(path)`, and check the file with Apache ORC's
+`Reader.getWriterVersion`. Bolt writes `ORC_CPP_ORIGINAL`.
 
-```scala
-import org.apache.hadoop.fs.Path
-import org.apache.orc.OrcFile
-
-spark.conf.set("spark.sql.ansi.enabled", "false")
-spark.conf.set("spark.gluten.sql.native.writer.enabled", "true")
-val output = new Path("/tmp/bolt-orc-" + java.util.UUID.randomUUID())
-spark.range(10000).write
-  .option("compression", "snappy")
-  .option("orc.row.index.stride", "2000")
-  .option("orc.bloom.filter.columns", "id")
-  .orc(output.toString)
-
-val conf = spark.sparkContext.hadoopConfiguration
-val files = output.getFileSystem(conf).listStatus(output).filter(_.getPath.getName.endsWith(".orc"))
-require(files.nonEmpty)
-files.foreach { file =>
-  val reader = OrcFile.createReader(file.getPath, OrcFile.readerOptions(conf))
-  try {
-    require(reader.getWriterVersion == OrcFile.WriterVersion.ORC_CPP_ORIGINAL)
-    require(reader.getRowIndexStride == 2000)
-  } finally reader.close()
-}
-```
-
-Spark resolves compression from `compression`, then `orc.compress`, then
-`spark.sql.orc.compression.codec`. Bolt supports Snappy, ZSTD, ZLIB, LZ4 and
-uncompressed output. Data source options override Hadoop defaults for
-`orc.stripe.size`, `orc.compress.size`, `orc.row.index.stride`,
-`orc.dictionary.key.threshold`, `orc.bloom.filter.columns` and
-`orc.bloom.filter.fpp`.
-
-This path supports non-bucketed ORC data source writes, including partitioned
-tables. Timestamp and nested columns, Hive ORC SerDe writes and unsupported
-ORC write options fall back to Spark. Spark can also create an empty file to
-preserve the schema when a task has no input.
+Converted Hive ORC tables can use native Hive-compatible bucketing. Spark
+bucketed tables created with `USING ORC` and unconverted Hive ORC SerDe tables
+use Spark's writer.
 
 ---
