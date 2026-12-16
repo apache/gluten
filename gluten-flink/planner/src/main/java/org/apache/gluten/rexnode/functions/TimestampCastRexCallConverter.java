@@ -45,10 +45,9 @@ import java.util.List;
  *   <li>timestamp to string: the wall clock, or the session-timezone wall clock of a TIMESTAMP_LTZ;
  *       the fraction keeps the declared precision.
  *   <li>string to timestamp: the string is parsed at the target precision (the fraction is floored
- *       while parsing), as the literal wall clock or as a session-timezone local time for a
- *       TIMESTAMP_LTZ target.
- *   <li>date to timestamp: the date's midnight as a wall clock, or as a session-timezone local time
- *       for a TIMESTAMP_LTZ target.
+ *       while parsing), followed by the kind conversion for a TIMESTAMP_LTZ target.
+ *   <li>date to timestamp: the date's midnight, followed by the kind conversion for a TIMESTAMP_LTZ
+ *       target.
  *   <li>timestamp to timestamp: the session-timezone conversion between the two kinds, plus the
  *       floor to a lower target precision.
  *   <li>timestamp to date: the wall-clock date, or the session-timezone date of a TIMESTAMP_LTZ.
@@ -76,19 +75,14 @@ class TimestampCastRexCallConverter extends BaseRexCallConverter {
             new CallTypedExpr(
                 resultType,
                 List.of(source, precision(target.getPrecision())),
-                target.isLocalZoned() ? "string_to_timestamp_ltz" : "string_to_timestamp");
-        return source;
+                "string_to_timestamp");
+        return convertKind(source, sourceType, resultType);
       } else if (sourceType instanceof DateType) {
-        source =
-            new CallTypedExpr(
-                resultType,
-                List.of(source),
-                target.isLocalZoned() ? "date_to_timestamp_ltz" : "date_to_timestamp");
-      } else if (sourceType instanceof TimestampType) {
-        source = convertKind(source, sourceType, resultType);
-      } else {
+        source = new CallTypedExpr(resultType, List.of(source), "date_to_timestamp");
+      } else if (!(sourceType instanceof TimestampType)) {
         return new CallTypedExpr(resultType, List.of(source), functionName);
       }
+      source = convertKind(source, sourceType, resultType);
       return truncate(source, sourceType, target);
     }
     if (sourceType instanceof TimestampType) {
@@ -100,7 +94,8 @@ class TimestampCastRexCallConverter extends BaseRexCallConverter {
   }
 
   private static TypedExpr convertKind(TypedExpr source, Type sourceType, Type resultType) {
-    boolean fromLtz = ((TimestampType) sourceType).isLocalZoned();
+    boolean fromLtz =
+        sourceType instanceof TimestampType && ((TimestampType) sourceType).isLocalZoned();
     boolean toLtz = ((TimestampType) resultType).isLocalZoned();
     if (fromLtz == toLtz) {
       return source;
