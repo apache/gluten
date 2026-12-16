@@ -140,6 +140,8 @@ object VeloxValidatorApi {
   private val inlineMultilineFlag = Pattern.compile("""\(\?[imsU]*m""")
   // RE2 reads \1-\7 followed by an octal digit as an octal escape, Java as a backreference.
   private val octalOrBackreference = Pattern.compile("""\\[1-7][0-7]""")
+  // Java strips \Q\E quoting before it parses a repetition, so {\Q\E9} also repeats 9 times.
+  private val countedRepetition = Pattern.compile("""\{(?:\d|\\Q)""")
 
   private def supportsRegexpReplacePosition(replace: RegExpReplace): Boolean = {
     replace.pos match {
@@ -154,10 +156,15 @@ object VeloxValidatorApi {
             val mayDifferFromJava =
               (regex.contains('^') && inlineMultilineFlag.matcher(regex).find()) ||
                 octalOrBackreference.matcher(regex).find()
+            // On an empty string each |, ?, * or + at most doubles the ways find() tries to
+            // match, each way can visit the whole regex, and a counted repetition such as {9}
+            // can run its atom that many times.
+            val mayBeSlowToCheck = regex.length > 1000 || regex.count("|?*+".contains(_)) > 12 ||
+              countedRepetition.matcher(regex).find()
             try {
               // On an empty string find() agrees with matches(), but returns at once when the
               // regex needs a character instead of backtracking through empty alternatives.
-              !mayDifferFromJava && !Pattern.compile(regex).matcher("").find()
+              !mayDifferFromJava && !mayBeSlowToCheck && !Pattern.compile(regex).matcher("").find()
             } catch {
               case _: PatternSyntaxException => false
             }

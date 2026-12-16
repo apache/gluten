@@ -534,14 +534,22 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
   }
 
   test("regexp_replace validation does not backtrack on the empty string") {
-    // Java's matches() tries every combination of the empty groups before the x fails, which
-    // takes minutes. The strings are too short for Spark to run the regex.
+    // In Java, checking the first two on the empty string takes over a minute: it tries every
+    // combination of the empty groups, or repeats ^ 10^10 times, before \b fails. The third is
+    // longer than the check allows, and the fourth and fifth fall back only for a counted
+    // repetition, which the fifth hides behind an empty \Q\E. The strings are too short for
+    // Spark to run the regex.
     val start = System.nanoTime()
-    runQueryAndCompare(
-      s"SELECT regexp_replace(concat('a', cast(id AS string)), '${"(|)" * 32}x', '|', 3) " +
-        "FROM range(2)")(checkGlutenPlan[ProjectExecTransformer])
+    val count = "{100000}"
+    val patterns = Seq("(|)" * 32, s"(?:(?:^)$count)$count", "()" * 500, "a{2}", """a{\\Q\\E2}""")
+    for (pattern <- patterns) {
+      runQueryAndCompare(
+        s"SELECT regexp_replace(concat('a', cast(id AS string)), '$pattern\\\\b', '|', 3) " +
+          "FROM range(2)",
+        noFallBack = false)(checkSparkPlan[ProjectExec])
+    }
     val seconds = (System.nanoTime() - start) / 1e9
-    assert(seconds < 60, s"The query took $seconds seconds")
+    assert(seconds < 60, s"The queries took $seconds seconds")
   }
 
   test("regexp_replace with partial projection") {
