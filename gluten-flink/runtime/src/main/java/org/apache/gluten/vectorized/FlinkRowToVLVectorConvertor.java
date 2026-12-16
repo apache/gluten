@@ -45,14 +45,30 @@ public class FlinkRowToVLVectorConvertor {
   // StreamRecord::toMergedRowVector (only when the stream is not appendOnly).
   public static final String ROW_KIND_COLUMN_NAME = "$row_kind";
 
+  /**
+   * Prefer {@link #fromRowData(RowData, BufferAllocator, Session, RowType, String)} with {@code
+   * VeloxQueryConfig#sessionTimeZoneId} on any ingress path that may carry {@code TIMESTAMP_LTZ}
+   * (including nested columns). Production streaming ingress uses the five-argument overload via
+   * {@link org.apache.gluten.util.VectorInputBridge}.
+   */
   public static RowVector fromRowData(
       RowData row, BufferAllocator allocator, Session session, RowType rowType) {
+    return fromRowData(row, allocator, session, rowType, null);
+  }
+
+  public static RowVector fromRowData(
+      RowData row,
+      BufferAllocator allocator,
+      Session session,
+      RowType rowType,
+      String sessionTimeZoneId) {
     List<Type> fieldTypes = rowType.getChildren();
     List<String> fieldNames = rowType.getNames();
     List<FieldVector> arrowVectors = new ArrayList<>(rowType.size() + 1);
     for (int i = 0; i < rowType.size(); i++) {
       ArrowVectorWriter writer =
-          ArrowVectorWriter.create(fieldNames.get(i), fieldTypes.get(i), allocator);
+          ArrowVectorWriter.create(
+              fieldNames.get(i), fieldTypes.get(i), allocator, sessionTimeZoneId);
       writer.write(i, row);
       writer.finish();
       arrowVectors.add(i, writer.getVector());
@@ -78,7 +94,7 @@ public class FlinkRowToVLVectorConvertor {
       structVector = Arrow.toArrowVector(allocator, loadedVector);
       final List<FieldVector> fieldVectors = structVector.getChildrenFromFields();
       List<ArrowVectorAccessor> accessors =
-          buildArrowVectorAccessors(fieldVectors.subList(0, rowType.size()));
+          buildArrowVectorAccessors(fieldVectors.subList(0, rowType.size()), rowType);
       byte[] rowKinds = extractRowKindsIfPresent(fieldVectors, rowType.size(), rowVector.getSize());
       List<RowData> rowDatas = new ArrayList<>(rowVector.getSize());
       for (int j = 0; j < rowVector.getSize(); j++) {
@@ -126,10 +142,12 @@ public class FlinkRowToVLVectorConvertor {
     return rowKinds;
   }
 
-  private static List<ArrowVectorAccessor> buildArrowVectorAccessors(List<FieldVector> vectors) {
+  private static List<ArrowVectorAccessor> buildArrowVectorAccessors(
+      List<FieldVector> vectors, RowType rowType) {
+    List<Type> fieldTypes = rowType.getChildren();
     List<ArrowVectorAccessor> accessors = new ArrayList<>(vectors.size());
     for (int i = 0; i < vectors.size(); ++i) {
-      accessors.add(i, ArrowVectorAccessor.create(vectors.get(i)));
+      accessors.add(i, ArrowVectorAccessor.create(vectors.get(i), fieldTypes.get(i)));
     }
     return accessors;
   }

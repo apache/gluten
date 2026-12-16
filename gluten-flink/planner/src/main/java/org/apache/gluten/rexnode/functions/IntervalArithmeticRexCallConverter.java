@@ -118,7 +118,13 @@ public class IntervalArithmeticRexCallConverter extends BaseRexCallConverter {
     if (params.get(0).getReturnType() instanceof DateType
         && getResultType(callNode) instanceof TimestampType) {
       params =
-          List.of(CastTypedExpr.create(new TimestampType(), params.get(0), false), params.get(1));
+          List.of(
+              CastTypedExpr.create(
+                  new TimestampType(
+                      ((TimestampType) getResultType(callNode)).getPrecision(), false),
+                  params.get(0),
+                  false),
+              params.get(1));
     }
     return new CallTypedExpr(getResultType(callNode), params, functionName);
   }
