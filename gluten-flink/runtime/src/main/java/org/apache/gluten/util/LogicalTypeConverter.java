@@ -26,6 +26,7 @@ import org.apache.flink.table.types.logical.DateType;
 import org.apache.flink.table.types.logical.DayTimeIntervalType;
 import org.apache.flink.table.types.logical.DecimalType;
 import org.apache.flink.table.types.logical.DoubleType;
+import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
@@ -59,6 +60,8 @@ public class LogicalTypeConverter {
           Map.entry(
               BigIntType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.BigIntType()),
+          Map.entry(
+              FloatType.class, logicalType -> new io.github.zhztheplayer.velox4j.type.RealType()),
           Map.entry(
               DoubleType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.DoubleType()),

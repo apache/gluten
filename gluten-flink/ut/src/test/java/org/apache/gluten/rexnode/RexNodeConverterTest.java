@@ -29,6 +29,7 @@ import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.VarCharType;
 import io.github.zhztheplayer.velox4j.variant.BigIntValue;
 import io.github.zhztheplayer.velox4j.variant.IntegerValue;
+import io.github.zhztheplayer.velox4j.variant.RealValue;
 import io.github.zhztheplayer.velox4j.variant.TimestampValue;
 import io.github.zhztheplayer.velox4j.variant.VarCharValue;
 import io.github.zhztheplayer.velox4j.variant.Variant;
@@ -419,6 +420,16 @@ public class RexNodeConverterTest {
     assertThat(variant).isInstanceOf(TimestampValue.class);
     assertThat(((TimestampValue) variant).getSeconds()).isEqualTo(1789120800L);
     assertThat(((TimestampValue) variant).getNanos()).isEqualTo(0L);
+  }
+
+  @Test
+  public void testFloatLiteralConvertsToRealValue() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeLiteral(1.5f, typeFactory.createSqlType(SqlTypeName.FLOAT), false);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(variant).isInstanceOf(RealValue.class);
+    assertThat(((RealValue) variant).getValue()).isEqualTo(1.5f);
   }
 
   @Test

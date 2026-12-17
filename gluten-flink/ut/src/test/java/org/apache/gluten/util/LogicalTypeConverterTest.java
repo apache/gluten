@@ -62,6 +62,12 @@ public class LogicalTypeConverterTest {
   // L5: the neighboring anchor types keep mapping to Timestamp — TIME is
   // not conflated with the timestamp family.
   @Test
+  public void testFloatMapsToReal() {
+    Type type = LogicalTypeConverter.toVLType(new org.apache.flink.table.types.logical.FloatType());
+    assertThat(type).isInstanceOf(io.github.zhztheplayer.velox4j.type.RealType.class);
+  }
+
+  @Test
   public void testTimestampKeepsFlinkPrecision() {
     Type timestamp =
         LogicalTypeConverter.toVLType(new org.apache.flink.table.types.logical.TimestampType(6));
