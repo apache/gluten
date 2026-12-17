@@ -46,19 +46,22 @@ TEST(VeloxErrorMetadataTest, sparkErrorCondition) {
   EXPECT_EQ(metadata->reason, "division by zero");
   EXPECT_EQ(metadata->diagnostic, error.what());
   EXPECT_EQ(metadata->functionName, "");
+  EXPECT_EQ(metadata->expressionTag, "");
 }
 
-TEST(VeloxErrorMetadataTest, functionNameFromExpressionContext) {
+TEST(VeloxErrorMetadataTest, functionNameAndTagFromExpressionContext) {
   const auto properties = [](VeloxException::Type /*exceptionType*/,
                              void* /*arg*/) -> std::shared_ptr<const ExceptionContextProperties> {
     auto expressionProperties = std::make_shared<ExpressionExceptionProperties>();
     expressionProperties->functionName = "checked_divide";
+    expressionProperties->tag = "7";
     return expressionProperties;
   };
   ExceptionContextSetter context({.arg = nullptr, .propertiesFunc = properties});
   const auto metadata = describeVeloxError(userError("SPARK:DIVIDE_BY_ZERO"));
   ASSERT_TRUE(metadata.has_value());
   EXPECT_EQ(metadata->functionName, "checked_divide");
+  EXPECT_EQ(metadata->expressionTag, "7");
 }
 
 TEST(VeloxErrorMetadataTest, otherErrorsAreNotDescribed) {

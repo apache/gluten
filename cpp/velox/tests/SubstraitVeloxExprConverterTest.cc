@@ -67,6 +67,29 @@ TEST(SubstraitVeloxExprConverterTest, arrayOfEmptyStructLiterals) {
   EXPECT_EQ(array->sizeAt(0), 2);
 }
 
+TEST(SubstraitVeloxExprConverterTest, queryContextIdBecomesExpressionTag) {
+  memory::MemoryManager::testingSetInstance({});
+  auto pool = memory::memoryManager()->addLeafPool();
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool.get(), functionMap);
+  ::substrait::Expression expression;
+  auto* cast = expression.mutable_cast();
+  cast->mutable_type()->mutable_i64();
+  cast->mutable_input()->mutable_literal()->set_i32(1);
+  cast->set_failure_behavior(::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_THROW_EXCEPTION);
+
+  // Without a query context ID the expression has no tag.
+  auto untagged = converter.toVeloxExpr(expression, ROW({}, {}));
+  EXPECT_EQ(untagged->tag(), "");
+
+  expression.set_query_context_id(3);
+  auto tagged = converter.toVeloxExpr(expression, ROW({}, {}));
+  EXPECT_EQ(tagged->tag(), "3");
+  // Only the expression that carries the ID is tagged, not its inputs.
+  ASSERT_EQ(tagged->inputs().size(), 1);
+  EXPECT_EQ(tagged->inputs()[0]->tag(), "");
+}
+
 TEST_F(SubstraitVeloxExprConverterExecutionTest, timestampLiterals) {
   const std::unordered_map<uint64_t, std::string> functionMap;
   SubstraitVeloxExprConverter converter(pool(), functionMap);

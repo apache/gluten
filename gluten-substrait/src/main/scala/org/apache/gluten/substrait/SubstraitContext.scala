@@ -16,6 +16,8 @@
  */
 package org.apache.gluten.substrait
 
+import org.apache.spark.sql.errors.NativeQueryContext
+
 import java.lang.{Long => JLong}
 import java.security.InvalidParameterException
 import java.util.{ArrayList => JArrayList, HashMap => JHashMap, List => JList, Map => JMap}
@@ -67,6 +69,23 @@ class SubstraitContext extends Serializable {
   private var iteratorIndex: JLong = 0L
   private var operatorId: JLong = 0L
   private var relId: JLong = 0L
+
+  // The query contexts of the expressions in the plan. The ID of a context is its index plus 1.
+  private val queryContexts = new JArrayList[NativeQueryContext]()
+
+  /**
+   * Register the Spark query context of an expression.
+   * @return
+   *   the ID of the context, which is positive
+   */
+  def registerQueryContext(queryContext: NativeQueryContext): Int = {
+    queryContexts.add(queryContext)
+    queryContexts.size
+  }
+
+  /** The registered query contexts. The context with ID n is at index n - 1. */
+  def registeredQueryContexts: Array[NativeQueryContext] =
+    queryContexts.toArray(new Array[NativeQueryContext](queryContexts.size))
 
   def registerFunction(funcName: String): JLong = {
     if (!functionMap.containsKey(funcName)) {

@@ -24,6 +24,7 @@ import org.apache.gluten.utils.DebugUtil;
 import org.apache.gluten.validate.NativePlanValidationInfo;
 
 import org.apache.spark.TaskContext;
+import org.apache.spark.sql.errors.NativeQueryContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,6 +79,20 @@ public class NativePlanEvaluator {
       int partitionIndex,
       String spillDirPath)
       throws RuntimeException {
+    return createKernelWithBatchIterator(
+        wsPlan, splitInfo, iterList, partitionIndex, spillDirPath, new NativeQueryContext[0]);
+  }
+
+  // queryContexts holds the Spark query contexts registered while the plan was built. Native
+  // errors carry the ID of the failing expression, which is resolved against this array.
+  public ColumnarBatchOutIterator createKernelWithBatchIterator(
+      byte[] wsPlan,
+      byte[][] splitInfo,
+      ColumnarBatchInIterator[] iterList,
+      int partitionIndex,
+      String spillDirPath,
+      NativeQueryContext[] queryContexts)
+      throws RuntimeException {
     final long itrHandle =
         jniWrapper.nativeCreateKernelWithIterator(
             wsPlan,
@@ -88,7 +103,7 @@ public class NativePlanEvaluator {
             TaskContext.get().taskAttemptId(),
             DebugUtil.isDumpingEnabledForTask(),
             spillDirPath);
-    final ColumnarBatchOutIterator out = createOutIterator(runtime, itrHandle);
+    final ColumnarBatchOutIterator out = createOutIterator(runtime, itrHandle, queryContexts);
     runtime
         .memoryManager()
         .addSpiller(
@@ -110,7 +125,8 @@ public class NativePlanEvaluator {
     return out;
   }
 
-  private ColumnarBatchOutIterator createOutIterator(Runtime runtime, long itrHandle) {
-    return new ColumnarBatchOutIterator(runtime, itrHandle);
+  private ColumnarBatchOutIterator createOutIterator(
+      Runtime runtime, long itrHandle, NativeQueryContext[] queryContexts) {
+    return new ColumnarBatchOutIterator(runtime, itrHandle, queryContexts);
   }
 }

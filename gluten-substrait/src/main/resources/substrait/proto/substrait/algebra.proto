@@ -1034,6 +1034,11 @@ message Expression {
     Nested nested = 13;
   }
 
+  // Gluten extension: a 1-based ID, unique within a plan, that identifies the Spark query context
+  // (the SQL text and position) of this expression. The native engine reports it back with an
+  // error thrown while evaluating this expression. 0 means the expression has no query context.
+  uint32 query_context_id = 1000;
+
   message Literal {
     oneof literal_type {
       bool boolean = 1;
