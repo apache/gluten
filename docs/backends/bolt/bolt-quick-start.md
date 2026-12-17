@@ -127,7 +127,9 @@ Once inside the `spark-shell`, run the following Scala code. It creates a small 
 ### 3.3. Verify native ORC writes
 
 For a Spark 4 smoke test, disable ANSI mode in the test session to avoid Gluten's
-ANSI fallback. Enable `spark.gluten.sql.native.writer.enabled`, write a non-empty
+ANSI fallback. Set both `spark.gluten.sql.native.writer.enabled` and
+`spark.gluten.sql.columnar.backend.bolt.orc.write.enabled` to `true`.
+The Bolt ORC switch defaults to `false`. Write a non-empty
 DataFrame with `df.write.orc(path)`, and check the file with Apache ORC's
 `Reader.getWriterVersion`. Bolt writes `ORC_CPP_ORIGINAL`.
 

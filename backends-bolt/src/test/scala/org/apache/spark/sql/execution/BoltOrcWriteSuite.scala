@@ -16,7 +16,7 @@
  */
 package org.apache.spark.sql.execution
 
-import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.config.{BoltConfig, GlutenConfig}
 
 import org.apache.spark.sql.{GlutenQueryTest, SparkSession}
 import org.apache.spark.sql.catalyst.plans.physical.HashPartitioning
@@ -39,6 +39,7 @@ class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
     .config("spark.memory.offHeap.size", "1024MB")
     .config("spark.sql.ansi.enabled", "false")
     .config(GlutenConfig.NATIVE_WRITER_ENABLED.key, "true")
+    .config(BoltConfig.ORC_WRITE_ENABLED.key, "true")
     .enableHiveSupport()
     .getOrCreate()
     .asInstanceOf[ClassicSparkSession]
@@ -256,6 +257,22 @@ class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
               }
           }
       }
+    }
+  }
+
+  test("ORC writes fall back to Spark when either native writer switch is off") {
+    Seq(GlutenConfig.NATIVE_WRITER_ENABLED.key, BoltConfig.ORC_WRITE_ENABLED.key).foreach {
+      key =>
+        withSQLConf(key -> "false") {
+          withTempPath {
+            dir =>
+              spark.range(5).write.orc(dir.getPath)
+              checkFiles(dir) {
+                reader =>
+                  assert(reader.getWriterVersion != OrcFile.WriterVersion.ORC_CPP_ORIGINAL, key)
+              }
+          }
+        }
     }
   }
 

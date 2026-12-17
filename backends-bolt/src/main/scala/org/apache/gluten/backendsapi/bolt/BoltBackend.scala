@@ -391,6 +391,8 @@ object BoltBackendSettings extends BackendSettingsApi {
 
     def validateFileFormat(): Option[String] = {
       format match {
+        case _: OrcFileFormat if !BoltConfig.get.enableOrcWrite =>
+          Some("Native ORC writing is disabled for Bolt")
         case _: OrcFileFormat =>
           val hadoopConf = SparkSession.getActiveSession.map(_.sessionState.newHadoopConf())
           val unsupported = options.keysIterator
