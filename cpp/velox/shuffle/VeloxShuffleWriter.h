@@ -113,6 +113,12 @@ class VeloxShuffleWriter : public ShuffleWriter {
     return partitionBufferPool_->max_memory() + veloxPool_->peakBytes();
   }
 
+  // Combines the XOR and the SUM of a partition's row hashes into its row-based checksum (SPARK-51756).
+  static int64_t combineRowBasedChecksum(int64_t xorValue, int64_t sumValue) {
+    auto rotated = (static_cast<uint64_t>(sumValue) << 27) | (static_cast<uint64_t>(sumValue) >> 37);
+    return xorValue ^ static_cast<int64_t>(rotated);
+  }
+
  protected:
   VeloxShuffleWriter(
       uint32_t numPartitions,
@@ -122,7 +128,8 @@ class VeloxShuffleWriter : public ShuffleWriter {
       : ShuffleWriter(numPartitions, options->partitioning),
         partitionBufferPool_(memoryManager->getOrCreateArrowMemoryPool("VeloxShuffleWriter.partitionBufferPool")),
         veloxPool_(dynamic_cast<VeloxMemoryManager*>(memoryManager)->getLeafMemoryPool()),
-        partitionWriter_(partitionWriter) {
+        partitionWriter_(partitionWriter),
+        rowBasedChecksumEnabled_(options->rowBasedChecksumEnabled) {
     partitioner_ = Partitioner::make(options->partitioning, numPartitions_, options->startPartitionId);
     serdeOptions_.useLosslessTimestamp = true;
   }
@@ -146,6 +153,34 @@ class VeloxShuffleWriter : public ShuffleWriter {
   int32_t maxBatchSize_{0};
 
   facebook::velox::RowTypePtr rowType_{nullptr};
+
+  // Row-based checksum state (SPARK-51756): the XOR and the SUM of the row hashes of each partition. Both are
+  // independent of the row order, so the checksum is too.
+  bool rowBasedChecksumEnabled_{false};
+  std::vector<int64_t> checksumXor_;
+  std::vector<int64_t> checksumSum_;
+
+  void initRowBasedChecksums() {
+    if (rowBasedChecksumEnabled_) {
+      checksumXor_.resize(numPartitions_, 0);
+      checksumSum_.resize(numPartitions_, 0);
+    }
+  }
+
+  void updateRowBasedChecksum(uint32_t partitionId, int64_t rowHash) {
+    checksumXor_[partitionId] ^= rowHash;
+    checksumSum_[partitionId] += rowHash;
+  }
+
+  // Puts the row-based checksum of each partition into the metrics.
+  void populateRowBasedChecksums() {
+    if (rowBasedChecksumEnabled_) {
+      metrics_.rowBasedChecksums.resize(numPartitions_);
+      for (auto pid = 0; pid < numPartitions_; ++pid) {
+        metrics_.rowBasedChecksums[pid] = combineRowBasedChecksum(checksumXor_[pid], checksumSum_[pid]);
+      }
+    }
+  }
 
   enum EvictState { kEvictable, kUnevictable };
 

@@ -134,8 +134,9 @@ exception is left untouched; failure to throw the fallback is logged.
 A backend can register a `JniExceptionMetadataRegistration` to describe its own
 native errors to Java. The boundary asks the registered providers only when no
 Java exception is pending or carried. Providers must not call JNI; they return
-the backend's name for the function that failed, the error's reason and its
-diagnostic as owned strings. The function name can differ from the name of the
+the backend's name for the function that failed, the error's reason, its
+diagnostic and, if it has one, its Spark error condition (such as
+`DIVIDE_BY_ZERO`) as owned strings. The function name can differ from the name of the
 Spark expression. If a provider throws, the boundary inspects and releases its
 reference to that exception before releasing the registry lock, so destroying a
 registration waits for that. A provider that rethrows an exception it still
@@ -161,6 +162,9 @@ failed Java callbacks. Other native errors keep their existing handling; this
 mechanism does not classify or translate native cast failures.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
+When a wrapped Java exception ends a Velox task, `WholeStageResultIterator` logs
+the operator context Velox recorded in the wrapper, since the restored Java
+throwable does not carry it.
 
 `gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
 these cases through JUnit and Maven Surefire without starting Spark or a backend.

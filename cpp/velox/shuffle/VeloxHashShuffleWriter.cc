@@ -184,10 +184,7 @@ arrow::Status VeloxHashShuffleWriter::init() {
 
   partitionBufferBase_.resize(numPartitions_);
 
-  if (rowBasedChecksumEnabled_) {
-    checksumXor_.resize(numPartitions_, 0);
-    checksumSum_.resize(numPartitions_, 0);
-  }
+  initRowBasedChecksums();
 
   return arrow::Status::OK();
 }
@@ -366,16 +363,7 @@ arrow::Status VeloxHashShuffleWriter::stop() {
 
   stat();
 
-  // Populate row-based checksums into metrics.
-  if (rowBasedChecksumEnabled_) {
-    metrics_.rowBasedChecksums.resize(numPartitions_);
-    for (auto pid = 0; pid < numPartitions_; ++pid) {
-      int64_t xorVal = checksumXor_[pid];
-      int64_t sumVal = checksumSum_[pid];
-      int64_t rotated = (static_cast<uint64_t>(sumVal) << 27) | (static_cast<uint64_t>(sumVal) >> 37);
-      metrics_.rowBasedChecksums[pid] = xorVal ^ rotated;
-    }
-  }
+  populateRowBasedChecksums();
 
   return arrow::Status::OK();
 }
@@ -1668,9 +1656,7 @@ void VeloxHashShuffleWriter::computeRowBasedChecksums(const facebook::velox::Row
     std::memset(checksumBuffer_.data(), 0, size);
     fast.serialize(row, checksumBuffer_.data());
 
-    auto hash = static_cast<int64_t>(XXH64(checksumBuffer_.data(), size, 0));
-    checksumXor_[pid] ^= hash;
-    checksumSum_[pid] += hash;
+    updateRowBasedChecksum(pid, static_cast<int64_t>(XXH64(checksumBuffer_.data(), size, 0)));
   }
 }
 
