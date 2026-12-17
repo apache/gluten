@@ -224,7 +224,8 @@ object GlutenAutoAdjustStageResourceProfile extends Logging {
     val finalRP = getFinalResourceProfile(rpManager, rp)
 
     plan match {
-      case _: Exchange | _: DataWritingCommandExec | _: V2TableWriteExec =>
+      case _: Exchange | _: DataWritingCommandExec | _: V2TableWriteExec |
+          _: ColumnarToRowTransition =>
         val child = plan.children.head
         logInfo(s"Apply resource profile $finalRP for child ${child.nodeName}")
         // Wrap the child with ApplyResourceProfileExec so that we can apply new ResourceProfile
