@@ -36,6 +36,7 @@ import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.table.api.config.ExecutionConfigOptions;
+import org.apache.flink.table.catalog.WatermarkSpec;
 import org.apache.flink.table.connector.source.ScanTableSource;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.planner.delegation.PlannerBase;
@@ -137,37 +138,38 @@ public class StreamExecTableSourceScan extends CommonExecTableSourceScan
         List.of(watermarkExprs));
   }
 
-  private Optional<io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec>
-      getWatermarkPushDownSpec(ExecNodeConfig config) {
-    // Watermark pushdown comes from Flink source abilities (SupportsWatermarkPushDown), not from
-    // the concrete Transformation subtype. Kafka uses SourceTransformation; pulsar-sn uses
-    // LegacySourceTransformation (SourceFunctionProvider / FlinkPulsarSource).
-    io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec watermarkPushDownSpecNode = null;
+  private Optional<WatermarkPushDownSpec> getWatermarkPushDownSpec() {
+    // The source ability also applies to legacy source transformations such as Pulsar.
     List<SourceAbilitySpec> sourceAbilities = getTableSourceSpec().getSourceAbilities();
-    if (sourceAbilities != null) {
-      for (SourceAbilitySpec sourceAbility : sourceAbilities) {
-        if (sourceAbility instanceof WatermarkPushDownSpec) {
-          final long idleTimeout =
-              config.get(ExecutionConfigOptions.TABLE_EXEC_SOURCE_IDLE_TIMEOUT).toMillis();
-          final long watermarkInterval =
-              config.get(PipelineOptions.AUTO_WATERMARK_INTERVAL).toMillis();
-          WatermarkPushDownSpec watermarkPushDownSpec = (WatermarkPushDownSpec) sourceAbility;
-          // Watermark projection contract: BIGINT epoch millis (not TIMESTAMP).
-          RowField watermarkField = new RowField("watermark", new BigIntType());
-          ProjectNode project =
-              translateWatermarkExpr(
-                  getOutputType(),
-                  new RowType(List.of(watermarkField)),
-                  watermarkPushDownSpec.getWatermarkExpr());
-          watermarkPushDownSpecNode =
-              new io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec(
-                  project, idleTimeout, watermarkInterval, -1);
-        }
-      }
+    if (sourceAbilities == null) {
+      return Optional.empty();
     }
-    return watermarkPushDownSpecNode != null
-        ? Optional.of(watermarkPushDownSpecNode)
-        : Optional.empty();
+    return sourceAbilities.stream()
+        .filter(WatermarkPushDownSpec.class::isInstance)
+        .map(WatermarkPushDownSpec.class::cast)
+        .findFirst();
+  }
+
+  private int getWatermarkRowtimeIndex() {
+    List<WatermarkSpec> watermarks =
+        getTableSourceSpec().getContextResolvedTable().getResolvedSchema().getWatermarkSpecs();
+    if (watermarks.size() != 1) {
+      return -1;
+    }
+    return ((RowType) getOutputType()).getFieldIndex(watermarks.get(0).getRowtimeAttribute());
+  }
+
+  private io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec translateWatermarkSpec(
+      ExecNodeConfig config, WatermarkPushDownSpec spec, int rowtimeIndex) {
+    final long idleTimeout =
+        config.get(ExecutionConfigOptions.TABLE_EXEC_SOURCE_IDLE_TIMEOUT).toMillis();
+    final long watermarkInterval = config.get(PipelineOptions.AUTO_WATERMARK_INTERVAL).toMillis();
+    RowField watermarkField = new RowField("watermark", new BigIntType());
+    ProjectNode project =
+        translateWatermarkExpr(
+            getOutputType(), new RowType(List.of(watermarkField)), spec.getWatermarkExpr());
+    return new io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec(
+        project, idleTimeout, watermarkInterval, rowtimeIndex);
   }
 
   @Override
@@ -179,8 +181,18 @@ public class StreamExecTableSourceScan extends CommonExecTableSourceScan
             .getScanTableSource(
                 planner.getFlinkContext(), ShortcutUtils.unwrapTypeFactory(planner));
     Transformation<RowData> transformation = super.translateToPlanInternal(planner, config);
+    Optional<WatermarkPushDownSpec> sourceWatermark = getWatermarkPushDownSpec();
     Optional<io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec> watermarkPushDownSpec =
-        getWatermarkPushDownSpec(config);
+        Optional.empty();
+    if (sourceWatermark.isPresent()) {
+      int rowtimeIndex = getWatermarkRowtimeIndex();
+      if (rowtimeIndex < 0) {
+        // A computed or projected-out rowtime column cannot be validated by the native scan.
+        return transformation;
+      }
+      watermarkPushDownSpec =
+          Optional.of(translateWatermarkSpec(config, sourceWatermark.get(), rowtimeIndex));
+    }
     return VeloxSourceSinkFactory.buildSource(
         transformation,
         Map.of(
