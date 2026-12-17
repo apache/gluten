@@ -18,7 +18,7 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.GlutenNativeException
 
-import org.apache.spark.SparkNumberFormatException
+import org.apache.spark.{SparkArithmeticException, SparkNumberFormatException}
 import org.apache.spark.sql.catalyst.util.UTF8StringUtils
 import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
@@ -69,6 +69,18 @@ private[errors] object VeloxCastErrors {
     val p = precision.toInt
     val s = scale.toInt
     if (p > 0 && p <= DecimalType.MAX_PRECISION && s <= p) Some(DecimalType(p, s)) else None
+  }
+
+  private def decimalPrecisionError(
+      value: Decimal,
+      to: DecimalType): Option[SparkArithmeticException] = {
+    // Use Spark's own rounding and error factory, which moved out of QueryExecutionErrors in 4.3.
+    try {
+      value.toPrecision(to.precision, to.scale, nullOnOverflow = false)
+      None
+    } catch {
+      case e: SparkArithmeticException => Some(e)
+    }
   }
 
   private def floatingOverflowError(
@@ -139,11 +151,8 @@ private[errors] object VeloxCastErrors {
         for {
           to <- decimalType(precision, scale)
           if validSource && decimal.precision <= DecimalType.MAX_PRECISION
-        } yield QueryExecutionErrors.cannotChangeDecimalPrecisionError(
-          Decimal(decimal),
-          to.precision,
-          to.scale,
-          null)
+          error <- decimalPrecisionError(Decimal(decimal), to)
+        } yield error
 
       case decimalToIntegralOverflow(precision, scale, value, target) =>
         val decimal = new java.math.BigDecimal(value)
@@ -164,14 +173,8 @@ private[errors] object VeloxCastErrors {
         for {
           to <- decimalType(precision, scale)
           if java.lang.Double.isFinite(number)
-          decimal = Decimal(number)
-          // Velox and Spark can round differently near a precision boundary.
-          if !decimal.changePrecision(to.precision, to.scale)
-        } yield QueryExecutionErrors.cannotChangeDecimalPrecisionError(
-          decimal,
-          to.precision,
-          to.scale,
-          null)
+          error <- decimalPrecisionError(Decimal(number), to)
+        } yield error
 
       // Velox doesn't escape the value. Reject a second complete cast header in it or
       // a match inside the value of a different cast (whose closing quote is in details).
