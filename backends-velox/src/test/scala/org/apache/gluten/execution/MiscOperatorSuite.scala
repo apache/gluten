@@ -377,6 +377,41 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     checkLengthAndPlan(df, 7)
   }
 
+  test("orderby complex type with nested nulls") {
+    withTempView("t") {
+      spark
+        .sql("""select * from values
+               |  (1, array(1), named_struct('x', 1)),
+               |  (2, array(cast(null as int)), named_struct('x', cast(null as int))),
+               |  (3, array(0), named_struct('x', 0)),
+               |  (4, null, null) as t(id, a, s)""".stripMargin)
+        .repartition(2)
+        .createOrReplaceTempView("t")
+      // Spark orders nested nulls as the smallest value regardless of NULLS FIRST/LAST, which only
+      // applies to top-level nulls. Velox applies the sort key's null order to nested values.
+      Seq("a", "s").foreach {
+        key =>
+          Seq("asc nulls last", "desc nulls first").foreach {
+            order =>
+              runQueryAndCompare(s"select id from t order by $key $order", noFallBack = false) {
+                df => assert(getExecutedPlan(df).exists(_.isInstanceOf[SortExec]))
+              }
+              runQueryAndCompare(
+                s"select id, rank() over (order by $key $order) from t",
+                noFallBack = false) {
+                df => assert(getExecutedPlan(df).exists(_.isInstanceOf[WindowExec]))
+              }
+          }
+          Seq("asc nulls first", "desc nulls last").foreach {
+            order =>
+              runQueryAndCompare(s"select id from t order by $key $order") {
+                checkGlutenPlan[SortExecTransformer]
+              }
+          }
+      }
+    }
+  }
+
   test("window expression") {
     runQueryAndCompare(
       "select max(l_partkey) over" +
