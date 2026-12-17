@@ -89,6 +89,10 @@ public class PulsarSourceSinkFactory implements VeloxSourceSinkFactory {
           (Optional<WatermarkPushDownSpec>) parameters.get("watermarkPushDownSpec");
       Object runtimeSource = resolveRuntimeSource(transformation);
       Map<String, String> pulsarTableParameters = buildTableParameters(tableSource, runtimeSource);
+      Boolean checkpointEnabled = (Boolean) parameters.get("checkpoint.enabled");
+      if (checkpointEnabled != null) {
+        pulsarTableParameters.put("checkpoint.enabled", checkpointEnabled.toString());
+      }
       SourceOptionsUtils.forwardJsonIgnoreParseErrors(parameters, pulsarTableParameters);
       String topic = required(pulsarTableParameters, "topic");
       String serviceUrl = required(pulsarTableParameters, "service.url");

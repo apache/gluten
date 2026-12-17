@@ -159,16 +159,42 @@ class PulsarSourceSinkFactoryTest {
     assertThat(handle.getTableParameters()).containsEntry("json.ignore-parse-errors", "true");
   }
 
+  @Test
+  void forwardsFlinkCheckpointModeToNativePulsar() {
+    for (boolean checkpointEnabled : new boolean[] {true, false}) {
+      for (Optional<WatermarkPushDownSpec> spec :
+          List.of(
+              Optional.<WatermarkPushDownSpec>empty(),
+              Optional.of(createWatermarkPushDownSpec()))) {
+        PlanNode scan = buildScanNode(spec, Map.of(), checkpointEnabled);
+        PulsarTableHandle handle =
+            (PulsarTableHandle)
+                (scan instanceof TableScanWithWatermarkNode
+                    ? ((TableScanWithWatermarkNode) scan).getTableHandle()
+                    : ((TableScanNode) scan).getTableHandle());
+        assertThat(handle.getTableParameters())
+            .containsEntry("checkpoint.enabled", Boolean.toString(checkpointEnabled));
+      }
+    }
+  }
+
   private PlanNode buildScanNode(Optional<WatermarkPushDownSpec> watermarkPushDownSpec) {
     return buildScanNode(watermarkPushDownSpec, Map.of());
   }
 
   private PlanNode buildScanNode(
       Optional<WatermarkPushDownSpec> watermarkPushDownSpec, Map<String, String> tableOptions) {
+    return buildScanNode(watermarkPushDownSpec, tableOptions, false);
+  }
+
+  private PlanNode buildScanNode(
+      Optional<WatermarkPushDownSpec> watermarkPushDownSpec,
+      Map<String, String> tableOptions,
+      boolean checkpointEnabled) {
     Map<String, Object> parameters = new HashMap<>();
     parameters.put(ScanTableSource.class.getName(), null);
     parameters.put(SourceOptionsUtils.TABLE_OPTIONS_KEY, tableOptions);
-    parameters.put("checkpoint.enabled", false);
+    parameters.put("checkpoint.enabled", checkpointEnabled);
     parameters.put("watermarkPushDownSpec", watermarkPushDownSpec);
     LegacySourceTransformation<RowData> transformation =
         (LegacySourceTransformation<RowData>)
