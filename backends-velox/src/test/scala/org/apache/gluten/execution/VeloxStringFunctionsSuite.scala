@@ -21,9 +21,9 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.expression.{ExpressionNames, ExpressionTransformer}
 
 import org.apache.spark.{SparkConf, SparkThrowable}
-import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.expressions.{Alias, AttributeReference, Cast, Expression, If, IsNull, KnownNotNull, LessThanOrEqual, Literal, MonotonicallyIncreasingID, Right, Substring, UnaryMinus}
-import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
+import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation, PushFoldableIntoBranches}
 import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.execution.ProjectExec
@@ -865,42 +865,55 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
   test("right preserves malformed UTF-8 bytes") {
     withTempPath {
       path =>
-        val bytes = Seq(
+        val truncated = Seq("C2", "E282", "F09F99")
+        val nonTruncated = Seq(
           "",
           "616263",
           "C3A961F09F9982",
           "610062",
           "80",
           "61FF62",
-          "C2",
-          "E282",
-          "F09F99",
           "E228A1",
           "C080",
           "E08080",
           "F0808080",
           "EDA080",
           "F4908080")
-          .map(hex => s"(X'$hex')")
-          .mkString(", ")
+        val bytes = (
+          nonTruncated.map(hex => s"(X'$hex', false)") ++
+            truncated.map(hex => s"(X'$hex', true)")).mkString(", ")
+        val positiveLengths = Seq(1, 2, 3, 16, Int.MaxValue)
         val lengths =
-          "(CAST(NULL AS INT)), (-2147483648), (-1), (0), (1), (2), (3), (16), (2147483647)"
+          (Seq(Int.MinValue, -1, 0) ++ positiveLengths).map(n => s"($n)").mkString(", ")
         // Store binary inputs so neither the fixture nor result comparison decodes invalid UTF-8.
         spark
           .sql(s"""
-                  |SELECT b, n FROM VALUES $bytes, (CAST(NULL AS BINARY)) AS strings(b)
-                  |CROSS JOIN VALUES $lengths AS lengths(n)
+                  |SELECT b, n, truncated
+                  |FROM VALUES $bytes, (CAST(NULL AS BINARY), false) AS strings(b, truncated)
+                  |CROSS JOIN VALUES (CAST(NULL AS INT)), $lengths AS lengths(n)
                   |""".stripMargin)
           .write
           .parquet(path.getCanonicalPath)
         withTempView("right_bytes_tbl") {
           spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("right_bytes_tbl")
-          runQueryAndCompare(
-            "SELECT hex(b), n, hex(CAST(right(CAST(b AS STRING), n) AS BINARY)) " +
-              "FROM right_bytes_tbl") {
-            df =>
+          val excludedRules = "spark.sql.optimizer.excludedRules"
+          // Keep the byte inspection outside Spark's right replacement so Gluten can match it.
+          withSQLConf(
+            excludedRules -> s"${spark.conf.get(excludedRules)},${PushFoldableIntoBranches.ruleName}") {
+            val query = "SELECT hex(b), n, hex(CAST(right(CAST(b AS STRING), n) AS BINARY)) " +
+              "FROM right_bytes_tbl"
+            def checkRight(df: DataFrame): Unit = {
               checkGlutenPlan[ProjectExecTransformer](df)
               checkNativeRight(expected = true)(df)
+            }
+            runQueryAndCompare(s"$query WHERE NOT truncated OR n <= 0 OR n IS NULL")(checkRight)
+
+            // Spark can copy past the input for a truncated sequence. Check that Velox returns
+            // just the available bytes instead of using Spark as the oracle for these rows.
+            val df = spark.sql(s"$query WHERE truncated AND n > 0")
+            checkRight(df)
+            val expected = for (hex <- truncated; n <- positiveLengths) yield Row(hex, n, hex)
+            checkAnswer(df, expected)
           }
         }
     }
