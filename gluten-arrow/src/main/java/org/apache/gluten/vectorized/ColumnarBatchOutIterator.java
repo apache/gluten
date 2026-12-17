@@ -25,6 +25,7 @@ import org.apache.gluten.runtime.RuntimeAware;
 
 import org.apache.spark.SparkThrowable;
 import org.apache.spark.sql.errors.NativeErrorTranslator;
+import org.apache.spark.sql.errors.NativeQueryContext;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 
 import java.io.IOException;
@@ -33,11 +34,18 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     implements RuntimeAware {
   private final Runtime runtime;
   private final long iterHandle;
+  private final NativeQueryContext[] queryContexts;
 
   public ColumnarBatchOutIterator(Runtime runtime, long iterHandle) {
+    this(runtime, iterHandle, new NativeQueryContext[0]);
+  }
+
+  public ColumnarBatchOutIterator(
+      Runtime runtime, long iterHandle, NativeQueryContext[] queryContexts) {
     super();
     this.runtime = runtime;
     this.iterHandle = iterHandle;
+    this.queryContexts = queryContexts == null ? new NativeQueryContext[0] : queryContexts;
   }
 
   @Override
@@ -144,7 +152,7 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
         && e.getCause() instanceof GlutenException) {
       return (RuntimeException) e;
     }
-    RuntimeException translated = NativeErrorTranslator.translate(e);
+    RuntimeException translated = NativeErrorTranslator.translate(e, queryContexts);
     if (translated == null) {
       translated = BackendsApiManager.getIteratorApiInstance().translateNativeError(e);
     }

@@ -35,7 +35,7 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.softaffinity.SoftAffinity
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.util.{DateFormatter, TimestampFormatter}
-import org.apache.spark.sql.errors.VeloxNativeErrorTranslator
+import org.apache.spark.sql.errors.{NativeQueryContext, VeloxNativeErrorTranslator}
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.internal.SQLConf
@@ -260,7 +260,11 @@ class VeloxIteratorApi extends IteratorApi with Logging {
         if (splitInfoByteArray.nonEmpty) splitInfoByteArray else null,
         if (columnarNativeIterators.nonEmpty) columnarNativeIterators.toArray else null,
         partitionIndex,
-        BackendsApiManager.getSparkPlanExecApiInstance.rewriteSpillPath(spillDirPath)
+        BackendsApiManager.getSparkPlanExecApiInstance.rewriteSpillPath(spillDirPath),
+        Option(wsContext)
+          .flatMap(ctx => Option(ctx.substraitContext))
+          .map(_.registeredQueryContexts)
+          .getOrElse(Array.empty[NativeQueryContext])
       )
     resIter.noMoreSplits()
     val itrMetrics = IteratorMetricsJniWrapper.create()
@@ -292,7 +296,8 @@ class VeloxIteratorApi extends IteratorApi with Logging {
       partitionIndex: Int,
       materializeInput: Boolean,
       enableCudf: Boolean = false,
-      supportsValueStreamDynamicFilter: Boolean = true): Iterator[ColumnarBatch] = {
+      supportsValueStreamDynamicFilter: Boolean = true,
+      queryContexts: Array[NativeQueryContext] = Array.empty): Iterator[ColumnarBatch] = {
     val extraConfMap = mutable.Map(GlutenConfig.COLUMNAR_CUDF_ENABLED.key -> enableCudf.toString)
     if (!supportsValueStreamDynamicFilter) {
       extraConfMap(VeloxConfig.VALUE_STREAM_DYNAMIC_FILTER_ENABLED.key) = "false"
@@ -314,7 +319,8 @@ class VeloxIteratorApi extends IteratorApi with Logging {
         null,
         if (columnarNativeIterator.nonEmpty) columnarNativeIterator.toArray else null,
         partitionIndex,
-        BackendsApiManager.getSparkPlanExecApiInstance.rewriteSpillPath(spillDirPath)
+        BackendsApiManager.getSparkPlanExecApiInstance.rewriteSpillPath(spillDirPath),
+        queryContexts
       )
     nativeResultIterator.noMoreSplits()
     val itrMetrics = IteratorMetricsJniWrapper.create()

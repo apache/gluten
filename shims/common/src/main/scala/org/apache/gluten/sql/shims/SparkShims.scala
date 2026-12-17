@@ -19,7 +19,7 @@ package org.apache.gluten.sql.shims
 import org.apache.gluten.GlutenBuildInfo.SPARK_COMPILE_VERSION
 import org.apache.gluten.expression.Sig
 
-import org.apache.spark.{SparkContext, SparkException}
+import org.apache.spark.{QueryContext, SparkContext, SparkException}
 import org.apache.spark.sql.{AnalysisException, SparkSession}
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{BinaryArithmetic, Expression, RaiseError}
@@ -210,6 +210,12 @@ trait SparkShims {
 
   /** Shim method for get the "errorMessage" value for Spark 4.0 and above */
   def getErrorMessage(raiseError: RaiseError): Option[Expression]
+
+  /**
+   * The summary of a query context, which Spark appends to an error message, such as "== SQL (line
+   * 1, position 8) ==" and the failing SQL fragment. Empty if the context has no summary.
+   */
+  def getQueryContextSummary(context: QueryContext): String
 
   def throwExceptionInWrite(t: Throwable, writePath: String, descriptionPath: String): Unit = {
     throw new SparkException(

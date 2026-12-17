@@ -18,7 +18,8 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 
-import org.apache.spark.SparkArithmeticException
+import org.apache.spark.{QueryContext, SparkArithmeticException}
+import org.apache.spark.sql.catalyst.trees.Origin
 
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -40,6 +41,47 @@ class NativeErrorTranslatorSuite extends AnyFunSuite {
     assert(sparkError.getCause eq native)
     // PySpark reads every query context entry, so a null entry fails the Python error conversion.
     assert(sparkError.getQueryContext.isEmpty)
+  }
+
+  private val queryContext: QueryContext =
+    Origin(
+      line = Some(1),
+      startPosition = Some(7),
+      startIndex = Some(7),
+      stopIndex = Some(11),
+      sqlText = Some("SELECT a / b FROM t")).context
+  private val summary = "== SQL (line 1, position 8) ==\nSELECT a / b FROM t\n       ^^^^^"
+  private val queryContexts =
+    Array(NativeQueryContext(queryContext, "unused"), NativeQueryContext(queryContext, summary))
+
+  private def taggedError(tag: String): GlutenNativeException =
+    new GlutenNativeException("", "division by zero", message, SparkErrorCodes.DivideByZero, tag)
+
+  test("reports the query context that the expression tag identifies") {
+    val native = taggedError("2")
+    val sparkError =
+      NativeErrorTranslator.translate(native, queryContexts).asInstanceOf[SparkArithmeticException]
+    assert(sparkError.getQueryContext.toSeq == Seq(queryContext))
+    assert(sparkError.getQueryContext.head.fragment == "a / b")
+    assert(sparkError.getMessage.endsWith(summary), sparkError.getMessage)
+    assert(sparkError.getCause eq native)
+  }
+
+  test("reports no query context for a tag that identifies none") {
+    Seq("", "0", "-1", "3", "abc", " 1", "1.0", "99999999999").foreach {
+      tag =>
+        val sparkError = NativeErrorTranslator
+          .translate(taggedError(tag), queryContexts)
+          .asInstanceOf[SparkArithmeticException]
+        assert(sparkError.getQueryContext.isEmpty, tag)
+        assert(!sparkError.getMessage.contains("== SQL"), tag)
+    }
+    Seq(null, Array.empty[NativeQueryContext]).foreach {
+      contexts =>
+        val sparkError =
+          NativeErrorTranslator.translate(taggedError("1"), contexts)
+        assert(sparkError.asInstanceOf[SparkArithmeticException].getQueryContext.isEmpty)
+    }
   }
 
   test("translates error condition only on the native error itself") {

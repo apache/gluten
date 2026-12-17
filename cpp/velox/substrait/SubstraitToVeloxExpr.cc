@@ -755,23 +755,31 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
 core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     const ::substrait::Expression& substraitExpr,
     const RowTypePtr& inputType) {
-  auto typeCase = substraitExpr.rex_type_case();
-  switch (typeCase) {
-    case ::substrait::Expression::RexTypeCase::kLiteral:
-      return toVeloxExpr(substraitExpr.literal());
-    case ::substrait::Expression::RexTypeCase::kScalarFunction:
-      return toVeloxExpr(substraitExpr.scalar_function(), inputType);
-    case ::substrait::Expression::RexTypeCase::kSelection:
-      return toVeloxOrdinalFieldReferenceExpr(substraitExpr.selection(), inputType);
-    case ::substrait::Expression::RexTypeCase::kCast:
-      return toVeloxExpr(substraitExpr.cast(), inputType);
-    case ::substrait::Expression::RexTypeCase::kIfThen:
-      return toVeloxExpr(substraitExpr.if_then(), inputType);
-    case ::substrait::Expression::RexTypeCase::kSingularOrList:
-      return toVeloxExpr(substraitExpr.singular_or_list(), inputType);
-    default:
-      VELOX_NYI("Substrait conversion not supported for Expression '{}'", std::to_string(typeCase));
+  auto convert = [&]() -> core::TypedExprPtr {
+    auto typeCase = substraitExpr.rex_type_case();
+    switch (typeCase) {
+      case ::substrait::Expression::RexTypeCase::kLiteral:
+        return toVeloxExpr(substraitExpr.literal());
+      case ::substrait::Expression::RexTypeCase::kScalarFunction:
+        return toVeloxExpr(substraitExpr.scalar_function(), inputType);
+      case ::substrait::Expression::RexTypeCase::kSelection:
+        return toVeloxOrdinalFieldReferenceExpr(substraitExpr.selection(), inputType);
+      case ::substrait::Expression::RexTypeCase::kCast:
+        return toVeloxExpr(substraitExpr.cast(), inputType);
+      case ::substrait::Expression::RexTypeCase::kIfThen:
+        return toVeloxExpr(substraitExpr.if_then(), inputType);
+      case ::substrait::Expression::RexTypeCase::kSingularOrList:
+        return toVeloxExpr(substraitExpr.singular_or_list(), inputType);
+      default:
+        VELOX_NYI("Substrait conversion not supported for Expression '{}'", std::to_string(typeCase));
+    }
+  };
+  auto expr = convert();
+  // Velox reports the tag of a failing expression, which lets Gluten find its Spark query context.
+  if (substraitExpr.query_context_id() != 0) {
+    return expr->withTag(std::to_string(substraitExpr.query_context_id()));
   }
+  return expr;
 }
 
 std::unordered_map<std::string, std::string> SubstraitVeloxExprConverter::extractDatetimeFunctionMap_ = {
