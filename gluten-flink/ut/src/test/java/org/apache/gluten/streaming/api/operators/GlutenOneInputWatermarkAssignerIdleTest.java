@@ -229,6 +229,19 @@ public class GlutenOneInputWatermarkAssignerIdleTest {
     }
   }
 
+  @Test
+  void testUpstreamWatermarksFollowNativeAssignerSemantics() throws Exception {
+    OneInputStreamOperatorTestHarness<RowData, RowData> harness = openWatermarkHarness(0, 0, true);
+    try {
+      harness.processWatermark(new Watermark(1000L));
+      harness.processWatermark(Watermark.MAX_WATERMARK);
+      harness.processWatermark(Watermark.MAX_WATERMARK);
+    } finally {
+      harness.close();
+    }
+    assertThat(harness.getOutput()).containsExactly(Watermark.MAX_WATERMARK);
+  }
+
   private OneInputStreamOperatorTestHarness<RowData, RowData> openWatermarkHarness(
       long idleTimeout, long watermarkInterval, boolean finishBeforeClose) throws Exception {
     List<String> fieldNames = Utils.getNamesFromRowType(inputFlinkRowType);
