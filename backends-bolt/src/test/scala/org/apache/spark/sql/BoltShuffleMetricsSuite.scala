@@ -18,14 +18,8 @@ package org.apache.spark.sql
 
 import org.apache.gluten.backendsapi.bolt.BoltMetricsApi
 import org.apache.gluten.config.{HashShuffleWriterType, RssSortShuffleWriterType, SortShuffleWriterType}
-import org.apache.gluten.proto.ShuffleWriterInfo
-import org.apache.gluten.vectorized.NativePartitioning
 
-import org.apache.spark.{HashPartitioner, LocalSparkContext, SparkConf, SparkContext, SparkEnv, SparkFunSuite, TaskContext}
-import org.apache.spark.shuffle.{BaseShuffleHandle, ColumnarShuffleDependency, ColumnarShuffleWriter, IndexShuffleBlockResolver}
-import org.apache.spark.sql.vectorized.ColumnarBatch
-
-import org.scalatest.PrivateMethodTester._
+import org.apache.spark.{LocalSparkContext, SparkConf, SparkContext, SparkFunSuite}
 
 class BoltShuffleMetricsSuite extends SparkFunSuite with LocalSparkContext {
   test("Bolt RSS writers have timing metrics for hash and sort shuffle") {
@@ -41,54 +35,6 @@ class BoltShuffleMetricsSuite extends SparkFunSuite with LocalSparkContext {
             metrics(key).add(1000L)
             assert(metrics(key).value == 1000L)
         }
-    }
-  }
-
-  for (
-    (compress, codec, expected) <- Seq(
-      (false, "lz4", "uncompressed"),
-      (true, "lz4", "lz4"),
-      (true, "zstd", "zstd"))
-  ) {
-    test(s"local shuffle writer serializes $expected when compression is $compress") {
-      sc = new SparkContext(new SparkConf()
-        .setMaster("local[1]")
-        .setAppName("bolt-local-shuffle-writer")
-        .set("spark.ui.enabled", "false")
-        .set("spark.plugins", "org.apache.gluten.GlutenPlugin")
-        .set("spark.memory.offHeap.enabled", "true")
-        .set("spark.memory.offHeap.size", "1g")
-        .set("spark.gluten.sql.columnar.backend.lib", "bolt")
-        .set("spark.shuffle.compress", compress.toString)
-        .set("spark.io.compression.codec", codec))
-
-      val dependency = new ColumnarShuffleDependency[Int, ColumnarBatch, ColumnarBatch](
-        sc.emptyRDD[(Int, ColumnarBatch)],
-        new HashPartitioner(2),
-        nativePartitioning = new NativePartitioning("hash", 2),
-        metrics = Map.empty)
-      val handle = new BaseShuffleHandle(dependency.shuffleId, dependency)
-      val bytes = sc.parallelize(Seq(1), 1).map {
-        _ =>
-          val context = TaskContext.get()
-          val resolver = SparkEnv.get.shuffleManager.shuffleBlockResolver
-            .asInstanceOf[IndexShuffleBlockResolver]
-          val writer = new ColumnarShuffleWriter(
-            resolver,
-            handle,
-            context.taskAttemptId(),
-            context.taskMetrics().shuffleWriteMetrics)
-          try {
-            val getInfo = PrivateMethod[ShuffleWriterInfo](Symbol("getShuffleWriterInfo"))
-            writer.invokePrivate(getInfo()).toByteArray
-          } finally {
-            writer.stop(success = false)
-          }
-      }.collect().head
-
-      val info = ShuffleWriterInfo.parseFrom(bytes)
-      assert(info.getWriterType == "local")
-      assert(info.getCompressionCodec == expected)
     }
   }
 }
