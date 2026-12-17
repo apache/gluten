@@ -735,19 +735,6 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ExpandRel& expan
   return true;
 }
 
-bool validateBoundType(::substrait::Expression_WindowFunction_Bound boundType) {
-  switch (boundType.kind_case()) {
-    case ::substrait::Expression_WindowFunction_Bound::kUnbounded:
-    case ::substrait::Expression_WindowFunction_Bound::kCurrentRow:
-    case ::substrait::Expression_WindowFunction_Bound::kFollowing:
-    case ::substrait::Expression_WindowFunction_Bound::kPreceding:
-      break;
-    default:
-      return false;
-  }
-  return true;
-}
-
 bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartitionWindowRel& windowRel) {
   if (windowRel.has_input() && !validate(windowRel.input())) {
     LOG_VALIDATION_MSG("ConsistentPartitionWindowRel input fails to validate.");
@@ -810,11 +797,32 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartit
         return false;
     }
 
-    bool boundTypeSupported =
-        validateBoundType(windowFunction.upper_bound()) && validateBoundType(windowFunction.lower_bound());
-    if (!boundTypeSupported) {
+    const auto validateBound = [&](const ::substrait::Expression_WindowFunction_Bound& bound) {
+      const auto validateOffset = [&](const auto& offset) {
+        if (windowFunction.bounds_type() == ::substrait::Expression_WindowFunction_BoundsType_BOUNDS_TYPE_ROWS) {
+          return offset.has_offset();
+        }
+        if (!offset.has_ref()) {
+          return false;
+        }
+        exprConverter_->toVeloxExpr(offset.ref(), rowType);
+        return true;
+      };
+      switch (bound.kind_case()) {
+        case ::substrait::Expression_WindowFunction_Bound::kUnbounded:
+        case ::substrait::Expression_WindowFunction_Bound::kCurrentRow:
+          return true;
+        case ::substrait::Expression_WindowFunction_Bound::kFollowing:
+          return validateOffset(bound.following());
+        case ::substrait::Expression_WindowFunction_Bound::kPreceding:
+          return validateOffset(bound.preceding());
+        default:
+          return false;
+      }
+    };
+    if (!validateBound(windowFunction.upper_bound()) || !validateBound(windowFunction.lower_bound())) {
       LOG_VALIDATION_MSG(
-          "Found unsupported Bound Type: upper " + std::to_string(windowFunction.upper_bound().kind_case()) +
+          "Found unsupported window bound: upper " + std::to_string(windowFunction.upper_bound().kind_case()) +
           ", lower " + std::to_string(windowFunction.lower_bound().kind_case()));
       return false;
     }
