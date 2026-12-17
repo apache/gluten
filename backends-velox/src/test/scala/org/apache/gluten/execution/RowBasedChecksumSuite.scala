@@ -20,10 +20,10 @@ import org.apache.gluten.config.{GlutenConfig, HashShuffleWriterType, ShuffleWri
 
 import org.apache.spark.{SparkConf, TaskContext}
 import org.apache.spark.shuffle.ShuffleChecksumTestUtil
-import org.apache.spark.sql.Dataset
+import org.apache.spark.sql.{Column, Dataset}
 import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
-import org.apache.spark.sql.functions.{col, sum, udf}
+import org.apache.spark.sql.functions.{array, col, lit, map, struct, sum, udf, when}
 
 import scala.util.{Failure, Success, Try}
 
@@ -87,20 +87,23 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
   private def dependencyFlag(name: String, df: Dataset[_]): Boolean =
     ShuffleChecksumTestUtil.dependencyFlag(onlyColumnarExchange(df).columnarShuffleDependency, name)
 
+  // Declared deterministic, but returns different values on a map stage retry, as a map task over
+  // unordered input can.
+  private val tagWithStageAttempt =
+    udf((id: Long) => id * 10 + TaskContext.get().stageAttemptNumber())
+
   /**
-   * Runs a query whose map output depends on the map stage attempt, and fails one result task once
-   * with a fetch failure so that the map stage runs again. Returns the result, or the error that
-   * failed the job.
+   * Runs a query that shuffles `columns` over `spark.range(0, 1000)`, partitioned by the first
+   * column `v` of type long, and fails one result task once with a fetch failure so that the map
+   * stage runs again. Returns the values of `v`, or the error that failed the job.
    */
-  private def collectAcrossMapStageRetry(writerType: ShuffleWriterType): Try[Seq[Long]] = {
-    // Declared deterministic, but returns different values on a map stage retry, as a map task
-    // over unordered input can.
-    val tagWithStageAttempt =
-      udf((id: Long) => id * 10 + TaskContext.get().stageAttemptNumber())
+  private def collectAcrossMapStageRetry(
+      writerType: ShuffleWriterType,
+      columns: Column*): Try[Seq[Long]] = {
     val numPartitions = 5
     val df = spark
       .range(0, 1000, 1, 4)
-      .select(tagWithStageAttempt(col("id")).as("v"))
+      .select(columns: _*)
       .repartition(numPartitions, col("v"))
     val exchange = onlyColumnarExchange(df)
     assert(exchange.getShuffleWriterType == writerType)
@@ -121,20 +124,22 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
+  private val writerTypes = Seq(
+    HashShuffleWriterType -> Int.MaxValue.toString,
+    SortShuffleWriterType -> "1"
+  )
+
   testWithMinSparkVersion(
     "a checksum mismatch after a map stage retry rolls back the consumer stage",
     "4.1") {
-    Seq(
-      HashShuffleWriterType -> Int.MaxValue.toString,
-      SortShuffleWriterType -> "1"
-    ).foreach {
+    writerTypes.foreach {
       case (writerType, sortPartitionsThreshold) =>
         withSQLConf(
           GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key -> sortPartitionsThreshold) {
           // The full-retry flag alone turns the checksum on, as on Spark 4.1, where the checksum
           // setting is off by default.
           withSQLConf(fullRetryKey -> "true", checksumKey -> "false") {
-            collectAcrossMapStageRetry(writerType) match {
+            collectAcrossMapStageRetry(writerType, tagWithStageAttempt(col("id")).as("v")) match {
               case Success(values) =>
                 fail(
                   s"${writerType.name} shuffle: the job returned ${values.size} rows from map " +
@@ -148,9 +153,34 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
           // Without full retry, the scheduler re-runs the lost map output and the unfinished
           // result tasks, but does not roll back result tasks that already finished.
           withSQLConf(fullRetryKey -> "false") {
-            val values = collectAcrossMapStageRetry(writerType).get
+            val values =
+              collectAcrossMapStageRetry(writerType, tagWithStageAttempt(col("id")).as("v")).get
             assert(values.exists(_ % 10 == 1), "the map stage did not run again")
           }
+        }
+    }
+  }
+
+  testWithMinSparkVersion(
+    "a map stage retry over NULL elements of arrays and maps returns all rows",
+    "4.1") {
+    // The native writer hashes the bytes under NULL elements of fixed-width arrays and maps, and
+    // those bytes can differ between two runs of the same map task.
+    val nullEveryThird = when(col("id") % 3 === 0, lit(null)).otherwise(col("id"))
+    Seq(
+      array(nullEveryThird),
+      map(lit(1), nullEveryThird),
+      struct(array(nullEveryThird).as("a"))
+    ).foreach {
+      column =>
+        writerTypes.foreach {
+          case (writerType, sortPartitionsThreshold) =>
+            val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
+            withSQLConf(thresholdKey -> sortPartitionsThreshold, fullRetryKey -> "true") {
+              val values =
+                collectAcrossMapStageRetry(writerType, col("id").as("v"), column.as("a")).get
+              assert(values.sorted == (0L until 1000L), s"${writerType.name} shuffle of $column")
+            }
         }
     }
   }

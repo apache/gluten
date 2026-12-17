@@ -38,7 +38,7 @@ import org.apache.spark.sql.execution.SQLExecution
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{IntegerType, StructType}
+import org.apache.spark.sql.types.{ArrayType, IntegerType, MapType, StructType}
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.util.MutablePair
 
@@ -224,10 +224,15 @@ object ExecUtil {
         metrics = metrics,
         shuffleWriterType = shuffleWriterType,
         // Only the local columnar shuffle writer computes the row-based checksum, and its hash
-        // writer does not for a single partition.
+        // writer does not for a single partition. The checksum of an array or a map can change
+        // between two runs of the same task: it covers the bytes under NULL elements.
         rowBasedChecksumSupported =
           SparkEnv.get.shuffleManager.isInstanceOf[ColumnarShuffleManager] &&
-            newPartitioning != SinglePartition
+            newPartitioning != SinglePartition &&
+            !outputAttributes.exists(_.dataType.existsRecursively {
+              case _: ArrayType | _: MapType => true
+              case _ => false
+            })
       )
 
     dependency
