@@ -359,6 +359,37 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
           }
       }
     }
+
+    // All integral input types, negative values, nulls and an all-null group. Spark
+    // returns the input type for bit_and, bit_or and bit_xor.
+    withTempPath {
+      path =>
+        Seq[(Int, Option[Byte], Option[Short], Option[Int], Option[Long])](
+          (1, Some(-1), Some(-1), Some(-1), Some(-1L)),
+          (1, Some(6), Some(300), Some(70000), Some(5000000000L)),
+          (1, None, None, None, None),
+          (2, Some(Byte.MinValue), Some(Short.MinValue), Some(Int.MinValue), Some(Long.MinValue)),
+          (2, Some(Byte.MaxValue), Some(Short.MaxValue), Some(Int.MaxValue), Some(Long.MaxValue)),
+          (3, None, None, None, None)
+        ).toDF("k", "b", "s", "i", "l")
+          .write
+          .parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("bit_agg_tbl")
+
+        for (func <- bitAggs) {
+          val aggs = Seq("b", "s", "i", "l").map(c => s"$func($c)").mkString(", ")
+          runQueryAndCompare(s"select k, $aggs from bit_agg_tbl group by k") {
+            df =>
+              checkGlutenPlan[HashAggregateExecTransformer](df)
+              assert(
+                df.schema.fields.drop(1).map(_.dataType).toSeq ==
+                  Seq(ByteType, ShortType, IntegerType, LongType))
+          }
+          runQueryAndCompare(s"select $aggs from bit_agg_tbl") {
+            checkGlutenPlan[HashAggregateExecTransformer]
+          }
+        }
+    }
   }
 
   test("corr covar_pop covar_samp") {
