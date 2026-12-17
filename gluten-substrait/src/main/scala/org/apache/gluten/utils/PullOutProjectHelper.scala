@@ -153,14 +153,15 @@ trait PullOutProjectHelper {
    * keeps, but the pre-project evaluates them on every row. An input that fails on a row the filter
    * drops (e.g. `1 / x` with x = 0 in ANSI mode) would fail the query.
    *
-   * For every deterministic input that has to be pulled out, this returns the rows it is needed on:
+   * For every input that has to be pulled out, this returns the rows it is needed on:
    *   - `None` when an aggregate without a FILTER reads it, so it is needed on every row.
    *   - `Some(f1 OR f2 ...)` when only aggregates with a FILTER read it. The input is computed once
    *     on the rows at least one of them keeps, and each aggregate still reads it through its own
    *     filter mask, so the shared column is never read on a row where it was not computed.
    *
-   * Keys are canonicalized inputs. Non-deterministic inputs are left out on purpose, so each of
-   * them is guarded by its own aggregate's filter, as Spark evaluates them per aggregate.
+   * Keys are canonicalized inputs. Sharing an input is safe because Spark's analyzer rejects
+   * non-deterministic aggregate function arguments
+   * (AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION).
    */
   protected def collectAggregateInputGuards(
       aggregateExpressions: Seq[AggregateExpression]): Map[Expression, Option[Expression]] = {
@@ -171,7 +172,7 @@ trait PullOutProjectHelper {
       ae <- aggregateExpressions
       if ae.mode == Partial || ae.mode == Complete
       input <- ae.aggregateFunction.children
-      if isNotAttributeAndLiteral(input) && input.deterministic
+      if isNotAttributeAndLiteral(input)
     } {
       val key = input.canonicalized
       val filters = filtersByInput.getOrElseUpdate(
