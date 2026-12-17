@@ -420,7 +420,7 @@ object BoltBackendSettings extends BackendSettingsApi {
       val isHiveCompatibleBucketTable = bucketSpec.nonEmpty && options
         .getOrElse("__hive_compatible_bucketed_table_insertion__", "false")
         .equals("true")
-      // Bolt uses Hive's bucket hash and file naming for both Parquet and ORC.
+      // Bolt only supports Hive-compatible bucketing.
       if (bucketSpec.isEmpty || isHiveCompatibleBucketTable) {
         None
       } else {
