@@ -64,6 +64,9 @@ public abstract class ArrowVectorWriter {
               (fieldType, allocator, vector) ->
                   new BigIntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
+              RealType.class,
+              (fieldType, allocator, vector) -> new RealVectorWriter(fieldType, allocator, vector)),
+          Map.entry(
               DoubleType.class,
               (fieldType, allocator, vector) ->
                   new Float8VectorWriter(fieldType, allocator, vector)),
@@ -179,6 +182,9 @@ class FieldVectorCreator {
           Map.entry(
               DoubleType.class,
               (dataType, timeZoneId) -> new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)),
+          Map.entry(
+              RealType.class,
+              (dataType, timeZoneId) -> new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)),
           Map.entry(VarCharType.class, (dataType, timeZoneId) -> ArrowType.Utf8.INSTANCE),
           Map.entry(
               TimestampType.class,
@@ -402,6 +408,28 @@ class Float8VectorWriter extends BaseVectorWriter<Float8Vector, Double> {
 
   @Override
   protected void setValue(int index, Double value) {
+    this.typedVector.setSafe(index, value);
+  }
+}
+
+class RealVectorWriter extends BaseVectorWriter<Float4Vector, Float> {
+
+  public RealVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Float getValue(RowData rowData, int fieldIndex) {
+    return rowData.getFloat(fieldIndex);
+  }
+
+  @Override
+  protected Float getValue(ArrayData arrayData, int index) {
+    return arrayData.getFloat(index);
+  }
+
+  @Override
+  protected void setValue(int index, Float value) {
     this.typedVector.setSafe(index, value);
   }
 }

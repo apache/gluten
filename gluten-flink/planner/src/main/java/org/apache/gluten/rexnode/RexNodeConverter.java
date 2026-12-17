@@ -31,6 +31,7 @@ import io.github.zhztheplayer.velox4j.variant.BooleanValue;
 import io.github.zhztheplayer.velox4j.variant.DoubleValue;
 import io.github.zhztheplayer.velox4j.variant.HugeIntValue;
 import io.github.zhztheplayer.velox4j.variant.IntegerValue;
+import io.github.zhztheplayer.velox4j.variant.RealValue;
 import io.github.zhztheplayer.velox4j.variant.SmallIntValue;
 import io.github.zhztheplayer.velox4j.variant.TimestampValue;
 import io.github.zhztheplayer.velox4j.variant.TinyIntValue;
@@ -306,6 +307,8 @@ public class RexNodeConverter {
         return new BigIntValue(Long.valueOf(literal.getValue().toString()));
       case DOUBLE:
         return new DoubleValue(Double.valueOf(literal.getValue().toString()));
+      case FLOAT:
+        return new RealValue(Float.valueOf(literal.getValue().toString()));
       case VARCHAR:
         return new VarCharValue(literal.getValueAs(String.class));
       case CHAR:

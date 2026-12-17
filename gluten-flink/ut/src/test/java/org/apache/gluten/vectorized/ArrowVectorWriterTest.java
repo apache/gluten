@@ -27,6 +27,7 @@ import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
 import org.apache.flink.table.data.TimestampData;
 import org.apache.flink.table.types.logical.ArrayType;
+import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
@@ -167,6 +168,17 @@ public class ArrowVectorWriterTest {
         assertThat(field.getValueCount()).isEqualTo(1);
       }
     }
+  }
+
+  @Test
+  public void testFloatRoundTrips() {
+    assertThat(writeAndRead(new FloatType(), 1.5f)).isEqualTo(1.5f);
+    ArrayData array =
+        (ArrayData)
+            writeAndRead(
+                new ArrayType(new FloatType()), new GenericArrayData(new Object[] {1.5f, null}));
+    assertThat(array.getFloat(0)).isEqualTo(1.5f);
+    assertThat(array.isNullAt(1)).isTrue();
   }
 
   @Test
