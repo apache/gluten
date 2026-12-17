@@ -17,12 +17,15 @@
 package org.apache.gluten.extension
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ColumnarPartialProjectExec, FilterExecTransformer, ProjectExecTransformer, WholeStageTransformer}
+import org.apache.gluten.execution.{BatchScanExecTransformer, ColumnarPartialProjectExec, FileSourceScanExecTransformer, FilterExecTransformer, ProjectExecTransformer, WholeStageTransformer}
+import org.apache.gluten.execution.ColumnarPartialProjectExec.containsUDFOrBlacklistExpression
 import org.apache.gluten.utils.PlanUtil
 
-import org.apache.spark.sql.catalyst.expressions.{Alias, And, PredicateHelper}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, Expression, If, Literal, PredicateHelper}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.{FilterExec, ProjectExec, SparkPlan}
+import org.apache.spark.sql.execution.datasources.v2.orc.OrcScan
+import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
 
 case class PartialProjectRule() extends Rule[SparkPlan] with PredicateHelper {
   override def apply(plan: SparkPlan): SparkPlan = {
@@ -58,27 +61,53 @@ case class PartialProjectRule() extends Rule[SparkPlan] with PredicateHelper {
   }
 
   private def tryPartialFilter(filter: FilterExec): SparkPlan = {
-    // Run leading native predicates first. Keep the rest together so Spark can
-    // short-circuit UDFs and blacklisted expressions in their original order.
+    // Keep native predicates on their original side of the Spark evaluation.
     val (native, remaining) = splitConjunctivePredicates(filter.condition)
-      .span(e => !ColumnarPartialProjectExec.containsUDFOrBlacklistExpression(e))
+      .span(e => !containsUDFOrBlacklistExpression(e))
     if (remaining.isEmpty) {
       return filter
     }
 
+    // Spark also copies predicates into the file scan. Bolt evaluates supported
+    // data filters there, which would run a guarded expression before its UDF.
+    def keepEarly(filters: Seq[Expression]): Seq[Expression] =
+      filters.filterNot(f => remaining.exists(_.semanticEquals(f)))
+
+    val child = filter.child match {
+      case scan: FileSourceScanExecTransformer =>
+        scan.copy(dataFilters = keepEarly(scan.dataFilters))
+      case batch: BatchScanExecTransformer =>
+        batch.scan match {
+          case p: ParquetScan => batch.copy(scan = p.copy(dataFilters = keepEarly(p.dataFilters)))
+          case o: OrcScan => batch.copy(scan = o.copy(dataFilters = keepEarly(o.dataFilters)))
+          case _ => batch
+        }
+      case other => other
+    }
     val input = if (native.isEmpty) {
-      filter.child
+      child
     } else {
-      val preFilter = FilterExecTransformer(native.reduceLeft(And), filter.child)
+      val preFilter = FilterExecTransformer(native.reduceLeft(And), child)
       if (!preFilter.doValidate().ok()) {
         return filter
       }
       preFilter
     }
 
-    val predicate = Alias(remaining.reduceLeft(And), "_SparkPartialFilter")()
+    val (sparkPredicates, trailing) =
+      remaining.splitAt(remaining.lastIndexWhere(containsUDFOrBlacklistExpression) + 1)
+    // A filter rejects both false and null. A projected AND can still evaluate
+    // its right side on null, including a UDF that the filter would skip.
+    val guarded =
+      sparkPredicates.reduceRight((left, right) => If(left, right, Literal.FalseLiteral))
+    val predicate = Alias(guarded, "_SparkPartialFilter")()
     val partial = ColumnarPartialProjectExec(filter.output :+ predicate, input)(Seq(predicate))
-    val postFilter = FilterExecTransformer(predicate.toAttribute, partial)
+    val condition = if (trailing.isEmpty) {
+      predicate.toAttribute
+    } else {
+      If(predicate.toAttribute, trailing.reduceLeft(And), Literal.FalseLiteral)
+    }
+    val postFilter = FilterExecTransformer(condition, partial)
     val project = ProjectExecTransformer(filter.output, postFilter)
     if (partial.doValidate().ok() && postFilter.doValidate().ok() && project.doValidate().ok()) {
       filter.logicalLink.foreach(project.setLogicalLink)

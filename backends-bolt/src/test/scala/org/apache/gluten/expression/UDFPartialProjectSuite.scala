@@ -154,6 +154,45 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
     }
   }
 
+  test("partial filter skips a second UDF when the first returns null") {
+    spark.udf.register(
+      "nullable_guard",
+      (key: Long) => if (key <= 5) null else java.lang.Boolean.TRUE)
+    spark.udf.register(
+      "checked_key",
+      (key: Long) => {
+        require(key > 5)
+        key > 10
+      })
+    runQueryAndCompare("""
+                         |SELECT l_partkey FROM lineitem
+                         |WHERE nullable_guard(l_orderkey) AND checked_key(l_orderkey)
+                         |""".stripMargin) {
+      df => checkGlutenPlan[ColumnarPartialProjectExec](df)
+    }
+  }
+
+  test("partial filter keeps a trailing native predicate behind a nullable UDF") {
+    spark.udf.register(
+      "skip_first",
+      (key: Long) => if (key == 1) null else java.lang.Boolean.TRUE)
+    runQueryAndCompare("""
+                         |SELECT l_orderkey, l_partkey + 1 FROM lineitem
+                         |WHERE skip_first(l_orderkey) AND
+                         |  element_at(array(l_partkey), IF(l_orderkey = 1, 0, 1)) > 0
+                         |""".stripMargin) {
+      df =>
+        val plan = getExecutedPlan(df)
+        val partial = plan.collect { case p: ColumnarPartialProjectExec => p }
+        assert(partial.size == 1)
+        assert(partial.head.projectList.last.references.map(_.name).toSet == Set("l_orderkey"))
+        assert(plan.exists {
+          case f: FilterExecTransformer => f.condition.references.exists(_.name == "l_partkey")
+          case _ => false
+        })
+    }
+  }
+
   test("partial filter respects the partial project switch") {
     withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false") {
       runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
