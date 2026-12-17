@@ -25,10 +25,11 @@ import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.vectorized.{ArrowColumnVectors, NativeColumnarToRowInfo, NativeColumnarToRowJniWrapper, NativePartitioning}
 
-import org.apache.spark.{Partitioner, RangePartitioner, ShuffleDependency}
+import org.apache.spark.{Partitioner, RangePartitioner, ShuffleDependency, SparkEnv}
 import org.apache.spark.rdd.RDD
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.shuffle.{ColumnarShuffleDependency, GlutenShuffleUtils}
+import org.apache.spark.shuffle.sort.ColumnarShuffleManager
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Attribute, BoundReference, UnsafeProjection, UnsafeRow}
 import org.apache.spark.sql.catalyst.expressions.codegen.LazilyGeneratedOrdering
@@ -37,7 +38,7 @@ import org.apache.spark.sql.execution.SQLExecution
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{IntegerType, StructType}
+import org.apache.spark.sql.types.{ArrayType, IntegerType, MapType, StructType}
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.util.MutablePair
 
@@ -94,12 +95,6 @@ object ExecUtil {
       metrics: Map[String, SQLMetric],
       shuffleWriterType: ShuffleWriterType)
       : ShuffleDependency[Int, ColumnarBatch, ColumnarBatch] = {
-    metrics("numPartitions").set(newPartitioning.numPartitions)
-    val executionId = rdd.sparkContext.getLocalProperty(SQLExecution.EXECUTION_ID_KEY)
-    SQLMetrics.postDriverMetricUpdates(
-      rdd.sparkContext,
-      executionId,
-      metrics("numPartitions") :: Nil)
     // scalastyle:on argcount
     // only used for fallback range partitioning
     val rangePartitioner: Option[Partitioner] = newPartitioning match {
@@ -133,6 +128,14 @@ object ExecUtil {
         Some(part)
       case _ => None
     }
+
+    val numPartitions = rangePartitioner.fold(newPartitioning.numPartitions)(_.numPartitions)
+    metrics("numPartitions").set(numPartitions)
+    val executionId = rdd.sparkContext.getLocalProperty(SQLExecution.EXECUTION_ID_KEY)
+    SQLMetrics.postDriverMetricUpdates(
+      rdd.sparkContext,
+      executionId,
+      metrics("numPartitions") :: Nil)
 
     // only used for fallback range partitioning
     def computeAndAddPartitionId(
@@ -175,8 +178,8 @@ object ExecUtil {
       case HashPartitioning(exprs, n) =>
         new NativePartitioning(GlutenShuffleUtils.HashPartitioningShortName, n)
       // range partitioning fall back to row-based partition id computation
-      case RangePartitioning(orders, n) =>
-        new NativePartitioning(GlutenShuffleUtils.RangePartitioningShortName, n)
+      case _: RangePartitioning =>
+        new NativePartitioning(GlutenShuffleUtils.RangePartitioningShortName, numPartitions)
       case other =>
         throw new GlutenNotSupportException(
           s"Partitioning $other is not supported by native shuffle")
@@ -214,12 +217,22 @@ object ExecUtil {
     val dependency =
       new ColumnarShuffleDependency[Int, ColumnarBatch, ColumnarBatch](
         rddWithDummyKey,
-        new PartitionIdPassThrough(newPartitioning.numPartitions),
+        new PartitionIdPassThrough(numPartitions),
         serializer,
         shuffleWriterProcessor = ShuffleExchangeExec.createShuffleWriteProcessor(writeMetrics),
         nativePartitioning = nativePartitioning,
         metrics = metrics,
-        shuffleWriterType = shuffleWriterType
+        shuffleWriterType = shuffleWriterType,
+        // Only the local columnar shuffle writer computes the row-based checksum, and its hash
+        // writer does not for a single partition. The checksum of an array or a map can change
+        // between two runs of the same task: it covers the bytes under NULL elements.
+        rowBasedChecksumSupported =
+          SparkEnv.get.shuffleManager.isInstanceOf[ColumnarShuffleManager] &&
+            newPartitioning != SinglePartition &&
+            !outputAttributes.exists(_.dataType.existsRecursively {
+              case _: ArrayType | _: MapType => true
+              case _ => false
+            })
       )
 
     dependency

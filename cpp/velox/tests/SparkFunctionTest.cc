@@ -21,9 +21,12 @@
 #include <vector>
 
 #include "operators/functions/RegistrationAllFunctions.h"
+#include "operators/functions/RowConstructorWithNull.h"
 #include "substrait/SubstraitToVeloxPlanValidator.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/core/Expressions.h"
+#include "velox/expression/SignatureBinder.h"
+#include "velox/expression/SpecialFormRegistry.h"
 #include "velox/functions/sparksql/SparkQueryConfig.h"
 #include "velox/functions/sparksql/tests/SparkFunctionBaseTest.h"
 
@@ -109,6 +112,47 @@ class SparkFunctionTest : public SparkFunctionBaseTest {
         {-1, -3, 0}};
   }
 };
+
+TEST_F(SparkFunctionTest, rowConstructorWithNullSignatures) {
+  for (const auto* name :
+       {gluten::RowConstructorWithNullCallToSpecialForm::kRowConstructorWithNull,
+        gluten::RowConstructorWithNullCallToSpecialForm::kRowConstructorWithAllNull}) {
+    SCOPED_TRACE(name);
+    const auto* specialForm = exec::specialFormRegistry().getSpecialForm(name);
+    ASSERT_NE(specialForm, nullptr);
+    const auto signatures = specialForm->signatures();
+    EXPECT_FALSE(signatures.complete);
+    ASSERT_EQ(signatures.signatures.size(), 1);
+    for (const auto& type : std::vector<TypePtr>{BIGINT(), VARCHAR()}) {
+      const std::vector<TypePtr> argumentTypes{type};
+      exec::SignatureBinder binder(*signatures.signatures.front(), argumentTypes, TypeCoercer::defaults());
+      ASSERT_TRUE(binder.tryBind());
+      const auto returnType = binder.tryResolveReturnType();
+      ASSERT_NE(returnType, nullptr);
+      EXPECT_TRUE(returnType->equivalent(*ROW({type})));
+    }
+  }
+}
+
+TEST_F(SparkFunctionTest, rowConstructorWithNull) {
+  const auto input = makeRowVector(
+      {makeNullableFlatVector<int64_t>({1, std::nullopt, 3, std::nullopt}),
+       makeNullableFlatVector<std::string>({"a", "b", std::nullopt, std::nullopt})});
+  for (const auto* name :
+       {gluten::RowConstructorWithNullCallToSpecialForm::kRowConstructorWithNull,
+        gluten::RowConstructorWithNullCallToSpecialForm::kRowConstructorWithAllNull}) {
+    SCOPED_TRACE(name);
+    const auto result = evaluate<RowVector>(fmt::format("{}(c0, c1)", name), input);
+    const auto expected = makeRowVector({"c1", "c2"}, input->children());
+    expected->setNull(3, true);
+    if (std::string(name) == gluten::RowConstructorWithNullCallToSpecialForm::kRowConstructorWithNull) {
+      expected->setNull(1, true);
+      expected->setNull(2, true);
+    }
+    EXPECT_EQ(result->type()->asRow().names(), expected->type()->asRow().names());
+    test::assertEqualVectors(expected, result);
+  }
+}
 
 TEST_F(SparkFunctionTest, round) {
   runRoundTest<float>(testRoundFloatData<float>());

@@ -40,6 +40,7 @@ import org.apache.spark.sql.execution.{ColumnarCachedBatchSerializer, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.execution.datasources.FileFormat
+import org.apache.spark.sql.execution.datasources.orc.{OrcFileFormat, OrcOptions}
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFileFormat, ParquetOptions}
 import org.apache.spark.sql.hive.execution.HiveFileFormat
 import org.apache.spark.sql.internal.SQLConf
@@ -47,6 +48,7 @@ import org.apache.spark.sql.types._
 
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.orc.OrcConf
 
 import scala.util.control.Breaks.breakable
 
@@ -285,6 +287,26 @@ object BoltBackendSettings extends BackendSettingsApi {
     }
   }
 
+  private[bolt] def orcCompression(options: Map[String, String]): String =
+    new OrcOptions(options, SQLConf.get).compressionCodec.toLowerCase(java.util.Locale.ROOT)
+
+  private[bolt] val orcWriteOptions = Seq(
+    OrcConf.STRIPE_SIZE,
+    OrcConf.BUFFER_SIZE,
+    OrcConf.ROW_INDEX_STRIDE,
+    OrcConf.BLOOM_FILTER_COLUMNS,
+    OrcConf.BLOOM_FILTER_FPP,
+    OrcConf.DICTIONARY_KEY_SIZE_THRESHOLD
+  )
+
+  private def supportsOrcType(dataType: DataType): Boolean = dataType match {
+    case ArrayType(element, _) => supportsOrcType(element)
+    case MapType(key, value, _) => supportsOrcType(key) && supportsOrcType(value)
+    case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType |
+        DoubleType | StringType | BinaryType | DateType | _: DecimalType => true
+    case _ => false
+  }
+
   override def supportWriteFilesExec(
       format: FileFormat,
       fields: Array[StructField],
@@ -317,6 +339,13 @@ object BoltBackendSettings extends BackendSettingsApi {
     }
 
     def validateCompressionCodec(): Option[String] = {
+      if (format.isInstanceOf[OrcFileFormat]) {
+        val codec = orcCompression(options)
+        return codec match {
+          case "none" | "snappy" | "zlib" | "zstd" | "lz4" => None
+          case _ => Some(s"Unsupported Bolt ORC compression codec: $codec")
+        }
+      }
       // Bolt doesn't support brotli and lzo.
       val unSupportedCompressions = Set("brotli", "lzo", "lz4raw", "lz4_raw")
       val compressionCodec = WriteFilesExecTransformer.getCompressionCodec(options)
@@ -330,6 +359,8 @@ object BoltBackendSettings extends BackendSettingsApi {
     // Validate if all types are supported.
     def validateDataTypes(): Option[String] = {
       val unsupportedTypes = format match {
+        case _: OrcFileFormat =>
+          fields.map(_.dataType).filterNot(supportsOrcType).map(_.catalogString)
         case _: ParquetFileFormat =>
           fields.flatMap {
             case StructField(_, _: YearMonthIntervalType, _, _) =>
@@ -363,12 +394,14 @@ object BoltBackendSettings extends BackendSettingsApi {
 
     def validateFileFormat(): Option[String] = {
       format match {
-        case _: ParquetFileFormat => None // Parquet is directly supported
+        case _: OrcFileFormat if !BoltConfig.get.enableOrcWrite =>
+          Some("Native ORC writing is disabled for Bolt")
+        case _: OrcFileFormat | _: ParquetFileFormat => None
         case h: HiveFileFormat if GlutenConfig.get.enableHiveFileFormatWriter =>
           validateHiveFileFormat(h) // Parquet via Hive SerDe
         case _ =>
           Some(
-            "Only ParquetFileFormat and HiveFileFormat are supported."
+            "Only ParquetFileFormat, OrcFileFormat and HiveFileFormat are supported."
           ) // Unsupported format
       }
     }
@@ -389,10 +422,7 @@ object BoltBackendSettings extends BackendSettingsApi {
       val isHiveCompatibleBucketTable = bucketSpec.nonEmpty && options
         .getOrElse("__hive_compatible_bucketed_table_insertion__", "false")
         .equals("true")
-      // Currently, the bolt backend only supports bucketed tables compatible with Hive and
-      // is limited to partitioned tables. Therefore, we should add this condition restriction.
-      // After bolt supports bucketed non-partitioned tables, we can remove the restriction on
-      // partitioned tables.
+      // Bolt only supports Hive-compatible bucketing.
       if (bucketSpec.isEmpty || isHiveCompatibleBucketTable) {
         None
       } else {

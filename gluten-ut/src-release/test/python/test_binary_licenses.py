@@ -169,17 +169,19 @@ class BinaryLicensesTest(unittest.TestCase):
             jar = release / f"gluten-velox-bundle-spark{version}_{scala}-linux_amd64-1.0.jar"
             with zipfile.ZipFile(jar, "w"):
                 pass
-        source_zip = self.root / "source.zip"
-        with zipfile.ZipFile(source_zip, "w") as archive:
-            archive.writestr("gluten-1.0-rc0/README", "release packaging fixture\n")
+        source_archive = self.root / "source.tar.gz"
+        readme = self.root / "README"
+        readme.write_text("release packaging fixture\n")
+        with tarfile.open(source_archive, "w:gz") as archive:
+            archive.add(readme, arcname="gluten-1.0-rc0/README")
         commands = self.root / "bin"
         commands.mkdir()
         wget = commands / "wget"
-        wget.write_text('#!/bin/sh\ncp "$SOURCE_ZIP" "$(basename "$1")"\n')
+        wget.write_text('#!/bin/sh\ncp "$SOURCE_ARCHIVE" "$(basename "$1")"\n')
         wget.chmod(0o755)
         environment = dict(
             os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"],
-            SOURCE_ZIP=str(source_zip),
+            SOURCE_ARCHIVE=str(source_archive),
         )
         result = subprocess.run(
             ["bash", str(script), "v1.0-rc0"], env=environment,
