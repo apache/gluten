@@ -286,20 +286,27 @@ abstract class AffinityManager extends LogLevelUtil with Logging {
   }
 
   def updatePartitionMap(f: FilePartition, rddId: Int): Unit = {
-    if (!detectDuplicateReading) {
+    updatePartitionMap(Iterator.single(f), rddId)
+  }
+
+  def updatePartitionMap(partitions: Iterator[FilePartition], rddId: Int): Unit = {
+    if (!detectDuplicateReading || !partitions.hasNext) {
       return
     }
 
-    val paths =
-      f.files.map(file => (f.index, file.filePath.toString, file.start, file.length)).toArray
-    val key = rddId
-    var values = rddPartitionInfoMap.getIfPresent(key)
-    values = if (values != null) {
-      values ++ paths
-    } else {
-      paths
+    // Build the RDD's file metadata once to avoid copying the array for every partition.
+    val paths = Array.newBuilder[(Int, String, Long, Long)]
+    val existing = rddPartitionInfoMap.getIfPresent(rddId)
+    if (existing != null) {
+      paths ++= existing
     }
-    rddPartitionInfoMap.put(key, values)
+    partitions.foreach {
+      partition =>
+        partition.files.foreach {
+          file => paths += ((partition.index, file.filePath.toString, file.start, file.length))
+        }
+    }
+    rddPartitionInfoMap.put(rddId, paths.result())
   }
 }
 
