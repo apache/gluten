@@ -49,7 +49,9 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -386,6 +388,75 @@ public class RexCallConverterFactoryTest {
 
     assertThat(functionName(convertCast(ts(false, 3), date))).isEqualTo("timestamp_to_date");
     assertThat(functionName(convertCast(ts(true, 3), date))).isEqualTo("timestamp_to_date");
+  }
+
+  private TypedExpr convertCall(RexCall call) {
+    RexConversionContext namedContext = new RexConversionContext(List.of("f0", "f1"));
+    return RexCallConverterFactory.getConverter(call, namedContext).toTypedExpr(call, namedContext);
+  }
+
+  @Test
+  public void testTimestampComparisonComparesTheTimestampValues() {
+    Map<String, String> operators = new HashMap<>();
+    operators.put("=", "equalto");
+    operators.put(">", "greaterthan");
+    operators.put("<", "lessthan");
+    operators.put(">=", "greaterthanorequal");
+    operators.put("<=", "lessthanorequal");
+    operators
+        .entrySet()
+        .forEach(
+            entry -> {
+              RexCall call =
+                  (RexCall) rexBuilder.makeCall(op(entry.getKey()), ts(false, 6), ts(true, 6));
+              TypedExpr expr = convertCall(call);
+              assertThat(functionName(expr)).isEqualTo(entry.getValue());
+              assertThat(expr.getInputs()).allMatch(input -> input instanceof FieldAccessTypedExpr);
+            });
+
+    // a <> b is NOT(a = b): velox has no not-equal comparison over timestamps.
+    CallTypedExpr notEqual =
+        (CallTypedExpr)
+            convertCall((RexCall) rexBuilder.makeCall(op("<>"), ts(false, 6), ts(false, 6)));
+    assertThat(functionName(notEqual)).isEqualTo("not");
+    assertThat(functionName(notEqual.getInputs().get(0))).isEqualTo("equalto");
+  }
+
+  private static org.apache.calcite.sql.SqlOperator op(String name) {
+    switch (name) {
+      case "=":
+        return SqlStdOperatorTable.EQUALS;
+      case "<>":
+        return SqlStdOperatorTable.NOT_EQUALS;
+      case ">":
+        return SqlStdOperatorTable.GREATER_THAN;
+      case "<":
+        return SqlStdOperatorTable.LESS_THAN;
+      case ">=":
+        return SqlStdOperatorTable.GREATER_THAN_OR_EQUAL;
+      default:
+        return SqlStdOperatorTable.LESS_THAN_OR_EQUAL;
+    }
+  }
+
+  @Test
+  public void testTimestampVersusIntervalKeepsTheIntegerComparison() {
+    RexNode interval =
+        rexBuilder.makeInputRef(
+            typeFactory.createSqlIntervalType(
+                new org.apache.calcite.sql.SqlIntervalQualifier(
+                    org.apache.calcite.avatica.util.TimeUnit.DAY,
+                    org.apache.calcite.rel.type.RelDataType.PRECISION_NOT_SPECIFIED,
+                    org.apache.calcite.avatica.util.TimeUnit.DAY,
+                    org.apache.calcite.rel.type.RelDataType.PRECISION_NOT_SPECIFIED,
+                    org.apache.calcite.sql.parser.SqlParserPos.ZERO)),
+            1);
+    RexCall call =
+        (RexCall)
+            rexBuilder.makeCall(SqlStdOperatorTable.GREATER_THAN_OR_EQUAL, ts(false, 6), interval);
+    RexConversionContext namedContext = new RexConversionContext(List.of("f0", "f1"));
+    assertThat(RexCallConverterFactory.getConverter(call, namedContext))
+        .isInstanceOf(TimestampIntervalRexCallConverter.class);
   }
 
   private void assertDateFormatFunction(RexNode timestamp, String expectedName) {
