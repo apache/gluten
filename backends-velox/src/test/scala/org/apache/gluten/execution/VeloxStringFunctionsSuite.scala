@@ -896,10 +896,11 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
           .parquet(path.getCanonicalPath)
         withTempView("right_bytes_tbl") {
           spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("right_bytes_tbl")
-          val excludedRules = "spark.sql.optimizer.excludedRules"
+          val excludedRulesKey = "spark.sql.optimizer.excludedRules"
+          val excludedRules = spark.conf.get(excludedRulesKey)
           // Keep the byte inspection outside Spark's right replacement so Gluten can match it.
           withSQLConf(
-            excludedRules -> s"${spark.conf.get(excludedRules)},${PushFoldableIntoBranches.ruleName}") {
+            excludedRulesKey -> s"$excludedRules,${PushFoldableIntoBranches.ruleName}") {
             val query = "SELECT hex(b), n, hex(CAST(right(CAST(b AS STRING), n) AS BINARY)) " +
               "FROM right_bytes_tbl"
             def checkRight(df: DataFrame): Unit = {
