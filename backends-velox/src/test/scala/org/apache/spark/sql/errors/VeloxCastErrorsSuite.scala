@@ -19,12 +19,18 @@ package org.apache.spark.sql.errors
 import org.apache.gluten.exception.GlutenNativeException
 
 import org.apache.spark.{SparkArithmeticException, SparkFunSuite, SparkNumberFormatException, SparkThrowable}
+import org.apache.spark.sql.catalyst.expressions.{Cast, Literal}
 import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
 
 class VeloxCastErrorsSuite extends SparkFunSuite {
   private def castError(reason: String): GlutenNativeException =
     new GlutenNativeException("cast", reason, "Native stack trace")
+
+  private def decimalCastError(value: Any, to: DecimalType): SparkArithmeticException =
+    intercept[SparkArithmeticException] {
+      Cast(Literal(value), to, ansiEnabled = true).eval()
+    }
 
   private def checkError(reason: String, expected: RuntimeException): Unit = {
     val original = castError(reason)
@@ -110,13 +116,21 @@ class VeloxCastErrorsSuite extends SparkFunSuite {
   test("native BIGINT to DECIMAL uses the Spark-version-specific decimal error") {
     checkError(
       "Cannot cast BIGINT '9223372036854775807' to DECIMAL(7, 2)",
-      QueryExecutionErrors.cannotChangeDecimalPrecisionError(Decimal(Long.MaxValue), 7, 2, null))
+      decimalCastError(Long.MaxValue, DecimalType(7, 2)))
   }
 
   test("native DECIMAL to DECIMAL preserves the original decimal value") {
     checkError(
       "Cannot cast DECIMAL '12.3' to DECIMAL(3, 2)",
-      QueryExecutionErrors.cannotChangeDecimalPrecisionError(Decimal("12.3"), 3, 2, null))
+      decimalCastError(Decimal("12.3"), DecimalType(3, 2)))
+  }
+
+  test("a native rejection stays native when Spark's rounded decimal value fits") {
+    val native = castError("Cannot cast DECIMAL '9.994' to DECIMAL(3, 2)")
+    assert(VeloxNativeErrorTranslator.translate(native) eq native)
+    checkError(
+      "Cannot cast DECIMAL '9.995' to DECIMAL(3, 2)",
+      decimalCastError(Decimal("9.995"), DecimalType(3, 2)))
   }
 
   test("native DECIMAL to integral overflow preserves source precision and scale") {
@@ -138,7 +152,7 @@ class VeloxCastErrorsSuite extends SparkFunSuite {
     ) {
       checkError(
         s"Cannot cast DOUBLE '$value' to DECIMAL(5, 2). $detail",
-        QueryExecutionErrors.cannotChangeDecimalPrecisionError(Decimal(value), 5, 2, null))
+        decimalCastError(value, DecimalType(5, 2)))
     }
   }
 
