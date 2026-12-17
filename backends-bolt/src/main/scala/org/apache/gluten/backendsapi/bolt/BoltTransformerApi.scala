@@ -33,6 +33,7 @@ import org.apache.spark.Partition
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression}
 import org.apache.spark.sql.execution.datasources.{HadoopFsRelation, PartitionDirectory}
+import org.apache.spark.sql.execution.datasources.orc.OrcFileFormat
 import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
 import org.apache.spark.sql.hive.execution.HiveFileFormat
 import org.apache.spark.sql.types._
@@ -104,9 +105,23 @@ class BoltTransformerApi extends TransformerApi with Logging {
 
   override def genWriteParameters(write: WriteFilesExecTransformer): Any = {
     write.fileFormat match {
+      case _: OrcFileFormat =>
+        val options = write.caseInsensitiveOptions
+        val conf = ConfigMap.newBuilder()
+          .putConfigs("format", "orc")
+          .putConfigs("compression", BoltBackendSettings.orcCompression(options))
+        val hadoopConf = write.session.sessionState.newHadoopConf()
+        BoltBackendSettings.orcWriteOptions.foreach {
+          option =>
+            val key = option.getAttribute
+            val value = options.get(key)
+              .orElse(Option(hadoopConf.get(key)))
+              .orElse(Option(hadoopConf.get(option.getHiveConfName)))
+              .getOrElse(option.getDefaultValue.toString)
+            conf.putConfigs(key, value)
+        }
+        packPBMessage(conf.build())
       case _ @(_: ParquetFileFormat | _: HiveFileFormat) =>
-        // Only Parquet is supported. It's safe to set a fixed "parquet" here
-        // because others already fell back by WriteFilesExecTransformer's validation.
         val shortName = "parquet"
         val nativeConf =
           GlutenFormatFactory(shortName)
