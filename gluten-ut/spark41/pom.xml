@@ -176,7 +176,7 @@
         <artifactId>maven-dependency-plugin</artifactId>
         <executions>
           <execution>
-            <id>unpack-spark-text-test-resources</id>
+            <id>unpack-spark-sql-test-data</id>
             <goals>
               <goal>unpack</goal>
             </goals>

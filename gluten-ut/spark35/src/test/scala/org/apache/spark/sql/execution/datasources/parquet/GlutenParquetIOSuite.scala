@@ -16,15 +16,7 @@
  */
 package org.apache.spark.sql.execution.datasources.parquet
 
-import org.apache.spark.sql._
+import org.apache.spark.sql.GlutenSQLTestsBaseTrait
 
 /** A test suite that tests basic Parquet I/O. */
-class GlutenParquetIOSuite extends ParquetIOSuite with GlutenSQLTestsBaseTrait {
-  override protected def testFile(fileName: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + fileName
-  }
-
-  override protected def readResourceParquetFile(name: String): DataFrame = {
-    spark.read.parquet(testFile(name))
-  }
-}
+class GlutenParquetIOSuite extends ParquetIOSuite with GlutenSQLTestsBaseTrait

@@ -54,11 +54,6 @@ abstract class GlutenParquetFilterSuite extends ParquetFilterSuite with GlutenSQ
     checkFilterPredicate(predicate, filterClass, Seq(Row(expected)))(df)
   }
 
-  override protected def readResourceParquetFile(name: String): DataFrame = {
-    spark.read.parquet(
-      getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + name)
-  }
-
   testGluten("SPARK-12218: 'Not' is included in Parquet filter pushdown") {
     import testImplicits._
 
@@ -78,19 +73,6 @@ abstract class GlutenParquetFilterSuite extends ParquetFilterSuite with GlutenSQ
             spark.read.parquet(path).where("not (a = 2 and b in ('1'))"),
             (1 to 5).map(i => Row(i, (i % 2).toString)))
       }
-    }
-  }
-
-  testGluten("SPARK-23852: Broken Parquet push-down for partially-written stats") {
-    withSQLConf(SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> "true") {
-      // parquet-1217.parquet contains a single column with values -1, 0, 1, 2 and null.
-      // The row-group statistics include null counts, but not min and max values, which
-      // triggers PARQUET-1217.
-
-      val df = readResourceParquetFile("test-data/parquet-1217.parquet")
-
-      // Will return 0 rows if PARQUET-1217 is not fixed.
-      assert(df.where("col > 0").count() === 2)
     }
   }
 

@@ -181,9 +181,9 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-dependency-plugin</artifactId>
           <executions>
-            <!-- Spark's text suites pass classpath fixture URLs to Hadoop as file paths. -->
+            <!-- Spark tests open these classpath resources as files. -->
             <execution>
-              <id>unpack-spark-text-test-resources</id>
+              <id>unpack-spark-sql-test-data</id>
               <configuration>
                 <artifactItems>
                   <artifactItem>
@@ -192,7 +192,7 @@
                     <version>${spark.version}</version>
                     <classifier>tests</classifier>
                     <type>jar</type>
-                    <includes>test-data/text-suite.txt,test-data/text-partitioned/**</includes>
+                    <includes>test-data/**</includes>
                     <outputDirectory>${project.build.testOutputDirectory}</outputDirectory>
                   </artifactItem>
                 </artifactItems>
