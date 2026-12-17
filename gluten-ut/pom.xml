@@ -181,6 +181,23 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-dependency-plugin</artifactId>
           <executions>
+            <!-- Spark's text suites pass classpath fixture URLs to Hadoop as file paths. -->
+            <execution>
+              <id>unpack-spark-text-test-resources</id>
+              <configuration>
+                <artifactItems>
+                  <artifactItem>
+                    <groupId>org.apache.spark</groupId>
+                    <artifactId>spark-sql_${scala.binary.version}</artifactId>
+                    <version>${spark.version}</version>
+                    <classifier>tests</classifier>
+                    <type>jar</type>
+                    <includes>test-data/text-suite.txt,test-data/text-partitioned/**</includes>
+                    <outputDirectory>${project.build.testOutputDirectory}</outputDirectory>
+                  </artifactItem>
+                </artifactItems>
+              </configuration>
+            </execution>
             <!-- Unpack streaming fixtures before ScalaTest forks start to avoid races in shared test-classes. -->
             <execution>
               <id>unpack-spark-streaming-test-resources</id>

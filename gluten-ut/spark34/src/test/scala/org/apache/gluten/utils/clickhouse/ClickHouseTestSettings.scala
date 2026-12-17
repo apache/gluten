@@ -381,7 +381,6 @@ class ClickHouseTestSettings extends BackendTestSettings {
     .exclude("SPARK-41017: filter pushdown with nondeterministic predicates")
     .excludeGlutenTest("Spark native readers should respect spark.sql.caseSensitive - parquet")
     .excludeGlutenTest("SPARK-25237 compute correct input metrics in FileScanRDD")
-    .excludeGlutenTest("Option recursiveFileLookup: disable partition inferring")
   enableSuite[GlutenFileScanSuite]
   enableSuite[GlutenFileSourceCharVarcharTestSuite]
     .exclude("char type values should be padded or trimmed: partitioned columns")

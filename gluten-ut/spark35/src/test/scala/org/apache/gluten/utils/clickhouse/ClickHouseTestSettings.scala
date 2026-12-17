@@ -831,8 +831,6 @@ class ClickHouseTestSettings extends BackendTestSettings {
   enableSuite[GlutenFallbackSuite]
     .excludeCH("Gluten - test fallback event")
   enableSuite[GlutenFileBasedDataSourceSuite]
-    // test data path is jar path, rewrite
-    .exclude("Option recursiveFileLookup: disable partition inferring")
     // gluten executor exception cannot get in driver, rewrite
     .exclude("Spark native readers should respect spark.sql.caseSensitive - parquet")
     // shuffle_partitions config is different, rewrite

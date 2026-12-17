@@ -1683,8 +1683,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenExpressionsSchemaSuite]
   enableSuite[GlutenExtraStrategiesSuite]
   enableSuite[GlutenFileBasedDataSourceSuite]
-    // test data path is jar path, rewrite
-    .exclude("Option recursiveFileLookup: disable partition inferring")
     // gluten executor exception cannot get in driver, rewrite
     .exclude("Spark native readers should respect spark.sql.caseSensitive - parquet")
     // shuffle_partitions config is different, rewrite
