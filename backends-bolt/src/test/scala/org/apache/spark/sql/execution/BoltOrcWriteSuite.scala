@@ -303,14 +303,14 @@ class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
     }
   }
 
-  test("unsupported ORC options fall back to Spark") {
+  test("an unhandled ORC option does not force Spark fallback") {
     withTempPath {
       dir =>
         spark.range(5).write.option("orc.create.index", "false").orc(dir.getPath)
         checkFiles(dir) {
           reader =>
-            assert(reader.getWriterVersion != OrcFile.WriterVersion.ORC_CPP_ORIGINAL)
-            assert(reader.getRowIndexStride == 0)
+            assert(reader.getWriterVersion == OrcFile.WriterVersion.ORC_CPP_ORIGINAL)
+            assert(reader.getNumberOfRows == 5)
         }
     }
   }

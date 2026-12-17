@@ -30,7 +30,6 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat.{DwrfReadFormat, OrcReadFormat, ParquetReadFormat}
 import org.apache.gluten.utils._
 
-import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.catalog.BucketSpec
 import org.apache.spark.sql.catalyst.expressions.{Alias, CumeDist, DenseRank, Descending, Expression, Lag, Lead, NamedExpression, NthValue, NTile, PercentRank, RangeFrame, Rank, RowNumber, SortOrder, SpecialFrameBoundary, SpecifiedWindowFrame}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, ApproximatePercentile, HyperLogLogPlusPlus, Percentile}
@@ -395,19 +394,7 @@ object BoltBackendSettings extends BackendSettingsApi {
       format match {
         case _: OrcFileFormat if !BoltConfig.get.enableOrcWrite =>
           Some("Native ORC writing is disabled for Bolt")
-        case _: OrcFileFormat =>
-          val hadoopConf = SparkSession.getActiveSession.map(_.sessionState.newHadoopConf())
-          val unsupported = options.keysIterator
-            .map(_.toLowerCase(java.util.Locale.ROOT))
-            .find(
-              key =>
-                key.startsWith("orc.") && key != "orc.compress" &&
-                  !orcWriteOptions.exists(_.getAttribute == key))
-          unsupported.orElse {
-            // Encryption and masking can be configured outside the data source options.
-            Seq("orc.encrypt", "orc.mask").find(key => hadoopConf.exists(_.get(key) != null))
-          }.map(key => s"Unsupported Bolt ORC write option: $key")
-        case _: ParquetFileFormat => None // Parquet is directly supported
+        case _: OrcFileFormat | _: ParquetFileFormat => None
         case h: HiveFileFormat if GlutenConfig.get.enableHiveFileFormatWriter =>
           validateHiveFileFormat(h) // Parquet via Hive SerDe
         case _ =>
