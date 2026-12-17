@@ -112,8 +112,13 @@ class BoltTransformerApi extends TransformerApi with Logging {
           .putConfigs("compression", BoltBackendSettings.orcCompression(options))
         val hadoopConf = write.session.sessionState.newHadoopConf()
         BoltBackendSettings.orcWriteOptions.foreach {
-          key =>
-            options.get(key).orElse(Option(hadoopConf.get(key))).foreach(conf.putConfigs(key, _))
+          option =>
+            val key = option.getAttribute
+            val value = options.get(key)
+              .orElse(Option(hadoopConf.get(key)))
+              .orElse(Option(hadoopConf.get(option.getHiveConfName)))
+              .getOrElse(option.getDefaultValue.toString)
+            conf.putConfigs(key, value)
         }
         packPBMessage(conf.build())
       case _ @(_: ParquetFileFormat | _: HiveFileFormat) =>

@@ -49,6 +49,7 @@ import org.apache.spark.sql.types._
 
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
+import org.apache.orc.OrcConf
 
 import scala.util.control.Breaks.breakable
 
@@ -290,13 +291,14 @@ object BoltBackendSettings extends BackendSettingsApi {
   private[bolt] def orcCompression(options: Map[String, String]): String =
     new OrcOptions(options, SQLConf.get).compressionCodec.toLowerCase(java.util.Locale.ROOT)
 
-  private[bolt] val orcWriteOptions = Set(
-    "orc.stripe.size",
-    "orc.compress.size",
-    "orc.row.index.stride",
-    "orc.bloom.filter.columns",
-    "orc.bloom.filter.fpp",
-    "orc.dictionary.key.threshold")
+  private[bolt] val orcWriteOptions = Seq(
+    OrcConf.STRIPE_SIZE,
+    OrcConf.BUFFER_SIZE,
+    OrcConf.ROW_INDEX_STRIDE,
+    OrcConf.BLOOM_FILTER_COLUMNS,
+    OrcConf.BLOOM_FILTER_FPP,
+    OrcConf.DICTIONARY_KEY_SIZE_THRESHOLD
+  )
 
   override def supportWriteFilesExec(
       format: FileFormat,
@@ -399,7 +401,8 @@ object BoltBackendSettings extends BackendSettingsApi {
             .map(_.toLowerCase(java.util.Locale.ROOT))
             .find(
               key =>
-                key.startsWith("orc.") && key != "orc.compress" && !orcWriteOptions.contains(key))
+                key.startsWith("orc.") && key != "orc.compress" &&
+                  !orcWriteOptions.exists(_.getAttribute == key))
           unsupported.orElse {
             // Encryption and masking can be configured outside the data source options.
             Seq("orc.encrypt", "orc.mask").find(key => hadoopConf.exists(_.get(key) != null))

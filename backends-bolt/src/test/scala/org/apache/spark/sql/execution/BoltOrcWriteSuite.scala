@@ -25,7 +25,7 @@ import org.apache.spark.sql.execution.datasources.BucketingUtils
 import org.apache.spark.util.Utils
 
 import org.apache.hadoop.fs.Path
-import org.apache.orc.{CompressionKind, OrcFile, OrcProto, Reader}
+import org.apache.orc.{CompressionKind, OrcConf, OrcFile, OrcProto, Reader}
 import org.apache.orc.impl.RecordReaderImpl
 
 import java.io.File
@@ -272,6 +272,33 @@ class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
                   assert(reader.getWriterVersion != OrcFile.WriterVersion.ORC_CPP_ORIGINAL, key)
               }
           }
+        }
+    }
+  }
+
+  test("ORC defaults come from the Spark ORC library") {
+    withTempPath {
+      dir =>
+        // The hashed column alone exceeds Bolt's previous 1 MiB stripe target.
+        val df = spark.range(300000).selectExpr("xxhash64(id) id", "cast(id % 3 as string) s")
+        df.write
+          .option("compression", "snappy")
+          .option("orc.bloom.filter.columns", "id")
+          .orc(dir.getPath)
+        checkFiles(dir) {
+          reader =>
+            assert(reader.getWriterVersion == OrcFile.WriterVersion.ORC_CPP_ORIGINAL)
+            assert(reader.getStripes.size() == 1)
+            val conf = spark.sessionState.newHadoopConf()
+            assert(reader.getCompressionSize == OrcConf.BUFFER_SIZE.getInt(conf))
+            assert(reader.getRowIndexStride == OrcConf.ROW_INDEX_STRIDE.getInt(conf))
+            Utils.tryWithResource(reader.rows().asInstanceOf[RecordReaderImpl]) {
+              rows =>
+                val footer = rows.readStripeFooter(reader.getStripes.get(0))
+                assert(footer.getColumns(2).getKind == OrcProto.ColumnEncoding.Kind.DICTIONARY_V2)
+                val index = rows.readRowIndex(0, Array(true, true, true), Array(false, true, false))
+                assert(index.getBloomFilterIndex()(1).getBloomFilter(0).getNumHashFunctions == 7)
+            }
         }
     }
   }
