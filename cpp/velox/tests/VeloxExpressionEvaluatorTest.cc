@@ -493,13 +493,19 @@ TEST_P(VeloxExpressionEvaluatorTest, exportingProjectionDoesNotFlattenPreparedIn
     EXPECT_EQ(output->getRowVector()->childAt(0), column);
   }
 
-  auto schema = output->exportArrowSchema();
-  EXPECT_EQ(maps->mapValues(), constant);
-  auto array = output->exportArrowArray();
-  EXPECT_EQ(maps->mapValues(), constant);
-  auto exported = importFromArrowAsOwner(*schema, *array, pool());
-  test::assertEqualVectors(column, exported->as<RowVector>()->childAt(0));
-  test::assertEqualVectors(exported, evaluator->evaluate(prepared)->getRowVector());
+  auto selected = output->select(pool(), {0});
+  auto composed = VeloxColumnarBatch::compose(pool(), {batch(makeFlatVector<int32_t>({11, 12})), output});
+  for (const auto& [result, index] :
+       std::vector<std::pair<std::shared_ptr<VeloxColumnarBatch>, int>>{{output, 0}, {selected, 0}, {composed, 1}}) {
+    auto schema = result->exportArrowSchema();
+    EXPECT_EQ(maps->mapValues(), constant);
+    auto array = result->exportArrowArray();
+    EXPECT_EQ(maps->mapValues(), constant);
+    auto exported = importFromArrowAsOwner(*schema, *array, pool());
+    test::assertEqualVectors(column, exported->as<RowVector>()->childAt(index));
+    test::assertEqualVectors(
+        exported->as<RowVector>()->childAt(index), evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+  }
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, preservesSortedMapKeysDuringPreparation) {

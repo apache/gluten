@@ -134,12 +134,19 @@ class VeloxLiteralSuite extends VeloxWholeStageTransformerSuite {
     validateOffloadResult("SELECT array(null, array(null, array(1, 2), null, array(1)))")
   }
 
-  test("Nested null and empty compound literals") {
+  test("Arrays with null map literals") {
     validateOffloadResult("SELECT array(map(1, 2), CAST(NULL AS MAP<INT, INT>))")
     validateOffloadResult("SELECT array(CAST(NULL AS MAP<INT, INT>), map(1, 2))")
+  }
+
+  test("Struct literals with typed empty collections") {
     validateOffloadResult(
       "SELECT struct(CAST(array() AS ARRAY<INT>), CAST(map() AS MAP<INT, INT>))")
-    validateFallbackResult("SELECT struct()")
+  }
+
+  test("Arrays with empty struct literals fall back") {
+    // Spark 3.4's row encoder cannot serialize a top-level empty struct field.
+    validateFallbackResult("SELECT array(struct())")
   }
 
   test("Scalar Type Literal") {

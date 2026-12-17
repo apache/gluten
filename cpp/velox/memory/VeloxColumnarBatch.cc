@@ -193,8 +193,12 @@ std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::compose(
 
   std::vector<std::string> childNames;
   std::vector<VectorPtr> children;
+  auto flattenMode = FlattenMode::kInPlace;
   for (const auto& batch : batches) {
     auto vb = std::dynamic_pointer_cast<VeloxColumnarBatch>(batch);
+    if (vb->flattenMode_ == FlattenMode::kPreserveSharedChildren) {
+      flattenMode = FlattenMode::kPreserveSharedChildren;
+    }
     auto rv = vb->getRowVector();
     for (const std::string& name : rv->type()->asRow().names()) {
       childNames.push_back(name);
@@ -204,7 +208,7 @@ std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::compose(
     }
   }
   RowVectorPtr outRv = makeRowVector(pool, numRows, std::move(childNames), nullptr, std::move(children));
-  return std::make_shared<VeloxColumnarBatch>(outRv);
+  return std::make_shared<VeloxColumnarBatch>(outRv, flattenMode);
 }
 
 std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::select(
@@ -224,7 +228,7 @@ std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::select(
   }
 
   auto rowVector = makeRowVector(pool, numRows(), std::move(childNames), rowVector_->nulls(), std::move(childVectors));
-  return std::make_shared<VeloxColumnarBatch>(rowVector);
+  return std::make_shared<VeloxColumnarBatch>(rowVector, flattenMode_);
 }
 
 int32_t VeloxColumnarBatch::firstNullColumnIndex(const std::vector<int32_t>& columnIndices) const {
