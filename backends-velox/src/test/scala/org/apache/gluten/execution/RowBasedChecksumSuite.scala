@@ -131,13 +131,12 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
 
   testWithMinSparkVersion(
     "a checksum mismatch after a map stage retry rolls back the consumer stage",
-    "4.1") {
+    "4.2") {
     writerTypes.foreach {
       case (writerType, sortPartitionsThreshold) =>
         withSQLConf(
           GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key -> sortPartitionsThreshold) {
-          // The full-retry flag alone turns the checksum on, as on Spark 4.1, where the checksum
-          // setting is off by default.
+          // The full-retry flag alone turns the checksum on.
           withSQLConf(fullRetryKey -> "true", checksumKey -> "false") {
             collectAcrossMapStageRetry(writerType, tagWithStageAttempt(col("id")).as("v")) match {
               case Success(values) =>
@@ -185,7 +184,20 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
-  testWithMinSparkVersion("the shuffle dependency follows the full-retry setting", "4.1") {
+  testWithSpecifiedSparkVersion(
+    "on Spark 4.1 the full-retry setting turns on the checksum but not the flag",
+    "4.1") {
+    withSQLConf(fullRetryKey -> "true", checksumKey -> "false") {
+      val df = spark.range(0, 500, 1, 5).repartition(5, col("id"))
+      assert(!dependencyFlag("checksumMismatchFullRetryEnabled", df))
+      // Outside SQL execution, so the map tasks see no session configuration.
+      df.queryExecution.toRdd.map(_.getLong(0)).collect()
+      val checksums = ShuffleChecksumTestUtil.latestShuffleChecksums(spark.sparkContext)
+      assert(checksums.nonEmpty && checksums.forall(_ != 0L), checksums.toSeq)
+    }
+  }
+
+  testWithMinSparkVersion("the shuffle dependency follows the full-retry setting", "4.2") {
     def hashShuffle: Dataset[_] = spark.range(100).repartition(5, col("id"))
     withSQLConf(fullRetryKey -> "true") {
       assert(dependencyFlag("checksumMismatchFullRetryEnabled", hashShuffle))

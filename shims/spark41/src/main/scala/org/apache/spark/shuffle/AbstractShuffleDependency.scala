@@ -25,10 +25,11 @@ import scala.reflect.ClassTag
 
 /**
  * The base class of Gluten's shuffle dependencies. It reads Spark's shuffle checksum settings on
- * the driver, as `ShuffleExchangeExec` does. Spark's checksum-mismatch retry flags are passed only
- * when the shuffle writer supports the row-based checksum (`rowBasedChecksumSupported`): with the
- * full-retry flag on, the scheduler no longer rolls back statically indeterminate stages and relies
- * on a change of the map output checksum instead.
+ * the driver, as `ShuffleExchangeExec` does, and passes no checksum-mismatch retry flag. Spark 4.1
+ * clears the old outputs of a retried statically indeterminate stage only in stages whose own flag
+ * is off, so a stage with the flag on behind one without it would keep outputs of both upstream
+ * attempts; Spark 4.2 rolls back all succeeding stages instead. `rowBasedChecksumSupported` is
+ * unused here.
  */
 abstract class AbstractShuffleDependency[K: ClassTag, V: ClassTag, C: ClassTag](
     rdd: RDD[_ <: Product2[K, V]],
@@ -46,17 +47,14 @@ abstract class AbstractShuffleDependency[K: ClassTag, V: ClassTag, C: ClassTag](
     keyOrdering,
     aggregator,
     mapSideCombine,
-    shuffleWriterProcessor,
-    checksumMismatchFullRetryEnabled =
-      rowBasedChecksumSupported && SQLConf.get.shuffleChecksumMismatchFullRetryEnabled
+    shuffleWriterProcessor
   ) {
 
   /**
    * Whether the shuffle writer computes the row-based checksum. Decided on the driver because map
-   * tasks outside SQL execution do not see the session's settings; always on when the scheduler
-   * relies on the checksum.
+   * tasks outside SQL execution do not see the session's settings.
    */
-  val rowBasedChecksumEnabled: Boolean = checksumMismatchFullRetryEnabled || {
+  val rowBasedChecksumEnabled: Boolean = {
     val conf = SQLConf.get
     conf.shuffleOrderIndependentChecksumEnabled || conf.shuffleChecksumMismatchFullRetryEnabled
   }
