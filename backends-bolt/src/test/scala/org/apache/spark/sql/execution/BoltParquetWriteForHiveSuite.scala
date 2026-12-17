@@ -17,13 +17,15 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.execution.ProjectExecTransformer
 
 import org.apache.spark.SparkConf
 import org.apache.spark.internal.config
 import org.apache.spark.sql.{GlutenQueryTest, Row, SparkSession}
 import org.apache.spark.sql.SaveMode
-import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode
+import org.apache.spark.sql.catalyst.expressions.{CodegenObjectFactoryMode, HiveHash}
 import org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation
+import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.classic.ClassicTypes._
 import org.apache.spark.sql.hive.HiveUtils
 import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
@@ -288,6 +290,25 @@ class BoltParquetWriteForHiveSuite extends GlutenQueryTest with SQLTestUtils wit
           }
         }
     }
+  }
+
+  test("Hive bucket IDs use a native projection and preserve Spark hash semantics") {
+    val input = sql("""
+                      |SELECT cast(id - 32 AS INT) AS i,
+                      |       IF(id % 3 = 0, NULL, concat('key-', id)) AS j
+                      |FROM range(64)
+                      |""".stripMargin)
+    val bucket = ClassicColumn(bucketIdExpression(input.queryExecution.analyzed.output, 7))
+    val actual = input.select(input("i"), bucket)
+    val rows = actual.collect()
+    withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+      checkAnswer(input.select(input("i"), bucket), rows.toSeq)
+    }
+    assert(getExecutedPlan(actual).exists {
+      case p: ProjectExecTransformer =>
+        p.projectList.exists(_.exists(_.isInstanceOf[HiveHash]))
+      case _ => false
+    })
   }
 
   test("Native writer support compatible hive bucket write with dynamic partition") {

@@ -57,6 +57,8 @@ class BoltConfig(conf: SQLConf) extends GlutenConfig(conf) {
 
   def castFromVarcharAddTrimNode: Boolean = getConf(CAST_FROM_VARCHAR_ADD_TRIM_NODE)
 
+  def enableOrcWrite: Boolean = getConf(ORC_WRITE_ENABLED)
+
   def enableBoltFlushablePartialAggregation: Boolean =
     getConf(BOLT_FLUSHABLE_PARTIAL_AGGREGATION_ENABLED)
 
@@ -524,6 +526,12 @@ object BoltConfig extends ConfigRegistry {
       .doc("Enable the stacktrace for system type of BoltException")
       .booleanConf
       .createWithDefault(true)
+
+  val ORC_WRITE_ENABLED =
+    buildConf("spark.gluten.sql.columnar.backend.bolt.orc.write.enabled")
+      .doc("Enable native ORC writes with Bolt when the native writer is enabled.")
+      .booleanConf
+      .createWithDefault(false)
 
   val BOLT_FLUSHABLE_PARTIAL_AGGREGATION_ENABLED =
     buildConf("spark.gluten.sql.columnar.backend.bolt.flushablePartialAggregation")
