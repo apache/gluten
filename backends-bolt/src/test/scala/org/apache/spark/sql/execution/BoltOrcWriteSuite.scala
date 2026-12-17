@@ -312,6 +312,39 @@ class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
     }
   }
 
+  test("ORC round-trips arrays and maps with nulls, empty collections and nested values") {
+    withTempPath {
+      dir =>
+        val df = spark.range(16).selectExpr(
+          "id",
+          "if(id = 0, null, if(id = 1, array(), array(id, null))) a",
+          "map(cast(id as string), array(id, null)) m",
+          "array(map('k', if(id = 0, null, id))) am"
+        )
+        df.write.orc(dir.getPath)
+        checkFiles(dir)(r => assert(r.getWriterVersion == OrcFile.WriterVersion.ORC_CPP_ORIGINAL))
+        withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+          checkAnswer(spark.read.orc(dir.getPath), df)
+        }
+    }
+  }
+
+  test("ORC falls back for nested structs and timestamps") {
+    Seq("array(named_struct('k', id))", "map(id, array(cast(id as timestamp)))").foreach {
+      expression =>
+        withTempPath {
+          dir =>
+            val df = spark.range(5).selectExpr(s"$expression as a")
+            df.write.orc(dir.getPath)
+            checkFiles(dir)(
+              r => assert(r.getWriterVersion != OrcFile.WriterVersion.ORC_CPP_ORIGINAL))
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              checkAnswer(spark.read.orc(dir.getPath), df)
+            }
+        }
+    }
+  }
+
   test("an unhandled ORC option does not force Spark fallback") {
     withTempPath {
       dir =>

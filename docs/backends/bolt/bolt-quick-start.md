@@ -133,6 +133,9 @@ The Bolt ORC switch defaults to `false`. Write a non-empty
 DataFrame with `df.write.orc(path)`, and check the file with Apache ORC's
 `Reader.getWriterVersion`. Bolt writes `ORC_CPP_ORIGINAL`.
 
+Bolt accepts arrays and maps of supported scalar types, including nested
+collections. Structs and timestamps at any depth use Spark's writer.
+
 Bolt ignores unsupported ORC options without falling back to Spark. If your
 workload requires ORC encryption or masking, keep
 `spark.gluten.sql.columnar.backend.bolt.orc.write.enabled` set to `false`.

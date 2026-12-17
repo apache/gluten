@@ -299,6 +299,14 @@ object BoltBackendSettings extends BackendSettingsApi {
     OrcConf.DICTIONARY_KEY_SIZE_THRESHOLD
   )
 
+  private def supportsOrcType(dataType: DataType): Boolean = dataType match {
+    case ArrayType(element, _) => supportsOrcType(element)
+    case MapType(key, value, _) => supportsOrcType(key) && supportsOrcType(value)
+    case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType |
+        DoubleType | StringType | BinaryType | DateType | _: DecimalType => true
+    case _ => false
+  }
+
   override def supportWriteFilesExec(
       format: FileFormat,
       fields: Array[StructField],
@@ -352,13 +360,7 @@ object BoltBackendSettings extends BackendSettingsApi {
     def validateDataTypes(): Option[String] = {
       val unsupportedTypes = format match {
         case _: OrcFileFormat =>
-          fields.flatMap {
-            _.dataType match {
-              case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType |
-                  DoubleType | StringType | BinaryType | DateType | _: DecimalType => None
-              case other => Some(other.typeName)
-            }
-          }
+          fields.map(_.dataType).filterNot(supportsOrcType).map(_.catalogString)
         case _: ParquetFileFormat =>
           fields.flatMap {
             case StructField(_, _: YearMonthIntervalType, _, _) =>
