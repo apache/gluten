@@ -22,10 +22,12 @@ import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupporte
 import org.apache.spark.util.SparkVersionUtil
 
 /**
- * Translates Velox errors into the matching Spark exceptions by their messages.
+ * Translates Velox errors into the matching Spark exceptions that NativeErrorTranslator does not
+ * translate.
  *
- * This is the fallback for errors that NativeErrorTranslator does not translate by their error
- * condition. The translation for an error can be removed once Velox attaches its error condition.
+ * An error with an error condition is translated by VeloxErrorConditionTranslator. Any other error
+ * is translated by its message. The translation by message for an error can be removed once Velox
+ * attaches its error condition.
  */
 object VeloxNativeErrorTranslator extends Logging {
 
@@ -60,11 +62,13 @@ object VeloxNativeErrorTranslator extends Logging {
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
   /**
-   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if its
-   * message is not recognized.
+   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if
+   * neither its error condition nor its message is recognized.
    */
   def translate(error: Throwable): RuntimeException =
-    Option(error).flatMap(translateByMessage).orNull
+    Option(error)
+      .flatMap(e => VeloxErrorConditionTranslator.translate(e).orElse(translateByMessage(e)))
+      .orNull
 
   private def translateByMessage(error: Throwable): Option[RuntimeException] = {
     val translated = firstNonNullMessage(error).flatMap {
