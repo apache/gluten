@@ -160,4 +160,46 @@ TEST(PayloadTest, copiedBuffersArePadded) {
   expectPadded(buffers);
 }
 
+TEST(PayloadTest, batchMergeBuffersArePaddedAndMatchData) {
+  auto* pool = arrow::default_memory_pool();
+  std::vector<std::unique_ptr<InMemoryPayload>> payloads;
+  std::vector<std::shared_ptr<arrow::Buffer>> expectedValBuffers;
+  constexpr int kNumPayloads = 5;
+  for (int i = 0; i < kNumPayloads; ++i) {
+    auto buffers = roundTrip(makeBuffers(static_cast<uint8_t>(10 + i)), Payload::kUncompressed, nullptr);
+    expectedValBuffers.push_back(buffers[1]);
+    // Mix null and non-null validity buffers across payloads.
+    if (i % 2 == 0) {
+      buffers[0] = nullptr;
+    }
+    payloads.push_back(std::make_unique<InMemoryPayload>(kNumRows, &kIsValidityBuffer, nullptr, std::move(buffers)));
+  }
+
+  auto merged = InMemoryPayload::merge(payloads, pool).ValueOrDie();
+  ASSERT_EQ(merged->numRows(), kNumPayloads * kNumRows);
+  std::vector<std::shared_ptr<arrow::Buffer>> mergedBuffers;
+  for (uint32_t i = 0; i < merged->numBuffers(); ++i) {
+    mergedBuffers.push_back(merged->readBufferAt(i).ValueOrDie());
+  }
+  expectPadded(mergedBuffers);
+  EXPECT_EQ(mergedBuffers[0]->size(), kNumPayloads * kNumRows / 8);
+  EXPECT_EQ(mergedBuffers[1]->size(), kNumPayloads * kNumRows * sizeof(int64_t));
+
+  int64_t offset = 0;
+  for (int i = 0; i < kNumPayloads; ++i) {
+    const auto& expected = expectedValBuffers[i];
+    EXPECT_EQ(std::memcmp(mergedBuffers[1]->data() + offset, expected->data(), expected->size()), 0);
+    offset += expected->size();
+  }
+}
+
+TEST(PayloadTest, resizeWithPaddingGrowsExponentially) {
+  auto buffer = allocatePaddedBuffer(512, arrow::default_memory_pool()).ValueOrDie();
+  const int64_t initialCapacity = buffer->capacity();
+  ASSERT_TRUE(resizeWithPadding(*buffer, initialCapacity + 1).ok());
+  EXPECT_GE(buffer->capacity(), initialCapacity * 2);
+  EXPECT_GE(buffer->capacity() - buffer->size(), kSimdPadding);
+  expectZeroPadding(*buffer);
+}
+
 } // namespace gluten
