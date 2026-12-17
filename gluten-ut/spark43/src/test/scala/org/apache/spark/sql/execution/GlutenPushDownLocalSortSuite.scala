@@ -128,6 +128,42 @@ class GlutenPushDownLocalSortSuite extends PushDownLocalSortSuite with GlutenSQL
     }
   }
 
+  testGluten("Push a wider sort down through a window to feed a sort aggregate above it") {
+    withTempView("t") {
+      spark
+        .range(500)
+        .selectExpr("id % 10 as a", "id % 7 as b", "id % 13 as c")
+        .createOrReplaceTempView("t")
+      // Gluten removes the sort below the offloaded sort aggregate, so one sort is left with or
+      // without the push-down. The push-down shows in its ordering: the wider [a, b, c] instead of
+      // the window's [a, b].
+      def sortKeys(df: DataFrame): Seq[Int] = {
+        df.collect()
+        val plan = df.queryExecution.executedPlan
+        assert(collectWithSubqueries(plan) { case s: SortExec => s }.isEmpty, plan)
+        collectWithSubqueries(plan) { case s: SortExecTransformer => s.sortOrder.size }
+      }
+      withSQLConf(SQLConf.USE_OBJECT_HASH_AGG.key -> "false") {
+        val query =
+          """
+            |SELECT a, b, c, collect_list(rk) AS cl
+            |FROM (SELECT a, b, c, RANK() OVER (PARTITION BY a ORDER BY b) AS rk FROM t)
+            |GROUP BY a, b, c
+            |""".stripMargin
+        withSQLConf(SQLConf.PUSH_DOWN_LOCAL_SORT_ENABLED.key -> "true") {
+          val df = sql(query)
+          assert(sortKeys(df) == Seq(3), df.queryExecution.executedPlan)
+          val result = df.collect()
+          withSQLConf(SQLConf.PUSH_DOWN_LOCAL_SORT_ENABLED.key -> "false") {
+            val df = sql(query)
+            assert(sortKeys(df) == Seq(2), df.queryExecution.executedPlan)
+            checkAnswer(df, result)
+          }
+        }
+      }
+    }
+  }
+
   testGluten("Push a wider sort down through a renaming project by rewriting the ordering") {
     withTable3(200, Some(5)) {
       checkSorts(

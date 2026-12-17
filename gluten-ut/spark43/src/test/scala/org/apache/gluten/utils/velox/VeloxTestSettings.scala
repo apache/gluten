@@ -65,6 +65,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataSourceV2CatalystRuntimeFilterSuite]
     // Rewritten to also find the scalar subquery in a FilterExecTransformer.
     .exclude("scalar subquery on partition column -> pushed as Catalyst expression")
+    .exclude("predicate on fully pushed filter attributes -> not evaluated after the scan")
     .exclude("Catalyst runtime filtering fixture fully pushes only identity partition sources")
     .exclude("non-deterministic predicate on fully pushed attributes -> evaluated after the scan")
     .exclude("predicate on partly fully pushed filter attributes -> evaluated after the scan")
@@ -1191,7 +1192,8 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("Negative: no push-down when a shuffle separates the two sorts")
     .exclude("Negative: no push-down when the sort directions differ")
     .exclude("Negative: no push-down when an intermediate project computes the ordering column")
-    // Gluten removes the sort below the offloaded sort aggregate.
+    // Rewritten to check the ordering of the one sort left after Gluten removes the sort below the
+    // offloaded sort aggregate.
     .exclude("Push a wider sort down through a window to feed a sort aggregate above it")
   enableSuite[GlutenQueryPlanningTrackerEndToEndSuite]
   enableSuite[GlutenRemoveRedundantProjectsSuite]

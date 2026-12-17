@@ -101,6 +101,29 @@ class GlutenDataSourceV2CatalystRuntimeFilterSuite
     }
   }
 
+  testGluten("predicate on fully pushed filter attributes -> not evaluated after the scan") {
+    val tbl = s"$catalogName.tbl_fully_pushed"
+    val dim = s"$catalogName.dim_fully_pushed"
+    withTable(tbl, dim) {
+      sql(
+        s"CREATE TABLE $tbl (id INT, part INT) USING $v2Source PARTITIONED BY (part) " +
+          "TBLPROPERTIES('fully-pushed-filter-attributes' = 'part')")
+      for (i <- 0 until 5) {
+        sql(s"INSERT INTO $tbl VALUES ($i, $i)")
+      }
+      sql(s"CREATE TABLE $dim (val INT) USING $v2Source")
+      sql(s"INSERT INTO $dim VALUES (3)")
+
+      val df = sql(s"SELECT * FROM $tbl WHERE part = (SELECT max(val) FROM $dim)")
+      checkAnswer(df, Row(3, 3))
+
+      checkScalarSubqueryRuntimeFilters(df)
+      val part = AttributeReference("part", IntegerType, nullable = false)()
+      checkPushedPredicate(df, EqualTo(part, Literal(3)))
+      checkEvaluatedAfterScan(df, expected = false)
+    }
+  }
+
   testGluten("Catalyst runtime filtering fixture fully pushes only identity partition sources") {
     val tbl = s"$catalogName.tbl_transformed_fully_pushed"
     val dim = s"$catalogName.dim_transformed_fully_pushed"
