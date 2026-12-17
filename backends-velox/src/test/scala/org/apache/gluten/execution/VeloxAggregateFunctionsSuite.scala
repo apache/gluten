@@ -21,7 +21,7 @@ import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
-import org.apache.spark.sql.catalyst.expressions.{Alias, If}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Expression, If, Or}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial, PartialMerge, RegrR2}
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
@@ -1199,15 +1199,6 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
   }
 
   test("aggregate FILTER guard computes an input shared by several aggregates once") {
-    def guardedInputs(df: DataFrame): Int =
-      getExecutedPlan(df)
-        .collect { case p: ProjectExecTransformer => p.projectList }
-        .flatten
-        .count {
-          case Alias(_: If, _) => true
-          case _ => false
-        }
-
     // Vanilla whole-stage codegen computes the shared `10 div a` before it checks the filters,
     // so it fails with DIVIDE_BY_ZERO on a = 0 while its interpreted path returns rows. Compare
     // with whole-stage codegen and subexpression elimination off.
@@ -1228,7 +1219,7 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
           |""".stripMargin) {
         df =>
           assertAggregatesNative(df)
-          assert(guardedInputs(df) == 1)
+          assert(guardConditions(df).size == 1)
       }
       // An aggregate without a FILTER needs `a + b` on every row, so it is not guarded.
       runQueryAndCompare(
@@ -1239,10 +1230,44 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
           |""".stripMargin) {
         df =>
           assertAggregatesNative(df)
-          assert(guardedInputs(df) == 0)
+          assert(guardConditions(df).isEmpty)
       }
     }
   }
+
+  test("aggregate FILTER guards a non-deterministic input with its own aggregate's filter") {
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false",
+      SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
+      SQLConf.SUBEXPRESSION_ELIMINATION_ENABLED.key -> "false"
+    ) {
+      // Spark evaluates a non-deterministic input once per aggregate, so the two identical inputs
+      // are not shared under (a > 0 OR a < 0). Each is computed only on the rows its own FILTER
+      // keeps, which also keeps the a = 0 rows from dividing by zero. `rand(0) * 0` adds 0.0, so
+      // the results stay comparable with vanilla Spark.
+      runQueryAndCompare(
+        """
+          |select b, min(10 div a + rand(0) * 0) filter (where a > 0),
+          |  max(10 div a + rand(0) * 0) filter (where a < 0)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        df =>
+          assertAggregatesNative(df)
+          val conditions = guardConditions(df)
+          assert(conditions.size == 2)
+          assert(!conditions.exists(_.isInstanceOf[Or]))
+      }
+    }
+  }
+
+  /** The conditions of the `If(filter, input, NULL)` guards the native pre-project computes. */
+  private def guardConditions(df: DataFrame): Seq[Expression] =
+    getExecutedPlan(df)
+      .collect { case p: ProjectExecTransformer => p.projectList }
+      .flatten
+      .collect { case Alias(If(condition, _, _), _) => condition }
 
   private def assertAggregatesNative(df: DataFrame): Unit = {
     val nodes = getExecutedPlan(df)
