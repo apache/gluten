@@ -22,6 +22,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.annotation.Experimental
 import org.apache.spark.sql.execution.{ApplyResourceProfileExec, ColumnarShuffleExchangeExec, CommandResultExec, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
+import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.internal.SQLConf
 
@@ -292,6 +293,46 @@ class AutoAdjustStageResourceProfileSuite
           val shuffles = collectShuffleExchange(plan)
           assert(shuffles.size == 2)
           assert(collectApplyResourceProfileExec(plan) == 2)
+      }
+    }
+  }
+
+  test("Keep cache population columnar when AQE is disabled") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      GlutenConfig.AUTO_ADJUST_STAGE_RESOURCES_FALLEN_NODE_RATIO_THRESHOLD.key -> "0.1"
+    ) {
+      runQueryAndCompare(
+        """
+          |SELECT c2 + 1 AS v
+          |FROM tmp1
+          |WHERE java_method('java.lang.Long', 'toString', c2) <> '0'""".stripMargin,
+        cache = true
+      ) {
+        df =>
+          val plan = df.queryExecution.executedPlan
+          // scalastyle:off
+          // format: off
+          /*
+          ApplyResourceProfile Profile: id = 0,
+          +- InMemoryTableScan [v#15L]
+                +- InMemoryRelation [v#15L], StorageLevel(disk, memory, deserialized, 1 replicas)
+                      +- ApplyResourceProfile Profile: id = 0,
+                        +- ^(2) ProjectExecTransformer [(c2#10L + 1) AS v#15L]
+                            +- ^(2) InputIteratorTransformer[c2#10L]
+                              +- RowToVeloxColumnar
+                                  +- Filter NOT (java_method(java.lang.Long, toString, c2#10L, true) = 0)
+                                    +- VeloxColumnarToRow
+                                        +- ^(1) FileFileSourceScanExecTransformer parquet spark_catalog.default.tmp1[c2#10L] Batched: true,
+          */
+          // format: on
+          // scalastyle:on
+          val cachedPlan = plan
+            .collectFirst { case scan: InMemoryTableScanExec => scan.relation.cachedPlan }
+            .get
+          assert(collectApplyResourceProfileExec(cachedPlan) == 1)
+          assert(cachedPlan.supportsColumnar)
       }
     }
   }
