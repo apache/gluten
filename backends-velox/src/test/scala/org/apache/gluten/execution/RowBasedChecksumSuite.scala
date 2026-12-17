@@ -71,6 +71,7 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
       s"Checksums should differ for different data: ${checksums1.toSeq} vs ${checksums3.toSeq}")
   }
 
+  private val checksumKey = "spark.sql.shuffle.orderIndependentChecksum.enabled"
   private val fullRetryKey = "spark.sql.shuffle.orderIndependentChecksum.enableFullRetryOnMismatch"
   private val queryLevelRollbackKey =
     "spark.sql.shuffle.orderIndependentChecksum.enableQueryLevelRollbackOnMismatch"
@@ -130,7 +131,9 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
       case (writerType, sortPartitionsThreshold) =>
         withSQLConf(
           GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key -> sortPartitionsThreshold) {
-          withSQLConf(fullRetryKey -> "true") {
+          // The full-retry flag alone turns the checksum on, as on Spark 4.1, where the checksum
+          // setting is off by default.
+          withSQLConf(fullRetryKey -> "true", checksumKey -> "false") {
             collectAcrossMapStageRetry(writerType) match {
               case Success(values) =>
                 fail(
