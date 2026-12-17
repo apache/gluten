@@ -28,6 +28,7 @@ import org.apache.arrow.vector.BitVector;
 import org.apache.arrow.vector.DateDayVector;
 import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
@@ -63,6 +64,7 @@ public abstract class ArrowVectorAccessor {
           Map.entry(IntVector.class, vector -> new IntVectorAccessor(vector)),
           Map.entry(TinyIntVector.class, vector -> new TinyIntVectorAccessor(vector)),
           Map.entry(BigIntVector.class, vector -> new BigIntVectorAccessor(vector)),
+          Map.entry(Float4Vector.class, vector -> new FloatVectorAccessor(vector)),
           Map.entry(Float8Vector.class, vector -> new DoubleVectorAccessor(vector)),
           Map.entry(DecimalVector.class, vector -> new DecimalVectorAccessor(vector)),
           Map.entry(VarCharVector.class, vector -> new VarCharVectorAccessor(vector)),
@@ -164,6 +166,18 @@ class BigIntVectorAccessor extends BaseArrowVectorAccessor<BigIntVector> {
 class DoubleVectorAccessor extends BaseArrowVectorAccessor<Float8Vector> {
 
   public DoubleVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Object getImpl(int rowIndex) {
+    return typedVector.get(rowIndex);
+  }
+}
+
+class FloatVectorAccessor extends BaseArrowVectorAccessor<Float4Vector> {
+
+  public FloatVectorAccessor(FieldVector vector) {
     super(vector);
   }
 
