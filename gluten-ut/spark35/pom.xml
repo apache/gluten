@@ -69,6 +69,13 @@
             </goals>
             <phase>process-test-resources</phase>
           </execution>
+          <execution>
+            <id>unpack-spark-streaming-test-resources</id>
+            <goals>
+              <goal>unpack</goal>
+            </goals>
+            <phase>process-test-resources</phase>
+          </execution>
         </executions>
       </plugin>
       <plugin>
