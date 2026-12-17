@@ -31,6 +31,8 @@ import org.apache.orc.impl.RecordReaderImpl
 import java.io.File
 
 class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
+  private val warehouse = Utils.createTempDir()
+
   override protected lazy val spark: ClassicSparkSession = SparkSession.builder()
     .master("local[1]")
     .config("spark.plugins", "org.apache.gluten.GlutenPlugin")
@@ -40,13 +42,20 @@ class BoltOrcWriteSuite extends GlutenQueryTest with BucketWriteUtils {
     .config("spark.sql.ansi.enabled", "false")
     .config(GlutenConfig.NATIVE_WRITER_ENABLED.key, "true")
     .config(BoltConfig.ORC_WRITE_ENABLED.key, "true")
+    .config("spark.sql.warehouse.dir", warehouse.toURI.toString)
+    .config(
+      "spark.hadoop.javax.jdo.option.ConnectionURL",
+      s"jdbc:derby:memory:${warehouse.getName};create=true")
     .enableHiveSupport()
     .getOrCreate()
     .asInstanceOf[ClassicSparkSession]
 
   override protected def afterAll(): Unit = {
     try spark.stop()
-    finally super.afterAll()
+    finally {
+      Utils.deleteRecursively(warehouse)
+      super.afterAll()
+    }
   }
 
   private def checkFiles(dir: File)(check: Reader => Unit): Unit = {
