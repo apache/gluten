@@ -24,10 +24,7 @@ import org.apache.gluten.vectorized.FlinkRowToVLVectorConvertor;
 import io.github.zhztheplayer.velox4j.connector.ConnectorSplit;
 import io.github.zhztheplayer.velox4j.connector.ParallelSplit;
 import io.github.zhztheplayer.velox4j.iterator.UpIterator;
-import io.github.zhztheplayer.velox4j.plan.PlanNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
-import io.github.zhztheplayer.velox4j.plan.TableScanWithWatermarkNode;
-import io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec;
 import io.github.zhztheplayer.velox4j.query.Query;
 import io.github.zhztheplayer.velox4j.query.SerialTask;
 import io.github.zhztheplayer.velox4j.session.Session;
@@ -91,8 +88,6 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   /** Set from native processing-time timers (JNI); drained on the source {@code run} thread. */
   private final AtomicBoolean processingTimeDrainRequested = new AtomicBoolean(false);
 
-  private transient volatile SourceContext<OUT> sourceContext;
-
   public GlutenSourceFunction(
       StatefulPlanNode planNode,
       Map<String, RowType> outputTypes,
@@ -129,7 +124,6 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
 
   @Override
   public void run(SourceContext<OUT> sourceContext) throws Exception {
-    this.sourceContext = sourceContext;
     while (isRunning) {
       drainIfProcessingTimeRequested(sourceContext);
       UpIterator.State state = task.advance();
@@ -278,13 +272,6 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   public void close() throws Exception {
     isRunning = false;
     GlutenCloseables.runWithCleanup(
-        () -> {
-          SourceContext<OUT> ctx = sourceContext;
-          if (task != null && ctx != null) {
-            task.notifyWatermark(Long.MAX_VALUE);
-            drainAvailableOutputs(ctx);
-          }
-        },
         () -> {
           if (task != null) {
             task.unbindNativeCallbackTarget();

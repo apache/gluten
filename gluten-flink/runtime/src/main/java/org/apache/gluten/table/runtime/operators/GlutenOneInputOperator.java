@@ -210,17 +210,7 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   }
 
   private void drainTaskOutput() {
-    drainTaskOutput(false);
-  }
-
-  private void drainTaskOutput(boolean drainWhileClosing) {
-    if (closing && !drainWhileClosing) {
-      return;
-    }
-    while (true) {
-      if (closing && !drainWhileClosing) {
-        return;
-      }
+    while (!closing) {
       UpIterator.State state = task.advance();
       if (state == UpIterator.State.AVAILABLE) {
         final StatefulElement statefulElement = task.statefulGet();
@@ -278,25 +268,20 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   }
 
   @Override
+  public void finish() throws Exception {
+    super.finish();
+    if (inputQueue != null) {
+      inputQueue.noMoreInput();
+    }
+    if (task != null) {
+      drainTaskOutput();
+    }
+  }
+
+  @Override
   public void close() throws Exception {
     closing = true;
-    // Match Flink WatermarkAssignerOperator.close(): allow native operators to
-    // emit a final MAX_WATERMARK and forward it to Flink before tearing down.
     GlutenCloseables.runWithCleanup(
-        () -> {
-          if (inputQueue != null) {
-            inputQueue.noMoreInput();
-          }
-        },
-        () -> {
-          if (task != null) {
-            // Match Flink WatermarkAssignerOperator.close(): signal end-of-event-time
-            // (Long.MAX_VALUE) then drain so the final watermark reaches Flink output
-            // before the native task is destroyed.
-            task.notifyWatermark(Long.MAX_VALUE);
-            drainTaskOutput(true);
-          }
-        },
         () -> {
           if (task != null) {
             task.unbindNativeCallbackTarget();
