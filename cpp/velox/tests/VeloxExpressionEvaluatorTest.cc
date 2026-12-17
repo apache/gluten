@@ -444,6 +444,95 @@ TEST_P(VeloxExpressionEvaluatorTest, nestedNamesAreNormalizedWithoutMutatingShar
   test::assertEqualVectors(makeRowVector({"payload"}, {expectedInner}), output->getRowVector()->childAt(0));
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, normalizesPhysicalNestedNamesBeforeProjection) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+  type->mutable_struct_()->add_types()->mutable_struct_()->add_types()->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+
+  const auto innerType = ROW({"col_0"}, {INTEGER()});
+  const auto outerType = ROW({"col_0"}, {innerType});
+  auto inner = makeRowVector({"physical_name"}, {makeFlatVector<int32_t>({7, 8})});
+  auto outer = std::make_shared<RowVector>(pool(), outerType, nullptr, inner->size(), std::vector<VectorPtr>{inner});
+  auto input = batch(outer);
+  auto evaluator = compile(expression);
+  auto prepared = evaluator->prepareInput(input);
+  auto preparedOuter = prepared->getRowVector()->childAt(0)->as<RowVector>();
+  ASSERT_NE(preparedOuter, nullptr);
+  EXPECT_EQ(*preparedOuter->childAt(0)->type(), *innerType);
+  EXPECT_EQ(outer->childAt(0), inner);
+
+  auto output = evaluator->evaluate(evaluator->prepare(prepared));
+  auto schema = output->exportArrowSchema();
+  auto array = output->exportArrowArray();
+  auto exported = importFromArrowAsOwner(*schema, *array, pool());
+  EXPECT_EQ(*exported->type(), *ROW({"result"}, {outerType}));
+  test::assertEqualVectors(outer, exported->as<RowVector>()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, exportingProjectionDoesNotFlattenPreparedInput) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+  auto* mapType = type->mutable_struct_()->add_types()->mutable_list()->mutable_type()->mutable_map();
+  mapType->mutable_key()->mutable_i32();
+  mapType->mutable_value()->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+
+  auto constant = makeConstant<int32_t>(7, 3);
+  auto maps = makeMapVector({0, 2}, makeFlatVector<int32_t>({1, 2, 3}), constant);
+  auto column = makeRowVector({"col_0"}, {makeArrayVector({0, 1}, maps)});
+  auto input = batch(column);
+  auto evaluator = compile(expression);
+  ASSERT_EQ(evaluator->prepareInput(input), input);
+  const auto prepared = evaluator->prepare(input);
+  auto output = evaluator->evaluate(prepared);
+  if (!GetParam()) {
+    // A regular projection must still be zero-copy before export.
+    EXPECT_EQ(output->getRowVector()->childAt(0), column);
+  }
+
+  auto schema = output->exportArrowSchema();
+  EXPECT_EQ(maps->mapValues(), constant);
+  auto array = output->exportArrowArray();
+  EXPECT_EQ(maps->mapValues(), constant);
+  auto exported = importFromArrowAsOwner(*schema, *array, pool());
+  test::assertEqualVectors(column, exported->as<RowVector>()->childAt(0));
+  test::assertEqualVectors(exported, evaluator->evaluate(prepared)->getRowVector());
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, preservesSortedMapKeysDuringPreparation) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0)->mutable_map();
+  type->mutable_key()->mutable_i32();
+  type->mutable_value()->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+  auto evaluator = compile(expression);
+
+  for (const bool sorted : {true, false}) {
+    SCOPED_TRACE(sorted);
+    auto maps = makeMapVector({0, 2}, makeFlatVector<int32_t>({2, 1, 4, 3}), makeFlatVector<int32_t>({20, 10, 40, 30}));
+    if (sorted) {
+      MapVector::canonicalize(maps);
+    }
+    auto input = batch(wrapInDictionary(makeIndices({1, 0, 1}), 3, maps));
+    auto prepared = evaluator->prepareInput(input);
+    const auto* normalized = prepared->getRowVector()->childAt(0)->as<MapVector>();
+    ASSERT_NE(normalized, nullptr);
+    EXPECT_EQ(normalized->hasSortedKeys(), sorted);
+    test::assertEqualVectors(
+        makeFlatVector<int32_t>(
+            sorted ? std::vector<int32_t>{3, 4, 1, 2, 3, 4} : std::vector<int32_t>{4, 3, 2, 1, 4, 3}),
+        normalized->mapKeys());
+    test::assertEqualVectors(
+        makeFlatVector<int32_t>(
+            sorted ? std::vector<int32_t>{30, 40, 10, 20, 30, 40} : std::vector<int32_t>{40, 30, 20, 10, 40, 30}),
+        normalized->mapValues());
+  }
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, preparesEncodedNestedInputsOnceForLogicalRows) {
   auto expression = rtrimExpression();
   expression.clear_extensions();
@@ -1434,6 +1523,69 @@ TEST_P(VeloxExpressionEvaluatorTest, nestedCpuValidationPreservesNullRowsAndLogi
   test::assertEqualVectors(
       makeNullableFlatVector<int32_t>({std::nullopt, std::nullopt}),
       evaluator->evaluate(batch(nulls))->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, preparingMaterializedRowsPreservesLoadState) {
+  class LoadCountingRow final : public RowVector {
+   public:
+    using RowVector::loadedVector;
+    using RowVector::RowVector;
+
+    BaseVector* loadedVector() override {
+      ++loadCalls;
+      return RowVector::loadedVector();
+    }
+
+    int32_t loadCalls{0};
+  };
+  auto child = std::make_shared<LoadCountingRow>(
+      pool(), ROW({"col_0"}, {INTEGER()}), nullptr, 1, std::vector<VectorPtr>{makeFlatVector<int32_t>({7})});
+  auto column = makeRowVector({"col_0"}, {child});
+  auto input = batch(column);
+  column->loadedVector();
+  ASSERT_GT(child->loadCalls, 0);
+  const auto loadCalls = child->loadCalls;
+
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+  type->mutable_struct_()->add_types()->mutable_struct_()->add_types()->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+  auto evaluator = compile(expression);
+  const auto prepared = evaluator->prepare(input);
+
+  column->loadedVector();
+  EXPECT_EQ(child->loadCalls, loadCalls);
+  test::assertEqualVectors(column, evaluator->evaluate(prepared)->getRowVector()->childAt(0));
+}
+
+TEST_P(VeloxExpressionEvaluatorTest, ignoresOffsetsOnlyForEmptyCollections) {
+  for (const bool map : {false, true}) {
+    SCOPED_TRACE(map);
+    auto expression = rtrimExpression();
+    expression.clear_extensions();
+    selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+    auto* type = expression.mutable_base_schema()->mutable_struct_()->mutable_types(0);
+    std::shared_ptr<ArrayVectorBase> column;
+    VectorPtr expected;
+    if (map) {
+      type->mutable_map()->mutable_key()->mutable_i32();
+      type->mutable_map()->mutable_value()->mutable_i32();
+      column = makeMapVectorFromJson<int32_t, int32_t>({"{}", "{1:7}"});
+      expected = makeMapVectorFromJson<int32_t, int32_t>({"{}", "{1:7}"});
+    } else {
+      type->mutable_list()->mutable_type()->mutable_i32();
+      column = makeArrayVectorFromJson<int32_t>({"[]", "[7]"});
+      expected = makeArrayVectorFromJson<int32_t>({"[]", "[7]"});
+    }
+    column->setOffsetAndSize(0, 9, 0);
+    auto input = batch(column);
+    auto evaluator = compile(expression);
+    test::assertEqualVectors(expected, evaluator->evaluate(evaluator->prepare(input))->getRowVector()->childAt(0));
+
+    column->setOffsetAndSize(1, 9, 1);
+    assertGlutenError([&] { evaluator->prepare(input); }, "Input collection entry range is out of bounds");
+  }
 }
 
 TEST_P(VeloxExpressionEvaluatorTest, nestedCollectionsRequireCompatiblePhysicalChildren) {

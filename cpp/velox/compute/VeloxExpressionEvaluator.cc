@@ -465,14 +465,19 @@ void validateInputRows(const VectorPtr& vector, const SelectivityVector& rows) {
       const auto* collection = vector->asUnchecked<ArrayVectorBase>();
       SelectivityVector entries(values->size(), false);
       rows.applyToSelected([&](vector_size_t row) {
-        if (!vector->isNullAt(row)) {
-          const auto offset = collection->offsetAt(row);
-          const auto size = collection->sizeAt(row);
-          GLUTEN_CHECK(
-              offset >= 0 && size >= 0 && offset <= values->size() && size <= values->size() - offset,
-              "Input collection entry range is out of bounds");
-          entries.setValidRange(offset, offset + size, true);
+        if (vector->isNullAt(row)) {
+          return;
         }
+        const auto size = collection->sizeAt(row);
+        // Velox does not require valid offsets for empty collections.
+        if (size == 0) {
+          return;
+        }
+        const auto offset = collection->offsetAt(row);
+        GLUTEN_CHECK(
+            offset >= 0 && size >= 0 && offset <= values->size() && size <= values->size() - offset,
+            "Input collection entry range is out of bounds");
+        entries.setValidRange(offset, offset + size, true);
       });
       entries.updateBounds();
       validateInputRows(values, entries);
@@ -494,6 +499,11 @@ void validateInputRows(const VectorPtr& vector, const SelectivityVector& rows) {
 
 bool validateInputStructure(const VectorPtr& vector) {
   validateInputEncoding(*vector);
+  const auto validateChild = [](const VectorPtr& child, const Type& declaredType, const char* message) {
+    GLUTEN_CHECK(child->type()->equivalent(declaredType), message);
+    // Equivalence ignores row field names, but Arrow export uses the physical child types.
+    return validateInputStructure(child) || *child->type() != declaredType;
+  };
   if (vector->isLazy()) {
     const auto* lazy = vector->asUnchecked<LazyVector>();
     GLUTEN_CHECK(
@@ -506,15 +516,11 @@ bool validateInputStructure(const VectorPtr& vector) {
     return true;
   }
   if (vector->encoding() == VectorEncoding::Simple::DICTIONARY || vector->isConstantEncoding()) {
-    bool wrapped = vector->encoding() == VectorEncoding::Simple::DICTIONARY;
     const auto& values = vector->valueVector();
-    if (values) {
-      GLUTEN_CHECK(values->type()->equivalent(*vector->type()), "Input wrapper base type mismatch");
-      wrapped = validateInputStructure(values) || wrapped;
-    }
-    return wrapped;
+    const bool normalizeBase = values && validateChild(values, *vector->type(), "Input wrapper base type mismatch");
+    return normalizeBase || vector->encoding() == VectorEncoding::Simple::DICTIONARY;
   }
-  bool wrapped = false;
+  bool needsNormalization = false;
   if (vector->encoding() == VectorEncoding::Simple::ROW) {
     const auto* row = vector->asUnchecked<RowVector>();
     GLUTEN_CHECK(
@@ -522,30 +528,24 @@ bool validateInputStructure(const VectorPtr& vector) {
         "Input row child count mismatch");
     for (size_t i = 0; i < row->children().size(); ++i) {
       const auto& child = row->childAt(i);
-      if (child) {
-        GLUTEN_CHECK(child->type()->equivalent(*vector->type()->childAt(i)), "Input row child type mismatch");
-        wrapped = validateInputStructure(child) || wrapped;
-      } else {
-        wrapped = true;
-      }
+      needsNormalization = !child ||
+          validateChild(child, *vector->type()->childAt(i), "Input row child type mismatch") || needsNormalization;
     }
-    row->invalidateContainsLazyNotLoaded();
   } else if (vector->encoding() == VectorEncoding::Simple::ARRAY || vector->encoding() == VectorEncoding::Simple::MAP) {
     const bool array = vector->encoding() == VectorEncoding::Simple::ARRAY;
     const auto& values =
         array ? vector->asUnchecked<ArrayVector>()->elements() : vector->asUnchecked<MapVector>()->mapValues();
     GLUTEN_CHECK(values != nullptr, "Input collection values must not be null");
-    GLUTEN_CHECK(
-        values->type()->equivalent(*vector->type()->childAt(array ? 0 : 1)), "Input collection value type mismatch");
-    wrapped = validateInputStructure(values);
+    needsNormalization =
+        validateChild(values, *vector->type()->childAt(array ? 0 : 1), "Input collection value type mismatch");
     if (!array) {
       const auto& keys = vector->asUnchecked<MapVector>()->mapKeys();
       GLUTEN_CHECK(keys != nullptr, "Input map keys must not be null");
-      GLUTEN_CHECK(keys->type()->equivalent(*vector->type()->childAt(0)), "Input map key type mismatch");
-      wrapped = validateInputStructure(keys) || wrapped;
+      needsNormalization =
+          validateChild(keys, *vector->type()->childAt(0), "Input map key type mismatch") || needsNormalization;
     }
   }
-  return wrapped;
+  return needsNormalization;
 }
 
 bool hasLazyBacking(const VectorPtr& vector) {
@@ -681,7 +681,9 @@ VectorPtr normalizeInputVector(
         offsets,
         sizes,
         normalizeEntries(values->mapKeys(), type->childAt(0)),
-        normalizeEntries(values->mapValues(), type->childAt(1)));
+        normalizeEntries(values->mapValues(), type->childAt(1)),
+        std::nullopt,
+        values->hasSortedKeys());
   }
   auto result = BaseVector::create(type, size, pool);
   // Native wrapper construction can validate or initialize unselected backing rows.
@@ -808,9 +810,10 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     GLUTEN_CHECK(
         column->size() >= row->size(),
         fmt::format("Input column {} contains too few rows: expected {}, got {}", i, row->size(), column->size()));
-    const bool wrapped = validateInputStructure(column);
+    const bool needsNormalization = validateInputStructure(column);
     if (row->size() > 0) {
-      normalizeColumns[i] = type->isPrimitiveType() ? hasLazyBacking(column) : wrapped || column->size() > row->size();
+      normalizeColumns[i] =
+          type->isPrimitiveType() ? hasLazyBacking(column) : needsNormalization || column->size() > row->size();
     }
   }
   if (row->size() > 0) {
@@ -889,7 +892,8 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::evaluateValidated(
     result[0] = result[0]->slice(0, row->size());
   }
   return std::make_shared<VeloxColumnarBatch>(
-      std::make_shared<RowVector>(pool_.get(), outputType_, nullptr, row->size(), std::move(result)));
+      std::make_shared<RowVector>(pool_.get(), outputType_, nullptr, row->size(), std::move(result)),
+      VeloxColumnarBatch::FlattenMode::kPreserveSharedChildren);
 }
 
 } // namespace gluten

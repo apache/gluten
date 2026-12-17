@@ -92,6 +92,7 @@ class VeloxExpressionEvaluator final {
   // Top-level null rows are not supported; nullable columns and nested rows are.
   // Outputs remain valid across evaluations and after evaluator/input release,
   // subject to the pool lifetime requirement above.
+  // Outputs may share vectors with the input; Arrow export flattens without rewriting shared children.
   std::shared_ptr<VeloxColumnarBatch> evaluate(const std::shared_ptr<ColumnarBatch>& input);
 
   // Evaluates a prepared handle without loading, normalization, or physical input validation.
