@@ -27,8 +27,8 @@ import org.scalatest.exceptions.TestFailedException
 class GlutenPushDownLocalSortSuite extends PushDownLocalSortSuite with GlutenSQLTestsTrait {
 
   // Gluten offloads local sorts to SortExecTransformer, so count both sort operators. Every
-  // fixture below supports a native sort, so also require one, which an all-vanilla plan with the
-  // same sort count would not satisfy.
+  // fixture below supports a native sort, so also require all sorts to be native, which an
+  // all-vanilla plan with the same sort count would not satisfy.
   private def checkNumSorts(df: DataFrame, count: Int, nativeSort: Boolean = true): Unit = {
     df.collect()
     val sorts = collectWithSubqueries(df.queryExecution.executedPlan) {
@@ -37,7 +37,7 @@ class GlutenPushDownLocalSortSuite extends PushDownLocalSortSuite with GlutenSQL
     }
     assert(sorts.length == count, df.queryExecution.executedPlan)
     if (nativeSort) {
-      assert(sorts.exists(_.isInstanceOf[SortExecTransformer]), df.queryExecution.executedPlan)
+      assert(sorts.forall(_.isInstanceOf[SortExecTransformer]), df.queryExecution.executedPlan)
     }
   }
 

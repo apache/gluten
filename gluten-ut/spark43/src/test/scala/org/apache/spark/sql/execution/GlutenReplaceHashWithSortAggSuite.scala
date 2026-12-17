@@ -20,34 +20,48 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{HashAggregateExecBaseTransformer, SortAggregateExecTransformer}
 
 import org.apache.spark.sql.{DataFrame, GlutenSQLTestsBaseTrait}
-import org.apache.spark.sql.execution.aggregate.{BaseAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
+import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.internal.SQLConf
 
 class GlutenReplaceHashWithSortAggSuite
   extends ReplaceHashWithSortAggSuite
   with GlutenSQLTestsBaseTrait {
 
-  private def checkNumAggs(df: DataFrame, hashAggCount: Int, sortAggCount: Int): Unit = {
+  // Gluten offloads a SortAggregateExec to a SortAggregateExecTransformer and any other
+  // aggregate to a regular native hash aggregate, so count them separately. All aggregates must
+  // be offloaded.
+  private def checkNativeAggs(df: DataFrame, hashAggCount: Int, sortAggCount: Int): Unit = {
     val plan = df.queryExecution.executedPlan
-    assert(collectWithSubqueries(plan) {
-      case s @ (_: HashAggregateExecBaseTransformer | _: ObjectHashAggregateExec) => s
-    }.length == hashAggCount)
-    assert(collectWithSubqueries(plan) { case s: SortAggregateExec => s }.length == sortAggCount)
+    val aggs = collectWithSubqueries(plan) { case a: BaseAggregateExec => a }
+    assert(aggs.forall(_.isInstanceOf[HashAggregateExecBaseTransformer]), plan)
+    val sortAggs = aggs.count(_.isInstanceOf[SortAggregateExecTransformer])
+    assert(aggs.size - sortAggs == hashAggCount, plan)
+    assert(sortAggs == sortAggCount, plan)
   }
 
+  // Same as Spark's checkAggs, but counts the native aggregates. Gluten's two-phase aggregate
+  // merge and Velox's flushable partial aggregation, which turns a partial sort aggregate into a
+  // regular hash aggregate, are disabled so the counts reflect Spark's rules alone.
   private def checkAggs(
       query: String,
       enabledHashAggCount: Int,
       enabledSortAggCount: Int,
       disabledHashAggCount: Int,
       disabledSortAggCount: Int): Unit = {
-    withSQLConf(SQLConf.REPLACE_HASH_WITH_SORT_AGG_ENABLED.key -> "true") {
+    withSQLConf(
+      GlutenConfig.MERGE_TWO_PHASES_ENABLED.key -> "false",
+      "spark.gluten.sql.columnar.backend.velox.flushablePartialAggregation" -> "false",
+      SQLConf.REPLACE_HASH_WITH_SORT_AGG_ENABLED.key -> "true",
+      SQLConf.COMBINE_ADJACENT_AGGREGATION_ENABLED.key -> "true"
+    ) {
       val df = sql(query)
-      checkNumAggs(df, enabledHashAggCount, enabledSortAggCount)
+      checkNativeAggs(df, enabledHashAggCount, enabledSortAggCount)
       val result = df.collect()
-      withSQLConf(SQLConf.REPLACE_HASH_WITH_SORT_AGG_ENABLED.key -> "false") {
+      withSQLConf(
+        SQLConf.REPLACE_HASH_WITH_SORT_AGG_ENABLED.key -> "false",
+        SQLConf.COMBINE_ADJACENT_AGGREGATION_ENABLED.key -> "false") {
         val df = sql(query)
-        checkNumAggs(df, disabledHashAggCount, disabledSortAggCount)
+        checkNativeAggs(df, disabledHashAggCount, disabledSortAggCount)
         checkAnswer(df, result)
       }
     }
@@ -59,8 +73,10 @@ class GlutenReplaceHashWithSortAggSuite
     withTempView("t") {
       spark.range(100).selectExpr("id as key").repartition(10).createOrReplaceTempView("t")
 
-      Seq("FIRST", "COLLECT_LIST").foreach {
-        aggExpr =>
+      // Gluten rewrites COLLECT_LIST to velox_collect_list, a declarative aggregate with an array
+      // buffer, which Spark always plans as a sort aggregate.
+      Seq(("FIRST", 1, 1, 2, 0), ("COLLECT_LIST", 0, 2, 0, 2)).foreach {
+        case (aggExpr, enabledHash, enabledSort, disabledHash, disabledSort) =>
           // Because repartition modification causing the result sort order not same and the
           // result not same, so we add order by key before comparing the result.
           val query =
@@ -76,7 +92,7 @@ class GlutenReplaceHashWithSortAggSuite
                |GROUP BY key
                |ORDER BY key
              """.stripMargin
-          checkAggs(query, 2, 0, 2, 0)
+          checkAggs(query, enabledHash, enabledSort, disabledHash, disabledSort)
       }
     }
   }
@@ -85,11 +101,12 @@ class GlutenReplaceHashWithSortAggSuite
     withTempView("t1", "t2") {
       spark.range(100).selectExpr("id as key").createOrReplaceTempView("t1")
       spark.range(50).selectExpr("id as key").createOrReplaceTempView("t2")
-      Seq(("COUNT", 1, 0, 1, 0), ("COLLECT_LIST", 1, 0, 1, 0)).foreach {
-        aggExprInfo =>
+      // COLLECT_LIST is always a sort aggregate, see above.
+      Seq(("COUNT", 0, 1, 2, 0), ("COLLECT_LIST", 0, 1, 0, 2)).foreach {
+        case (aggExpr, enabledHash, enabledSort, disabledHash, disabledSort) =>
           val query =
             s"""
-               |SELECT key, ${aggExprInfo._1}(key)
+               |SELECT key, $aggExpr(key)
                |FROM
                |(
                |   SELECT /*+ SHUFFLE_MERGE(t1) */ t1.key AS key
@@ -99,7 +116,7 @@ class GlutenReplaceHashWithSortAggSuite
                |)
                |GROUP BY key
            """.stripMargin
-          checkAggs(query, aggExprInfo._2, aggExprInfo._3, aggExprInfo._4, aggExprInfo._5)
+          checkAggs(query, enabledHash, enabledSort, disabledHash, disabledSort)
       }
     }
   }
@@ -108,8 +125,9 @@ class GlutenReplaceHashWithSortAggSuite
     withTempView("t1", "t2") {
       spark.range(100).selectExpr("id as key").createOrReplaceTempView("t1")
       spark.range(50).selectExpr("id as key").createOrReplaceTempView("t2")
-      Seq("COUNT", "COLLECT_LIST").foreach {
-        aggExpr =>
+      // COLLECT_LIST is always a sort aggregate, see above.
+      Seq(("COUNT", 1, 0, 2, 0), ("COLLECT_LIST", 0, 1, 0, 2)).foreach {
+        case (aggExpr, enabledHash, enabledSort, disabledHash, disabledSort) =>
           val query =
             s"""
                |SELECT key, $aggExpr(key)
@@ -122,10 +140,7 @@ class GlutenReplaceHashWithSortAggSuite
                |)
                |GROUP BY key
            """.stripMargin
-          // Since SPARK-55551 the broadcast hash join also expands the streamed side's range
-          // partitioning to the build keys, so no shuffle is needed between the partial and final
-          // aggregates and Gluten merges them into one complete mode aggregate.
-          checkAggs(query, 1, 0, 1, 0)
+          checkAggs(query, enabledHash, enabledSort, disabledHash, disabledSort)
       }
     }
   }
@@ -133,28 +148,17 @@ class GlutenReplaceHashWithSortAggSuite
   testGluten("do not replace hash aggregate if there is no group-by column") {
     withTempView("t1") {
       spark.range(100).selectExpr("id as key").createOrReplaceTempView("t1")
-      Seq("COUNT", "COLLECT_LIST").foreach {
-        aggExpr =>
+      // COLLECT_LIST is always a sort aggregate, see above.
+      Seq(("COUNT", 2, 0, 2, 0), ("COLLECT_LIST", 0, 2, 0, 2)).foreach {
+        case (aggExpr, enabledHash, enabledSort, disabledHash, disabledSort) =>
           val query =
             s"""
                |SELECT $aggExpr(key)
                |FROM t1
            """.stripMargin
-          checkAggs(query, 2, 0, 2, 0)
+          checkAggs(query, enabledHash, enabledSort, disabledHash, disabledSort)
       }
     }
-  }
-
-  // Gluten offloads a SortAggregateExec to a SortAggregateExecTransformer and any other
-  // aggregate to a regular native hash aggregate, so count them separately. All aggregates must
-  // be offloaded.
-  private def checkNativeAggs(df: DataFrame, hashAggCount: Int, sortAggCount: Int): Unit = {
-    val plan = df.queryExecution.executedPlan
-    val aggs = collectWithSubqueries(plan) { case a: BaseAggregateExec => a }
-    assert(aggs.forall(_.isInstanceOf[HashAggregateExecBaseTransformer]), plan)
-    val sortAggs = aggs.count(_.isInstanceOf[SortAggregateExecTransformer])
-    assert(aggs.size - sortAggs == hashAggCount, plan)
-    assert(sortAggs == sortAggCount, plan)
   }
 
   testGluten("SPARK-58210: bottom-up traversal replaces both partial and final hash aggregate") {

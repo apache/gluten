@@ -22,10 +22,11 @@ import org.apache.gluten.execution._
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{Dataset, GlutenSQLTestsTrait, Row, SaveMode}
 import org.apache.spark.sql.execution.adaptive.QueryStageExec
+import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.execution.exchange.Exchange
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{DecimalType, IntegerType, StringType, StructType}
+import org.apache.spark.sql.types.{DecimalType, DoubleType, FloatType, IntegerType, LongType, StringType, StructType}
 
 import java.math.{BigDecimal => JBigDecimal}
 
@@ -152,7 +153,43 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
     withSQLConf(forceSortAggregate: _*) {
       val df = query(data)
       assertWholeStageContains[SortHashAggregateExecTransformer](df)
+      val plan = df.queryExecution.executedPlan
+      assert(
+        plan.collect {
+          case a: BaseAggregateExec if !a.isInstanceOf[HashAggregateExecBaseTransformer] => a
+        }.isEmpty,
+        plan)
       checkAnswer(df, expected)
+    }
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with float/double grouping keys") {
+    // -0.0 must group with 0.0, and NaNs with different bit patterns must group together.
+    val rows = Seq(
+      Row(0.0d, 0.0f, 1L),
+      Row(-0.0d, -0.0f, 2L),
+      Row(Double.NaN, Float.NaN, 3L),
+      Row(
+        java.lang.Double.longBitsToDouble(0x7ff8000000000001L),
+        java.lang.Float.intBitsToFloat(0x7fc00001),
+        4L),
+      Row(1.5d, 1.5f, 5L),
+      Row(1.5d, 1.5f, 6L),
+      Row(null, null, 7L)
+    )
+    val schema = new StructType()
+      .add("d", DoubleType)
+      .add("f", FloatType)
+      .add("v", LongType)
+    val data = spark.createDataFrame(spark.sparkContext.parallelize(rows), schema)
+    checkNativeSortAggregate(data) {
+      _.groupBy("d").agg(sum(col("v")), count(col("v"))).orderBy("d")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("f").agg(sum(col("v")), count(col("v"))).orderBy("f")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("d", "f").agg(sum(col("v"))).orderBy("d", "f")
     }
   }
 

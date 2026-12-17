@@ -1148,12 +1148,9 @@ class VeloxTestSettings extends BackendTestSettings {
     // Apply the rule to hand-built vanilla aggregate plans that Gluten does not produce.
     .exclude("Do not combine adjacent aggregates with mismatched grouping expressions")
     .exclude("Combine adjacent partial merge and final hash aggregates")
-    // With one shuffle partition, repartition(k) already satisfies GROUP BY k + 1, so no
-    // exchange separates the partial and final aggregates.
+    // Rewritten to count the native aggregates.
     .exclude("Do not combine when a shuffle sits between the partial and final aggregate")
-    .exclude(
-      "Combined aggregate retains its distribution requirement under AQE"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    .exclude("Combined aggregate retains its distribution requirement under AQE")
   enableSuite[GlutenDataSourceScanExecRedactionSuite]
     .exclude("explain is redacted using SQLConf")
     .exclude("SPARK-31793: FileSourceScanExec metadata should contain limited file paths")
@@ -1241,21 +1238,13 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - no aggregate functions")
     .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - split aggregate functions")
     .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - config gate")
+    .exclude("SPARK-32750: SortAggregate code-gen with float/double grouping keys")
+    // Inspect the code that vanilla whole-stage code generation produces.
+    .exclude("SPARK-58437: SortExec generates assignable iterator type")
     .exclude(
-      "SPARK-32750: SortAggregate code-gen with float/double grouping keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58437: SortExec generates assignable iterator type"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60398: Expand compiles with its switch case functions spilled to nested classes"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60403: full outer joins compile with their functions spilled to nested classes"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60403: MergeRows compiles with its function spilled to a nested class"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-60398: Expand compiles with its switch case functions spilled to nested classes")
+    .exclude("SPARK-60403: full outer joins compile with their functions spilled to nested classes")
+    .exclude("SPARK-60403: MergeRows compiles with its function spilled to a nested class")
     // Rewrite with Gluten-aware native whole-stage plan assertions.
     .exclude("range/filter should be combined")
     .exclude("HashAggregate should be included in WholeStageCodegen")
@@ -1296,7 +1285,7 @@ class VeloxTestSettings extends BackendTestSettings {
     .excludeByPrefix("determining the number of reducers")
   enableSuite[GlutenExchangeSuite]
   enableSuite[GlutenReplaceHashWithSortAggSuite]
-    // Rewrite to check plan and some adds order by for result sort order
+    // Rewritten to count the native aggregates.
     .exclude("replace partial hash aggregate with sort aggregate")
     .exclude("replace partial and final hash aggregate together with sort aggregate")
     .exclude("do not replace hash aggregate if child does not have sort order")
