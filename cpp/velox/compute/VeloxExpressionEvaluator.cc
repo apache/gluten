@@ -366,9 +366,6 @@ void validateFunctionReturnTypes(const core::ITypedExpr& expression, core::ExecC
   }
 }
 
-// Retain identities even when initialized wrappers replace their source vectors.
-using VectorRows = std::unordered_map<VectorPtr, SelectivityVector>;
-
 std::optional<vector_size_t> inputWrappedIndex(const BaseVector& vector, vector_size_t row) {
   const auto index = vector.isConstantEncoding() ? 0 : row;
   if (vector.rawNulls() && bits::isBitNull(vector.rawNulls(), index)) {
@@ -399,28 +396,24 @@ void validateInputEncoding(const BaseVector& vector) {
       return;
     default:
       throw GlutenException(
-          "Unsupported input vector encoding: only flat, biased, row, array, map and lazy/wrappers are supported");
+          "Unsupported input vector encoding: only flat, biased, row, array, map and loaded lazy/wrappers are supported");
   }
   GLUTEN_CHECK(compatible, "Input vector encoding is incompatible with its type");
 }
 
-template <typename Visitor>
-void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, const Visitor& visitor) {
+void validateInputRows(const VectorPtr& vector, const SelectivityVector& rows) {
   if (!rows.hasSelections()) {
     return;
   }
   GLUTEN_CHECK(vector != nullptr, "Selected input fields must not contain null vector pointers");
   GLUTEN_CHECK(rows.end() <= vector->size(), "Selected input fields contain too few rows");
   validateInputEncoding(*vector);
-  if (!visitor(vector, rows)) {
-    return;
-  }
   switch (vector->encoding()) {
     case VectorEncoding::Simple::LAZY: {
       const auto& loaded = vector->asUnchecked<LazyVector>()->loadedVectorShared();
       GLUTEN_CHECK(
           loaded && loaded->type()->equivalent(*vector->type()), "Input lazy vector materialized an incompatible type");
-      visitVectorRows(loaded, rows, visitor);
+      validateInputRows(loaded, rows);
       return;
     }
     case VectorEncoding::Simple::DICTIONARY:
@@ -438,7 +431,7 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
         }
       });
       baseRows.updateBounds();
-      visitVectorRows(values, baseRows, visitor);
+      validateInputRows(values, baseRows);
       return;
     }
     case VectorEncoding::Simple::ROW: {
@@ -457,7 +450,7 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
         const auto& child = row->childAt(i);
         GLUTEN_CHECK(child != nullptr, "Input row child must not be null");
         GLUTEN_CHECK(child->type()->equivalent(*vector->type()->childAt(i)), "Input row child type mismatch");
-        visitVectorRows(child, nonNullRows, visitor);
+        validateInputRows(child, nonNullRows);
       }
       return;
     }
@@ -482,12 +475,12 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
         }
       });
       entries.updateBounds();
-      visitVectorRows(values, entries, visitor);
+      validateInputRows(values, entries);
       if (!array) {
         const auto& keys = vector->asUnchecked<MapVector>()->mapKeys();
         GLUTEN_CHECK(keys != nullptr, "Input map keys must not be null");
         GLUTEN_CHECK(keys->type()->equivalent(*vector->type()->childAt(0)), "Input map key type mismatch");
-        visitVectorRows(keys, entries, visitor);
+        validateInputRows(keys, entries);
       }
       return;
     }
@@ -495,7 +488,7 @@ void visitVectorRows(const VectorPtr& vector, const SelectivityVector& rows, con
     case VectorEncoding::Simple::BIASED:
       return;
     default:
-      throw GlutenException("Unsupported input vector encoding during lazy preparation");
+      throw GlutenException("Unsupported input vector encoding during validation");
   }
 }
 
@@ -503,12 +496,13 @@ bool validateInputStructure(const VectorPtr& vector) {
   validateInputEncoding(*vector);
   if (vector->isLazy()) {
     const auto* lazy = vector->asUnchecked<LazyVector>();
-    if (lazy->isLoaded()) {
-      const auto& loaded = lazy->loadedVectorShared();
-      GLUTEN_CHECK(
-          loaded && loaded->type()->equivalent(*vector->type()), "Input lazy vector materialized an incompatible type");
-      validateInputStructure(loaded);
-    }
+    GLUTEN_CHECK(
+        lazy->isLoaded(),
+        "Input batch contains unloaded lazy vectors; materialize them before preparing expression inputs");
+    const auto& loaded = lazy->loadedVectorShared();
+    GLUTEN_CHECK(
+        loaded && loaded->type()->equivalent(*vector->type()), "Input lazy vector materialized an incompatible type");
+    validateInputStructure(loaded);
     return true;
   }
   if (vector->encoding() == VectorEncoding::Simple::DICTIONARY || vector->isConstantEncoding()) {
@@ -708,132 +702,6 @@ VectorPtr normalizeInputVector(
   return result;
 }
 
-void recordLoadedRows(const VectorPtr& vector, const SelectivityVector& rows, VectorRows& loadedRows) {
-  SelectivityVector materialized(vector->size(), false);
-  materialized.select(rows);
-  const auto [entry, inserted] = loadedRows.try_emplace(vector, std::move(materialized));
-  if (!inserted) {
-    // Sharing is safe only where every loader guarantees materialization.
-    entry->second.intersect(materialized);
-  }
-}
-
-void validateLazyWrapperFootprint(const VectorPtr& vector, const VectorRows& pending, const VectorRows& loadedRows) {
-  if (vector->isLazy()) {
-    const auto* lazy = vector->asUnchecked<LazyVector>();
-    if (lazy->isLoaded()) {
-      validateLazyWrapperFootprint(lazy->loadedVectorShared(), pending, loadedRows);
-    }
-    return;
-  }
-  if (vector->encoding() == VectorEncoding::Simple::ROW) {
-    // RowVector::loadedVector initializes every child, including children hidden by null rows.
-    for (const auto& child : vector->asUnchecked<RowVector>()->children()) {
-      if (child) {
-        validateLazyWrapperFootprint(child, pending, loadedRows);
-      }
-    }
-    return;
-  }
-  if (vector->encoding() != VectorEncoding::Simple::DICTIONARY && !vector->isConstantEncoding()) {
-    return;
-  }
-  const auto validate = [&](const VectorPtr& base, const SelectivityVector& rows) {
-    if (const auto loaded = loadedRows.find(base); loaded != loadedRows.end()) {
-      GLUTEN_CHECK(
-          rows.isSubset(loaded->second),
-          "Lazy input wrapper has an unselected physical footprint; prepare a logically bounded wrapper first");
-    }
-    if (base->isLazy() && !base->asUnchecked<LazyVector>()->isLoaded()) {
-      if (const auto required = pending.find(base); required != pending.end()) {
-        GLUTEN_CHECK(
-            rows.isSubset(required->second),
-            "Lazy input wrapper has an unselected physical footprint; prepare a logically bounded wrapper first");
-      }
-      return false;
-    }
-    return true;
-  };
-  visitVectorRows(vector, SelectivityVector(vector->size()), validate);
-  if (const auto& values = vector->valueVector()) {
-    validateLazyWrapperFootprint(values, pending, loadedRows);
-  }
-}
-
-std::vector<VectorPtr> loadLazyInputs(const RowVectorPtr& row) {
-  const SelectivityVector logicalRows(row->size());
-  VectorRows loadedRows;
-  std::unordered_set<VectorPtr> initialVectors;
-  std::unordered_set<VectorPtr> wrapperSet;
-  std::vector<VectorPtr> wrappers;
-  bool initialCollection = true;
-  for (;;) {
-    VectorRows pending;
-    std::vector<VectorPtr> pendingOrder;
-    const auto collect = [&](const VectorPtr& vector, const SelectivityVector& rows) {
-      // Existing materialized inputs are not partial outputs of these loaders.
-      if (initialCollection && !vector->isLazy()) {
-        initialVectors.insert(vector);
-      }
-      const auto loaded = loadedRows.find(vector);
-      GLUTEN_CHECK(
-          loaded == loadedRows.end() || rows.isSubset(loaded->second),
-          "Lazy loader exposed an alias to rows that were not materialized");
-      if ((vector->encoding() == VectorEncoding::Simple::DICTIONARY || vector->isConstantEncoding()) &&
-          vector->valueVector() && hasLazyBacking(vector)) {
-        if (wrapperSet.insert(vector).second) {
-          wrappers.push_back(vector);
-        }
-      }
-      if (vector->isLazy() && !vector->asUnchecked<LazyVector>()->isLoaded()) {
-        const auto [entry, inserted] = pending.try_emplace(vector);
-        if (inserted) {
-          pendingOrder.push_back(vector);
-        }
-        entry->second.select(rows);
-        return false;
-      }
-      return true;
-    };
-    for (const auto& column : row->children()) {
-      visitVectorRows(column, logicalRows, collect);
-    }
-    initialCollection = false;
-    for (const auto& wrapper : wrappers) {
-      validateLazyWrapperFootprint(wrapper, pending, loadedRows);
-    }
-    if (pending.empty()) {
-      break;
-    }
-    for (const auto& vector : pendingOrder) {
-      const auto& required = pending.at(vector);
-      const auto* lazy = vector->asUnchecked<LazyVector>();
-      GLUTEN_CHECK(!lazy->isLoaded(), "Lazy loader eagerly materialized another pending input");
-      std::vector<VectorPtr> unloadedSiblings;
-      for (const auto& sibling : pendingOrder) {
-        if (sibling != vector && !sibling->asUnchecked<LazyVector>()->isLoaded()) {
-          unloadedSiblings.push_back(sibling);
-        }
-      }
-      std::vector<vector_size_t> indices;
-      indices.reserve(required.countSelected());
-      required.applyToSelected([&](vector_size_t row) { indices.push_back(row); });
-      lazy->load(RowSet(indices.data(), indices.size()), nullptr);
-      for (const auto& sibling : unloadedSiblings) {
-        GLUTEN_CHECK(
-            !sibling->asUnchecked<LazyVector>()->isLoaded(), "Lazy loader eagerly materialized another pending input");
-      }
-      recordLoadedRows(vector, required, loadedRows);
-      const auto& loaded = lazy->loadedVectorShared();
-      // Track partial result roots, not arbitrary fully materialized backing vectors they share.
-      if (!loaded->isLazy() && !initialVectors.count(loaded)) {
-        recordLoadedRows(loaded, required, loadedRows);
-      }
-    }
-  }
-  return wrappers;
-}
-
 } // namespace
 
 VeloxExpressionEvaluator::PreparedInput::PreparedInput(std::shared_ptr<VeloxColumnarBatch> batch, RowTypePtr inputType)
@@ -946,25 +814,9 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     }
   }
   if (row->size() > 0) {
-    const auto wrappers = loadLazyInputs(row);
-    for (size_t i = 0; i < row->children().size(); ++i) {
-      const bool wrapped = validateInputStructure(row->childAt(i));
-      normalizeColumns[i] = normalizeColumns[i] || (!inputType_->childAt(i)->isPrimitiveType() && wrapped) ||
-          isLazyNotLoaded(*row->childAt(i)) ||
-          (inputType_->childAt(i)->isPrimitiveType() && hasLazyBacking(row->childAt(i)));
-    }
-    for (auto wrapper = wrappers.rbegin(); wrapper != wrappers.rend(); ++wrapper) {
-      if (!isLazyNotLoaded(**wrapper)) {
-        // Structure validation refreshed row lazy-state caches; wrapper footprints were checked before loading.
-        (*wrapper)->loadedVector();
-      }
-    }
-  }
-  if (row->size() > 0) {
     const SelectivityVector logicalRows(row->size());
-    const auto validate = [](const VectorPtr&, const SelectivityVector&) { return true; };
     for (const auto& column : row->children()) {
-      visitVectorRows(column, logicalRows, validate);
+      validateInputRows(column, logicalRows);
     }
   }
 
@@ -992,6 +844,10 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
 
 VeloxExpressionEvaluator::PreparedInput VeloxExpressionEvaluator::prepare(const std::shared_ptr<ColumnarBatch>& input) {
   return PreparedInput(prepareInput(input), inputType_);
+}
+
+bool VeloxExpressionEvaluator::expressionMemoizationDisabled() const {
+  return queryCtx_->queryConfig().debugDisableExpressionsWithMemoization();
 }
 
 std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::evaluate(const std::shared_ptr<ColumnarBatch>& input) {

@@ -48,7 +48,7 @@ class VeloxLiteralSuite extends VeloxWholeStageTransformerSuite {
   }
 
   def validateFallbackResult(sql: String): Unit = {
-    runQueryAndCompare(sql) {
+    runQueryAndCompare(sql, noFallBack = false) {
       df =>
         val plan = df.queryExecution.executedPlan
         assert(plan.find(_.isInstanceOf[ProjectExecTransformer]).isEmpty, sql)
@@ -132,6 +132,14 @@ class VeloxLiteralSuite extends VeloxWholeStageTransformerSuite {
     validateOffloadResult("SELECT array(null, array(null, 1, 2))")
     validateOffloadResult("SELECT array(null, array(1, 2, null), null)")
     validateOffloadResult("SELECT array(null, array(null, array(1, 2), null, array(1)))")
+  }
+
+  test("Nested null and empty compound literals") {
+    validateOffloadResult("SELECT array(map(1, 2), CAST(NULL AS MAP<INT, INT>))")
+    validateOffloadResult("SELECT array(CAST(NULL AS MAP<INT, INT>), map(1, 2))")
+    validateOffloadResult(
+      "SELECT struct(CAST(array() AS ARRAY<INT>), CAST(map() AS MAP<INT, INT>))")
+    validateFallbackResult("SELECT struct()")
   }
 
   test("Scalar Type Literal") {

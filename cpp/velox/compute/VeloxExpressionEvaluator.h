@@ -30,6 +30,8 @@ namespace gluten {
 // Nested output names come from the converted type; depth-first output_names are not supported.
 // Interval literals are not supported.
 // Function-valued outputs, including standalone lambdas, are not supported.
+// Does not apply production plan offload validation. Callers must pass only expressions
+// already accepted by the production validator for the equivalent Spark query.
 // Not thread-safe. The caller must keep the memory manager and all input/output
 // pools alive until the evaluator and every returned batch have been released.
 class VeloxExpressionEvaluator final {
@@ -58,21 +60,14 @@ class VeloxExpressionEvaluator final {
   // Validates nested physical children and logical row bounds, including through wrappers.
   // Rejects incompatible physical encoding/type combinations, FLAT_MAP, SEQUENCE and other unsupported encodings,
   // including in empty batches and nested materialized children.
-  // Loads all logical rows of lazy columns, including wrapped lazy inputs.
-  // Keeps lazy values hidden by null or empty parents unloaded, materializing null wrappers when needed.
-  // Rejects chained-loader aliases that require rows outside an earlier load.
-  // Lazy result roots are only guaranteed for requested rows; shared non-root backing must be materialized.
-  // Loads independent lazy inputs in deterministic column-traversal order.
-  // Loaders must not eagerly materialize another pending lazy input; such coupling is rejected.
-  // Prepare before any expression consumes the batch to preserve lazy values for reuse.
+  // Rejects unloaded lazy vectors anywhere in the input; callers must materialize them first.
+  // For preloaded lazy vectors, callers must ensure all logical rows are materialized.
+  // Loaded lazy vectors and ordinary wrappers are validated and normalized as needed.
   // Materializes nonempty complex encoded inputs and columns with differing nested names
   // into the expected type, bounding native copies to logical rows at every nested level.
   // Bounds oversized scalar columns, including cross-pool string copies.
-  // Initializes caller-owned lazy wrappers after loading, without loading extra physical rows.
-  // Before loading, rejects visible lazy wrappers whose full non-null physical footprint is not selected.
-  // Bound such wrappers to their logical rows first. Hidden lazy descendants remain unloaded.
   // This may flatten encodings. Other columns are shared; empty batches are not copied.
-  // Reusing the returned batch avoids repeated loading and normalization, not validation.
+  // Reusing the returned batch avoids repeated normalization, not validation.
   // The caller's logical input values/types are unchanged.
   std::shared_ptr<VeloxColumnarBatch> prepareInput(const std::shared_ptr<ColumnarBatch>& input);
 
@@ -84,11 +79,15 @@ class VeloxExpressionEvaluator final {
   // The input/output pool lifetime requirements also apply to the handle.
   PreparedInput prepare(const std::shared_ptr<ColumnarBatch>& input);
 
+  // Reports the memoization override from the caller's QueryConfig. Record this with
+  // the evaluation mode: when false, regular mode can memoize dictionary results.
+  bool expressionMemoizationDisabled() const;
+
   // Prepares inputs on demand for compatibility; preparation is then part of the cost.
-  // Pass prepareInput()'s result to exclude loading and normalization from repeated evaluations.
+  // Pass a PreparedInput from prepare() to exclude input preparation from repeated evaluations.
   // Preserves caller QueryConfig settings, including cross-batch dictionary memoization.
-  // Function-execution benchmarks must set QueryConfig::kDebugDisableExpressionWithMemoization
-  // to true in the caller's query context to avoid measuring cached-result reuse.
+  // Function-execution benchmarks should disable memoization in the caller's query context
+  // to avoid measuring cached-result reuse.
   // Production-mode benchmarks may intentionally retain memoization.
   // Top-level null rows are not supported; nullable columns and nested rows are.
   // Outputs remain valid across evaluations and after evaluator/input release,
