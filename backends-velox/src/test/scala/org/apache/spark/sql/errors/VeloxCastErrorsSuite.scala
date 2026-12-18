@@ -50,8 +50,7 @@ class VeloxCastErrorsSuite extends SparkFunSuite {
   private val integralCases: Seq[(String, String, Any, DataType, String, DataType)] = Seq(
     ("INT to TINYINT", "INTEGER", Int.MaxValue, IntegerType, "TINYINT", ByteType),
     ("INT to SMALLINT", "INTEGER", Int.MaxValue, IntegerType, "SMALLINT", ShortType),
-    ("BIGINT to INT", "BIGINT", Long.MaxValue, LongType, "INTEGER", IntegerType),
-    ("struct member BIGINT to INT", "BIGINT", Long.MaxValue, LongType, "INTEGER", IntegerType)
+    ("BIGINT to INT", "BIGINT", Long.MaxValue, LongType, "INTEGER", IntegerType)
   )
 
   integralCases.foreach {
