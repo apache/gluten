@@ -72,8 +72,8 @@ class GlutenCollationShuffleSuite extends VeloxWholeStageTransformerSuite {
                 // Velox cannot evaluate the partition expression, so Spark computes the IDs.
                 !exchange.child.output.exists(_.name == "hash_partition_key")
               case _ => false
-            },
-            plan.treeString)
+            }
+          )
       }
     }
   }
