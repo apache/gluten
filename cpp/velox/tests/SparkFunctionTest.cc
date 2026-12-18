@@ -154,6 +154,37 @@ TEST_F(SparkFunctionTest, rowConstructorWithNull) {
   }
 }
 
+TEST_F(SparkFunctionTest, dateFormatExtendedYear) {
+  const auto input = makeRowVector(
+      {makeFlatVector<Timestamp>({parseTimestamp("9999-12-31 23:59:59"), parseTimestamp("12345-07-15 18:00:00")})});
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"9999-12", "+12345-07"}), evaluate("date_format(c0, 'yyyy-MM')", input));
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"9999-12-31-23", "+12345-07-15-18"}),
+      evaluate("date_format(c0, 'yyyy-MM-dd-HH')", input));
+
+  using functions::sparksql::SparkQueryConfig;
+  setQueryConfig(SparkQueryConfig::qualify(SparkQueryConfig::kLegacyDateFormatter), "true");
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"9999-12", "12345-07"}), evaluate("date_format(c0, 'yyyy-MM')", input));
+}
+
+TEST_F(SparkFunctionTest, dateFormatYearFields) {
+  setTimezone("+02:00");
+  const auto input = makeRowVector(
+      {makeFlatVector<Timestamp>({
+           parseTimestamp("9999-12-31 23:00:00"),
+           parseTimestamp("12345-07-15"),
+           parseTimestamp("123456-07-15"),
+           parseTimestamp("-12345-07-15"),
+       }),
+       makeFlatVector<std::string>({"MM/dd/yyyy", "'yyyy' yyyy-MM-yyyy", "y yy yyy yyyy yyyyy yyyyyy", "yyyy-MM"})});
+  test::assertEqualVectors(
+      makeFlatVector<std::string>(
+          {"01/01/+10000", "yyyy +12345-07-+12345", "123456 56 123456 +123456 +123456 123456", "-12345-07"}),
+      evaluate("date_format(c0, c1)", input));
+}
+
 TEST_F(SparkFunctionTest, round) {
   runRoundTest<float>(testRoundFloatData<float>());
   runRoundTest<double>(testRoundFloatData<double>());
