@@ -21,13 +21,14 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
+import scala.collection.mutable
+
 /**
  * Translates Velox errors into the matching Spark exceptions that NativeErrorTranslator does not
  * translate.
  *
- * An error with an error condition is translated by VeloxErrorConditionTranslator. Any other error
- * is translated by its message. The translation by message for an error can be removed once Velox
- * attaches its error condition.
+ * Try the Spark condition first, then the reason of an untagged native cast. Only other errors are
+ * matched by their diagnostic message.
  */
 object VeloxNativeErrorTranslator extends Logging {
 
@@ -69,17 +70,16 @@ object VeloxNativeErrorTranslator extends Logging {
   // ArithmeticException Java's Math.*Exact methods throw for Spark.
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
-  /**
-   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if
-   * neither its error condition nor its message is recognized.
-   */
+  /** Returns null if none of the translators recognizes the error. */
   def translate(error: Throwable): RuntimeException =
-    Option(error)
-      .flatMap(e => VeloxErrorConditionTranslator.translate(e).orElse(translateByMessage(e)))
+    VeloxErrorConditionTranslator
+      .translate(error)
+      .orElse(VeloxCastErrors.translate(causes(error)))
+      .orElse(translateByMessage(error))
       .orNull
 
   private def translateByMessage(error: Throwable): Option[RuntimeException] = {
-    val translated = firstNonNullMessage(error).flatMap {
+    val translated = causes(error).map(_.getMessage).find(_ != null).flatMap {
       message =>
         toSchemaException(message, error)
           .orElse(toCharVarcharLengthException(message, error))
@@ -269,6 +269,8 @@ object VeloxNativeErrorTranslator extends Logging {
     }
   }
 
-  private def firstNonNullMessage(error: Throwable): Option[String] =
-    Iterator.iterate(error)(_.getCause).takeWhile(_ != null).map(_.getMessage).find(_ != null)
+  private def causes(error: Throwable): Iterator[Throwable] = {
+    val seen = mutable.Set.empty[Throwable]
+    Iterator.iterate(error)(_.getCause).takeWhile(e => e != null && seen.add(e))
+  }
 }

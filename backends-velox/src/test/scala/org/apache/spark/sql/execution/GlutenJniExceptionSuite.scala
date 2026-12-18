@@ -18,7 +18,7 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 import org.apache.gluten.substrait.`type`.TypeBuilder
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.plan.PlanBuilder
@@ -27,12 +27,15 @@ import org.apache.gluten.vectorized.{ColumnarBatchInIterator, ColumnarBatchOutIt
 
 import org.apache.spark.{QueryContext, SparkArithmeticException, SparkConf, SparkNumberFormatException, SparkThrowable}
 import org.apache.spark.sql.GlutenQueryTest
+import org.apache.spark.sql.errors.QueryExecutionErrors
 import org.apache.spark.sql.test.SharedSparkSession
+import org.apache.spark.sql.types.{ByteType, IntegerType}
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
 
 import java.io.PrintWriter
 import java.util.{Collections, Iterator => JIterator}
+import java.util.concurrent.{CompletableFuture, CompletionException}
 
 class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
   override protected def sparkConf: SparkConf = {
@@ -207,6 +210,44 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
           out.hasNext()
         }
         assert(actual eq translated)
+    }
+  }
+
+  test("a cast exception delivered by a future survives a second native iterator") {
+    val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. Invalid input"
+    val original = new GlutenNativeException("cast", reason, reason)
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      inner =>
+        val cast = intercept[SparkNumberFormatException](inner.hasNext())
+        assert(cast.getCause eq original)
+        val result = new CompletableFuture[Boolean]()
+        result.completeExceptionally(cast)
+        val input = new JIterator[ColumnarBatch] {
+          override def hasNext: Boolean = result.get()
+          override def next(): ColumnarBatch = throw new NoSuchElementException
+        }
+        withNativeIterator(input) {
+          outer => assert(intercept[SparkNumberFormatException](outer.hasNext()) eq cast)
+        }
+    }
+  }
+
+  test("the cast hook does not unwrap a future containing a Java-origin Spark error") {
+    val callback = QueryExecutionErrors.castingCauseOverflowError(128, IntegerType, ByteType)
+    val wrapper = new CompletionException(callback)
+    withNativeIterator(failingInput(wrapper, failInHasNext = true)) {
+      out => assert(intercept[GlutenException](out.hasNext()).getCause eq wrapper)
+    }
+  }
+
+  test("the public iterator prefers an explicit Spark condition to a cast-like reason") {
+    val reason = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
+    val original = new GlutenNativeException("cast", reason, reason, "DIVIDE_BY_ZERO")
+    withNativeIterator(failingInput(original, failInHasNext = true)) {
+      out =>
+        val error = intercept[SparkArithmeticException](out.hasNext())
+        assert(error.getErrorClass == "DIVIDE_BY_ZERO")
+        assert(error.getCause eq original)
     }
   }
 
