@@ -80,7 +80,7 @@ Join type: Inner
 Join condition: None
 
 (12) ProjectExecTransformer
-Output [4]: [hash(sr_item_sk#1, sr_ticket_number#3, 42) AS hash_partition_key#8, sr_item_sk#1, sr_ticket_number#3, sr_return_quantity#4]
+Output [4]: [pmod(collation_aware_hash(sr_item_sk#1, sr_ticket_number#3, 42), 1) AS hash_partition_key#8, sr_item_sk#1, sr_ticket_number#3, sr_return_quantity#4]
 Input [5]: [sr_item_sk#1, sr_reason_sk#2, sr_ticket_number#3, sr_return_quantity#4, r_reason_sk#6]
 
 (13) WholeStageCodegenTransformer (2)
@@ -107,7 +107,7 @@ Location: CatalogFileIndex [{warehouse_dir}/store_sales]
 ReadSchema: struct<ss_item_sk:int,ss_customer_sk:int,ss_ticket_number:int,ss_quantity:int,ss_sales_price:decimal(7,2)>
 
 (19) ProjectExecTransformer
-Output [6]: [hash(ss_item_sk#9, ss_ticket_number#11, 42) AS hash_partition_key#15, ss_item_sk#9, ss_customer_sk#10, ss_ticket_number#11, ss_quantity#12, ss_sales_price#13]
+Output [6]: [pmod(collation_aware_hash(ss_item_sk#9, ss_ticket_number#11, 42), 1) AS hash_partition_key#15, ss_item_sk#9, ss_customer_sk#10, ss_ticket_number#11, ss_quantity#12, ss_sales_price#13]
 Input [6]: [ss_item_sk#9, ss_customer_sk#10, ss_ticket_number#11, ss_quantity#12, ss_sales_price#13, ss_sold_date_sk#14]
 
 (20) WholeStageCodegenTransformer (3)
@@ -145,7 +145,7 @@ Aggregate Attributes [2]: [sum#17, isEmpty#18]
 Results [3]: [ss_customer_sk#10, sum#19, isEmpty#20]
 
 (28) ProjectExecTransformer
-Output [4]: [hash(ss_customer_sk#10, 42) AS hash_partition_key#21, ss_customer_sk#10, sum#19, isEmpty#20]
+Output [4]: [pmod(collation_aware_hash(ss_customer_sk#10, 42), 1) AS hash_partition_key#21, ss_customer_sk#10, sum#19, isEmpty#20]
 Input [3]: [ss_customer_sk#10, sum#19, isEmpty#20]
 
 (29) WholeStageCodegenTransformer (4)

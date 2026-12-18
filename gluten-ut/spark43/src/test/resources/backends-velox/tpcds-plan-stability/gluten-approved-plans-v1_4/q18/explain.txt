@@ -280,7 +280,7 @@ Aggregate Attributes [14]: [sum#40, count#41, sum#42, count#43, sum#44, count#45
 Results [19]: [i_item_id#28, ca_country#29, ca_state#30, ca_county#31, spark_grouping_id#32, sum#54, count#55, sum#56, count#57, sum#58, count#59, sum#60, count#61, sum#62, count#63, sum#64, count#65, sum#66, count#67]
 
 (53) ProjectExecTransformer
-Output [20]: [hash(i_item_id#28, ca_country#29, ca_state#30, ca_county#31, spark_grouping_id#32, 42) AS hash_partition_key#68, i_item_id#28, ca_country#29, ca_state#30, ca_county#31, spark_grouping_id#32, sum#54, count#55, sum#56, count#57, sum#58, count#59, sum#60, count#61, sum#62, count#63, sum#64, count#65, sum#66, count#67]
+Output [20]: [pmod(collation_aware_hash(i_item_id#28, ca_country#29, ca_state#30, ca_county#31, spark_grouping_id#32, 42), 1) AS hash_partition_key#68, i_item_id#28, ca_country#29, ca_state#30, ca_county#31, spark_grouping_id#32, sum#54, count#55, sum#56, count#57, sum#58, count#59, sum#60, count#61, sum#62, count#63, sum#64, count#65, sum#66, count#67]
 Input [19]: [i_item_id#28, ca_country#29, ca_state#30, ca_county#31, spark_grouping_id#32, sum#54, count#55, sum#56, count#57, sum#58, count#59, sum#60, count#61, sum#62, count#63, sum#64, count#65, sum#66, count#67]
 
 (54) WholeStageCodegenTransformer (8)

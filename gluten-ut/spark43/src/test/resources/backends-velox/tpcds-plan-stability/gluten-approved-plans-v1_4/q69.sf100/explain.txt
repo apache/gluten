@@ -69,7 +69,7 @@ Input [3]: [c_customer_sk#1, c_current_cdemo_sk#2, c_current_addr_sk#3]
 Arguments: ((isnotnull(c_current_addr_sk#3) AND isnotnull(c_current_cdemo_sk#2)) AND velox_might_contain(Subquery scalar-subquery#4, [id=#1], xxhash64(c_current_addr_sk#3, 42)))
 
 (3) ProjectExecTransformer
-Output [4]: [hash(c_customer_sk#1, 42) AS hash_partition_key#5, c_customer_sk#1, c_current_cdemo_sk#2, c_current_addr_sk#3]
+Output [4]: [pmod(collation_aware_hash(c_customer_sk#1, 42), 1) AS hash_partition_key#5, c_customer_sk#1, c_current_cdemo_sk#2, c_current_addr_sk#3]
 Input [3]: [c_customer_sk#1, c_current_cdemo_sk#2, c_current_addr_sk#3]
 
 (4) WholeStageCodegenTransformer (3)
@@ -112,7 +112,7 @@ Join type: Inner
 Join condition: None
 
 (14) ProjectExecTransformer
-Output [2]: [hash(ss_customer_sk#6, 42) AS hash_partition_key#10, ss_customer_sk#6]
+Output [2]: [pmod(collation_aware_hash(ss_customer_sk#6, 42), 1) AS hash_partition_key#10, ss_customer_sk#6]
 Input [3]: [ss_customer_sk#6, ss_sold_date_sk#7, d_date_sk#9]
 
 (15) WholeStageCodegenTransformer (6)
@@ -161,7 +161,7 @@ Join type: Inner
 Join condition: None
 
 (26) ProjectExecTransformer
-Output [2]: [hash(ws_bill_customer_sk#11, 42) AS hash_partition_key#14, ws_bill_customer_sk#11]
+Output [2]: [pmod(collation_aware_hash(ws_bill_customer_sk#11, 42), 1) AS hash_partition_key#14, ws_bill_customer_sk#11]
 Input [3]: [ws_bill_customer_sk#11, ws_sold_date_sk#12, d_date_sk#13]
 
 (27) WholeStageCodegenTransformer (9)
@@ -210,7 +210,7 @@ Join type: Inner
 Join condition: None
 
 (38) ProjectExecTransformer
-Output [2]: [hash(cs_ship_customer_sk#15, 42) AS hash_partition_key#18, cs_ship_customer_sk#15]
+Output [2]: [pmod(collation_aware_hash(cs_ship_customer_sk#15, 42), 1) AS hash_partition_key#18, cs_ship_customer_sk#15]
 Input [3]: [cs_ship_customer_sk#15, cs_sold_date_sk#16, d_date_sk#17]
 
 (39) WholeStageCodegenTransformer (12)
@@ -322,7 +322,7 @@ Aggregate Attributes [1]: [count#27]
 Results [6]: [cd_gender#22, cd_marital_status#23, cd_education_status#24, cd_purchase_estimate#25, cd_credit_rating#26, count#28]
 
 (64) ProjectExecTransformer
-Output [7]: [hash(cd_gender#22, cd_marital_status#23, cd_education_status#24, cd_purchase_estimate#25, cd_credit_rating#26, 42) AS hash_partition_key#29, cd_gender#22, cd_marital_status#23, cd_education_status#24, cd_purchase_estimate#25, cd_credit_rating#26, count#28]
+Output [7]: [pmod(collation_aware_hash(cd_gender#22, cd_marital_status#23, cd_education_status#24, cd_purchase_estimate#25, cd_credit_rating#26, 42), 1) AS hash_partition_key#29, cd_gender#22, cd_marital_status#23, cd_education_status#24, cd_purchase_estimate#25, cd_credit_rating#26, count#28]
 Input [6]: [cd_gender#22, cd_marital_status#23, cd_education_status#24, cd_purchase_estimate#25, cd_credit_rating#26, count#28]
 
 (65) WholeStageCodegenTransformer (15)
