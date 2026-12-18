@@ -21,9 +21,12 @@ import org.apache.gluten.execution._
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{Dataset, GlutenSQLTestsTrait, Row, SaveMode}
+import org.apache.spark.sql.execution.adaptive.QueryStageExec
+import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
+import org.apache.spark.sql.execution.exchange.Exchange
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{DecimalType, IntegerType, StringType, StructType}
+import org.apache.spark.sql.types.{DecimalType, DoubleType, FloatType, IntegerType, LongType, StringType, StructType}
 
 import java.math.{BigDecimal => JBigDecimal}
 
@@ -54,6 +57,39 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
       s"Expected $expectedCount WholeStageTransformer stage(s) containing " +
         s"${targetClass.getSimpleName}, but found ${stages.size}:\n${plan.treeString}"
     )
+  }
+
+  // The operators of one WholeStageTransformer's own stage. Traversal stops at the stage's inputs,
+  // so an operator of a child stage or of a shuffle/broadcast input isn't included.
+  private def stageOperators(plan: SparkPlan): Seq[SparkPlan] = plan match {
+    case _: InputIteratorTransformer | _: ColumnarInputAdapter | _: WholeStageTransformer |
+        _: QueryStageExec | _: Exchange =>
+      Nil
+    case _ => plan +: plan.children.flatMap(stageOperators)
+  }
+
+  // Requires both native joins of a two-join query to be in the same WholeStageTransformer.
+  private def assertTwoJoinsInOneStage[T <: SparkPlan: ClassTag](df: Dataset[_]): Unit = {
+    val targetClass = implicitly[ClassTag[T]].runtimeClass
+    val plan = df.queryExecution.executedPlan
+    val stages = plan.collect {
+      case stage: WholeStageTransformer
+          if stageOperators(stage.child).count(targetClass.isInstance) == 2 =>
+        stage
+    }
+    assert(
+      stages.size === 1,
+      s"Expected one WholeStageTransformer stage containing two " +
+        s"${targetClass.getSimpleName}s, but found ${stages.size}:\n${plan.treeString}"
+    )
+  }
+
+  private def assertTwoShuffledJoinsInOneStage(df: Dataset[_], hint: String): Unit = {
+    if (hint == "SHUFFLE_HASH") {
+      assertTwoJoinsInOneStage[ShuffledHashJoinExecTransformer](df)
+    } else {
+      assertTwoJoinsInOneStage[SortMergeJoinExecTransformer](df)
+    }
   }
 
   private def assertWholeStageContains[T <: SparkPlan: ClassTag](df: Dataset[_]): Unit = {
@@ -97,10 +133,171 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
   }
 
   testGluten("SortAggregate should be included in WholeStageCodegen") {
-    withSQLConf("spark.sql.test.forceApplySortAggregate" -> "true") {
+    withSQLConf(SQLConf.USE_HASH_AGG.key -> "false") {
       val df = spark.range(10).agg(max(col("id")), avg(col("id")))
       assertWholeStageContains[SortHashAggregateExecTransformer](df)
       checkAnswer(df, Row(9, 4.5))
+    }
+  }
+
+  // Gluten offloads the forced SortAggregateExec to a native aggregate, so instead of Spark's
+  // sort aggregate code-gen this checks the native plan against vanilla Spark's result.
+  private def checkNativeSortAggregate(data: Dataset[Row])(
+      query: Dataset[Row] => Dataset[Row]): Unit = {
+    val forceSortAggregate =
+      Seq(SQLConf.USE_HASH_AGG.key -> "false", SQLConf.USE_OBJECT_HASH_AGG.key -> "false")
+    val expected =
+      withSQLConf((forceSortAggregate :+ (GlutenConfig.GLUTEN_ENABLED.key -> "false")): _*) {
+        query(data).collect().toSeq
+      }
+    withSQLConf(forceSortAggregate: _*) {
+      val df = query(data)
+      assertWholeStageContains[SortHashAggregateExecTransformer](df)
+      val plan = df.queryExecution.executedPlan
+      assert(
+        plan.collect {
+          case a: BaseAggregateExec if !a.isInstanceOf[HashAggregateExecBaseTransformer] => a
+        }.isEmpty,
+        plan)
+      checkAnswer(df, expected)
+    }
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with float/double grouping keys") {
+    // -0.0 must group with 0.0, and NaNs with different bit patterns must group together.
+    val rows = Seq(
+      Row(0.0d, 0.0f, 1L),
+      Row(-0.0d, -0.0f, 2L),
+      Row(Double.NaN, Float.NaN, 3L),
+      Row(
+        java.lang.Double.longBitsToDouble(0x7ff8000000000001L),
+        java.lang.Float.intBitsToFloat(0x7fc00001),
+        4L),
+      Row(1.5d, 1.5f, 5L),
+      Row(1.5d, 1.5f, 6L),
+      Row(null, null, 7L)
+    )
+    val schema = new StructType()
+      .add("d", DoubleType)
+      .add("f", FloatType)
+      .add("v", LongType)
+    val data = spark.createDataFrame(spark.sparkContext.parallelize(rows), schema)
+    checkNativeSortAggregate(data) {
+      _.groupBy("d").agg(sum(col("v")), count(col("v"))).orderBy("d")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("f").agg(sum(col("v")), count(col("v"))).orderBy("f")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("d", "f").agg(sum(col("v"))).orderBy("d", "f")
+    }
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with grouping keys") {
+    val data = spark
+      .range(200)
+      .selectExpr(
+        "id",
+        "id % 7 as k1",
+        "id % 3 as k2",
+        "case when id % 5 = 0 then null else id end as v",
+        "case when id % 4 = 0 then null else cast(id % 11 as string) end as s"
+      )
+
+    checkNativeSortAggregate(data) {
+      _.groupBy("k1", "k2")
+        .agg(count(col("v")), sum(col("v")), max(col("v")), min(col("v")))
+        .orderBy("k1", "k2")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy((col("k1") + col("k2")).as("k"))
+        .agg(
+          (sum(col("v") * lit(2)) + lit(1)).as("weighted"),
+          (max(col("v")) - min(col("v"))).as("spread"),
+          count(col("v")).as("cnt"))
+        .orderBy("k")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("k1")
+        .agg(
+          expr("sum(v) FILTER (WHERE v > 50)"),
+          expr("count(v) FILTER (WHERE s IS NOT NULL)"),
+          avg(col("v")))
+        .orderBy("k1")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("s")
+        .agg(count(col("v")).as("cnt"), sum(col("v")).as("total"))
+        .where(col("cnt") > 2)
+        .orderBy("s")
+    }
+    checkNativeSortAggregate(data) {
+      _.groupBy("k2").agg(countDistinct(col("v")), sum(col("v"))).orderBy("k2")
+    }
+    checkNativeSortAggregate(data)(_.groupBy("id").agg(max(col("v"))).orderBy("id"))
+    checkNativeSortAggregate(data)(_.groupBy(lit(1)).agg(sum(col("v")), avg(col("v"))))
+    checkNativeSortAggregate(data)(
+      _.groupBy("k1").agg(sum(col("v"))).orderBy("k1").limit(3))
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with grouping keys - empty input") {
+    val data = spark.range(0).selectExpr("id", "id % 3 as k", "id as v")
+    checkNativeSortAggregate(data)(
+      _.groupBy("k").agg(sum(col("v")), count(col("v"))).orderBy("k"))
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with grouping keys - single partition") {
+    val data = spark.range(50).repartition(1).selectExpr("id", "id % 4 as k", "id as v")
+    checkNativeSortAggregate(data) {
+      _.groupBy((col("k") + lit(1)).as("k"))
+        .agg(
+          (sum(col("v")) + max(col("v"))).as("mixed"),
+          avg(col("v") * col("v")).as("avg_sq"),
+          expr("count(v) FILTER (WHERE v % 2 = 0)").as("evens"))
+        .orderBy("k")
+    }
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with decimal grouping keys") {
+    val data = spark
+      .range(200)
+      .selectExpr(
+        "id",
+        "cast(id % 5 as decimal(10, 2)) as k",
+        "case when id % 6 = 0 then null else cast(id as decimal(20, 4)) end as v")
+    checkNativeSortAggregate(data) {
+      _.groupBy("k").agg(sum(col("v")), count(col("v")), max(col("v"))).orderBy("k")
+    }
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with grouping keys - no aggregate functions") {
+    val data = spark.range(200).selectExpr("id % 7 as k1", "id % 3 as k2")
+    checkNativeSortAggregate(data)(_.select("k1").distinct().orderBy("k1"))
+    checkNativeSortAggregate(data)(_.select("k1", "k2").distinct().orderBy("k1", "k2"))
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with grouping keys - split aggregate functions") {
+    val data = spark.range(200).selectExpr("id", "id % 7 as k", "id as v")
+    withSQLConf(
+      SQLConf.CODEGEN_SPLIT_AGGREGATE_FUNC.key -> "true",
+      SQLConf.CODEGEN_METHOD_SPLIT_THRESHOLD.key -> "1") {
+      checkNativeSortAggregate(data) {
+        _.groupBy("k")
+          .agg(sum(col("v")), count(col("v")), max(col("v")), min(col("v")), avg(col("v")))
+          .orderBy("k")
+      }
+    }
+  }
+
+  testGluten("SPARK-32750: SortAggregate code-gen with grouping keys - config gate") {
+    // The vanilla code-gen gate does not affect the native sort aggregate.
+    val data = spark.range(200).selectExpr("id % 7 as k", "id as v")
+    Seq(true, false).foreach {
+      withKeys =>
+        withSQLConf(
+          SQLConf.ENABLE_SORT_AGGREGATE_CODEGEN_WITH_KEYS.key -> withKeys.toString) {
+          checkNativeSortAggregate(data)(_.groupBy("k").agg(sum(col("v"))).orderBy("k"))
+        }
     }
   }
 
@@ -191,6 +388,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
     val twoJoinsDF = oneJoinDF.join(df3.hint("SHUFFLE_HASH"), $"k1" === $"k3")
     // Both native joins are collapsed into the same WholeStageTransformer.
     assertWholeStageCount[ShuffledHashJoinExecTransformer](twoJoinsDF, expectedCount = 1)
+    assertTwoJoinsInOneStage[ShuffledHashJoinExecTransformer](twoJoinsDF)
     checkAnswer(twoJoinsDF, (0L until 5).map(i => Row(i, i, i)))
   }
 
@@ -386,6 +584,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
             .join(df3.hint(hint), $"k1" === $"k3" && $"k1" + $"k3" =!= 2, "right_outer")
           // Both native joins are collapsed into the same WholeStageTransformer.
           assertShuffledJoinStageCount(twoRightJoinsDf, hint, expectedCount = 1)
+          assertTwoShuffledJoinsInOneStage(twoRightJoinsDf, hint)
           checkAnswer(twoRightJoinsDf, Seq(Row(2, 2, 2), Row(3, 3, 3), Row(4, 4, 4)))
 
           val twoLeftJoinsDf = leftJoinUniqueDf
@@ -393,6 +592,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
             .join(df3, $"k1" === $"k3" && $"k1" + $"k3" =!= 2, "left_outer")
           // Both native joins are collapsed into the same WholeStageTransformer.
           assertShuffledJoinStageCount(twoLeftJoinsDf, hint, expectedCount = 1)
+          assertTwoShuffledJoinsInOneStage(twoLeftJoinsDf, hint)
           checkAnswer(
             twoLeftJoinsDf,
             Seq(
@@ -437,6 +637,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
       .join(df1.hint("SHUFFLE_MERGE"), $"k3" === $"k1", "right_outer")
     // Both native joins are collapsed into the same WholeStageTransformer.
     assertWholeStageCount[SortMergeJoinExecTransformer](twoJoins, expectedCount = 1)
+    assertTwoJoinsInOneStage[SortMergeJoinExecTransformer](twoJoins)
     checkAnswer(
       twoJoins,
       Seq(
@@ -467,6 +668,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
       .join(df1.hint("SHUFFLE_MERGE"), $"k3" === $"k1", "left_semi")
     // Both native joins are collapsed into the same WholeStageTransformer.
     assertWholeStageCount[SortMergeJoinExecTransformer](twoJoins, expectedCount = 1)
+    assertTwoJoinsInOneStage[SortMergeJoinExecTransformer](twoJoins)
     checkAnswer(twoJoins, (0L until 4).map(Row(_)))
   }
 
@@ -482,6 +684,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
     val twoJoins = oneJoin.join(df3.hint("SHUFFLE_MERGE"), $"k1" === $"k3", "left_anti")
     // Both native joins are collapsed into the same WholeStageTransformer.
     assertWholeStageCount[SortMergeJoinExecTransformer](twoJoins, expectedCount = 1)
+    assertTwoJoinsInOneStage[SortMergeJoinExecTransformer](twoJoins)
     checkAnswer(twoJoins, (6L until 10).map(Row(_)))
   }
 
@@ -533,6 +736,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
           assertWholeStageCount[BroadcastNestedLoopJoinExecTransformer](
             twoJoins,
             expectedCount = 1)
+          assertTwoJoinsInOneStage[BroadcastNestedLoopJoinExecTransformer](twoJoins)
           checkAnswer(
             twoJoins,
             Seq(
@@ -584,6 +788,7 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
           assertWholeStageCount[BroadcastNestedLoopJoinExecTransformer](
             twoJoins,
             expectedCount = 1)
+          assertTwoJoinsInOneStage[BroadcastNestedLoopJoinExecTransformer](twoJoins)
           checkAnswer(
             twoJoins,
             Seq(Row(2, 0, null), Row(3, 0, null), Row(3, 1, null), Row(null, 2, null)))
