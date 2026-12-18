@@ -124,8 +124,12 @@ size_t serializedHashTableSize(const BroadcastHashTable& hashTable);
 void serializeHashTableTo(const BroadcastHashTable& hashTable, uint8_t* data, size_t size);
 
 // Deserialize hash table from broadcast data with explicit ignoreNullKeys parameter
-std::shared_ptr<BroadcastHashTable>
-deserializeHashTable(const uint8_t* data, size_t size, bool ignoreNullKeys, bool joinHasNullKeys = false);
+std::shared_ptr<BroadcastHashTable> deserializeHashTable(
+    const uint8_t* data,
+    size_t size,
+    bool ignoreNullKeys,
+    bool joinHasNullKeys,
+    std::shared_ptr<facebook::velox::memory::MemoryPool> pool);
 
 // Initialize the JNI hash table context
 inline void initVeloxJniHashTable(JNIEnv* env, JavaVM* javaVm) {

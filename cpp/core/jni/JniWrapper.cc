@@ -48,7 +48,23 @@ jclass byteArrayClass;
 jclass jniUnsafeByteBufferClass;
 jmethodID jniUnsafeByteBufferAllocate;
 jmethodID jniUnsafeByteBufferAddress;
-jmethodID jniUnsafeByteBufferSize;
+jmethodID jniUnsafeByteBufferClose;
+
+jobject serializeToByteBuffer(JNIEnv* env, ColumnarBatchSerializer& serializer, jobject allocator) {
+  const auto size = serializer.maxSerializedSize();
+  auto buffer = env->CallStaticObjectMethod(jniUnsafeByteBufferClass, jniUnsafeByteBufferAllocate, size, allocator);
+  checkException(env);
+  try {
+    auto address = env->CallLongMethod(buffer, jniUnsafeByteBufferAddress);
+    checkException(env);
+    serializer.serializeTo(reinterpret_cast<uint8_t*>(address), size);
+    return buffer;
+  } catch (...) {
+    env->CallVoidMethod(buffer, jniUnsafeByteBufferClose);
+    checkException(env);
+    throw;
+  }
+}
 
 jclass splitResultClass;
 jmethodID splitResultConstructor;
@@ -176,9 +192,11 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
   jniUnsafeByteBufferClass =
       createGlobalClassReferenceOrError(env, "org/apache/spark/sql/execution/unsafe/JniUnsafeByteBuffer");
   jniUnsafeByteBufferAllocate = env->GetStaticMethodID(
-      jniUnsafeByteBufferClass, "allocate", "(J)Lorg/apache/spark/sql/execution/unsafe/JniUnsafeByteBuffer;");
+      jniUnsafeByteBufferClass,
+      "allocate",
+      "(JLorg/apache/arrow/memory/BufferAllocator;)Lorg/apache/spark/sql/execution/unsafe/JniUnsafeByteBuffer;");
   jniUnsafeByteBufferAddress = env->GetMethodID(jniUnsafeByteBufferClass, "address", "()J");
-  jniUnsafeByteBufferSize = env->GetMethodID(jniUnsafeByteBufferClass, "size", "()J");
+  jniUnsafeByteBufferClose = getMethodIdOrError(env, jniUnsafeByteBufferClass, "close", "()V");
 
   splitResultClass = createGlobalClassReferenceOrError(env, "org/apache/gluten/vectorized/GlutenSplitResult");
   splitResultConstructor = getMethodIdOrError(env, splitResultClass, "<init>", "(JJJJJJJJJJDJ[J[J[J)V");
@@ -1159,7 +1177,8 @@ JNIEXPORT void JNICALL Java_org_apache_gluten_vectorized_ShuffleReaderJniWrapper
 JNIEXPORT jobject JNICALL Java_org_apache_gluten_vectorized_ColumnarBatchSerializerJniWrapper_serialize( // NOLINT
     JNIEnv* env,
     jobject wrapper,
-    jlong handle) {
+    jlong handle,
+    jobject allocator) {
   JNI_METHOD_START
   auto ctx = getRuntime(env, wrapper);
 
@@ -1168,20 +1187,15 @@ JNIEXPORT jobject JNICALL Java_org_apache_gluten_vectorized_ColumnarBatchSeriali
 
   auto serializer = ctx->createColumnarBatchSerializer(nullptr);
   serializer->append(batch);
-  auto serializedSize = serializer->maxSerializedSize();
-  auto byteBuffer = env->CallStaticObjectMethod(jniUnsafeByteBufferClass, jniUnsafeByteBufferAllocate, serializedSize);
-  auto byteBufferAddress = env->CallLongMethod(byteBuffer, jniUnsafeByteBufferAddress);
-  auto byteBufferSize = env->CallLongMethod(byteBuffer, jniUnsafeByteBufferSize);
-  serializer->serializeTo(reinterpret_cast<uint8_t*>(byteBufferAddress), byteBufferSize);
-
-  return byteBuffer;
+  return serializeToByteBuffer(env, *serializer, allocator);
   JNI_METHOD_END(nullptr)
 }
 
 JNIEXPORT jobject JNICALL Java_org_apache_gluten_vectorized_ColumnarBatchSerializerJniWrapper_serializeAll( // NOLINT
     JNIEnv* env,
     jobject wrapper,
-    jlongArray handles) {
+    jlongArray handles,
+    jobject allocator) {
   JNI_METHOD_START
   auto ctx = getRuntime(env, wrapper);
   GLUTEN_CHECK(handles != nullptr, "serializeAll requires non-null handles array");
@@ -1196,13 +1210,7 @@ JNIEXPORT jobject JNICALL Java_org_apache_gluten_vectorized_ColumnarBatchSeriali
         batch != nullptr, "Cannot find the ColumnarBatch with handle " + std::to_string(safeArray.elems()[i]));
     serializer->append(batch);
   }
-  auto serializedSize = serializer->maxSerializedSize();
-  auto byteBuffer = env->CallStaticObjectMethod(jniUnsafeByteBufferClass, jniUnsafeByteBufferAllocate, serializedSize);
-  auto byteBufferAddress = env->CallLongMethod(byteBuffer, jniUnsafeByteBufferAddress);
-  auto byteBufferSize = env->CallLongMethod(byteBuffer, jniUnsafeByteBufferSize);
-  serializer->serializeTo(reinterpret_cast<uint8_t*>(byteBufferAddress), byteBufferSize);
-
-  return byteBuffer;
+  return serializeToByteBuffer(env, *serializer, allocator);
   JNI_METHOD_END(nullptr)
 }
 

@@ -231,19 +231,22 @@ void serializeHashTableTo(const BroadcastHashTable& hashTable, uint8_t* data, si
   HashTableSerializer::serializeTo<true>(hashTableTrue, data, size);
 }
 
-std::shared_ptr<BroadcastHashTable>
-deserializeHashTable(const uint8_t* data, size_t size, bool ignoreNullKeys, bool joinHasNullKeys) {
+std::shared_ptr<BroadcastHashTable> deserializeHashTable(
+    const uint8_t* data,
+    size_t size,
+    bool ignoreNullKeys,
+    bool joinHasNullKeys,
+    std::shared_ptr<facebook::velox::memory::MemoryPool> pool) {
   VELOX_CHECK_NOT_NULL(data, "Serialized data cannot be null");
   VELOX_CHECK_GT(size, 0, "Invalid data size");
 
-  auto pool = defaultLeafVeloxMemoryPool();
   std::shared_ptr<facebook::velox::exec::BaseHashTable> hashTable;
   if (ignoreNullKeys) {
     hashTable = HashTableSerializer::deserialize<true>(data, size, pool.get());
   } else {
     hashTable = HashTableSerializer::deserialize<false>(data, size, pool.get());
   }
-  return std::make_shared<BroadcastHashTable>(std::move(hashTable), joinHasNullKeys, 0, std::move(pool));
+  return std::make_shared<BroadcastHashTable>(std::move(hashTable), std::move(pool), joinHasNullKeys, 0);
 }
 
 } // namespace gluten
