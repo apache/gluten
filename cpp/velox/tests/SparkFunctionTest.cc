@@ -169,6 +169,18 @@ TEST_F(SparkFunctionTest, dateFormatExtendedYear) {
       makeFlatVector<std::string>({"9999-12", "12345-07"}), evaluate("date_format(c0, 'yyyy-MM')", input));
 }
 
+TEST_F(SparkFunctionTest, dateFormatAlternatingYearWidths) {
+  const auto input = makeRowVector({makeFlatVector<Timestamp>({
+      parseTimestamp("12345-07-15"),
+      parseTimestamp("123456-12-31"),
+      parseTimestamp("2024-05-01"),
+      parseTimestamp("23456-02-28"),
+  })});
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"+12345/12345-07", "+123456/+123456-12", "2024/02024-05", "+23456/23456-02"}),
+      evaluate("date_format(c0, 'yyyy/yyyyy-MM')", input));
+}
+
 TEST_F(SparkFunctionTest, dateFormatYearFields) {
   setTimezone("+02:00");
   const auto input = makeRowVector(

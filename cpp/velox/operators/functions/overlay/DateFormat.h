@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -65,9 +66,8 @@ struct DateFormatFunction {
         velox::Timestamp::kSecondsInDay;
     if (FOLLY_UNLIKELY(timestamp.getSeconds() >= kCheckYearFrom && !legacy_)) {
       const auto year = velox::functions::getYear(velox::functions::getDateTime(timestamp, timeZone_));
-      if (year > 9999) {
-        const auto extended = withYearSigns(velox::countDigits(year));
-        format(result, timestamp, extended, extended.maxResultSize(timeZone_));
+      if (const auto* extended = withYearSigns(velox::countDigits(year))) {
+        format(result, timestamp, extended->formatter, extended->maxResultSize);
         return true;
       }
     }
@@ -78,7 +78,15 @@ struct DateFormatFunction {
  private:
   using Formatter = velox::functions::DateTimeFormatter;
 
+  struct SignedFormatter {
+    size_t digits;
+    Formatter formatter;
+    uint32_t maxResultSize;
+  };
+
   void setPattern(const VarcharVal& pattern) {
+    // Signed variants borrow the original formatter's literals and cannot outlive the pattern.
+    signedFormatters_.clear();
     const std::string_view format(pattern);
     auto parsed = legacy_ ? velox::functions::buildSimpleDateTimeFormatter(format, /*lenient=*/false)
                           : velox::functions::buildJodaDateTimeFormatter(format);
@@ -93,21 +101,38 @@ struct DateFormatFunction {
     maxResultSize_ = formatter_->maxResultSize(timeZone_);
   }
 
-  Formatter withYearSigns(size_t digits) const {
+  const SignedFormatter* withYearSigns(size_t digits) {
+    for (const auto& cached : signedFormatters_) {
+      if (cached.digits == digits) {
+        return &cached;
+      }
+    }
+
     using velox::functions::DateTimeFormatSpecifier;
     using velox::functions::DateTimeToken;
+    // Java's EXCEEDS_PAD applies to each unquoted year field of width four or more.
+    const auto needsSign = [digits](const DateTimeToken& token) {
+      return token.type == DateTimeToken::Type::kPattern && token.pattern.specifier == DateTimeFormatSpecifier::YEAR &&
+          token.pattern.minRepresentDigits >= 4 && token.pattern.minRepresentDigits < digits;
+    };
+    const auto& original = formatter_->tokens();
+    const auto signs = std::count_if(original.begin(), original.end(), needsSign);
+    if (signs == 0) {
+      return nullptr;
+    }
+
     std::vector<DateTimeToken> tokens;
-    tokens.reserve(formatter_->tokens().size() + 1);
-    for (const auto& token : formatter_->tokens()) {
-      // Java's EXCEEDS_PAD applies to each unquoted year field of width four or more.
-      if (token.type == DateTimeToken::Type::kPattern && token.pattern.specifier == DateTimeFormatSpecifier::YEAR &&
-          token.pattern.minRepresentDigits >= 4 && token.pattern.minRepresentDigits < digits) {
+    tokens.reserve(original.size() + signs);
+    for (const auto& token : original) {
+      if (needsSign(token)) {
         tokens.emplace_back("+");
       }
       tokens.push_back(token);
     }
-    // The original formatter owns the literal text referenced by the copied tokens.
-    return Formatter(nullptr, 0, std::move(tokens), velox::functions::DateTimeFormatterType::JODA);
+    Formatter extended(nullptr, 0, std::move(tokens), velox::functions::DateTimeFormatterType::JODA);
+    const auto size = extended.maxResultSize(timeZone_);
+    signedFormatters_.push_back({digits, std::move(extended), size});
+    return &signedFormatters_.back();
   }
 
   void format(VarcharWriter& result, const velox::Timestamp& ts, const Formatter& formatter, uint32_t size) const {
@@ -120,6 +145,7 @@ struct DateFormatFunction {
   bool constantPattern_{false};
   std::shared_ptr<Formatter> formatter_;
   uint32_t maxResultSize_{0};
+  std::vector<SignedFormatter> signedFormatters_;
 };
 
 } // namespace gluten
