@@ -524,6 +524,8 @@ object GlutenConfig extends ConfigRegistry {
     "spark.sql.legacy.parquet.returnNullStructIfAllFieldsMissing"
   val SPARK_LEGACY_PARQUET_RETURN_NULL_STRUCT_IF_ALL_FIELDS_MISSING_DEFAULT: Boolean =
     !SparkVersionUtil.gteSpark41
+  // Added in Spark 4.0 with default false (SPARK-47563). Earlier versions never normalize map keys.
+  val SPARK_LEGACY_DISABLE_MAP_KEY_NORMALIZATION = "spark.sql.legacy.disableMapKeyNormalization"
 
   def get: GlutenConfig = {
     new GlutenConfig(GlutenCoreConfig.activeSQLConf)
@@ -653,6 +655,17 @@ object GlutenConfig extends ConfigRegistry {
     nativeConfMap.put(
       SQLConf.MAP_KEY_DEDUP_POLICY.key,
       SQLConf.MAP_KEY_DEDUP_POLICY.valueConverter(rawMapKeyDedupPolicy).toString)
+
+    // Spark 3.x has no such conf and keeps -0.0 and 0.0 or NaNs as distinct map keys, so ignore a
+    // value set in the session there.
+    nativeConfMap.put(
+      SPARK_LEGACY_DISABLE_MAP_KEY_NORMALIZATION,
+      if (SparkVersionUtil.gteSpark40) {
+        conf.getOrElse(SPARK_LEGACY_DISABLE_MAP_KEY_NORMALIZATION, "false")
+      } else {
+        "true"
+      }
+    )
 
     // Spark lowercases the codec name before using it, so give native code the same value.
     conf
