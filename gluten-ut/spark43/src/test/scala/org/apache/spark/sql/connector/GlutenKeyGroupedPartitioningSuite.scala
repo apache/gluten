@@ -17,7 +17,7 @@
 package org.apache.spark.sql.connector
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ShuffledHashJoinExecTransformerBase, SortExecTransformer, SortMergeJoinExecTransformer}
+import org.apache.gluten.execution.{BroadcastHashJoinExecTransformerBase, ShuffledHashJoinExecTransformerBase, SortExecTransformer, SortMergeJoinExecTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.rdd.SortedMergeCoalescedRDD
@@ -2613,6 +2613,81 @@ class GlutenKeyGroupedPartitioningSuite
           assert(
             gp.execute().isInstanceOf[SortedMergeCoalescedRDD[_]],
             "sort-merge join requires ordering: must use SortedMergeCoalescedRDD")
+      }
+    }
+  }
+
+  // Each key is a function of `b` other than `b` itself. A check on the leaves of the key would
+  // reject `b + 1` for its literal, but not `-b`, so both are tested.
+  Seq("p.b + 1" -> ((b: Long) => b + 1), "-p.b" -> ((b: Long) => -b)).foreach {
+    case (key, keyOf) =>
+      testGluten(
+        "SPARK-59887: a broadcast join's layout over a join key is not paired as it is " +
+          s"($key)") {
+        createTable("plain", Array(Column.create("b", LongType)), Array.empty)
+        sql("INSERT INTO testcat.ns.plain VALUES " + (0 until 8).map(b => s"($b)").mkString(", "))
+        createTable("keys", Array(Column.create("id", LongType)), Array(bucket(4, "id")))
+        sql(
+          "INSERT INTO testcat.ns.keys VALUES " +
+            (0 until 8).map(b => s"(${keyOf(b)})").mkString(", "))
+        createTable(
+          "bucket4",
+          Array(Column.create("id", LongType), Column.create("data", StringType)),
+          Array(bucket(4, "id")))
+        sql(
+          "INSERT INTO testcat.ns.bucket4 VALUES " +
+            (0 until 8).map(i => s"($i, 'v$i')").mkString(", "))
+
+        // The native broadcast join reports the streamed side's layout over the build side's join
+        // key too. The second join clusters `plain` on `b`, so pairing that layout with
+        // `bucket(4, id)` as it stands puts a row with `b = id` on a different partition on each
+        // side.
+        val df = sql(s"""SELECT /*+ BROADCAST(p) */ k.id, p.b, t.id FROM testcat.ns.keys k
+                        |JOIN testcat.ns.plain p ON k.id = $key
+                        |JOIN testcat.ns.bucket4 t ON p.b = t.id""".stripMargin)
+        checkAnswer(df, (0 until 8).map(b => Row(keyOf(b), b.toLong, b.toLong)))
+        assert(
+          collect(df.queryExecution.executedPlan) {
+            case j: BroadcastHashJoinExecTransformerBase => j
+          }.nonEmpty,
+          "the first join is a native broadcast join")
+      }
+  }
+
+  private val structA = new StructType().add("a", IntegerType)
+  private val structB = new StructType().add("b", IntegerType)
+
+  testGluten(
+    "SPARK-59187: a shuffled side keeps its own struct field names over shared empty keys") {
+    withTable("a1", "b1", "c1") {
+      createTable("a1", Array(Column.create("id", structA)), Array(identity("id")))
+      sql("INSERT INTO testcat.ns.a1 VALUES (named_struct('a', 1))")
+      createTable("b1", Array(Column.create("id", structA)), Array(identity("id")))
+      sql("INSERT INTO testcat.ns.b1 VALUES (named_struct('a', 2))")
+      createTable("c1", Array(Column.create("k", structB)), Array.empty)
+      sql("INSERT INTO testcat.ns.c1 VALUES (named_struct('b', 1))")
+
+      withSQLConf(
+        SQLConf.V2_BUCKETING_PUSH_PART_VALUES_ENABLED.key -> "true",
+        SQLConf.V2_BUCKETING_PARTITION_FILTER_ENABLED.key -> "true",
+        SQLConf.V2_BUCKETING_SHUFFLE_ENABLED.key -> "true"
+      ) {
+        // The GROUP BY is what asks the join for its `outputPartitioning`.
+        val joined = "SELECT a1.id AS id FROM testcat.ns.a1 JOIN testcat.ns.b1 ON a1.id = b1.id"
+        val df = sql(s"""SELECT id, count(*) FROM (
+                        |  SELECT j.id, c1.k FROM ($joined) j JOIN testcat.ns.c1 ON j.id = c1.k
+                        |) GROUP BY id
+                        |""".stripMargin)
+        val plan = df.queryExecution.executedPlan
+        val members =
+          keyedPartitioningsOf(collect(plan) { case j: SortMergeJoinExecTransformer => j })
+        assert(
+          members.map(_.expressions).distinct.size > 1,
+          "test setup: a join reports the two sides' expressions over one layout")
+        assert(
+          members.map(_.keyDataTypes).distinct.size === 1,
+          "and they answer for one key space, whatever each side calls its struct field")
+        checkAnswer(df, Nil)
       }
     }
   }
