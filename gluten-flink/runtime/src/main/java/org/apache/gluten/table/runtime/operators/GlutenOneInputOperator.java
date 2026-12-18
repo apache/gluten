@@ -210,13 +210,7 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   }
 
   private void drainTaskOutput() {
-    if (closing) {
-      return;
-    }
-    while (true) {
-      if (closing) {
-        return;
-      }
+    while (!closing) {
       UpIterator.State state = task.advance();
       if (state == UpIterator.State.AVAILABLE) {
         final StatefulElement statefulElement = task.statefulGet();
@@ -249,7 +243,7 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   @Override
   public void processWatermark(Watermark mark) throws Exception {
     task.notifyWatermark(mark.getTimestamp());
-    // Process any pending elements to ensure watermark-triggered operations complete.
+    // Native operators emit downstream watermarks in order with triggered records.
     processElementInternal();
   }
 
@@ -270,6 +264,17 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   }
 
   @Override
+  public void finish() throws Exception {
+    super.finish();
+    if (inputQueue != null) {
+      inputQueue.noMoreInput();
+    }
+    if (task != null) {
+      drainTaskOutput();
+    }
+  }
+
+  @Override
   public void close() throws Exception {
     closing = true;
     GlutenCloseables.runWithCleanup(
@@ -281,11 +286,6 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
         () -> {
           if (task != null) {
             task.close();
-          }
-        },
-        () -> {
-          if (inputQueue != null) {
-            inputQueue.noMoreInput();
           }
         },
         () -> {

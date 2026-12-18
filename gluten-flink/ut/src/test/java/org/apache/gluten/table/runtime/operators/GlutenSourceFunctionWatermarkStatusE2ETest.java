@@ -84,6 +84,7 @@ class GlutenSourceFunctionWatermarkStatusE2ETest {
 
   private static final CopyOnWriteArrayList<WatermarkStatus> capturedStatuses =
       new CopyOnWriteArrayList<>();
+  private static final CopyOnWriteArrayList<Long> capturedWatermarks = new CopyOnWriteArrayList<>();
 
   @BeforeAll
   static void setupGluten() {
@@ -140,6 +141,53 @@ class GlutenSourceFunctionWatermarkStatusE2ETest {
   }
 
   // -- helpers --
+  /**
+   * Source parallelism ({@code 2}) exceeds Kafka partition count ({@code 1}). With native callback
+   * bridge bound on {@link GlutenSourceFunction}, idle detection and watermarks from the active
+   * subtask must reach downstream after the idle timeout elapses on the empty subtask.
+   */
+  @Test
+  void testWatermarkWhenSourceParallelismExceedsPartitionCount() throws Exception {
+    String topic = "wm_par_e2e_" + UUID.randomUUID().toString().replace("-", "");
+    KAFKA.getKafkaTestUtils().createTopic(topic, 1, (short) 1);
+    KAFKA
+        .getKafkaTestUtils()
+        .produceRecords(List.of(jsonRecord(topic, "{\"id\":5000000,\"name\":\"only\"}")));
+
+    StreamExecutionEnvironment env = StreamExecutionEnvironment.createLocalEnvironment(1);
+    env.getConfig().disableClosureCleaner();
+    env.setParallelism(2);
+
+    DataStreamSource<StatefulRecord> source = addSourceToEnv(env, topic);
+    source
+        .transform(
+            "capture",
+            TypeInformation.of(Object.class),
+            (OneInputStreamOperator) new StatusCaptureOp())
+        .setParallelism(1);
+
+    jobClient = env.executeAsync("WatermarkParallelismE2ETest");
+    try {
+      waitForPositiveWatermark();
+      assertThat(capturedWatermarks)
+          .as("Downstream should observe a positive event-time watermark")
+          .anyMatch(w -> w > 0L);
+    } finally {
+      cancelJob();
+    }
+  }
+
+  // -- helpers --
+
+  private void waitForPositiveWatermark() throws InterruptedException {
+    long deadline = System.currentTimeMillis() + IDLE_TIMEOUT_MS + 15000;
+    while (System.currentTimeMillis() < deadline) {
+      if (capturedWatermarks.stream().anyMatch(w -> w > 0L)) {
+        return;
+      }
+      Thread.sleep(WATERMARK_INTERVAL_MS);
+    }
+  }
 
   private void waitForIdleStatus() throws InterruptedException {
     long deadline = System.currentTimeMillis() + IDLE_TIMEOUT_MS + 10000;
@@ -243,6 +291,7 @@ class GlutenSourceFunctionWatermarkStatusE2ETest {
     @Override
     public void processWatermark(Watermark mark) throws Exception {
       output.emitWatermark(mark);
+      capturedWatermarks.add(mark.getTimestamp());
     }
 
     @Override

@@ -16,8 +16,12 @@
  */
 package org.apache.gluten.table.runtime.stream.custom;
 
+import org.apache.gluten.streaming.api.operators.GlutenStreamSource;
 import org.apache.gluten.streaming.runtime.partitioner.GlutenKeyGroupStreamPartitioner;
 import org.apache.gluten.table.runtime.stream.common.Velox4jEnvironment;
+
+import io.github.zhztheplayer.velox4j.plan.TableScanWithWatermarkNode;
+import io.github.zhztheplayer.velox4j.type.BigIntType;
 
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.dag.Transformation;
@@ -25,6 +29,7 @@ import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.transformations.LegacySourceTransformation;
 import org.apache.flink.streaming.api.transformations.PartitionTransformation;
 import org.apache.flink.streaming.runtime.partitioner.StreamPartitioner;
 import org.apache.flink.table.api.EnvironmentSettings;
@@ -61,6 +66,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -173,6 +179,44 @@ public class NexmarkTest {
     } finally {
       tEnv.executeSql("drop table if exists kafka");
     }
+  }
+
+  @Test
+  void testKafkaWatermarkPlanUsesMillisAndValidatesTheRowtimeColumn() {
+    tEnv.executeSql(
+        "CREATE TABLE kafka_rowtime (id INT, ts TIMESTAMP(3), "
+            + "WATERMARK FOR ts AS ts - INTERVAL '1' SECOND) WITH ("
+            + "'connector' = 'kafka', 'topic' = 'nexmark', "
+            + "'properties.bootstrap.servers' = 'localhost:19092', "
+            + "'properties.group.id' = 'watermark-plan', 'format' = 'json')");
+    try {
+      Transformation<?> transformation =
+          tEnv.toDataStream(tEnv.sqlQuery("SELECT * FROM kafka_rowtime")).getTransformation();
+      TableScanWithWatermarkNode scan = findWatermarkScan(transformation).orElseThrow();
+      assertThat(scan.getWatermarkPushDownSpec().getRowtimeFieldIndex()).isEqualTo(1);
+      assertThat(
+              scan.getWatermarkPushDownSpec().getProject().getProjections().get(0).getReturnType())
+          .isInstanceOf(BigIntType.class);
+    } finally {
+      tEnv.executeSql("DROP TABLE kafka_rowtime");
+    }
+  }
+
+  private static Optional<TableScanWithWatermarkNode> findWatermarkScan(
+      Transformation<?> transformation) {
+    if (transformation instanceof LegacySourceTransformation
+        && ((LegacySourceTransformation<?>) transformation).getOperator()
+            instanceof GlutenStreamSource) {
+      GlutenStreamSource source =
+          (GlutenStreamSource) ((LegacySourceTransformation<?>) transformation).getOperator();
+      if (source.getPlanNode().getNode() instanceof TableScanWithWatermarkNode) {
+        return Optional.of((TableScanWithWatermarkNode) source.getPlanNode().getNode());
+      }
+    }
+    return transformation.getInputs().stream()
+        .map(NexmarkTest::findWatermarkScan)
+        .flatMap(Optional::stream)
+        .findFirst();
   }
 
   @Test

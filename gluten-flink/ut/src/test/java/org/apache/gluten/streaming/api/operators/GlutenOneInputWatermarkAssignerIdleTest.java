@@ -188,6 +188,62 @@ public class GlutenOneInputWatermarkAssignerIdleTest {
     long idleTimeout = 100L;
     long watermarkInterval = 50L;
 
+    OneInputStreamOperatorTestHarness<RowData, RowData> harness =
+        openWatermarkHarness(idleTimeout, watermarkInterval, true);
+
+    try {
+      GenericRowData record1 = GenericRowData.of(1, 1000L);
+      GenericRowData record2 = GenericRowData.of(2, 2000L);
+
+      harness.processElement(new StreamRecord<>(record1, 1000L));
+      // Feed second record immediately (no idle gap) → addInput resets baseline
+      harness.processElement(new StreamRecord<>(record2, 2000L));
+      // Then drain without new data — idle timeout has NOT elapsed since record2
+      harness.processWatermark(new Watermark(0));
+
+      Queue<Object> output = harness.getOutput();
+      assertThat(output)
+          .as("No WatermarkStatus.IDLE should appear when records arrive continuously")
+          .noneMatch(e -> e instanceof WatermarkStatus && ((WatermarkStatus) e).isIdle());
+    } finally {
+      harness.close();
+    }
+  }
+
+  @Test
+  void testTerminalWatermarkOnlyOnNormalFinish() throws Exception {
+    for (boolean finishBeforeClose : List.of(false, true)) {
+      OneInputStreamOperatorTestHarness<RowData, RowData> harness =
+          openWatermarkHarness(0, 0, finishBeforeClose);
+      try {
+        harness.processElement(new StreamRecord<>(GenericRowData.of(1, 1000L), 1000L));
+      } finally {
+        // The harness normally calls finish first. The close-only variant
+        // models teardown of a cancelled task.
+        harness.close();
+      }
+      assertThat(harness.getOutput())
+          .filteredOn(
+              e -> e instanceof Watermark && ((Watermark) e).getTimestamp() == Long.MAX_VALUE)
+          .hasSize(finishBeforeClose ? 1 : 0);
+    }
+  }
+
+  @Test
+  void testUpstreamWatermarksFollowNativeAssignerSemantics() throws Exception {
+    OneInputStreamOperatorTestHarness<RowData, RowData> harness = openWatermarkHarness(0, 0, true);
+    try {
+      harness.processWatermark(new Watermark(1000L));
+      harness.processWatermark(Watermark.MAX_WATERMARK);
+      harness.processWatermark(Watermark.MAX_WATERMARK);
+    } finally {
+      harness.close();
+    }
+    assertThat(harness.getOutput()).containsExactly(Watermark.MAX_WATERMARK);
+  }
+
+  private OneInputStreamOperatorTestHarness<RowData, RowData> openWatermarkHarness(
+      long idleTimeout, long watermarkInterval, boolean finishBeforeClose) throws Exception {
     List<String> fieldNames = Utils.getNamesFromRowType(inputFlinkRowType);
     RexNode tsRef = rexBuilder.makeInputRef(typeFactory.createSqlType(SqlTypeName.BIGINT), 1);
     TypedExpr watermarkExpr =
@@ -212,30 +268,20 @@ public class GlutenOneInputWatermarkAssignerIdleTest {
             Map.of(assignerNode.getId(), inputVeloxType),
             RowData.class,
             RowData.class,
-            "NoIdleTest");
+            "WatermarkTest") {
+          @Override
+          public void finish() throws Exception {
+            if (finishBeforeClose) {
+              super.finish();
+            }
+          }
+        };
 
     OneInputStreamOperatorTestHarness<RowData, RowData> harness =
         new OneInputStreamOperatorTestHarness<>(
             operator, typeInfo.createSerializer(new SerializerConfigImpl()));
     harness.setup(typeInfo.createSerializer(new SerializerConfigImpl()));
     harness.open();
-
-    try {
-      GenericRowData record1 = GenericRowData.of(1, 1000L);
-      GenericRowData record2 = GenericRowData.of(2, 2000L);
-
-      harness.processElement(new StreamRecord<>(record1, 1000L));
-      // Feed second record immediately (no idle gap) → addInput resets baseline
-      harness.processElement(new StreamRecord<>(record2, 2000L));
-      // Then drain without new data — idle timeout has NOT elapsed since record2
-      harness.processWatermark(new Watermark(0));
-
-      Queue<Object> output = harness.getOutput();
-      assertThat(output)
-          .as("No WatermarkStatus.IDLE should appear when records arrive continuously")
-          .noneMatch(e -> e instanceof WatermarkStatus && ((WatermarkStatus) e).isIdle());
-    } finally {
-      harness.close();
-    }
+    return harness;
   }
 }
