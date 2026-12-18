@@ -44,6 +44,8 @@ import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources._
 import org.apache.spark.sql.execution.datasources.FileFormatWriter._
+import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
+import org.apache.spark.sql.execution.datasources.velox.{VeloxCompatibleParquetWriteSupport, VeloxFormatWriterInjects}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.DataType
@@ -147,6 +149,20 @@ object GlutenDeltaFileFormatWriter extends Logging {
         dataColumns ++ partitionColumns
       } else dataColumns
 
+    // The Velox writer writes no Parquet footer when it gets no rows, so Spark's Parquet writer
+    // writes the file that carries the schema of an empty job, as in VeloxColumnarWriteFilesExec.
+    // It prepares the job first and the Delta settings go on top, as in Delta's own file format.
+    // That file follows the native files of the same write: it gets the nested field names the
+    // native writer writes, stores no Spark schema so that readers infer its schema as they do
+    // for the native files, and writes timestamps as INT64 microseconds.
+    val emptyFileWriterFactory =
+      new ParquetFileFormat().prepareWrite(
+        sparkSession,
+        job,
+        caseInsensitiveOptions,
+        VeloxFormatWriterInjects.nativeWriteSchema(outputDataColumns.toStructType)
+      )
+
     // Note: prepareWrite has side effect. It sets "job".
     val outputWriterFactory =
       fileFormat.prepareWrite(
@@ -180,6 +196,21 @@ object GlutenDeltaFileFormatWriter extends Logging {
         .get(DateTimeUtils.TIMEZONE_OPTION)
         .getOrElse(sparkSession.sessionState.conf.sessionLocalTimeZone),
       statsTrackers = maybeWrappedStatsTrackers
+    )
+    // The same job, written with Spark's Parquet writer.
+    val emptyFileDescription = new WriteJobDescription(
+      uuid = description.uuid,
+      serializableHadoopConf = description.serializableHadoopConf,
+      outputWriterFactory = emptyFileWriterFactory,
+      allColumns = description.allColumns,
+      dataColumns = description.dataColumns,
+      partitionColumns = description.partitionColumns,
+      bucketSpec = description.bucketSpec,
+      path = description.path,
+      customPartitionLocations = description.customPartitionLocations,
+      maxRecordsPerFile = description.maxRecordsPerFile,
+      timeZoneId = description.timeZoneId,
+      statsTrackers = description.statsTrackers
     )
 
     // We should first sort by dynamic partition columns, then bucket id, and finally sorting
@@ -238,6 +269,7 @@ object GlutenDeltaFileFormatWriter extends Logging {
         plan,
         job,
         description,
+        emptyFileDescription,
         committer,
         outputSpec,
         requiredOrdering,
@@ -255,6 +287,7 @@ object GlutenDeltaFileFormatWriter extends Logging {
                             plan: SparkPlan,
                             job: Job,
                             description: WriteJobDescription,
+                            emptyFileDescription: WriteJobDescription,
                             committer: FileCommitProtocol,
                             outputSpec: OutputSpec,
                             requiredOrdering: Seq[Expression],
@@ -327,6 +360,7 @@ object GlutenDeltaFileFormatWriter extends Logging {
         (taskContext: TaskContext, iter: Iterator[InternalRow]) => {
           executeTask(
             description = description,
+            emptyFileDescription = emptyFileDescription,
             jobTrackerID = jobTrackerID,
             sparkStageId = taskContext.stageId(),
             sparkPartitionId = taskContext.partitionId(),
@@ -463,9 +497,23 @@ object GlutenDeltaFileFormatWriter extends Logging {
     }
   }
 
+  /**
+   * Whether the task has rows. This runs the input plan, so its errors are wrapped as the write's
+   * would be.
+   */
+  private def hasRows(iterator: Iterator[InternalRow], description: WriteJobDescription): Boolean =
+    try {
+      iterator.hasNext
+    } catch {
+      case e: FetchFailedException => throw e
+      case t: Throwable =>
+        throw QueryExecutionErrors.taskFailedWhileWritingRowsError(description.path, t)
+    }
+
   /** Writes data out in a single Spark task. */
   private def executeTask(
                            description: WriteJobDescription,
+                           emptyFileDescription: WriteJobDescription,
                            jobTrackerID: String,
                            sparkStageId: Int,
                            sparkPartitionId: Int,
@@ -479,10 +527,21 @@ object GlutenDeltaFileFormatWriter extends Logging {
     val taskId = new TaskID(jobId, TaskType.MAP, sparkPartitionId)
     val taskAttemptId = new TaskAttemptID(taskId, sparkAttemptNumber)
 
+    // Velox writes no Parquet footer without rows, so the first partition writes that file with
+    // Spark's Parquet writer, on its own copy of the job conf.
+    val writesEmptyFile = sparkPartitionId == 0 && description.partitionColumns.isEmpty &&
+      description.bucketSpec.isEmpty && !hasRows(iterator, description)
+
     // Set up the attempt context required to use in the output committer.
     val taskAttemptContext: TaskAttemptContext = {
       // Set up the configuration object
-      val hadoopConf = description.serializableHadoopConf.value
+      val hadoopConf = if (writesEmptyFile) {
+        val conf = new Configuration(description.serializableHadoopConf.value)
+        VeloxCompatibleParquetWriteSupport.configure(conf)
+        conf
+      } else {
+        description.serializableHadoopConf.value
+      }
       hadoopConf.set("mapreduce.job.id", jobId.toString)
       hadoopConf.set("mapreduce.task.id", taskAttemptId.getTaskID.toString)
       hadoopConf.set("mapreduce.task.attempt.id", taskAttemptId.toString)
@@ -503,7 +562,8 @@ object GlutenDeltaFileFormatWriter extends Logging {
         // In case of empty job, leave first partition to save meta for file format like parquet.
         new EmptyDirectoryDataWriter(description, taskAttemptContext, committer)
       } else if (description.partitionColumns.isEmpty && description.bucketSpec.isEmpty) {
-        new SingleDirectoryDataWriter(description, taskAttemptContext, committer)
+        val writerDescription = if (writesEmptyFile) emptyFileDescription else description
+        new SingleDirectoryDataWriter(writerDescription, taskAttemptContext, committer)
       } else {
         concurrentOutputWriterSpec match {
           case Some(spec) =>
