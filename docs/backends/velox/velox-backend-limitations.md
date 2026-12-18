@@ -102,6 +102,18 @@ Gluten supports writes of HiveFileFormat when the output file type is of type `p
 
 Velox does NOT support NaN. So unexpected result can be obtained for a few cases, e.g., comparing a number with NaN.
 
+#### Signed zero literals
+
+Velox treats `0.0` and `-0.0` as the same value. When a projection has both a `0.0` and a `-0.0` literal of the same
+type, `FLOAT` or `DOUBLE`, Velox can use one of them for both, so a zero in the result can have the opposite sign from
+Spark. For example, when the query below runs in Velox, it returns `[-0.0, -0.0]` in each row, where Spark returns
+`[-0.0, 0.0]`.
+
+```sql
+SELECT id, array(CAST(id AS DOUBLE) * CAST('-0.0' AS DOUBLE), CAST(id AS DOUBLE) * CAST('0.0' AS DOUBLE)) AS v
+FROM range(0, 2)
+```
+
 #### Configuration
 
 Not all parquet configurations are honored by Gluten. Check docs/velox-parquet-write-configuration.md for details.
