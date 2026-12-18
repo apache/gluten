@@ -21,7 +21,7 @@ import org.apache.gluten.config.{GlutenConfig, HashShuffleWriterType, ReservedKe
 import org.apache.gluten.exception.{GlutenExceptionUtil, GlutenNotSupportException}
 import org.apache.gluten.execution._
 import org.apache.gluten.expression._
-import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxBloomFilterAggregate, VeloxCollectList, VeloxCollectSet}
+import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxBloomFilterAggregate, VeloxCollectList, VeloxCollectSet, VeloxHLLAdapter}
 import org.apache.gluten.extension.{BroadcastJoinContextInfo, BroadcastJoinContextTag}
 import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.extension.columnar.offload.OffloadJoin
@@ -51,10 +51,12 @@ import org.apache.spark.sql.catalyst.plans.physical._
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.AQEShuffleReadExec
 import org.apache.spark.sql.execution.datasources.FileFormat
+import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
+import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SortMergeJoinExec, SparkHashJoinUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
-import org.apache.spark.sql.execution.python.ArrowEvalPythonExec
+import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, ArrowEvalPythonUDTFShim, ColumnarArrowEvalPythonUDTFExec}
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.execution.utils.ExecUtil
 import org.apache.spark.sql.expression.{UDFExpression, UDFResolver, UserDefinedAggregateFunction}
@@ -64,6 +66,7 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
+import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.JoinRel
 import org.apache.commons.lang3.ClassUtils
@@ -376,6 +379,18 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     FilterExecTransformer(condition, child)
   }
 
+  override def isSupportedScanFilter(filter: Expression, scan: LeafExecNode): Boolean = {
+    // Spark keeps a residual for Parquet data filters. When pushdown is off, leave it there:
+    // a finite Parquet footer max need not include NaN, which Spark orders above finite values.
+    val parquetPushdownDisabled = !scan.conf.parquetFilterPushDown && (scan match {
+      case s: FileSourceScanExecTransformerBase =>
+        s.relation.fileFormat.isInstanceOf[ParquetFileFormat]
+      case s: BatchScanExecTransformerBase => s.scan.isInstanceOf[ParquetScan]
+      case _ => false
+    })
+    !parquetPushdownDisabled && super.isSupportedScanFilter(filter, scan)
+  }
+
   /** Generate HashAggregateExecTransformer. */
   override def genHashAggregateExecTransformer(
       requiredChildDistributionExpressions: Option[Seq[Expression]],
@@ -665,9 +680,18 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     }
 
     val conf = GlutenConfig.get
+    // Celeborn also auto-selects sort-based shuffle when the partitioning / output size crosses
+    // the same thresholds as the local columnar shuffle, so that wide / many-partition Celeborn
+    // jobs don't get stuck with the hash writer.
+    val preferSortShuffle = partitioning != SinglePartition &&
+      (partitioning.numPartitions >= GlutenConfig.get.columnarShuffleSortPartitionsThreshold ||
+        output.size >= GlutenConfig.get.columnarShuffleSortColumnsThreshold)
     // todo: remove isUseCelebornShuffleManager here
     if (conf.isUseCelebornShuffleManager) {
-      if (conf.celebornShuffleWriterType == ReservedKeys.GLUTEN_SORT_SHUFFLE_WRITER) {
+      if (
+        conf.celebornShuffleWriterType == ReservedKeys.GLUTEN_SORT_SHUFFLE_WRITER ||
+        preferSortShuffle
+      ) {
         if (conf.useCelebornRssSort) {
           RssSortShuffleWriterType
         } else if (partitioning != SinglePartition) {
@@ -680,11 +704,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         HashShuffleWriterType
       }
     } else {
-      if (
-        partitioning != SinglePartition &&
-        (partitioning.numPartitions >= GlutenConfig.get.columnarShuffleSortPartitionsThreshold ||
-          output.size >= GlutenConfig.get.columnarShuffleSortColumnsThreshold)
-      ) {
+      if (preferSortShuffle) {
         SortShuffleWriterType
       } else {
         HashShuffleWriterType
@@ -732,6 +752,12 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       child: SparkPlan,
       evalType: Int): SparkPlan = {
     ColumnarArrowEvalPythonExec(udfs, resultAttrs, child, evalType)
+  }
+
+  override def createColumnarArrowEvalPythonUDTFExec(plan: SparkPlan): SparkPlan = plan match {
+    case ArrowEvalPythonUDTFShim(udtf, requiredChildOutput, resultAttrs, child, evalType) =>
+      ColumnarArrowEvalPythonUDTFExec(udtf, requiredChildOutput, resultAttrs, child, evalType)
+    case other => other
   }
 
   /**
@@ -1416,10 +1442,43 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     }
   }
 
+  /**
+   * Spark replaces `right(str, len)` with
+   * `If(IsNull(str), null, If(len <= 0, "", Substring(str, -len, Int.MaxValue)))` before physical
+   * planning. Convert that shape to `If(IsNull(str), null, right(str, len))` so that Velox runs the
+   * Spark `right` function directly instead of `if` and `substring`.
+   */
+  private object SparkRightShape {
+    private def unwrapKnownNotNull(expression: Expression): Expression = expression match {
+      case KnownNotNull(child) => unwrapKnownNotNull(child)
+      case other => other
+    }
+
+    def unapply(expression: Expression): Option[(Expression, Expression, If)] = expression match {
+      case outer @ If(
+            IsNull(nullCheckedStr),
+            Literal(null, _),
+            If(
+              LessThanOrEqual(nonPositiveLen, Literal(0, IntegerType)),
+              Literal(empty: UTF8String, StringType),
+              Substring(substringStr, UnaryMinus(substringLen, _), Literal(Int.MaxValue, _))
+            )
+          )
+          if empty == UTF8String.EMPTY_UTF8 &&
+            unwrapKnownNotNull(nullCheckedStr).semanticEquals(
+              unwrapKnownNotNull(substringStr)) &&
+            nonPositiveLen.semanticEquals(substringLen) =>
+        Some((nullCheckedStr, nonPositiveLen, outer))
+      case _ => None
+    }
+  }
+
   /** Define backend specfic expression mappings. */
   override def extraExpressionMappings: Seq[Sig] = {
     Seq(
       Sig[HLLAdapter](ExpressionNames.APPROX_DISTINCT),
+      Sig[VeloxHLLAdapter](ExpressionNames.APPROX_DISTINCT),
+      Sig[HLLNormalizeFloatingPoint](ExpressionNames.CASE_WHEN),
       Sig[UDFExpression](ExpressionNames.UDF_PLACEHOLDER),
       Sig[UserDefinedAggregateFunction](ExpressionNames.UDAF_PLACEHOLDER),
       Sig[NaNvl](ExpressionNames.NANVL),
@@ -1443,6 +1502,46 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       expr: Expression,
       attributeSeq: Seq[Attribute]): Option[ExpressionTransformer] = {
     expr match {
+      case SparkRightShape(str, len, original) =>
+        // `substraitExprName` is the outer `if`. If any function in Spark's replacement or in the
+        // converted expression is blacklisted, keep Spark's replacement, which Gluten converts or
+        // falls back as usual.
+        val blacklist = GlutenConfig.get.expressionBlacklist
+        val usedFunctions =
+          Seq(
+            substraitExprName,
+            ExpressionNames.RIGHT,
+            ExpressionNames.IS_NULL,
+            ExpressionNames.NEGATIVE,
+            ExpressionNames.LESS_THAN_OR_EQUAL,
+            ExpressionNames.SUBSTRING,
+            ExpressionNames.LITERAL
+          )
+        val hasBlacklistedKnownNotNull =
+          blacklist.contains(ExpressionNames.KNOWN_NOT_NULL) &&
+            original.exists(_.isInstanceOf[KnownNotNull])
+        if (usedFunctions.exists(blacklist.contains) || hasBlacklistedKnownNotNull) {
+          None
+        } else {
+          val strTransformer =
+            ExpressionConverter.replaceWithExpressionTransformer(str, attributeSeq)
+          val lenTransformer =
+            ExpressionConverter.replaceWithExpressionTransformer(len, attributeSeq)
+          Some(
+            IfTransformer(
+              substraitExprName,
+              GenericExpressionTransformer(
+                ExpressionNames.IS_NULL,
+                Seq(strTransformer),
+                IsNull(str)),
+              LiteralTransformer(Literal.create(null, original.dataType)),
+              GenericExpressionTransformer(
+                ExpressionNames.RIGHT,
+                Seq(strTransformer, lenTransformer),
+                Right(str, len)),
+              original
+            ))
+        }
       case rc: RoundCeil if rc.child.dataType.isInstanceOf[DecimalType] =>
         Some(
           DecimalCeilFloorTransformer(
@@ -1457,6 +1556,10 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             ExpressionConverter.replaceWithExpressionTransformer(rf.child, attributeSeq),
             rf,
             rf.scale))
+      case n: HLLNormalizeFloatingPoint =>
+        // Spark rejects non-deterministic aggregate arguments, so Velox compiles the repeated
+        // child once.
+        Some(ExpressionConverter.replaceWithExpressionTransformer(n.asCaseWhen, attributeSeq))
       case _ => None
     }
   }

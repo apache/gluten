@@ -22,11 +22,13 @@ import org.apache.gluten.expression.VeloxDummyExpression
 import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.SubstraitContext
+import org.apache.gluten.utils.ArrowUtil
 
 import org.apache.spark.SparkConf
 import org.apache.spark.shuffle.GlutenShuffleUtils
 import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row}
 import org.apache.spark.sql.catalyst.expressions.Cast
+import org.apache.spark.sql.catalyst.plans.physical.{HashPartitioning, RangePartitioning}
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanExec, AdaptiveSparkPlanHelper, AQEShuffleReadExec, ColumnarAQEShuffleReadExec, ShuffleQueryStageExec}
@@ -36,6 +38,7 @@ import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.sql.utils.SparkArrowUtil
 
 import java.nio.file.{Files, Paths}
 import java.util.concurrent.TimeUnit
@@ -50,13 +53,13 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
 
   import testImplicits._
 
-  // GLUTEN-13179: Spark 4.2's FunctionRegistry rejects the 1-part FunctionIdentifier
+  // GLUTEN-13179: Spark 4.2+'s FunctionRegistry rejects the 1-part FunctionIdentifier
   // "velox_dummy_expression" registered in beforeAll (it must be fully qualified), which aborts
-  // the suite. Ignore every test on Spark 4.2 only; with no runnable tests ScalaTest also skips
+  // the suite. Ignore every test on Spark 4.2+ only; with no runnable tests ScalaTest also skips
   // beforeAll/afterAll. Other Spark versions run the suite unchanged.
   override def tags: Map[String, Set[String]] = {
     val inherited = super.tags
-    if (matchSparkVersion(Some("4.2"), Some("4.2"))) {
+    if (matchSparkVersion(Some("4.2"))) {
       inherited ++ testNames.map {
         name => name -> (inherited.getOrElse(name, Set.empty[String]) + "org.scalatest.Ignore")
       }.toMap
@@ -372,6 +375,41 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
       "select l_suppkey from lineitem " +
         "where l_orderkey < 3 order by l_partkey / 2 ") { _ => }
     checkLengthAndPlan(df, 7)
+  }
+
+  test("orderby complex type with nested nulls") {
+    withTempView("t") {
+      spark
+        .sql("""select * from values
+               |  (1, array(1), named_struct('x', 1)),
+               |  (2, array(cast(null as int)), named_struct('x', cast(null as int))),
+               |  (3, array(0), named_struct('x', 0)),
+               |  (4, null, null) as t(id, a, s)""".stripMargin)
+        .repartition(2)
+        .createOrReplaceTempView("t")
+      // Spark orders nested nulls as the smallest value regardless of NULLS FIRST/LAST, which only
+      // applies to top-level nulls. Velox applies the sort key's null order to nested values.
+      Seq("a", "s").foreach {
+        key =>
+          Seq("asc nulls last", "desc nulls first").foreach {
+            order =>
+              runQueryAndCompare(s"select id from t order by $key $order", noFallBack = false) {
+                df => assert(getExecutedPlan(df).exists(_.isInstanceOf[SortExec]))
+              }
+              runQueryAndCompare(
+                s"select id, rank() over (order by $key $order) from t",
+                noFallBack = false) {
+                df => assert(getExecutedPlan(df).exists(_.isInstanceOf[WindowExec]))
+              }
+          }
+          Seq("asc nulls first", "desc nulls last").foreach {
+            order =>
+              runQueryAndCompare(s"select id from t order by $key $order") {
+                checkGlutenPlan[SortExecTransformer]
+              }
+          }
+      }
+    }
   }
 
   test("window expression") {
@@ -1566,6 +1604,60 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     }
   }
 
+  Seq("FLOAT", "DOUBLE").foreach {
+    dataType =>
+      testWithMaxSparkVersion(s"array_distinct preserves signed zeros in $dataType arrays", "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          runAndCompare(
+            s"""|SELECT id,
+                |  size(array_distinct(array(-CAST(id AS $dataType), CAST(id AS $dataType))))
+                |FROM range(0, 2)
+                |""".stripMargin)
+        }
+      }
+
+      testWithMaxSparkVersion(
+        s"array_union, array_intersect and array_except preserve signed zeros in $dataType arrays",
+        "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // One query per function, since a fallback of one would also cover the others.
+          Seq(
+            "array_union(array(-x), array(x))",
+            "array_intersect(array(-x, 5), array(x, 5))",
+            "array_except(array(-x, 5), array(x))").foreach {
+            setOp =>
+              runAndCompare(
+                s"""|SELECT id, size($setOp)
+                    |FROM (SELECT id, CAST(id AS $dataType) AS x FROM range(0, 2))
+                    |""".stripMargin)
+          }
+        }
+      }
+
+      testWithMaxSparkVersion(s"array set operations fall back for nested $dataType", "4.1") {
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // Spark 4.0.5+ and 4.1.4+ also return 0.0 for nested values (SPARK-59602). CI runs
+          // earlier patch releases, so check the fallback instead of the result.
+          Seq("array(%s)", "named_struct('a', %s)").foreach {
+            nested =>
+              Seq(
+                "array_distinct(array(n, p))",
+                "array_union(array(n), array(p))",
+                "array_intersect(array(n, f), array(p, f))",
+                "array_except(array(n, f), array(p))").foreach {
+                setOp =>
+                  runQueryAndCompare(
+                    s"""|SELECT id, $setOp
+                        |FROM (SELECT id, ${nested.format("-x")} AS n, ${nested.format("x")} AS p,
+                        |  ${nested.format("5")} AS f
+                        |  FROM (SELECT id, CAST(id AS $dataType) AS x FROM range(0, 2)))
+                        |""".stripMargin)(checkSparkPlan[ProjectExec])
+              }
+          }
+        }
+      }
+  }
+
   test("array_sort") {
     withTable("t") {
       sql("create table t (a array<string>) using parquet")
@@ -2644,6 +2736,113 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
           assert(metrics("numOutputBatches").value == expectedNumBatches)
         }
       })
+  }
+
+  test("RowToVeloxColumnar nextBufferSize") {
+    // Geometric 2x growth: (offset + sizeInBytes) * 2 rather than offset + sizeInBytes * 2.
+    assert(RowToVeloxColumnarExec.nextBufferSize(1024L, 256, 10000L) == 2560L)
+
+    // Capped at columnBatchBytes when doubling exceeds the batch byte limit.
+    val limit32MiB = 32L << 20
+    assert(RowToVeloxColumnarExec.nextBufferSize(16L << 20, 4 << 20, limit32MiB) == limit32MiB)
+
+    // When the incoming row pushes the batch past columnBatchBytes, allocate exact required size.
+    assert(
+      RowToVeloxColumnarExec.nextBufferSize(16L << 20, 20 << 20, limit32MiB) ==
+        (36L << 20))
+
+    // Guard against Int overflow when sizeInBytes > Int.MaxValue / 2: widening via offset: Long
+    // keeps the doubled size positive instead of overflowing Int multiplication.
+    val largeRowBytes = (Int.MaxValue / 2) + 1
+    assert(
+      RowToVeloxColumnarExec.nextBufferSize(16L, largeRowBytes, 4L << 30) ==
+        (16L + largeRowBytes) * 2L)
+  }
+
+  test("range shuffle of TimestampNTZ produced by RowToVeloxColumnar") {
+    // The Velox plan declares TimestampNTZ as TIMESTAMP_UTC. Batches converted from rows must use
+    // the same type, otherwise passed-through R2C batches and batches the shuffle-input resizer
+    // rebuilt from the declared type reach the shuffle writer with different row types.
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "false",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      SQLConf.SHUFFLE_PARTITIONS.key -> "4",
+      GlutenConfig.COLUMNAR_RANGE_ENABLED.key -> "false",
+      GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "4096",
+      VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "true",
+      VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT_OUTPUT_MIN_SIZE.key -> "1024"
+    ) {
+      val start = java.time.LocalDateTime.of(2024, 1, 1, 0, 0)
+      // A Scala UDF falls back, so its TimestampNTZ output enters native through
+      // RowToVeloxColumnar. asNondeterministic() keeps CollapseProject from merging it into the
+      // native Project above it.
+      val toNtz = udf((i: Long) => start.plusSeconds(i)).asNondeterministic()
+      // Each partition holds 9000 rows, converted into batches of 4096, 4096 and 808 rows. The
+      // resizer passes the full batches through and rebuilds the short tail batch.
+      val df = spark
+        .range(0, 18000, 1, 2)
+        .select(col("id"), toNtz(col("id")).as("ts"))
+        .select(col("ts"), (col("id") * 2).as("k"))
+        .orderBy(col("k"))
+
+      val rows = df.collect()
+      assert(rows.length == 18000)
+      rows.zipWithIndex.foreach {
+        case (row, i) =>
+          assert(row.getLong(1) == i * 2L)
+          assert(row.get(0) == start.plusSeconds(i))
+      }
+      val plan = df.queryExecution.executedPlan
+      val exchange = plan.collectFirst {
+        case e: ColumnarShuffleExchangeExec
+            if e.outputPartitioning.isInstanceOf[RangePartitioning] =>
+          e
+      }.getOrElse(fail(s"Expected a columnar range shuffle:\n$plan"))
+      exchange.child match {
+        case VeloxResizeBatchesExec(WholeStageTransformer(project: ProjectExecTransformer, _), _) =>
+          assert(project.exists(_.isInstanceOf[RowToVeloxColumnarExec]), plan.treeString)
+        case _ =>
+          fail(s"Expected the range shuffle to resize the native project's batches:\n$plan")
+      }
+    }
+  }
+
+  test("shuffle read preserves TimestampNTZ map keys and values") {
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "false",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false"
+    ) {
+      val key = java.time.LocalDateTime.of(2024, 1, 1, 0, 0)
+      val schema = new StructType()
+        .add("id", LongType)
+        .add("m", MapType(TimestampNTZType, TimestampNTZType))
+      val input = Seq(Row(1L, Map(key -> key.plusSeconds(1))), Row(2L, Map(key -> null)))
+      val df = spark
+        .createDataFrame(spark.sparkContext.parallelize(input, 2), schema)
+        .repartition(2, col("id"))
+      val plan = df.queryExecution.executedPlan
+      val exchange = plan.collectFirst {
+        case e: ColumnarShuffleExchangeExec
+            if e.outputPartitioning.isInstanceOf[HashPartitioning] =>
+          e
+      }.getOrElse(fail(s"Expected a columnar hash shuffle:\n$plan"))
+
+      val batches = LoadArrowDataExec(exchange).executeColumnar().map {
+        batch =>
+          val fields = ArrowUtil.toSchema(batch).getFields.get(1).getChildren.get(0).getChildren
+          val metadataKey = SparkArrowUtil.VeloxTimestampTypeMetadataKey
+          val keyTag = fields.get(0).getMetadata.get(metadataKey)
+          val valueTag = fields.get(1).getMetadata.get(metadataKey)
+          (batch.numRows(), Option(keyTag), Option(valueTag))
+      }.collect()
+      assert(batches.map(_._1).sum == input.size)
+      val utc = Some(SparkArrowUtil.VeloxTimestampUtcMetadataValue)
+      batches.foreach {
+        case (_, keyTag, valueTag) =>
+          assert((keyTag, valueTag) == (utc, utc), "Expected TimestampNTZ tags on both map fields")
+      }
+      checkAnswer(df, input)
+    }
   }
 
   testWithMinSparkVersion("Left single join should not result into exception", "4.0") {

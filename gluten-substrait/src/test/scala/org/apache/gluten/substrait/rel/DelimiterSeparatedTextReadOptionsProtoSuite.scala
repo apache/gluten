@@ -155,6 +155,29 @@ class DelimiterSeparatedTextReadOptionsProtoSuite extends AnyFunSuite {
     assert(opts.getMaxLineSize === 0L, "Gluten must leave max_line_size unset")
   }
 
+  test("LocalFilesNode normalizes mapped-null quote and escape without changing other values") {
+    val cases = Seq(
+      (None, None, "", ""),
+      (Some(null), None, "\"", ""),
+      (None, Some(null), "", "\\"),
+      (Some(null), Some(null), "\"", "\\"),
+      (Some(null), Some("!"), "\"", "!"),
+      (Some("'"), Some(null), "'", "\\"),
+      (Some(""), Some(""), "", ""),
+      (Some("'"), Some("!"), "'", "!")
+    )
+
+    cases.foreach {
+      case (quote, escape, expectedQuote, expectedEscape) =>
+        val properties = new java.util.HashMap[String, String]()
+        quote.foreach(properties.put("quote", _))
+        escape.foreach(properties.put("escape", _))
+        val opts = producedTextOptions(properties)
+        assert(opts.getQuote === expectedQuote)
+        assert(opts.getEscape === expectedEscape)
+    }
+  }
+
   test("LocalFilesNode leaves value_treated_as_null unset when no nullValue was supplied") {
     val opts = producedTextOptions(new java.util.HashMap[String, String]())
     // Setting the field -- even to "" -- means "this value is NULL and the file is entirely
