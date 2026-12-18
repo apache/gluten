@@ -18,7 +18,7 @@ package org.apache.spark.sql.execution.utils
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.columnarbatch.{ColumnarBatches, VeloxColumnarBatches}
-import org.apache.gluten.config.ShuffleWriterType
+import org.apache.gluten.config.{HashShuffleWriterType, ShuffleWriterType}
 import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.iterator.Iterators
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
@@ -224,15 +224,17 @@ object ExecUtil {
         metrics = metrics,
         shuffleWriterType = shuffleWriterType,
         // Only the local columnar shuffle writer computes the row-based checksum, and its hash
-        // writer does not for a single partition. The checksum of an array or a map can change
-        // between two runs of the same task: it covers the bytes under NULL elements.
+        // writer does not for a single partition. The hash writer hashes row values; the sort
+        // writer hashes row bytes, and for an array or a map those cover the bytes under NULL
+        // elements, which can change between two runs of the same task.
         rowBasedChecksumSupported =
           SparkEnv.get.shuffleManager.isInstanceOf[ColumnarShuffleManager] &&
             newPartitioning != SinglePartition &&
-            !outputAttributes.exists(_.dataType.existsRecursively {
-              case _: ArrayType | _: MapType => true
-              case _ => false
-            })
+            (shuffleWriterType == HashShuffleWriterType ||
+              !outputAttributes.exists(_.dataType.existsRecursively {
+                case _: ArrayType | _: MapType => true
+                case _ => false
+              }))
       )
 
     dependency

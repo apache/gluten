@@ -163,8 +163,9 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
   testWithMinSparkVersion(
     "a map stage retry over NULL elements of arrays and maps returns all rows",
     "4.1") {
-    // The native writer hashes the bytes under NULL elements of fixed-width arrays and maps, and
-    // those bytes can differ between two runs of the same map task.
+    // The values under NULL elements of arrays and maps are not part of the row and can differ
+    // between two runs of the same map task. The hash writer does not hash them; with the sort
+    // writer, such schemas get no full-retry flag.
     val nullEveryThird = when(col("id") % 3 === 0, lit(null)).otherwise(col("id"))
     Seq(
       array(nullEveryThird),
@@ -197,10 +198,97 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
+  testWithMinSparkVersion(
+    "hash shuffle: a changed array element or map value after a map stage retry rolls back",
+    "4.2") {
+    Seq(
+      array(tagWithStageAttempt(col("id"))),
+      map(lit(1), tagWithStageAttempt(col("id")))
+    ).foreach {
+      column =>
+        val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
+        withSQLConf(thresholdKey -> Int.MaxValue.toString, fullRetryKey -> "true") {
+          val result =
+            collectAcrossMapStageRetry(HashShuffleWriterType, col("id").as("v"), column.as("a"))
+          result match {
+            case Success(values) =>
+              fail(s"shuffle of $column: the job returned ${values.size} rows")
+            case Failure(e) =>
+              assert(e.getMessage.contains("cannot rollback the ResultStage"), e.getMessage)
+          }
+        }
+    }
+  }
+
+  testWithMinSparkVersion(
+    "a map stage retry with unchanged output returns all rows",
+    "4.2") {
+    // A rerun of a deterministic map task reports the same checksums, so the full retry finds no
+    // mismatch and keeps the rows of the result tasks that already finished.
+    val nullEveryThird = when(col("id") % 3 === 0, lit(null)).otherwise(col("id"))
+    writerTypes.foreach {
+      case (writerType, sortPartitionsThreshold) =>
+        val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
+        // Counts map rows computed by a retried map stage; the output does not depend on it.
+        val retriedRows = spark.sparkContext.longAccumulator
+        val countRetried = udf {
+          (id: Long) =>
+            if (TaskContext.get().stageAttemptNumber() > 0) {
+              retriedRows.add(1)
+            }
+            id
+        }
+        // Arrays and maps only with the hash writer: with the sort writer they get no full-retry
+        // flag.
+        val arraysAndMaps =
+          if (writerType == HashShuffleWriterType) {
+            Seq(array(nullEveryThird, col("id")).as("a"), map(lit(1), nullEveryThird).as("m"))
+          } else {
+            Seq.empty
+          }
+        withSQLConf(thresholdKey -> sortPartitionsThreshold, fullRetryKey -> "true") {
+          val values = collectAcrossMapStageRetry(
+            writerType,
+            Seq(
+              countRetried(col("id")).as("v"),
+              nullEveryThird.cast("string").as("s"),
+              (nullEveryThird * 0.5).as("d"),
+              struct(nullEveryThird.as("x")).as("t")) ++ arraysAndMaps: _*
+          ).get
+          assert(values.sorted == (0L until 1000L), s"${writerType.name} shuffle")
+          assert(retriedRows.value > 0, s"${writerType.name} shuffle: the map stage did not rerun")
+        }
+    }
+  }
+
   testWithMinSparkVersion("the shuffle dependency follows the full-retry setting", "4.2") {
     def hashShuffle: Dataset[_] = spark.range(100).repartition(5, col("id"))
     withSQLConf(fullRetryKey -> "true") {
       assert(dependencyFlag("checksumMismatchFullRetryEnabled", hashShuffle))
+      // The hash writer hashes row values. The sort writer hashes row bytes, which for arrays and
+      // maps include the bytes under NULL elements.
+      val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
+      Seq(
+        array(col("id")),
+        map(lit(1), col("id")),
+        struct(array(col("id")).as("a"))
+      ).foreach {
+        column =>
+          def fullRetryFlag(writerType: ShuffleWriterType): Boolean = {
+            val exchange = onlyColumnarExchange(
+              spark.range(100).select(col("id"), column.as("c")).repartition(5, col("id")))
+            assert(exchange.shuffleWriterType == writerType)
+            ShuffleChecksumTestUtil.dependencyFlag(
+              exchange.columnarShuffleDependency,
+              "checksumMismatchFullRetryEnabled")
+          }
+          withSQLConf(thresholdKey -> Int.MaxValue.toString) {
+            assert(fullRetryFlag(HashShuffleWriterType), s"$column")
+          }
+          withSQLConf(thresholdKey -> "1") {
+            assert(!fullRetryFlag(SortShuffleWriterType), s"$column")
+          }
+      }
       // The hash shuffle writer computes no row-based checksum for a single partition, so a
       // mismatch could never be seen there.
       val singlePartition = spark.range(0, 100, 1, 4).agg(sum("id"))
