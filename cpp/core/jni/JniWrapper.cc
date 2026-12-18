@@ -1075,6 +1075,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_ShuffleReaderJniWrappe
     jstring compressionType,
     jstring compressionBackend,
     jint batchSize,
+    jlong preferredBatchBytes,
     jlong readerBufferSize,
     jlong deserializerBufferSize,
     jboolean enableHashShuffleReaderStreamMerge,
@@ -1091,6 +1092,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_ShuffleReaderJniWrappe
     options->codecBackend = getCodecBackend(env, compressionBackend);
   }
   options->batchSize = batchSize;
+  options->preferredBatchBytes = preferredBatchBytes;
   options->readerBufferSize = readerBufferSize;
   options->deserializerBufferSize = deserializerBufferSize;
   options->enableHashShuffleReaderStreamMerge = enableHashShuffleReaderStreamMerge;

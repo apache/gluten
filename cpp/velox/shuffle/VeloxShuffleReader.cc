@@ -495,12 +495,14 @@ VeloxHashShuffleReaderDeserializer::VeloxHashShuffleReaderDeserializer(
     bool hasComplexType,
     bool enableStreamMerge,
     int64_t& deserializeTime,
-    int64_t& decompressTime)
+    int64_t& decompressTime,
+    int64_t preferredBatchBytes)
     : streamReader_(streamReader),
       schema_(schema),
       codec_(codec),
       rowType_(rowType),
       batchSize_(validateHashShuffleReaderBatchSize(batchSize)),
+      preferredBatchBytes_(preferredBatchBytes),
       readerBufferSize_(readerBufferSize),
       memoryManager_(memoryManager),
       isValidityBuffer_(std::move(isValidityBuffer)),
@@ -592,6 +594,15 @@ void VeloxHashShuffleReaderDeserializer::loadNextStream() {
 }
 
 std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
+  if (merged_) {
+    const bool reachedRowLimit = merged_->numRows() >= batchSize_;
+    const bool reachedByteLimit = preferredBatchBytes_ >= 0 && merged_->rawSize() >= preferredBatchBytes_;
+    if (reachedRowLimit || reachedByteLimit) {
+      return makeColumnarBatch(
+          rowType_, std::move(merged_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
+    }
+  }
+
   while (true) {
     if (in_ == nullptr) {
       if (merged_) {
@@ -634,9 +645,10 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
         deserializeTime_);
   }
 
-  std::vector<std::shared_ptr<arrow::Buffer>> arrowBuffers{};
-  uint32_t numRows = 0;
-  while (!merged_ || merged_->numRows() < batchSize_) {
+  std::unique_ptr<InMemoryPayload> pending{nullptr};
+  int64_t mergedBytes = merged_ ? merged_->rawSize() : 0;
+  while (!merged_ ||
+         (merged_->numRows() < batchSize_ && (preferredBatchBytes_ < 0 || mergedBytes < preferredBatchBytes_))) {
     if (in_ == nullptr) {
       if (merged_) {
         break;
@@ -655,8 +667,9 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
       break;
     }
 
+    uint32_t numRows = 0;
     GLUTEN_ASSIGN_OR_THROW(
-        arrowBuffers,
+        auto arrowBuffers,
         BlockPayload::deserialize(
             in_.get(), codec_, memoryManager_->defaultArrowMemoryPool(), numRows, deserializeTime_, decompressTime_));
 
@@ -664,20 +677,22 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
 
     if (!merged_) {
       merged_ = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
-      arrowBuffers.clear();
+      mergedBytes = merged_->rawSize();
       continue;
     }
 
     auto mergedRows = merged_->numRows() + numRows;
-    if (mergedRows > batchSize_) {
+    auto append = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
+    auto appendBytes = append->rawSize();
+    if (mergedRows > batchSize_ || (preferredBatchBytes_ >= 0 && mergedBytes + appendBytes > preferredBatchBytes_)) {
+      pending = std::move(append);
       break;
     }
 
-    auto append = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
     GLUTEN_ASSIGN_OR_THROW(
         merged_,
         InMemoryPayload::merge(std::move(merged_), std::move(append), memoryManager_->defaultArrowMemoryPool()));
-    arrowBuffers.clear();
+    mergedBytes = merged_->rawSize();
   }
 
   if (!merged_) {
@@ -687,8 +702,8 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
   auto columnarBatch =
       makeColumnarBatch(rowType_, std::move(merged_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
 
-  if (!arrowBuffers.empty()) {
-    merged_ = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
+  if (pending) {
+    merged_ = std::move(pending);
   }
 
   return columnarBatch;
@@ -1249,7 +1264,8 @@ void VeloxShuffleReader::createDeserializer(
             hasComplexType_,
             options_->enableHashShuffleReaderStreamMerge,
             deserializeTime_,
-            decompressTime_);
+            decompressTime_,
+            options_->preferredBatchBytes);
       }
     } break;
     case ShuffleWriterType::kSortShuffle:
