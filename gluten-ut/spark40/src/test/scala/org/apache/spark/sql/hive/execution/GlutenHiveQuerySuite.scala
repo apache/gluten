@@ -16,34 +16,11 @@
  */
 package org.apache.spark.sql.hive.execution
 
-import org.apache.spark.SparkFiles
 import org.apache.spark.sql.GlutenTestSetWithSystemPropertyTrait
 import org.apache.spark.tags.SlowHiveTest
 
-import java.io.File
-
 @SlowHiveTest
-class GlutenHiveQuerySuite
-  extends HiveQuerySuite
-  with GlutenTestSetWithSystemPropertyTrait
-  with GlutenHiveComparisonTestSupport {
-
+class GlutenHiveQuerySuite extends HiveQuerySuite with GlutenTestSetWithSystemPropertyTrait {
   override def testNameBlackList: Seq[String] = Seq(
-    "ADD FILE command",
-    "SPARK-33084: Add jar support Ivy URI in SQL"
-  )
-
-  testGluten("ADD FILE command") {
-    val testFile = hiveResourcePath("data/files/v1.txt").toFile.toURI
-    sql(s"ADD FILE $testFile")
-
-    val checkAddFileRDD = sparkContext.parallelize(1 to 2, 1).mapPartitions {
-      _ => Iterator.single(new File(SparkFiles.get("v1.txt")).canRead)
-    }
-
-    assert(checkAddFileRDD.first())
-    assert(sql("list files").filter(_.getString(0).contains("data/files/v1.txt")).count() > 0)
-    assert(sql("list file").filter(_.getString(0).contains("data/files/v1.txt")).count() > 0)
-    assert(sql(s"list file $testFile").count() == 1)
-  }
+    "SPARK-33084: Add jar support Ivy URI in SQL")
 }

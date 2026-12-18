@@ -16,18 +16,17 @@
  */
 package org.apache.spark.sql.hive.execution
 
-import org.apache.spark.SparkFunSuite
+import java.io.File
+import java.nio.file.Paths
 
-import java.nio.file.Path
-
-/** Shared helpers for resolving workspace-backed Hive test resources. */
-trait GlutenHiveResourcePathSupport {
-  this: SparkFunSuite =>
-
-  protected lazy val hiveTestResourceDir: Path =
-    getWorkspaceFilePath("sql", "hive", "src", "test", "resources")
-
-  final protected def hiveResourcePath(relativePath: String): Path = {
-    GlutenTestHiveTables.hiveResourcePath(hiveTestResourceDir, relativePath)
+private[execution] object GlutenHiveGoldenFiles {
+  // Spark 3.x initializes its answer cache relative to the working directory. Resolve it
+  // from the Spark workspace before the suite constructor checks the directory.
+  def directory: File = {
+    val sparkHome = sys.props
+      .get("spark.test.home")
+      .orElse(sys.env.get("SPARK_HOME"))
+      .getOrElse(throw new IllegalStateException("spark.test.home or SPARK_HOME is not set."))
+    Paths.get(sparkHome, "sql", "hive", "src", "test", "resources", "golden").toFile
   }
 }
