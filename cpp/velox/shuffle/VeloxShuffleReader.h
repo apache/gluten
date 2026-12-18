@@ -64,7 +64,8 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
       bool hasComplexType,
       bool enableStreamMerge,
       int64_t& deserializeTime,
-      int64_t& decompressTime);
+      int64_t& decompressTime,
+      int64_t preferredBatchBytes = -1);
 
   ~VeloxHashShuffleReaderDeserializer() override;
 
@@ -84,6 +85,7 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
   std::shared_ptr<arrow::util::Codec> codec_;
   facebook::velox::RowTypePtr rowType_;
   uint32_t batchSize_;
+  int64_t preferredBatchBytes_;
   int64_t readerBufferSize_;
   VeloxMemoryManager* memoryManager_;
   std::vector<bool> isValidityBuffer_;
@@ -95,7 +97,7 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
 
   std::shared_ptr<arrow::io::InputStream> in_{nullptr};
 
-  std::unique_ptr<InMemoryPayload> merged_{nullptr};
+  std::unique_ptr<InMemoryPayload> pending_{nullptr};
   bool reachedEos_{false};
   bool blockTypeResolved_{false};
 
@@ -167,7 +169,8 @@ class VeloxRssSortShuffleReaderDeserializer : public ShuffleReaderDeserializer {
       const facebook::velox::RowTypePtr& rowType,
       int32_t batchSize,
       facebook::velox::common::CompressionKind veloxCompressionType,
-      int64_t& deserializeTime);
+      int64_t& deserializeTime,
+      int64_t preferredBatchBytes = -1);
 
   ~VeloxRssSortShuffleReaderDeserializer() override;
 
@@ -187,12 +190,14 @@ class VeloxRssSortShuffleReaderDeserializer : public ShuffleReaderDeserializer {
   facebook::velox::RowTypePtr rowType_;
   std::vector<facebook::velox::RowVectorPtr> batches_;
   int32_t batchSize_;
+  int64_t preferredBatchBytes_;
   facebook::velox::common::CompressionKind veloxCompressionType_;
   facebook::velox::VectorSerde* const serde_;
   facebook::velox::serializer::presto::PrestoVectorSerde::PrestoOptions serdeOptions_;
   int64_t& deserializeTime_;
   std::shared_ptr<RssSortShuffleReaderInputStream> in_{nullptr};
   std::shared_ptr<arrow::io::InputStream> arrowIn_{nullptr};
+  facebook::velox::RowVectorPtr pendingRowVector_{nullptr};
 
   bool reachedEos_{false};
 };

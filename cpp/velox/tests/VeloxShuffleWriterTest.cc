@@ -555,11 +555,15 @@ class VeloxShuffleReaderStreamMergeTest : public ::testing::Test, public VeloxSh
       const RowTypePtr& rowType,
       int32_t batchSize,
       std::vector<std::shared_ptr<arrow::io::InputStream>> streams,
-      std::optional<bool> enableStreamMerge = std::nullopt) {
+      std::optional<bool> enableStreamMerge = std::nullopt,
+      std::optional<int64_t> preferredBatchBytes = std::nullopt) {
     const auto schema = toArrowSchema(rowType, getDefaultMemoryManager()->getLeafMemoryPool().get());
     const auto options = std::make_shared<ShuffleReaderOptions>();
     options->compressionType = arrow::Compression::UNCOMPRESSED;
     options->batchSize = batchSize;
+    if (preferredBatchBytes.has_value()) {
+      options->preferredBatchBytes = preferredBatchBytes.value();
+    }
     options->readerBufferSize = kDefaultReadBufferSize;
     options->deserializerBufferSize = kDefaultDeserializerBufferSize;
     options->shuffleWriterType = ShuffleWriterType::kHashShuffle;
@@ -617,6 +621,26 @@ TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderMergesWithinStream) {
   ASSERT_EQ(output[1]->size(), inputs[3]->size());
   facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[0], inputs[1], inputs[2]}), output[0]);
   facebook::velox::test::assertEqualVectors(inputs[3], output[1]);
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderRespectsPreferredBatchBytes) {
+  constexpr int32_t kBatchSize = 4096;
+  const std::string payload512(512, 'x');
+  const StringView sv512(payload512.data(), payload512.size());
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({sv512, sv512})})};
+
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+  // Each input payload is slightly above 1 KiB. With a 2.5 KiB byte budget,
+  // at most two payloads should be merged per output batch despite kBatchSize = 4096.
+  auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 2500);
+
+  ASSERT_EQ(output.size(), 2);
+  facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[0], inputs[1]}), output[0]);
+  facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[2], inputs[3]}), output[1]);
 }
 
 TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderDoesNotMergeByDefault) {
