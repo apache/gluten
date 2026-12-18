@@ -206,6 +206,32 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
     }
   }
 
+  test("native writes group correlated partition keys whose combined value IDs overflow") {
+    withTempDir {
+      dir =>
+        val path = dir.getCanonicalPath
+        // The first 11 columns alone have 64^11 possible combinations. Only the final key
+        // distinguishes k = 0 from k = 64 (zero vs null). Each tuple occurs twice.
+        val keys = (0 until 11).map(i => s"int(k % 64 + $i) AS p$i") :+
+          "int(nullif(k, 64)) AS p11"
+        val data = spark
+          .range(0, 130, 1, 1)
+          .selectExpr("id", "id % 65 AS k")
+          .selectExpr(("id" +: keys): _*)
+        data.write
+          .format("delta")
+          .partitionBy(data.columns.tail.toSeq: _*)
+          .option("delta.writePartitionColumnsToParquet", "false")
+          .mode("append")
+          .save(path)
+
+        assertWrittenBy(path, velox = true, Seq("id"))
+        val result = spark.read.format("delta").load(path)
+        assert(result.inputFiles.length == 65)
+        assert(result.orderBy("id").collect().toSeq == data.collect().toSeq)
+    }
+  }
+
   // Small batches cross partition boundaries; a large batch requires splitting a single stripe.
   for (
     (batchSize, limit, collectStats) <- Seq((4, 4, false), (16, 4, true), (4, 0, true));
