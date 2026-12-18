@@ -90,6 +90,15 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("Fallback Parquet V2 to V1")
   enableSuite[GlutenGeneratedColumnWriteSuite]
   enableSuite[GlutenKeyGroupedPartitioningSuite]
+    // Rewritten to check ColumnarUnionExec.
+    .exclude("SPARK-59121: a union does not merge an already reduced partitioning")
+    .exclude(
+      "SPARK-59187: a union of a key that repeats across children under two namings joins right")
+    .exclude("SPARK-57881: storage-partitioned join over union: compatible expressions, disjoint child partition keys")
+    .exclude("SPARK-57881: storage-partitioned join over union: compatible expressions, union keys are a strict subset of the other leg")
+    .exclude("SPARK-57881: storage-partitioned join over union: bucket transform partitioning")
+    .exclude(
+      "SPARK-57881: storage-partitioned join over union: a union leg is entirely runtime-pruned")
     .exclude(
       "SPARK-60044: a planned k-way merge keeps its ordering after a later config change"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
@@ -143,9 +152,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-59121: two sides reduced together are not reduced a second time"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
-      "SPARK-59121: a union does not merge an already reduced partitioning"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-59887: a side shuffled onto a transform of an expression is not paired as it is (p.b + 1)"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -180,9 +186,6 @@ class VeloxTestSettings extends BackendTestSettings {
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-55848: Window dedup after SPJ with partial clustering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59187: a union of a key that repeats across children under two namings joins right"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-59187: a shuffled side keeps its own struct field names over shared empty keys"
@@ -229,21 +232,6 @@ class VeloxTestSettings extends BackendTestSettings {
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-58968: no GroupPartitionsExec when a join collection member needs none"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: compatible expressions, disjoint child partition keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: compatible expressions, union keys are a strict subset of the other leg"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: compatible expressions, the other leg is a strict subset of the union keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: bucket transform partitioning"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: a union leg is entirely runtime-pruned"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-58974: the collapse skew guard applies regardless of requireAllClusterKeys"
