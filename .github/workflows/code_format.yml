@@ -35,9 +35,15 @@ jobs:
     steps:
       - name: Install tools
         run: |
-          apt update -y
-          apt install git python3-pip -y
-          apt install --no-install-recommends -y clang-format-15
+          # Retry with a fresh index: Ubuntu mirrors can be mid-sync or serve
+          # a stale index that points at superseded packages.
+          for i in 1 2 3; do
+            apt-get update -y -o Acquire::Retries=3 &&
+              apt-get install --no-install-recommends -y -o Acquire::Retries=3 \
+                ca-certificates git python3-pip clang-format-15 && break
+            [ "$i" -lt 3 ] || exit 1
+            sleep 15
+          done
           pip3 install --break-system-packages cmake_format black pyyaml regex
           update-alternatives --install /usr/bin/clang-format clang-format "$(command -v clang-format-15)" 15
       - uses: actions/checkout@v7
