@@ -410,6 +410,9 @@ std::unordered_map<std::string, std::string> getQueryContextConf(
     configs[SparkQueryConfig::qualify(SparkQueryConfig::kLegacyStatisticalAggregate)] =
         std::to_string(conf->get<bool>(kSparkLegacyStatisticalAggregate, false));
 
+    configs[SparkQueryConfig::qualify(SparkQueryConfig::kLegacyCodingErrorAction)] =
+        std::to_string(conf->get<bool>(kSparkLegacyCodingErrorAction, false));
+
     configs[SparkQueryConfig::qualify(SparkQueryConfig::kJsonIgnoreNullFields)] =
         std::to_string(conf->get<bool>(kSparkJsonIgnoreNullFields, true));
 

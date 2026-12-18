@@ -53,6 +53,21 @@ TEST(QueryConfigTest, sessionSemantics) {
   EXPECT_EQ(configs.at(core::QueryConfig::kExprDedupNonDeterministic), "false");
 }
 
+TEST(QueryConfigTest, codingErrorAction) {
+  const auto key = SparkQueryConfig::qualify(SparkQueryConfig::kLegacyCodingErrorAction);
+  const config::ConfigBase defaults(std::unordered_map<std::string, std::string>{{kSessionTimezone, "UTC"}});
+  EXPECT_EQ(getQueryContextConf(&defaults, 0).at(key), "0");
+
+  for (const bool replacement : {false, true}) {
+    SCOPED_TRACE(replacement);
+    const config::ConfigBase conf({
+        {kSessionTimezone, "UTC"},
+        {kSparkLegacyCodingErrorAction, replacement ? "true" : "false"},
+    });
+    EXPECT_EQ(getQueryContextConf(&conf, 0).at(key), replacement ? "1" : "0");
+  }
+}
+
 TEST(QueryConfigTest, perPartitionConfigurationAndUserOverrides) {
   const config::ConfigBase conf({
       {kSessionTimezone, "UTC"},
