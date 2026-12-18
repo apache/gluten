@@ -21,11 +21,11 @@
 #include <folly/futures/Future.h>
 #include <glog/logging.h>
 #include <jni/JniCommon.h>
-#include <velox/connectors/hive/PartitionIdGenerator.h>
 #include <velox/exec/OperatorUtils.h>
+#include <velox/exec/VectorHasher.h>
+#include <velox/vector/VectorMap.h>
 
 #include <exception>
-#include <type_traits>
 #include "JniUdf.h"
 #include "compute/Runtime.h"
 #include "compute/VeloxBackend.h"
@@ -99,26 +99,31 @@ jmethodID blockStripesConstructor;
 jclass batchWriteMetricsClass;
 jmethodID batchWriteMetricsConstructor;
 
-template <typename PartitionChannels>
-auto makePartitionIdGenerator(
-    const facebook::velox::RowTypePtr& inputType,
-    PartitionChannels&& partitionChannels,
-    uint32_t maxPartitions,
-    facebook::velox::memory::MemoryPool* pool) {
-  using PartitionIdGenerator = facebook::velox::connector::hive::PartitionIdGenerator;
-  using ChannelsType = std::decay_t<PartitionChannels>;
-  if constexpr (std::is_constructible_v<
-                    PartitionIdGenerator,
-                    const facebook::velox::RowTypePtr&,
-                    ChannelsType,
-                    uint32_t,
-                    facebook::velox::memory::MemoryPool*,
-                    bool>) {
-    return PartitionIdGenerator(
-        inputType, std::forward<PartitionChannels>(partitionChannels), maxPartitions, pool, false);
-  } else {
-    return PartitionIdGenerator(inputType, std::forward<PartitionChannels>(partitionChannels), maxPartitions, pool);
+int32_t computePartitionIds(const velox::RowVector& keys, velox::raw_vector<velox::vector_size_t>& partitionIds) {
+  constexpr int32_t kMaxPartitions = 65'536;
+  // Keep the Hive writer's restrictions on partition key types.
+  VELOX_USER_CHECK_GT(keys.childrenSize(), 0, "There must be at least one partition key.");
+  for (velox::column_index_t i = 0; i < keys.childrenSize(); ++i) {
+    const auto& type = keys.type()->childAt(i);
+    VELOX_USER_CHECK(
+        velox::exec::VectorHasher(type, i).typeSupportsValueIds(), "Unsupported partition type: {}.", type->toString());
   }
+
+  // Hive's PartitionIdGenerator encodes the product of the column cardinalities, which can overflow even for
+  // a small batch. Index the actual tuples instead, using Velox's null-safe equality to resolve hash collisions.
+  velox::VectorValueSet distinctKeys;
+  partitionIds.resize(keys.size());
+  for (velox::vector_size_t row = 0; row < keys.size(); ++row) {
+    const auto [first, inserted] = distinctKeys.insert({&keys, row});
+    if (inserted) {
+      const auto id = distinctKeys.size() - 1;
+      VELOX_USER_CHECK_LT(id, kMaxPartitions, "Exceeded limit of {} distinct partitions.", kMaxPartitions);
+      partitionIds[row] = id;
+    } else {
+      partitionIds[row] = partitionIds[first->index];
+    }
+  }
+  return distinctKeys.size();
 }
 } // namespace
 
@@ -683,10 +688,11 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
 
   auto partitionKeyArray = gluten::getIntArrayElementsSafe(env, partitionColIndices);
   int numPartitionKeys = partitionKeyArray.length();
-  std::vector<uint32_t> partitionColIndicesVec;
+  std::vector<int32_t> partitionColIndicesVec;
   for (int i = 0; i < numPartitionKeys; ++i) {
     const auto partitionColumnIndex = partitionKeyArray.elems()[i];
-    GLUTEN_CHECK(partitionColumnIndex < batch->numColumns(), "Partition column index overflow");
+    GLUTEN_CHECK(
+        partitionColumnIndex >= 0 && partitionColumnIndex < batch->numColumns(), "Partition column index overflow");
     partitionColIndicesVec.emplace_back(partitionColumnIndex);
   }
 
@@ -703,11 +709,10 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
   const auto inputRowVector = veloxBatch->getRowVector();
   const auto numRows = inputRowVector->size();
 
-  auto idGen = makePartitionIdGenerator(asRowType(inputRowVector->type()), partitionColIndicesVec, 65536, pool.get());
-  raw_vector<uint64_t> partitionIds{};
-  idGen.run(inputRowVector, partitionIds);
+  const auto partitionKeys = veloxBatch->select(pool.get(), partitionColIndicesVec)->getRowVector();
+  raw_vector<vector_size_t> partitionIds(pool.get());
+  const auto numPartitions = computePartitionIds(*partitionKeys, partitionIds);
   GLUTEN_CHECK(partitionIds.size() == numRows, "Mismatched number of partition ids");
-  const auto numPartitions = static_cast<int32_t>(idGen.numPartitions());
 
   std::vector<vector_size_t> partitionSizes(numPartitions);
   std::vector<BufferPtr> partitionRows(numPartitions);
