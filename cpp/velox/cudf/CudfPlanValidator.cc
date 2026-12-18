@@ -22,8 +22,10 @@
 #include "compute/VeloxPlanConverter.h"
 #include "config/GlutenConfig.h"
 #include "velox/core/PlanNode.h"
+#include "velox/exec/LocalPartition.h"
 #include "velox/exec/TableScan.h"
 #include "velox/exec/Task.h"
+#include "velox/experimental/cudf/exec/CudfLocalPartition.h"
 #include "velox/experimental/cudf/exec/NvtxHelper.h"
 #include "velox/experimental/cudf/exec/ToCudf.h"
 
@@ -68,8 +70,29 @@ bool CudfPlanValidator::validate(const ::substrait::Plan& substraitPlan) {
       0,
       std::move(queryCtx),
       velox::exec::Task::ExecutionMode::kSerial);
+  const bool supported = allOperatorsSupported(*task);
+  task->requestCancel().wait();
+  if (supported) {
+    LOG(INFO) << "Cudf Operator validation success";
+  }
+  return supported;
+}
+
+bool CudfPlanValidator::allOperatorsSupported(velox::exec::Task& task) {
+  // A serial task has one driver per pipeline, e.g. a join has a build and a probe pipeline.
   std::vector<velox::exec::Operator*> operators;
-  task->testingVisitDrivers([&](velox::exec::Driver* driver) { operators = driver->operators(); });
+  task.testingVisitDrivers([&](velox::exec::Driver* driver) {
+    auto driverOperators = driver->operators();
+    operators.insert(operators.end(), driverOperators.begin(), driverOperators.end());
+  });
+  // The cudf adapter keeps LocalExchange, e.g. of a native union, as a Velox operator. It forwards GPU batches when
+  // its producers are CudfLocalPartition. A producer left on CPU is rejected by the loop below.
+  std::unordered_set<velox::core::PlanNodeId> gpuPartitions;
+  for (const auto* op : operators) {
+    if (dynamic_cast<const velox::cudf_velox::CudfLocalPartition*>(op) != nullptr) {
+      gpuPartitions.insert(op->planNodeId());
+    }
+  }
   for (const auto* op : operators) {
     if (dynamic_cast<const velox::exec::TableScan*>(op) != nullptr) {
       continue;
@@ -77,12 +100,12 @@ bool CudfPlanValidator::validate(const ::substrait::Plan& substraitPlan) {
     if (isCudfOperator(op)) {
       continue;
     }
+    if (dynamic_cast<const velox::exec::LocalExchange*>(op) != nullptr && gpuPartitions.count(op->planNodeId()) > 0) {
+      continue;
+    }
     LOG(INFO) << "Operator " << op->operatorType() << " is not supported in cudf";
-    task->requestCancel().wait();
     return false;
   }
-  task->requestCancel().wait();
-  LOG(INFO) << "Cudf Operator validation success";
   return true;
 }
 
