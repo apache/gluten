@@ -16,23 +16,27 @@
  */
 package org.apache.spark.sql.delta
 
-import org.apache.gluten.execution.HashAggregateExecTransformer
+import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.delta.stats.GlutenDeltaJobStatsTracker
 import org.apache.spark.sql.delta.test.DeltaSQLCommandTest
+import org.apache.spark.sql.delta.util.DeltaFileOperations
 import org.apache.spark.sql.execution.SparkPlan
 
-import java.util.concurrent.ConcurrentLinkedQueue
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.schema.LogicalTypeAnnotation
+import org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit
 
-import scala.collection.JavaConverters._
+import java.util.concurrent.ConcurrentLinkedQueue
 
 class GlutenDeltaStatsSuite extends DeltaSQLCommandTest {
 
   import testImplicits._
 
-  test("collect TIMESTAMP_NTZ statistics natively") {
+  test("preserve TIMESTAMP_NTZ data and statistics with the vanilla writer") {
     withSQLConf(DeltaSQLConf.DELTA_COLLECT_STATS.key -> "true") {
       withTempDir {
         dir =>
@@ -54,19 +58,29 @@ class GlutenDeltaStatsSuite extends DeltaSQLCommandTest {
           } {
             data.coalesce(1).write.format("delta").save(path)
           }
-          assert(!statsPlans.isEmpty, "The write did not use the native Delta statistics tracker")
-          statsPlans.asScala.foreach {
-            plan =>
-              assert(
-                plan.exists(_.isInstanceOf[HashAggregateExecTransformer]),
-                s"Expected a native statistics aggregate, but got:\n${plan.treeString}")
-          }
-
-          val actual = spark.read.format("delta").load(path)
-          assert(actual.collect().toSet == data.collect().toSet)
+          assert(statsPlans.isEmpty, "TIMESTAMP_NTZ writes must use vanilla Delta")
 
           val addFiles = DeltaLog.forTable(spark, path).update().allFiles.collect()
           assert(addFiles.length == 1)
+          val reader = ParquetFileReader.open(HadoopInputFile.fromPath(
+            DeltaFileOperations.absolutePath(path, addFiles.head.path),
+            spark.sessionState.newHadoopConf()))
+          try {
+            val metadata = reader.getFooter.getFileMetaData
+            assert(metadata.getCreatedBy.startsWith("parquet-mr"))
+            Seq(Seq("ts"), Seq("nested", "ts")).foreach {
+              field =>
+                assert(metadata.getSchema.getType(field: _*).getLogicalTypeAnnotation ==
+                  LogicalTypeAnnotation.timestampType(false, TimeUnit.MICROS))
+            }
+          } finally {
+            reader.close()
+          }
+          withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+            val actual = spark.read.format("delta").load(path)
+            assert(actual.collect().toSet == data.collect().toSet)
+          }
+
           val stats = addFiles.head.stats
           assert(stats != null)
           val statsValues = Seq(stats)
