@@ -17,13 +17,11 @@
 package org.apache.spark.sql.expression
 
 import org.apache.gluten.backendsapi.velox.VeloxBackendSettings
-import org.apache.gluten.exception.{GlutenException, GlutenNotSupportException}
+import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.expression._
 import org.apache.gluten.extension.injector.FunctionDescription
-import org.apache.gluten.jni.JniWorkspace
 
-import org.apache.spark.{SparkConf, SparkFiles}
-import org.apache.spark.deploy.SparkHadoopUtil
+import org.apache.spark.SparkConf
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.FunctionIdentifier
 import org.apache.spark.sql.catalyst.InternalRow
@@ -35,14 +33,10 @@ import org.apache.spark.sql.catalyst.types.DataTypeUtils
 import org.apache.spark.sql.errors.QueryExecutionErrors
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{DataType, StructField, StructType}
-import org.apache.spark.util.Utils
 
-import java.io.File
-import java.net.URI
-import java.nio.file.{Files, FileVisitOption, Paths}
+import java.nio.file.Paths
 import java.util.Locale
 
-import scala.collection.JavaConverters.asScalaIteratorConverter
 import scala.collection.mutable
 
 case class UserDefinedAggregateFunction(
@@ -131,8 +125,6 @@ object UDFResolver extends Logging {
   // (udaf_name, arg1, arg2, ...) => return type, intermediate attributes
   private val UDAFMap =
     mutable.HashMap[String, mutable.ListBuffer[UDAFSignature]]()
-
-  private val LIB_EXTENSION = ".so"
 
   // Called by JNI.
   def registerUDF(
@@ -225,115 +217,14 @@ object UDFResolver extends Logging {
     }
   }
 
-  private def getFilesWithExtension(
-      directory: java.nio.file.Path,
-      extension: String): Seq[String] = {
-    Files
-      .walk(directory, FileVisitOption.FOLLOW_LINKS)
-      .iterator()
-      .asScala
-      .filter(p => Files.isRegularFile(p) && p.toString.endsWith(extension))
-      .map(p => p.toString)
-      .toSeq
-  }
-
   def resolveUdfConf(sparkConf: SparkConf, isDriver: Boolean): Unit = {
-    val udfLibPaths = if (isDriver) {
-      sparkConf
-        .getOption(VeloxBackendSettings.GLUTEN_VELOX_DRIVER_UDF_LIB_PATHS)
-        .orElse(sparkConf.getOption(VeloxBackendSettings.GLUTEN_VELOX_UDF_LIB_PATHS))
-    } else {
-      sparkConf.getOption(VeloxBackendSettings.GLUTEN_VELOX_UDF_LIB_PATHS)
-    }
-
-    udfLibPaths match {
-      case Some(paths) =>
-        // Set resolved paths to the internal config to parse on native side.
-        sparkConf.set(
-          VeloxBackendSettings.GLUTEN_VELOX_INTERNAL_UDF_LIB_PATHS,
-          getAllLibraries(sparkConf, isDriver, paths))
-      case None =>
-    }
-  }
-
-  // Try to unpack archive. Throws exception if failed.
-  private def unpack(source: File, destDir: File): File = {
-    val sourceName = source.getName
-    val dest = new File(destDir, sourceName)
-    logInfo(
-      s"Unpacking an archive $sourceName from ${source.getAbsolutePath} to ${dest.getAbsolutePath}")
-    try {
-      Utils.deleteRecursively(dest)
-      Utils.unpack(source, dest)
-    } catch {
-      case e: Exception =>
-        throw new GlutenException(
-          s"Unpack ${source.toString} failed. Please check if it is an archive.",
-          e)
-    }
-    dest
-  }
-
-  private def isRelativePath(path: String): Boolean = {
-    try {
-      val uri = new URI(path)
-      !uri.isAbsolute && uri.getPath == path
-    } catch {
-      case _: Exception => false
-    }
-  }
-
-  // Get the full paths of all libraries.
-  // If it's a directory, get all files ends with ".so" recursively.
-  private def getAllLibraries(sparkConf: SparkConf, isDriver: Boolean, files: String) = {
-    val hadoopConf = SparkHadoopUtil.newConfiguration(sparkConf)
-    val master = sparkConf.getOption("spark.master")
-    val isYarnCluster =
-      master.isDefined && master.get.equals("yarn") && !Utils.isClientMode(sparkConf)
-    val isYarnClient =
-      master.isDefined && master.get.equals("yarn") && Utils.isClientMode(sparkConf)
-
-    files
-      .split(",")
-      .map {
-        f =>
-          val file = new File(f)
-          // Relative paths should be uploaded via --files or --archives
-          if (isRelativePath(f)) {
-            logInfo(s"resolve relative path: $f")
-            if (isDriver && isYarnClient) {
-              throw new IllegalArgumentException(
-                "On yarn-client mode, driver only accepts absolute paths, but got " + f)
-            }
-            if (isYarnCluster || isYarnClient) {
-              file
-            } else {
-              new File(SparkFiles.get(f))
-            }
-          } else {
-            logInfo(s"resolve absolute URI path: $f")
-            // Download or copy absolute paths to JniWorkspace.
-            val uri = Utils.resolveURI(f)
-            val name = file.getName
-            val jniWorkspace = new File(JniWorkspace.getDefault.getWorkDir)
-            if (!file.isDirectory && !f.endsWith(LIB_EXTENSION)) {
-              val source = Utils
-                .doFetchFile(uri.toString, Utils.createTempDir(), name, sparkConf, hadoopConf)
-              unpack(source, jniWorkspace)
-            } else {
-              Utils.doFetchFile(uri.toString, jniWorkspace, name, sparkConf, hadoopConf)
-            }
-          }
-      }
-      .flatMap {
-        f =>
-          if (f.isDirectory) {
-            getFilesWithExtension(f.toPath, LIB_EXTENSION)
-          } else {
-            Seq(f.toString)
-          }
-      }
-      .mkString(",")
+    NativeLibraryResolver.resolveConf(
+      sparkConf,
+      isDriver,
+      VeloxBackendSettings.GLUTEN_VELOX_UDF_LIB_PATHS,
+      VeloxBackendSettings.GLUTEN_VELOX_DRIVER_UDF_LIB_PATHS,
+      VeloxBackendSettings.GLUTEN_VELOX_INTERNAL_UDF_LIB_PATHS
+    )
   }
 
   private def checkAllowTypeConversion: Boolean = {

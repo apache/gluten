@@ -330,6 +330,7 @@
           <tagsToExclude>${tagsToExclude}</tagsToExclude>
           <systemProperties>
             <velox.udf.lib.path>${cpp.build.dir}/velox/udf/examples/libmyudf.so,${cpp.build.dir}/velox/udf/examples/libmyudaf.so</velox.udf.lib.path>
+            <velox.rpc.lib.path>${cpp.build.dir}/velox/tests/librpc_demo_plugin.so</velox.rpc.lib.path>
           </systemProperties>
         </configuration>
       </plugin>
