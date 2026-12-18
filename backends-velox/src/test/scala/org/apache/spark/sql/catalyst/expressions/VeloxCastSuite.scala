@@ -91,27 +91,19 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
     }
   }
 
-  private val nativeCastExpressions = Seq(
-    "cast(i as tinyint)",
-    "cast(i as smallint)",
-    "cast(l as int)",
-    "cast(d as bigint)",
-    "cast(l as decimal(7, 2))",
-    "named_struct('value', cast(nested.value as int))",
-    "cast(s as int)",
-    "cast(dec as decimal(3, 2))"
-  )
-
-  // The failing value, its type and the target type of each expression above.
-  private val nativeCastValues = Seq[(Any, DataType, DataType)](
-    (Int.MaxValue, IntegerType, ByteType),
-    (Int.MaxValue, IntegerType, ShortType),
-    (Long.MaxValue, LongType, IntegerType),
-    (1.2345678901234567e19, DoubleType, LongType),
-    (Long.MaxValue, LongType, DecimalType(7, 2)),
-    (Long.MaxValue, LongType, IntegerType),
-    (Long.MaxValue.toString, StringType, IntegerType),
-    (new java.math.BigDecimal("12.3"), DecimalType(3, 1), DecimalType(3, 2))
+  private val nativeCastCases = Seq[(String, Any, DataType, DataType)](
+    ("cast(i as tinyint)", Int.MaxValue, IntegerType, ByteType),
+    ("cast(i as smallint)", Int.MaxValue, IntegerType, ShortType),
+    ("cast(l as int)", Long.MaxValue, LongType, IntegerType),
+    ("cast(d as bigint)", 1.2345678901234567e19, DoubleType, LongType),
+    ("cast(l as decimal(7, 2))", Long.MaxValue, LongType, DecimalType(7, 2)),
+    ("named_struct('value', cast(nested.value as int))", Long.MaxValue, LongType, IntegerType),
+    ("cast(s as int)", Long.MaxValue.toString, StringType, IntegerType),
+    (
+      "cast(dec as decimal(3, 2))",
+      new java.math.BigDecimal("12.3"),
+      DecimalType(3, 1),
+      DecimalType(3, 2))
   )
 
   // The exception Spark's own cast raises for the value. Call it with ANSI enabled.
@@ -179,8 +171,8 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
           Seq("LEGACY", "ANSI").foreach {
             policy =>
               withSQLConf(SQLConf.STORE_ASSIGNMENT_POLICY.key -> policy) {
-                nativeCastExpressions.zip(nativeCastValues).foreach {
-                  case (expression, (value, from, to)) =>
+                nativeCastCases.foreach {
+                  case (expression, value, from, to) =>
                     checkNativeCastError(input, expression, catalystCastError(value, from, to))
                 }
               }
@@ -300,19 +292,20 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
   }
 
   test("native cast exception translation leaves legacy and TRY cast results unchanged") {
+    val expressions = nativeCastCases.map(_._1)
     withSQLConf(GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false") {
       withNativeCastInput() {
         input =>
           withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
             checkAnswer(
-              input.selectExpr(nativeCastExpressions: _*),
+              input.selectExpr(expressions: _*),
               Row((-1).toByte, (-1).toShort, -1, Long.MaxValue, null, Row(-1), null, null))
           }
           Seq("false", "true").foreach {
             ansi =>
               withSQLConf(SQLConf.ANSI_ENABLED.key -> ansi) {
                 checkAnswer(
-                  input.selectExpr(nativeCastExpressions.map(_.replace("cast(", "try_cast(")): _*),
+                  input.selectExpr(expressions.map(_.replace("cast(", "try_cast(")): _*),
                   Row(null, null, null, null, null, Row(null), null, null))
               }
           }

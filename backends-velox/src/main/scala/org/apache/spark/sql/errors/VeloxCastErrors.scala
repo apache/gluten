@@ -18,10 +18,14 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.GlutenNativeException
 
-import org.apache.spark.{SparkArithmeticException, SparkNumberFormatException}
+import org.apache.spark.{SparkArithmeticException, SparkNumberFormatException, SparkThrowable}
 import org.apache.spark.sql.catalyst.util.UTF8StringUtils
 import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
+
+import java.util.concurrent.{CompletionException, ExecutionException}
+
+import scala.annotation.tailrec
 
 private[errors] object VeloxCastErrors {
   private val integralTypes: Map[String, DataType] = Map(
@@ -118,11 +122,30 @@ private[errors] object VeloxCastErrors {
     }
   }
 
-  /**
-   * Only accepts the reason of a native error already attributed to a cast. The native diagnostic
-   * (including expression text and stack traces) must never be used for classification.
-   */
-  def translate(native: GlutenNativeException): RuntimeException = {
+  /** An unrecognized cast stays native: its diagnostic can contain arbitrary user input. */
+  @tailrec
+  def translate(causes: Iterator[Throwable]): Option[RuntimeException] = {
+    if (!causes.hasNext) {
+      return None
+    }
+    causes.next() match {
+      case native: GlutenNativeException if isUntaggedCast(native) =>
+        Some(translateReason(native))
+      case spark: RuntimeException with SparkThrowable if isUntaggedCast(spark.getCause) =>
+        Some(spark)
+      // Futures can copy a cast's diagnostic into the wrapper message.
+      case _: ExecutionException | _: CompletionException => translate(causes)
+      case wrapper if wrapper.getMessage == null => translate(causes)
+      case _ => None
+    }
+  }
+
+  private def isUntaggedCast(error: Throwable): Boolean = error match {
+    case e: GlutenNativeException => e.getFunctionName == "cast" && e.getErrorCondition.isEmpty
+    case _ => false
+  }
+
+  private def translateReason(native: GlutenNativeException): RuntimeException = {
     val reason = native.getReason
     if (reason == null) {
       return native
