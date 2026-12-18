@@ -625,6 +625,17 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
         s"from $LINEITEM_TABLE limit 5")(checkGlutenPlan[ProjectExecTransformer])
   }
 
+  test("split preserves Spark behavior for a nonempty regex with zero-length matches") {
+    val input = "concat('aaa,', cast(id as string))"
+    for (pattern <- Seq("^", "$", "a*", "\\\\b"); limit <- Seq(-1, 2)) {
+      runQueryAndCompare(
+        s"SELECT split($input, '$pattern', $limit) FROM range(2)",
+        noFallBack = false)(_ => ())
+    }
+    runQueryAndCompare(
+      s"SELECT split($input, '^a', -1) FROM range(2)")(checkGlutenPlan[ProjectExecTransformer])
+  }
+
   test("substr") {
     runQueryAndCompare(
       s"select l_orderkey, substr(l_comment, 1) " +
