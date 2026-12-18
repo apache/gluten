@@ -28,8 +28,10 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, DateFormatClass, Expression, FormatString, FromUnixTime, Literal}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
+import org.apache.spark.sql.catalyst.util.LegacyDateFormats.SIMPLE_DATE_FORMAT
+import org.apache.spark.sql.catalyst.util.TimestampFormatter
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
@@ -37,8 +39,11 @@ import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.SimpleExtensionDeclaration
 
+import java.time.ZoneOffset
+
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
+import scala.util.Try
 
 class VeloxValidatorApi extends ValidatorApi {
   import VeloxValidatorApi._
@@ -52,6 +57,8 @@ class VeloxValidatorApi extends ValidatorApi {
       case setOp @ (_: ArrayDistinct | _: ArrayUnion | _: ArrayIntersect | _: ArrayExcept)
           if needsArraySetOpSignedZeroFallback =>
         !hasFloatingPoint(setOp.dataType)
+      case _: DateFormatClass | _: FromUnixTime =>
+        supportsDateTimeFormat(expr.children(1))
       case _ => true
     }
   }
@@ -133,6 +140,50 @@ object VeloxValidatorApi {
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20
+  // Unquoted pattern characters that Velox rejects or formats differently from Spark. Spark also
+  // reads '[' as the start of an optional section, which Velox prints literally.
+  private val unsupportedDateTimePatternChars = "FLOQVXYgqvwx[".toSet
+
+  private def supportsDateTimeFormat(pattern: Expression): Boolean = pattern match {
+    case Literal(value: UTF8String, _) =>
+      val format = value.toString
+      var quoted = false
+      var i = 0
+      while (i < format.length) {
+        val c = format.charAt(i)
+        var count = 1
+        while (i + count < format.length && format.charAt(i + count) == c) {
+          count += 1
+        }
+        if (c == '\'') {
+          // '' is an escaped quote, so only an odd run opens or closes quoted text.
+          if (count % 2 == 1) quoted = !quoted
+        } else if (!quoted) {
+          // Spark prints ZZ and ZZZ as -0800, GGGG as Anno Domini, and S to microseconds (whole
+          // milliseconds under LEGACY). Velox matches it only for Z, G to GGG, and SSS.
+          val supported = c match {
+            case 'Z' => count == 1
+            case 'G' => count < 4
+            case 'S' => count == 3
+            case _ => !unsupportedDateTimePatternChars.contains(c)
+          }
+          if (!supported) {
+            return false
+          }
+        }
+        i += count
+      }
+      // Velox rejects an empty pattern, for which Spark returns an empty string. Velox may also
+      // format a pattern that Spark rejects under the current parser policy, e.g. an unterminated
+      // quote, '#', MMMMM or e, so Spark must be able to build its formatter for the pattern.
+      format.nonEmpty &&
+      Try(TimestampFormatter(
+        format,
+        ZoneOffset.UTC,
+        SIMPLE_DATE_FORMAT,
+        isParsing = false)).isSuccess
+    case _ => true
+  }
 
   private def supportsFormatString(formatString: FormatString): Boolean = {
     val format = formatString.children.headOption match {
