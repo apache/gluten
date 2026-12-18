@@ -198,6 +198,23 @@
                 </artifactItems>
               </configuration>
             </execution>
+            <!-- Hive tests need filesystem paths for data, schemas, scripts and test JARs. -->
+            <execution>
+              <id>unpack-spark-hive-test-resources</id>
+              <configuration>
+                <artifactItems>
+                  <artifactItem>
+                    <groupId>org.apache.spark</groupId>
+                    <artifactId>spark-hive_${scala.binary.version}</artifactId>
+                    <version>${spark.version}</version>
+                    <classifier>tests</classifier>
+                    <type>jar</type>
+                    <includes>data/**,schemaWithOneField.avsc,schemaWithTwoFields.avsc,TestUDTF.jar,SPARK-21101-1.0.jar,test_script.sh,test-script.sh,hive-test-path-helper.txt</includes>
+                    <outputDirectory>${project.build.testOutputDirectory}</outputDirectory>
+                  </artifactItem>
+                </artifactItems>
+              </configuration>
+            </execution>
             <!-- Unpack streaming fixtures before ScalaTest forks start to avoid races in shared test-classes. -->
             <execution>
               <id>unpack-spark-streaming-test-resources</id>
