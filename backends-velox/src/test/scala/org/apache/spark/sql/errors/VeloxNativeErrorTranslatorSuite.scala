@@ -110,6 +110,18 @@ class VeloxNativeErrorTranslatorSuite extends AnyFunSuite {
     assert(translated.getCause eq native)
   }
 
+  test("translates an array index of zero error") {
+    val reason = "Reason: SQL array indices start at 1. Got 0."
+    val native = new GlutenException(s"Exception: VeloxUserError\n$reason\nRetriable: False")
+    val translated = VeloxNativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkRuntimeException])
+    assert(translated.getMessage.startsWith("[INVALID_INDEX_OF_ZERO]"), translated.getMessage)
+    assert(translated.getCause eq native)
+
+    val sliceError = new GlutenException("Reason: SQL array indices start at 1\nRetriable: False")
+    assert(VeloxNativeErrorTranslator.translate(sliceError) == null)
+  }
+
   test("translates a getbit position error on Spark 3.x only") {
     Seq(
       "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero." ->
