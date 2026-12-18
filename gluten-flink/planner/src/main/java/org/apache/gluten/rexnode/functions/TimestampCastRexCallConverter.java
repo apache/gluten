@@ -1,0 +1,114 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.gluten.rexnode.functions;
+
+import org.apache.gluten.rexnode.RexConversionContext;
+import org.apache.gluten.rexnode.RexNodeConverter;
+
+import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
+import io.github.zhztheplayer.velox4j.expression.ConstantTypedExpr;
+import io.github.zhztheplayer.velox4j.expression.TypedExpr;
+import io.github.zhztheplayer.velox4j.type.BigIntType;
+import io.github.zhztheplayer.velox4j.type.DateType;
+import io.github.zhztheplayer.velox4j.type.TimestampType;
+import io.github.zhztheplayer.velox4j.type.Type;
+import io.github.zhztheplayer.velox4j.type.VarCharType;
+import io.github.zhztheplayer.velox4j.variant.BigIntValue;
+
+import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexNode;
+
+import java.util.List;
+
+/**
+ * Converts the Flink CAST shapes that involve a timestamp type to the velox flinksql functions
+ * carrying Flink's semantics (the generic velox {@code cast} follows Spark: it applies the session
+ * timezone to the no-timezone type).
+ *
+ * <p>The CAST shapes without a timestamp type stay on the generic velox {@code cast}.
+ *
+ * <ul>
+ *   <li>timestamp to string: the wall clock, or the session-timezone wall clock of a TIMESTAMP_LTZ;
+ *       the fraction keeps the declared precision.
+ *   <li>string or date to timestamp: the literal wall clock (the date's midnight), followed by the
+ *       kind conversion for a TIMESTAMP_LTZ target; the fraction is floored to the target
+ *       precision.
+ *   <li>timestamp to timestamp: the session-timezone conversion between the two kinds, plus the
+ *       floor to a lower target precision.
+ *   <li>timestamp to date: the wall-clock date, or the session-timezone date of a TIMESTAMP_LTZ.
+ * </ul>
+ */
+class TimestampCastRexCallConverter extends BaseRexCallConverter {
+
+  TimestampCastRexCallConverter() {
+    super("cast");
+  }
+
+  @Override
+  public TypedExpr toTypedExpr(RexCall callNode, RexConversionContext context) {
+    RexNode operand = callNode.getOperands().get(0);
+    Type sourceType = RexNodeConverter.toType(operand.getType());
+    Type resultType = getResultType(callNode);
+    TypedExpr source = RexNodeConverter.toTypedExpr(operand, context);
+
+    if (resultType instanceof TimestampType) {
+      TimestampType target = (TimestampType) resultType;
+      if (sourceType instanceof VarCharType) {
+        source = new CallTypedExpr(resultType, List.of(source), "string_to_timestamp");
+      } else if (sourceType instanceof DateType) {
+        source = new CallTypedExpr(resultType, List.of(source), "date_to_timestamp");
+      } else if (!(sourceType instanceof TimestampType)) {
+        return new CallTypedExpr(resultType, List.of(source), functionName);
+      }
+      source = convertKind(source, sourceType, resultType);
+      return truncate(source, sourceType, target);
+    }
+    if (sourceType instanceof TimestampType) {
+      String functionName =
+          resultType instanceof DateType ? "timestamp_to_date" : "timestamp_to_string";
+      return new CallTypedExpr(resultType, List.of(source), functionName);
+    }
+    return new CallTypedExpr(resultType, List.of(source), functionName);
+  }
+
+  private static TypedExpr convertKind(TypedExpr source, Type sourceType, Type resultType) {
+    boolean fromLtz =
+        sourceType instanceof TimestampType && ((TimestampType) sourceType).isLocalZoned();
+    boolean toLtz = ((TimestampType) resultType).isLocalZoned();
+    if (fromLtz == toLtz) {
+      return source;
+    }
+    return new CallTypedExpr(
+        resultType, List.of(source), toLtz ? "timestamp_to_ltz" : "ltz_to_timestamp");
+  }
+
+  private static TypedExpr truncate(TypedExpr source, Type sourceType, TimestampType target) {
+    int sourcePrecision =
+        sourceType instanceof TimestampType
+            ? ((TimestampType) sourceType).getPrecision()
+            : sourceType instanceof DateType ? 0 : 9;
+    return sourcePrecision > target.getPrecision()
+        ? new CallTypedExpr(
+            target,
+            List.of(
+                source,
+                new ConstantTypedExpr(
+                    new BigIntType(), new BigIntValue((long) target.getPrecision()), null)),
+            "truncate_timestamp")
+        : source;
+  }
+}
