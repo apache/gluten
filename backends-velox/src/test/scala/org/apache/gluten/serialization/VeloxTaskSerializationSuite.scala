@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.serialization
 
-import org.apache.gluten.execution.{ColumnarCollectTailExec, ColumnarPartialProjectExec, RowToVeloxColumnarExec}
+import org.apache.gluten.execution.{ColumnarCollectLimitExec, ColumnarCollectTailExec, ColumnarPartialProjectExec, RowToVeloxColumnarExec}
 import org.apache.gluten.utils.Arm
 
 import org.apache.spark.{ShuffleDependency, SparkConf}
@@ -58,6 +58,17 @@ class VeloxTaskSerializationSuite extends GlutenQueryTest with SharedSparkSessio
         withSQLConf(SQLConf.LEAF_NODE_DEFAULT_PARALLELISM.key -> partitions.toString) {
           val rows = spark.sql("VALUES (1L), (2L), (3L)").queryExecution.sparkPlan
           val plan = ColumnarCollectTailExec(2, RowToVeloxColumnarExec(rows))
+          assert(assertNoSparkPlanInStages(plan.executeColumnar()) == stages)
+        }
+    }
+  }
+
+  test("ColumnarCollectLimitExec") {
+    Seq(1 -> 1, 3 -> 2).foreach {
+      case (partitions, stages) =>
+        withSQLConf(SQLConf.LEAF_NODE_DEFAULT_PARALLELISM.key -> partitions.toString) {
+          val rows = spark.sql("VALUES (1L), (2L), (3L)").queryExecution.sparkPlan
+          val plan = ColumnarCollectLimitExec(2, RowToVeloxColumnarExec(rows))
           assert(assertNoSparkPlanInStages(plan.executeColumnar()) == stages)
         }
     }
