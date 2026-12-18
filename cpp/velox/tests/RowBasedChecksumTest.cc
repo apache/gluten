@@ -318,14 +318,24 @@ TEST_F(RowBasedChecksumTest, hashDoesNotDependOnSlicesOrNestedEncoding) {
   }
 }
 
-TEST_F(RowBasedChecksumTest, flatMapHashesAsItsMapVector) {
-  auto flatMap = makeFlatMapVector<int32_t, int64_t>({{{1, 10}, {2, 20}}, {{3, 30}}});
-  auto map = flatMap->toMapVector();
-  for (vector_size_t row = 0; row < flatMap->size(); ++row) {
-    EXPECT_EQ(hashOf(map, row), hashOf(flatMap, row)) << "row " << row;
-  }
+TEST_F(RowBasedChecksumTest, flatMapHashDoesNotDependOnItsBatch) {
+  // A flat map has no entry order of its own: it converts to entries in the order of the batch's
+  // distinct keys, so {1: 10, 2: 20} converts to [2, 1] after a row {2: 20} and to [1, 2] alone.
+  auto alone = makeFlatMapVector<int32_t, int64_t>({{{1, 10}, {2, 20}}});
+  auto afterOther = makeFlatMapVector<int32_t, int64_t>({{{2, 20}}, {{1, 10}, {2, 20}}});
+  auto aloneMap = alone->toMapVector();
+  auto aloneKeys = aloneMap->mapKeys()->as<SimpleVector<int32_t>>();
+  auto afterOtherMap = afterOther->toMapVector();
+  auto afterOtherKeys = afterOtherMap->mapKeys()->as<SimpleVector<int32_t>>();
+  const auto offset = afterOtherMap->offsetAt(1);
+  ASSERT_EQ(1, aloneKeys->valueAt(0));
+  ASSERT_EQ(2, afterOtherKeys->valueAt(offset));
+
+  EXPECT_EQ(hashOf(alone, 0), hashOf(afterOther, 1));
   // Also as array elements.
-  EXPECT_EQ(hashOf(makeArrayVector({0}, map)), hashOf(makeArrayVector({0}, flatMap)));
+  EXPECT_EQ(hashOf(makeArrayVector({0}, alone), 0), hashOf(makeArrayVector({0, 1}, afterOther), 1));
+  // The hash still sees which value belongs to which key.
+  EXPECT_NE(hashOf(alone, 0), hashOf(makeFlatMapVector<int32_t, int64_t>({{{1, 20}, {2, 10}}}), 0));
 }
 
 TEST_F(RowBasedChecksumTest, rowsWithAnAllValidNullBufferHashAsRows) {

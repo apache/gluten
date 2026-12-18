@@ -32,9 +32,10 @@ namespace gluten {
 /// value's exact bits (floating point included; timestamps to the microsecond, Spark's precision),
 /// and which values are null. It does not depend on the vector encoding (flat, dictionary, constant),
 /// on the batch the row is in, or on the bytes under a null value or a null element, which are never
-/// read. The hash differs from the one vanilla Spark computes from UnsafeRow bytes: Spark compares the
-/// checksum of a map task only with those of earlier attempts of the same task, which run the same
-/// Gluten writer.
+/// read. A map's entry order is part of its content; a flat map has none, so its hash does not depend
+/// on the entry order and differs from that of a map. The hash differs from the one vanilla Spark
+/// computes from UnsafeRow bytes: Spark compares the checksum of a map task only with those of earlier
+/// attempts of the same task, which run the same Gluten writer.
 class ColumnarRowHasher {
  public:
   /// Sets hashes[i] to the hash of row i of `rows`, for i in [0, rows.size()). A top-level null
