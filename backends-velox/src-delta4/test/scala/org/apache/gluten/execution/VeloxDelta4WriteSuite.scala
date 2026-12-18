@@ -19,13 +19,17 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.{GlutenConfig, VeloxDeltaConfig}
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.Row
-import org.apache.spark.sql.delta.{DeltaLog, FakeFileSystem, GlutenDeltaNativeWriteGate, MaterializePartitionColumnsTableFeature}
+import org.apache.spark.sql.{QueryTest, Row}
+import org.apache.spark.sql.delta.{DeltaLog, DeltaTestUtils, FakeFileSystem, GlutenDeltaNativeWriteGate, MaterializePartitionColumnsTableFeature}
 import org.apache.spark.sql.delta.actions.{AddCDCFile, AddFile, FileAction}
+import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.delta.storage.LocalLogStore
 import org.apache.spark.sql.delta.test.DeltaSQLCommandTest
 import org.apache.spark.sql.delta.util.DeltaFileOperations
+import org.apache.spark.sql.execution.command.ExecutedCommandExec
+import org.apache.spark.sql.execution.datasources.v2.{GlutenDeltaLeafRunnableCommand, GlutenDeltaLeafV2CommandExec, GlutenDeltaRunnableCommand}
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.{IntegerType, LongType, StringType, StructType}
 
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
@@ -43,7 +47,7 @@ import scala.jdk.CollectionConverters._
  * The native Delta write either produces the files vanilla Delta writes or falls back to it. Each
  * test checks the written files: which writer produced them, their schema and their statistics.
  */
-class VeloxDelta4WriteSuite extends DeltaSQLCommandTest {
+class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
 
   // Delta commits to fake:// paths with LocalLogStore, as in Delta's own FakeFileSystem tests.
   override protected def sparkConf: SparkConf =
@@ -198,6 +202,111 @@ class VeloxDelta4WriteSuite extends DeltaSQLCommandTest {
             }
           }
           assertRows(path)
+      }
+    }
+  }
+
+  // Small batches cross partition boundaries; a large batch requires splitting a single stripe.
+  for (
+    (batchSize, limit, collectStats) <- Seq((4, 4, false), (16, 4, true), (4, 0, true));
+    materialize <- Seq(false, true)
+  ) {
+    test(s"native Delta partitioned files: batch=$batchSize, limit=$limit, " +
+      s"stats=$collectStats, materialize=$materialize") {
+      val schema = new StructType()
+        .add("part", IntegerType).add("id", LongType).add("region", StringType)
+      val input = Seq((null, "", 3), (Int.box(0), "east/region=0", 4), (Int.box(1), null, 9))
+        .flatMap {
+          case (part, region, count) =>
+            (0 until count).map(i => Row(part, if (i % 3 == 0) null else Long.box(i / 2), region))
+        }
+      val expected = input.map {
+        row => Row(row(0), row(1), Option(row.getString(2)).filter(_.nonEmpty).orNull)
+      }
+      withSQLConf(
+        GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> batchSize.toString,
+        DeltaSQLConf.DELTA_COLLECT_STATS.key -> collectStats.toString,
+        DeltaSQLConf.DELTA_OPTIMIZE_WRITE_ENABLED.key -> "false",
+        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+        SQLConf.MAX_CONCURRENT_OUTPUT_FILE_WRITERS.key -> "0",
+        SQLConf.JSON_GENERATOR_IGNORE_NULL_FIELDS.key -> "true"
+      ) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            val writer = spark.createDataFrame(spark.sparkContext.parallelize(input, 1), schema)
+              .write.format("delta").partitionBy("region", "part")
+              .option("delta.writePartitionColumnsToParquet", "false")
+              .option("maxRecordsPerFile", limit.toString)
+            if (materialize) {
+              writer.option("delta.feature.materializePartitionColumns", "supported")
+            }
+            val plans = DeltaTestUtils.withAllPlansCaptured(spark) {
+              writer.save(path)
+            }.map(_.executedPlan)
+            assert(
+              plans.exists(_.exists {
+                case ExecutedCommandExec(_: GlutenDeltaLeafRunnableCommand) => true
+                case ExecutedCommandExec(_: GlutenDeltaRunnableCommand) => true
+                case _: GlutenDeltaLeafV2CommandExec => true
+                case _ => false
+              }),
+              s"Expected a native Delta write:\n${plans.map(_.treeString).mkString}"
+            )
+
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              val snapshot = DeltaLog.forTable(spark, path).update()
+              assert(
+                snapshot.protocol.isFeatureSupported(MaterializePartitionColumnsTableFeature) ==
+                  materialize)
+              assert(snapshot.metadata.configuration("delta.writePartitionColumnsToParquet") ==
+                "false")
+              val columns = if (materialize) Seq("id", "region", "part") else Seq("id")
+              val fileSizes = snapshot.allFiles.collect().toSeq.map {
+                file =>
+                  val metadata = footer(path, file.path)
+                  assert(writtenByVelox(metadata), file.path)
+                  assert(fieldNames(metadata) == columns, file.path)
+                  val rows = physicalRows(path, file, columns: _*)
+                  for (row <- rows; index <- 1 until columns.size) {
+                    val value = Option(row(index)).map(_.toString).orNull
+                    assert(value == file.partitionValues(columns(index)), file.path)
+                  }
+                  if (collectStats) {
+                    val stats = parse(file.stats)
+                    for (
+                      field <- Seq("minValues", "maxValues", "nullCount");
+                      partition <- Seq("region", "part")
+                    ) {
+                      assert(stats \ field \ partition == JNothing, file.stats)
+                    }
+                    val values = rows.filterNot(_.isNullAt(0)).map(_.getLong(0))
+                    assert(stats \ "numRecords" == JInt(rows.size), file.stats)
+                    assert(stats \ "nullCount" \ "id" == JInt(rows.size - values.size), file.stats)
+                    assert(
+                      stats \ "minValues" \ "id" ==
+                        (if (values.isEmpty) JNothing else JInt(values.min)),
+                      file.stats)
+                    assert(
+                      stats \ "maxValues" \ "id" ==
+                        (if (values.isEmpty) JNothing else JInt(values.max)),
+                      file.stats)
+                  } else {
+                    assert(file.stats == null || file.stats.isEmpty)
+                  }
+                  file.partitionValues("part") -> rows.size
+              }.groupBy(_._1).map {
+                case (part, sizes) => part -> sizes.map(_._2).sorted
+              }
+              assert(fileSizes == Map(
+                (null, Seq(3)),
+                "0" -> Seq(4),
+                "1" -> (if (limit == 0) Seq(9) else Seq(1, 4, 4))))
+              checkAnswer(
+                spark.read.format("delta").load(path).select("part", "id", "region"),
+                expected)
+            }
+        }
       }
     }
   }
@@ -571,6 +680,42 @@ class VeloxDelta4WriteSuite extends DeltaSQLCommandTest {
           footers(path).foreach {
             case (file, footer) => assert(!writtenByVelox(footer), file.path)
           }
+      }
+    }
+  }
+
+  for (materialize <- Seq(false, true)) {
+    test(s"sub-millisecond TIMESTAMP partitions fall back: materialize=$materialize") {
+      withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            sql(s"CREATE TABLE delta.`$path` (id BIGINT, part TIMESTAMP) USING delta " +
+              "PARTITIONED BY (part) TBLPROPERTIES " +
+              s"('delta.writePartitionColumnsToParquet' = '$materialize')")
+            val input = spark.range(0, 4, 1, 1)
+              .selectExpr("id", "timestamp_micros(1704067200000000 + id) AS part")
+            val expected = input.collect().toSeq
+            input.write.format("delta").mode("append").save(path)
+
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              val files = footers(path)
+              assert(files.size == 4)
+              val columns = if (materialize) Seq("id", "part") else Seq("id")
+              files.foreach {
+                case (file, metadata) =>
+                  assert(!writtenByVelox(metadata), file.path)
+                  assert(fieldNames(metadata) == columns, file.path)
+              }
+              if (materialize) {
+                val stored = files.flatMap {
+                  case (file, _) => physicalRows(path, file, "id", "part")
+                }
+                assert(stored.sortBy(_.getLong(0)) == expected)
+              }
+              checkAnswer(spark.read.format("delta").load(path), expected)
+            }
+        }
       }
     }
   }
