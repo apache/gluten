@@ -204,7 +204,7 @@ trait PullOutProjectHelper {
         val newAggFuncChildren = ae.aggregateFunction.children.map {
           case literal: Literal => literal
           case other =>
-            val input = inputGuards.map(guardInput(other, ae.filter, _)).getOrElse(other)
+            val input = inputGuards.map(guardInput(other, _)).getOrElse(other)
             replaceExpressionWithAttribute(input, expressionMap)
         }
         val newAggFunc = ae.aggregateFunction
@@ -221,25 +221,27 @@ trait PullOutProjectHelper {
 
   /**
    * Evaluate a pulled-out aggregate input only on the rows it is needed on (see
-   * [[collectAggregateInputGuards]]); the aggregate never reads the NULL of the other rows. Inputs
-   * not in `inputGuards` use the aggregate's own filter. Backends that do not opt in through
-   * `BackendSettingsApi.guardFilteredAggregateInputs` keep the input unguarded.
+   * [[collectAggregateInputGuards]]); the aggregate never reads the NULL of the other rows.
+   * Backends that do not opt in through `BackendSettingsApi.guardFilteredAggregateInputs` keep the
+   * input unguarded.
+   *
+   * `inputGuards` is collected from the same aggregate expressions, so it has an entry for every
+   * input that reaches the guard.
    *
    * Only the Aggregate path guards inputs. Spark already computes window-aggregate inputs on every
    * row below the Window, so the window path passes no guards.
    */
   private def guardInput(
       input: Expression,
-      filter: Option[Expression],
       inputGuards: Map[Expression, Option[Expression]]): Expression = {
     if (!BackendsApiManager.getSettings.guardFilteredAggregateInputs() || !isNotAttribute(input)) {
       input
     } else {
-      val condition = inputGuards.get(input.canonicalized) match {
-        case Some(shared) => shared
-        case None => filter
-      }
-      condition
+      val guard = inputGuards.getOrElse(
+        input.canonicalized,
+        throw new IllegalStateException(
+          s"No FILTER guard was collected for aggregate input $input"))
+      guard
         .map(If(_, input, Literal.create(null, input.dataType)))
         .getOrElse(input)
     }
