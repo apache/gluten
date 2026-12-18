@@ -1609,7 +1609,13 @@ object GlutenConfig extends ConfigRegistry {
 
   val ENABLE_COLLAPSE_GET_JSON_OBJECT =
     buildConf("spark.gluten.sql.collapseGetJsonObject.enabled")
-      .doc("Collapse nested get_json_object functions as one for optimization.")
+      .doc(
+        "Try a combined path for deterministic nested get_json_object calls with literal paths " +
+          "in native execution, retrying the original calls on null. Spark fallback evaluates " +
+          "the original calls. May parse the input more than once. Skipped for subqueries or " +
+          "when coalesce or get_json_object is blacklisted. Non-null combined results are used " +
+          "as is; backend path handling, including keys containing dots, can still differ " +
+          "from Spark.")
       .booleanConf
       .createWithDefault(false)
 
