@@ -1,68 +1,63 @@
 == Physical Plan ==
-VeloxColumnarToRow (14)
-+- ^ RegularHashAggregateExecTransformer (12)
-   +- ^ InputIteratorTransformer (11)
-      +- ColumnarExchange (9)
-         +- VeloxResizeBatches (8)
-            +- ^ FlushableHashAggregateExecTransformer (6)
-               +- ^ ProjectExecTransformer (5)
-                  +- ^ InputIteratorTransformer (4)
-                     +- RowToVeloxColumnar (2)
-                        +- LocalTableScan (1)
+VeloxColumnarToRow (13)
++- ^ RegularHashAggregateExecTransformer (11)
+   +- ^ InputIteratorTransformer (10)
+      +- ColumnarExchange (8)
+         +- VeloxResizeBatches (7)
+            +- ^ FlushableHashAggregateExecTransformer (5)
+               +- ^ ProjectExecTransformer (4)
+                  +- ^ InputIteratorTransformer (3)
+                     +- VeloxLocalTableScanTransformer (1)
 
 
-(1) LocalTableScan
-Output [2]: [l_extendedprice#1, l_discount#2]
+(1) VeloxLocalTableScanTransformer
 Arguments: <empty>, [l_extendedprice#1, l_discount#2]
 
-(2) RowToVeloxColumnar
+(2) InputAdapter
 Input [2]: [l_extendedprice#1, l_discount#2]
 
-(3) InputAdapter
+(3) InputIteratorTransformer
 Input [2]: [l_extendedprice#1, l_discount#2]
 
-(4) InputIteratorTransformer
-Input [2]: [l_extendedprice#1, l_discount#2]
-
-(5) ProjectExecTransformer
+(4) ProjectExecTransformer
 Output [1]: [(l_extendedprice#1 * l_discount#2) AS _pre_1#3]
 Input [2]: [l_extendedprice#1, l_discount#2]
 
-(6) FlushableHashAggregateExecTransformer
+(5) FlushableHashAggregateExecTransformer
 Input [1]: [_pre_1#3]
 Keys: []
 Functions [1]: [partial_sum(_pre_1#3)]
 Aggregate Attributes [2]: [sum#4, isEmpty#5]
 Results [2]: [sum#6, isEmpty#7]
 
-(7) WholeStageCodegenTransformer (1)
+(6) WholeStageCodegenTransformer (1)
 Input [2]: [sum#6, isEmpty#7]
 Arguments: false
 
-(8) VeloxResizeBatches
+(7) VeloxResizeBatches
 Input [2]: [sum#6, isEmpty#7]
 
-(9) ColumnarExchange
+(8) ColumnarExchange
 Input [2]: [sum#6, isEmpty#7]
 Arguments: SinglePartition, ENSURE_REQUIREMENTS, [plan_id=1], [shuffle_writer_type=hash]
 
-(10) InputAdapter
+(9) InputAdapter
 Input [2]: [sum#6, isEmpty#7]
 
-(11) InputIteratorTransformer
+(10) InputIteratorTransformer
 Input [2]: [sum#6, isEmpty#7]
 
-(12) RegularHashAggregateExecTransformer
+(11) RegularHashAggregateExecTransformer
 Input [2]: [sum#6, isEmpty#7]
 Keys: []
 Functions [1]: [sum((l_extendedprice#1 * l_discount#2))]
 Aggregate Attributes [1]: [sum((l_extendedprice#1 * l_discount#2))#8]
 Results [1]: [sum((l_extendedprice#1 * l_discount#2))#8 AS revenue#9]
 
-(13) WholeStageCodegenTransformer (2)
+(12) WholeStageCodegenTransformer (2)
 Input [1]: [revenue#9]
 Arguments: false
 
-(14) VeloxColumnarToRow
+(13) VeloxColumnarToRow
 Input [1]: [revenue#9]
 

@@ -10,5 +10,4 @@ VeloxColumnarToRow
                   ProjectExecTransformer [l_extendedprice,l_discount]
                     InputIteratorTransformer
                       InputAdapter
-                        RowToVeloxColumnar
-                          LocalTableScan [l_extendedprice,l_discount]
+                        VeloxLocalTableScanTransformer [l_extendedprice,l_discount]
