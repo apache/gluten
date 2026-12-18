@@ -16,6 +16,8 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.config.VeloxConfig
+
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.delta.{DeltaLog, FakeFileSystem, GlutenDeltaNativeWriteGate}
@@ -29,11 +31,13 @@ import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.ParquetMetadata
 import org.apache.parquet.hadoop.util.HadoopInputFile
-import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation}
+import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, Type}
 import org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.json4s.{JInt, JNothing}
 import org.json4s.jackson.JsonMethods.parse
+
+import java.util.Locale
 
 import scala.jdk.CollectionConverters._
 
@@ -332,6 +336,102 @@ class VeloxDelta4WriteSuite extends DeltaSQLCommandTest {
                 file.path)
           }
           assertRows(path)
+      }
+    }
+  }
+
+  // The names of a Parquet type and of all the types below it.
+  private def allFieldNames(t: Type): Seq[String] =
+    t.getName +: (if (t.isPrimitive) Nil
+                  else t.asGroupType.getFields.asScala.toSeq.flatMap(allFieldNames))
+
+  test("nested field names keep their case when spark.sql.caseSensitive is false") {
+    withSQLConf(SQLConf.CASE_SENSITIVE.key -> "false") {
+      withTempDir {
+        dir =>
+          val path = dir.getCanonicalPath
+          spark
+            .range(3)
+            .selectExpr(
+              "id",
+              "named_struct('userId', id, 'homeAddr', named_struct('zipCode', id * 10)) AS Info",
+              "array(named_struct('itemId', id)) AS itemList",
+              "map(CAST(id AS STRING), named_struct('itemCount', id)) AS itemsByKey"
+            )
+            .write
+            .format("delta")
+            .save(path)
+
+          val nestedNames = Seq("userId", "homeAddr", "zipCode", "itemId", "itemCount")
+          val files = footers(path)
+          assert(files.nonEmpty)
+          files.foreach {
+            case (file, footer) =>
+              assert(writtenByVelox(footer), file.path)
+              val names = allFieldNames(footer.getFileMetaData.getSchema)
+              assert(nestedNames.forall(names.contains), names)
+              assert(!nestedNames.map(_.toLowerCase(Locale.ROOT)).exists(names.contains), names)
+          }
+          // A case-sensitive reader finds the nested fields by their original names.
+          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
+            val rows = spark.read
+              .format("delta")
+              .load(path)
+              .orderBy("id")
+              .selectExpr(
+                "Info.userId",
+                "Info.homeAddr.zipCode",
+                "itemList[0].itemId",
+                "itemsByKey")
+            assert(
+              rows.collect().toSeq ==
+                (0L until 3L).map(i => Row(i, i * 10, i, Map(i.toString -> Row(i)))))
+          }
+      }
+    }
+  }
+
+  test("native Delta files round-trip nested dotted-I and final-sigma fields in both read modes") {
+    // Spark lower-cases U+0130 (I with a dot above) to U+0069 U+0307, and a final U+03A3 (sigma)
+    // to U+03C2. A case-insensitive read requests the fields by those names, so the native reader
+    // has to lower the names in the file the same way.
+    val dottedI = s"${0x0130.toChar}d"
+    val finalSigma = s"x${0x03a3.toChar}"
+    withSQLConf(
+      SQLConf.CASE_SENSITIVE.key -> "false",
+      VeloxConfig.PARQUET_USE_COLUMN_NAMES.key -> "true") {
+      withTempDir {
+        dir =>
+          val path = dir.getCanonicalPath
+          spark
+            .range(7, 8, 1, 1)
+            .selectExpr(s"named_struct('$dottedI', id, '$finalSigma', id + 1) AS payload")
+            .write
+            .format("delta")
+            .save(path)
+
+          val files = footers(path)
+          assert(files.nonEmpty)
+          files.foreach {
+            case (file, footer) =>
+              assert(writtenByVelox(footer), file.path)
+              val schema = footer.getFileMetaData.getSchema
+              assert(schema.containsPath(Array("payload", dottedI)), schema)
+              assert(schema.containsPath(Array("payload", finalSigma)), schema)
+          }
+
+          def readFields(): Seq[Row] =
+            spark.read
+              .format("delta")
+              .load(path)
+              .selectExpr(s"payload.`$dottedI`", s"payload.`$finalSigma`")
+              .collect()
+              .toSeq
+
+          assert(readFields() == Seq(Row(7L, 8L)))
+          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
+            assert(readFields() == Seq(Row(7L, 8L)))
+          }
       }
     }
   }
