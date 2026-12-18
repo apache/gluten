@@ -127,6 +127,7 @@ case class CHAggregateGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        false, // partial
         extensionNode,
         context,
         operatorId)
@@ -144,6 +145,7 @@ case class CHAggregateGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        false, // partial
         extensionNode,
         context,
         operatorId)
