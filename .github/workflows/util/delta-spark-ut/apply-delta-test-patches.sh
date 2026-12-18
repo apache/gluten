@@ -62,9 +62,8 @@ cherry_pick_delta_fix() {
   # can't use ancestry to tell "already contained" from a genuine conflict here
   # (the clone is shallow, so `merge-base --is-ancestor` can't see past the graft),
   # so recover only the paths this fix touches and continue, preserving other
-  # setup changes. This is self-correcting: if
-  # the fix is genuinely still needed, the FileSourceScanLike failures it prevents
-  # resurface as gate regressions rather than being hidden by a hard abort here.
+  # setup changes. If the fix is still needed, the affected tests can surface
+  # as regressions at the gate.
   echo "Cherry-pick of delta-io/delta${pr} did not apply cleanly" \
     "(most likely already contained in ${DELTA_REF}); skipping it."
   local f
@@ -78,9 +77,10 @@ cherry_pick_delta_fix() {
   return 0
 }
 
-echo "::group::Cherry-picking upstream Delta FileSourceScanLike test fixes"
+echo "::group::Cherry-picking upstream Delta test fixes"
 cherry_pick_delta_fix 46bd45d57eadd7e528002a0ae7bd36ce5a456eca "#7104 (ScanReportHelper.collectScans)"
 cherry_pick_delta_fix 959e00e15f41f56afc1c9bb95d160c55c6dc7068 "#7105 (9 more test suites)"
+cherry_pick_delta_fix 06e0f9299f8dee1ac2a15555dfe1084735a29274 " (data-skipping file layout)"
 echo "::endgroup::"
 
 echo "::group::Applying temporary Delta test patches"
@@ -92,7 +92,6 @@ for patch in \
   parquet-fixture-row-groups.patch \
   dv-predicate-pushdown-row-groups.patch \
   merge-delete-duplicate-file-layout.patch \
-  data-skipping-stats-file-layout.patch \
   dv-2b-row-fail-fast.patch; do
   echo "Applying $patch"
   if ! git -C "$DELTA_DIR" apply "$PATCH_DIR/$patch"; then
