@@ -44,6 +44,10 @@ public class LocalFilesNode implements SplitInfo {
   private final List<Map<String, Object>> otherMetadataColumns = new ArrayList<>();
   private final List<String> preferredLocations = new ArrayList<>();
 
+  // Prefix of the read properties that carry a Hive text table's SerDe and table properties
+  // under their Hive names, passed as `hive_serde_properties`.
+  public static final String HIVE_SERDE_PROPERTY_PREFIX = "hive.serde.";
+
   // The format of file to read.
   public enum ReadFileFormat {
     ParquetReadFormat(),
@@ -321,6 +325,13 @@ public class LocalFilesNode implements SplitInfo {
           // so that the default stays "disabled".
           if (!nullValue.isEmpty()) {
             textReadOptionsBuilder.setValueTreatedAsNull(nullValue);
+          }
+          for (Map.Entry<String, String> property : fileReadProperties.entrySet()) {
+            if (property.getKey().startsWith(HIVE_SERDE_PROPERTY_PREFIX)) {
+              textReadOptionsBuilder.putHiveSerdeProperties(
+                  property.getKey().substring(HIVE_SERDE_PROPERTY_PREFIX.length()),
+                  property.getValue());
+            }
           }
           fileBuilder.setText(textReadOptionsBuilder.build());
           break;

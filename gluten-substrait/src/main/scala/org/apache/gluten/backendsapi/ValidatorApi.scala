@@ -57,6 +57,18 @@ trait ValidatorApi {
   def doCompressionSplittableValidate(compressionMethod: String): Boolean = false
 
   /**
+   * The compression codecs, such as GzipCodec, of the text files that the backend can read, or None
+   * if it reads all of them.
+   */
+  def supportedTextCompressionCodecs: Option[Set[String]] = None
+
+  /**
+   * Whether a Hive text scan falls back when a partition it reads has other SerDe properties than
+   * its table, because the backend reads every file with the table's properties.
+   */
+  def needsSameTextSerDePropertiesForPartitions: Boolean = false
+
+  /**
    * Validate the input schema. Transformers like UnionExecTransformer that do not generate
    * Substrait plan need to validate the input schema and fall back if there are any unsupported
    * types.

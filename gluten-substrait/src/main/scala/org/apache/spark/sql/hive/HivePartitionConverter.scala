@@ -35,10 +35,14 @@ import org.apache.hadoop.io.compress.CompressionCodecFactory
 import org.apache.hadoop.mapred.FileInputFormat
 
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 
 import scala.collection.JavaConverters.asScalaBufferConverter
 
-class HivePartitionConverter(hadoopConf: Configuration, session: SparkSession)
+class HivePartitionConverter(
+    hadoopConf: Configuration,
+    session: SparkSession,
+    fileListing: HivePartitionConverter.FileListing = HivePartitionConverter.newFileListing())
   extends CastSupport
   with SQLConfHelper {
   override def conf: SQLConf = session.sessionState.conf
@@ -96,23 +100,27 @@ class HivePartitionConverter(hadoopConf: Configuration, session: SparkSession)
   private def listFiles(directories: Seq[(URI, InternalRow)]): Seq[PartitionDirectory] = {
     directories.map {
       case (directory, partValues) =>
-        val path = new Path(directory)
-        val fs = path.getFileSystem(hadoopConf)
-        val dirContents = fs
-          .listStatus(path)
-          .flatMap(
-            f => {
-              if (f.isFile) {
-                Seq(f)
-              } else if (recursive) {
-                addInputPathRecursively(fs, f)
-              } else {
-                Seq()
-              }
-            })
-          .filter(isNonEmptyDataFile)
-        PartitionDirectory(partValues, dirContents)
+        PartitionDirectory(
+          partValues,
+          fileListing.computeIfAbsent(directory, (d: URI) => listDirectory(d)))
     }
+  }
+
+  private def listDirectory(directory: URI): Array[FileStatus] = {
+    val path = new Path(directory)
+    val fs = path.getFileSystem(hadoopConf)
+    fs.listStatus(path)
+      .flatMap(
+        f => {
+          if (f.isFile) {
+            Seq(f)
+          } else if (recursive) {
+            addInputPathRecursively(fs, f)
+          } else {
+            Seq()
+          }
+        })
+      .filter(isNonEmptyDataFile)
   }
 
   private def addInputPathRecursively(fs: FileSystem, files: FileStatus): Seq[FileStatus] = {
@@ -149,6 +157,15 @@ class HivePartitionConverter(hadoopConf: Configuration, session: SparkSession)
       }
       .sortBy(_.length)(implicitly[Ordering[Long]].reverse)
 
+  /** The first codec of the files under the locations that is not in `supportedCodecs`. */
+  def unsupportedCompressionCodec(
+      locations: Seq[URI],
+      supportedCodecs: Set[String]): Option[String] =
+    listFiles(locations.map((_, InternalRow.empty))).iterator
+      .flatMap(SparkShimLoader.getSparkShims.getFileStatus(_).map(_._1.getPath))
+      .flatMap(path => Option(codecFactory.getCodec(path)).map(_.getClass.getSimpleName))
+      .find(!supportedCodecs.contains(_))
+
   def createFilePartition(tableLocation: URI): Seq[FilePartition] = {
     val selectedPartitions = listFiles(Seq((tableLocation, InternalRow.empty)))
     val maxSplitBytes = FilePartition.maxSplitBytes(session, selectedPartitions)
@@ -178,4 +195,12 @@ class HivePartitionConverter(hadoopConf: Configuration, session: SparkSession)
     val splitFiles = selectedPartitions.flatMap(getSplitFile(_, maxSplitBytes))
     FilePartition.getFilePartitions(session, splitFiles, maxSplitBytes)
   }
+}
+
+object HivePartitionConverter {
+
+  /** The data files under each directory that a scan has listed, so that it lists them once. */
+  type FileListing = ConcurrentHashMap[URI, Array[FileStatus]]
+
+  def newFileListing(): FileListing = new ConcurrentHashMap[URI, Array[FileStatus]]()
 }

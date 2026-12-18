@@ -333,7 +333,7 @@ object PushDownInputFileExpression {
               relation = child.relation,
               partitionPruningPred = child.partitionPruningPred,
               prunedOutput = child.prunedOutput
-            )(child.session)
+            )(child.session, child.fileListing)
         )
       // The same for a DSv2 scan, so the input file attributes keep the exprIds PreOffload gave
       // them and the projects above can refer to them directly. The scan's own columns are kept as
