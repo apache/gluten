@@ -751,6 +751,11 @@ object GlutenConfig extends ConfigRegistry {
       case (k, _) => keys.contains(k) || settings.extraNativeBackendConfKeys().contains(k)
     }
 
+    // Native code parses the block size as a plain byte count, so convert values like "16MB".
+    val reservationBlockSizeKey = GlutenCoreConfig.COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE.key
+    GlutenConfigUtil.mapByteConfValue(conf.toMap, reservationBlockSizeKey, ByteUnit.BYTE)(
+      v => nativeConfMap.put(reservationBlockSizeKey, v.toString))
+
     val confPrefix = prefixOf(backendName)
     val s3Prefix = HADOOP_PREFIX + S3A_PREFIX
     val azurePrefix = HADOOP_PREFIX + ABFS_PREFIX
@@ -1615,7 +1620,7 @@ object GlutenConfig extends ConfigRegistry {
       .createWithDefault(true)
 
   val ENABLE_COLUMNAR_PARTIAL_PROJECT =
-    buildConf("spark.gluten.sql.columnar.partial.project")
+    buildConf("spark.gluten.sql.columnar.partialProject")
       .doc(
         "Break up one project node into 2 phases when some of the expressions are non " +
           "offload-able. Phase one is a regular offloaded project transformer that " +
@@ -1627,7 +1632,7 @@ object GlutenConfig extends ConfigRegistry {
       .createWithDefault(true)
 
   val ENABLE_COLUMNAR_PARTIAL_GENERATE =
-    buildConf("spark.gluten.sql.columnar.partial.generate")
+    buildConf("spark.gluten.sql.columnar.partialGenerate")
       .doc("Evaluates the non-offload-able HiveUDTF using vanilla Spark generator")
       .booleanConf
       .createWithDefault(true)
