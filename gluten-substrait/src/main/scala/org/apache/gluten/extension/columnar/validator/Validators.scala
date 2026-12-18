@@ -137,7 +137,7 @@ object Validators {
   }
 
   private[gluten] object FallbackByCollation extends Validator {
-    private def hasUnsupportedCollation(dataType: DataType): Boolean = dataType match {
+    def hasUnsupportedCollation(dataType: DataType): Boolean = dataType match {
       case string: StringType => !SparkShimLoader.getSparkShims.isBinaryCollationString(string)
       case ArrayType(elementType, _) => hasUnsupportedCollation(elementType)
       case MapType(keyType, valueType, _) =>

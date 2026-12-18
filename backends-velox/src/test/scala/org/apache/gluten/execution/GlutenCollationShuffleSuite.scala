@@ -52,6 +52,32 @@ class GlutenCollationShuffleSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
+  testWithMinSparkVersion("collated cast shuffle keys use Spark partition IDs", "4.0") {
+    val query =
+      """SELECT id, spark_partition_id() AS pid
+        |FROM (
+        |  SELECT id, k
+        |  FROM (SELECT id, IF(id = 0, 'A', 'a') AS k FROM range(2)) keys
+        |  DISTRIBUTE BY CAST(k AS STRING COLLATE UTF8_LCASE)
+        |) shuffled""".stripMargin
+
+    // With five partitions, binary hashing sends 'A' and 'a' to different partitions.
+    withSQLConf(SQLConf.SHUFFLE_PARTITIONS.key -> "5") {
+      runQueryAndCompare(query) {
+        df =>
+          val plan = df.queryExecution.executedPlan
+          assert(
+            plan.exists {
+              case exchange: ColumnarShuffleExchangeExec =>
+                // Velox cannot evaluate the partition expression, so Spark computes the IDs.
+                !exchange.child.output.exists(_.name == "hash_partition_key")
+              case _ => false
+            },
+            plan.treeString)
+      }
+    }
+  }
+
   testWithMinSparkVersion("mixed shuffle joins strings with an explicit collation", "4.0") {
     withTable("binary_keys", "lcase_keys") {
       spark.sql("CREATE TABLE binary_keys (k STRING) USING parquet")

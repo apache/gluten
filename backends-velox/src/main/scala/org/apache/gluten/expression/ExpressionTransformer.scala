@@ -16,8 +16,10 @@
  */
 package org.apache.gluten.expression
 
+import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.expression.ConverterUtils.FunctionConfig
 import org.apache.gluten.expression.ExpressionConverter.replaceWithExpressionTransformer
+import org.apache.gluten.extension.columnar.validator.Validators.FallbackByCollation
 import org.apache.gluten.substrait.`type`.StructNode
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression._
@@ -85,12 +87,17 @@ case class VeloxHashExpressionTransformer(
 
   override def doTransform(context: SubstraitContext): ExpressionNode = {
     val seed = Literal(original.seed, original.dataType)
+    val inputTypes = original.children.map(_.dataType)
     val hashName = substraitExprName match {
-      case ExpressionNames.COLLATION_AWARE_HASH => ExpressionNames.MURMUR3HASH
+      case ExpressionNames.COLLATION_AWARE_HASH =>
+        if (inputTypes.exists(FallbackByCollation.hasUnsupportedCollation)) {
+          throw new GlutenNotSupportException("Velox hash does not support non-binary collations")
+        }
+        ExpressionNames.MURMUR3HASH
       case _ => substraitExprName
     }
     val nodes = (LiteralTransformer(seed) +: children).map(_.doTransform(context)).asJava
-    val childrenTypes = seed.dataType +: original.children.map(child => child.dataType)
+    val childrenTypes = seed.dataType +: inputTypes
     val functionName =
       ConverterUtils.makeFuncName(hashName, childrenTypes, FunctionConfig.OPT)
     val functionId = context.registerFunction(functionName)
