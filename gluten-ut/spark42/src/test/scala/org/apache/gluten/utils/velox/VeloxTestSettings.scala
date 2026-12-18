@@ -870,6 +870,11 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenFilteredScanSuite]
   enableSuite[GlutenFiltersSuite]
   enableSuite[GlutenInsertSuite]
+    // Native ANSI casts report Velox errors rather than Spark's error class.
+    // The overflow values and unchanged destination are checked in VeloxTableInsertCastSuite.
+    .exclude("Throw exceptions on inserting out-of-range int value with ANSI casting policy")
+    .exclude("Throw exceptions on inserting out-of-range long value with ANSI casting policy")
+    .exclude("Throw exceptions on inserting out-of-range decimal value with ANSI casting policy")
     // the native write staing dir is differnt with vanilla Spark for coustom partition paths
     .exclude("SPARK-35106: Throw exception when rename custom partition paths returns false")
     // The case expects a SparkException; Gluten surfaces the raw
