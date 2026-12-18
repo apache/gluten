@@ -22,7 +22,8 @@ import org.apache.spark.SparkConf
 import org.apache.spark.annotation.Experimental
 import org.apache.spark.sql.execution.{ApplyResourceProfileExec, ColumnarShuffleExchangeExec, CommandResultExec, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
-import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
+import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
+import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.internal.SQLConf
 
 @Experimental
@@ -82,8 +83,8 @@ class AutoAdjustStageResourceProfileSuite
     collect(plan) { case c: ColumnarShuffleExchangeExec => c }.size
   }
 
-  private def collectShuffleExchange(plan: SparkPlan): Int = {
-    collect(plan) { case c: ShuffleExchangeExec => c }.size
+  private def collectShuffleExchange(plan: SparkPlan): Seq[ShuffleExchangeLike] = {
+    collect(plan) { case c: ShuffleExchangeLike => c }
   }
 
   private def collectApplyResourceProfileExec(plan: SparkPlan): Int = {
@@ -122,7 +123,7 @@ class AutoAdjustStageResourceProfileSuite
           // format: on
           // scalastyle:on
           assert(collectColumnarShuffleExchange(plan) == 0)
-          assert(collectShuffleExchange(plan) == 1)
+          assert(collectShuffleExchange(plan).size == 1)
 
           val wholeQueryColumnarToRow = collectColumnarToRow(plan)
           assert(wholeQueryColumnarToRow == 2)
@@ -236,9 +237,149 @@ class AutoAdjustStageResourceProfileSuite
              */
             // scalastyle:on
             // format: on
-            assert(collectShuffleExchange(plan) == 0)
+            assert(collectShuffleExchange(plan).isEmpty)
             assert(collectApplyResourceProfileExec(plan) == 1)
         }
+      }
+    }
+  }
+
+  test("Adjust all fallen stages when AQE is disabled") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      GlutenConfig.AUTO_ADJUST_STAGE_RESOURCES_FALLEN_NODE_RATIO_THRESHOLD.key -> "0.1") {
+      runQueryAndCompare("""
+                           |SELECT /*+ SHUFFLE_HASH(r) */ l.k
+                           |FROM (
+                           |  SELECT java_method('java.lang.Integer', 'signum', c1) AS k FROM tmp1
+                           |) l
+                           |JOIN (
+                           |  SELECT java_method('java.lang.Integer', 'signum', c1) AS k FROM tmp2
+                           |) r ON l.k = r.k
+                           |""".stripMargin) {
+        df =>
+          val plan = df.queryExecution.executedPlan
+          // scalastyle:off
+          // format: off
+          /*
+          VeloxColumnarToRow
+          +- ^(5) ProjectExecTransformer [k#18]
+            +- ^(5) ShuffledHashJoinExecTransformer [k#18], [k#19], Inner, BuildRight
+                :- ^(5) InputIteratorTransformer[k#18]
+                :  +- ColumnarExchange hashpartitioning(k#18, 5), ENSURE_REQUIREMENTS, [k#18], [plan_id=1121], [shuffle_writer_type=hash], [output=[k#18: string]]
+                :     +- ApplyResourceProfile Profile: id = 0,
+                :        +- VeloxResizeBatches
+                :           +- ^(2) ProjectExecTransformer [hash(k#18, 42) AS hash_partition_key#22, k#18]
+                :              +- ^(2) FilterExecTransformer isnotnull(k#18)
+                :                 +- ^(2) InputIteratorTransformer[k#18]
+                :                    +- RowToVeloxColumnar
+                :                       +- Project [java_method(java.lang.Integer, signum, c1#10, true) AS k#18]
+                :                          +- VeloxColumnarToRow
+                :                             +- ^(1) FileFileSourceScanExecTransformer parquet spark_catalog.default.tmp1[c1#10] Batched: true,
+                +- ^(5) InputIteratorTransformer[k#19]
+                  +- ColumnarExchange hashpartitioning(k#19, 5), ENSURE_REQUIREMENTS, [k#19], [plan_id=1125], [shuffle_writer_type=hash], [output=[k#19: string]]
+                      +- ApplyResourceProfile Profile: id = 0,
+                        +- VeloxResizeBatches
+                            +- ^(4) ProjectExecTransformer [hash(k#19, 42) AS hash_partition_key#23, k#19]
+                              +- ^(4) FilterExecTransformer isnotnull(k#19)
+                                  +- ^(4) InputIteratorTransformer[k#19]
+                                    +- RowToVeloxColumnar
+                                        +- Project [java_method(java.lang.Integer, signum, c1#12, true) AS k#19]
+                                          +- VeloxColumnarToRow
+                                              +- ^(3) FileFileSourceScanExecTransformer parquet spark_catalog.default.tmp2[c1#12] Batched: true,
+          */
+          // format: on
+          // scalastyle:on
+          val shuffles = collectShuffleExchange(plan)
+          assert(shuffles.size == 2)
+          assert(collectApplyResourceProfileExec(plan) == 2)
+      }
+    }
+  }
+
+  test("Keep cache population columnar when AQE is disabled") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      GlutenConfig.AUTO_ADJUST_STAGE_RESOURCES_FALLEN_NODE_RATIO_THRESHOLD.key -> "0.1"
+    ) {
+      runQueryAndCompare(
+        """
+          |SELECT c2 + 1 AS v
+          |FROM tmp1
+          |WHERE java_method('java.lang.Long', 'toString', c2) <> '0'""".stripMargin,
+        cache = true
+      ) {
+        df =>
+          val plan = df.queryExecution.executedPlan
+          // scalastyle:off
+          // format: off
+          /*
+          ApplyResourceProfile Profile: id = 0,
+          +- InMemoryTableScan [v#15L]
+                +- InMemoryRelation [v#15L], StorageLevel(disk, memory, deserialized, 1 replicas)
+                      +- ApplyResourceProfile Profile: id = 0,
+                        +- ^(2) ProjectExecTransformer [(c2#10L + 1) AS v#15L]
+                            +- ^(2) InputIteratorTransformer[c2#10L]
+                              +- RowToVeloxColumnar
+                                  +- Filter NOT (java_method(java.lang.Long, toString, c2#10L, true) = 0)
+                                    +- VeloxColumnarToRow
+                                        +- ^(1) FileFileSourceScanExecTransformer parquet spark_catalog.default.tmp1[c2#10L] Batched: true,
+          */
+          // format: on
+          // scalastyle:on
+          val cachedPlan = plan
+            .collectFirst { case scan: InMemoryTableScanExec => scan.relation.cachedPlan }
+            .get
+          assert(collectApplyResourceProfileExec(cachedPlan) == 1)
+          assert(cachedPlan.supportsColumnar)
+      }
+    }
+  }
+
+  test("Adjust the nested shuffle stage when AQE is disabled") {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      GlutenConfig.AUTO_ADJUST_STAGE_RESOURCES_FALLEN_NODE_RATIO_THRESHOLD.key -> "0.1") {
+      runQueryAndCompare("""
+                           |SELECT c1, COUNT(*) AS cnt
+                           |FROM tmp1
+                           |WHERE java_method('java.lang.Long', 'toString', c2) <> '0'
+                           |GROUP BY c1
+                           |ORDER BY cnt, c1
+                           |""".stripMargin) {
+        df =>
+          val plan = df.queryExecution.executedPlan
+          // scalastyle:off
+          // format: off
+          /*
+          VeloxColumnarToRow
+          +- ^(4) SortExecTransformer [cnt#20L ASC NULLS FIRST, c1#10 ASC NULLS FIRST], true, 0
+            +- ^(4) InputIteratorTransformer[c1#10, cnt#20L]
+                +- ColumnarExchange rangepartitioning(cnt#20L ASC NULLS FIRST, c1#10 ASC NULLS FIRST, 5), ENSURE_REQUIREMENTS, [plan_id=1052], [shuffle_writer_type=hash], [output=[c1#10: int, cnt#20: bigint]]
+                  +- VeloxResizeBatches
+                      +- ^(3) HashAggregateTransformer(keys=[c1#10], functions=[count(1)], isStreamingAgg=false, output=[c1#10, cnt#20L])
+                        +- ^(3) InputIteratorTransformer[c1#10, count#23L]
+                            +- ColumnarExchange hashpartitioning(c1#10, 5), ENSURE_REQUIREMENTS, [c1#10, count#23L], [plan_id=1046], [shuffle_writer_type=hash], [output=[c1#10: int, count#23: bigint]]
+                              +- ApplyResourceProfile Profile: id = 0,
+                                  +- VeloxResizeBatches
+                                    +- ^(2) ProjectExecTransformer [hash(c1#10, 42) AS hash_partition_key#25, c1#10, count#23L]
+                                        +- ^(2) FlushableHashAggregateTransformer(keys=[c1#10], functions=[partial_count(1)], isStreamingAgg=false, output=[c1#10, count#23L])
+                                          +- ^(2) ProjectExecTransformer [c1#10]
+                                              +- ^(2) InputIteratorTransformer[c1#10, c2#11L]
+                                                +- RowToVeloxColumnar
+                                                    +- Filter NOT (java_method(java.lang.Long, toString, c2#11L, true) = 0)
+                                                      +- VeloxColumnarToRow
+                                                          +- ^(1) FileFileSourceScanExecTransformer parquet spark_catalog.default.tmp1[c1#10,c2#11L] Batched: true,
+          */
+          // format: on
+          // scalastyle:on
+          val shuffles = collectShuffleExchange(plan)
+          assert(shuffles.size == 2)
+          val innerShuffles = collectShuffleExchange(shuffles.head.child)
+          assert(innerShuffles.size == 1)
+          assert(innerShuffles.head.child.isInstanceOf[ApplyResourceProfileExec])
+          assert(collectApplyResourceProfileExec(plan) == 1)
       }
     }
   }
