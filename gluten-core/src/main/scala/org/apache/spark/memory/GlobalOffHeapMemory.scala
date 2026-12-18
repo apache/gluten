@@ -17,7 +17,7 @@
 package org.apache.spark.memory
 
 import org.apache.gluten.config.GlutenCoreConfig
-import org.apache.gluten.memory.memtarget.{MemoryTarget, MemoryTargets, NoopMemoryTarget}
+import org.apache.gluten.memory.memtarget.{MemoryTarget, MemoryTargets, NoopMemoryTarget, ThrowOnOomMemoryTarget}
 
 /**
  * API #acuqire is for reserving some global off-heap memory from Spark memory manager. Once
@@ -46,5 +46,12 @@ object GlobalOffHeapMemory {
 
   def currentBytes(): Long = {
     target.usedBytes()
+  }
+
+  /** Forgets outstanding loans, so a test does not depend on what earlier tests left unpaid. */
+  private[spark] def resetForTesting(): Unit = target match {
+    case t: ThrowOnOomMemoryTarget =>
+      t.target().asInstanceOf[GlobalOffHeapMemoryTarget].resetForTesting()
+    case _: NoopMemoryTarget =>
   }
 }
