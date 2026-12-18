@@ -207,6 +207,12 @@ void registerJniInputIteratorFactory(const std::string& runtimeKind, JniInputIte
 std::unique_ptr<ColumnarBatchIterator>
 createJniInputIterator(JNIEnv* env, jobject iterator, Runtime* runtime, int32_t iteratorIndex);
 
+using JniAllocationListenerFactory = std::function<std::unique_ptr<AllocationListener>(JavaVM*, jobject)>;
+
+void registerJniAllocationListenerFactory(const std::string& backend, JniAllocationListenerFactory factory);
+std::unique_ptr<AllocationListener>
+createJniAllocationListener(const std::string& backend, JavaVM* vm, jobject listener);
+
 // Safe version of JNI {Get|Release}<PrimitiveType>ArrayElements routines.
 // SafeNativeArray would release the managed array elements automatically
 // during destruction.
@@ -399,7 +405,7 @@ static inline gluten::CodecBackend getCodecBackend(JNIEnv* env, jstring codecBac
 NOTE: the class must be thread safe
  */
 
-class SparkAllocationListener final : public gluten::AllocationListener {
+class SparkAllocationListener : public gluten::AllocationListener {
  public:
   SparkAllocationListener(JavaVM* vm, jobject jListenerLocalRef) : vm_(vm) {
     JNIEnv* env;
