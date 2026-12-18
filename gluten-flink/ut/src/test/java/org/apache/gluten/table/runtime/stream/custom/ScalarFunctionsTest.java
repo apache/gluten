@@ -484,6 +484,57 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
   }
 
   @Test
+  void testCastLtzAndString() {
+    // CAST(TIMESTAMP_LTZ AS VARCHAR) renders the instant in the session timezone and
+    // CAST(VARCHAR AS TIMESTAMP_LTZ) parses the session wall clock into the instant
+    // (Flink 1.19 reference values). The planner routes both by Flink source/target
+    // type: with adjust_timestamp_to_session_timezone off, velox's generic CAST would
+    // use UTC for both. Column operands, non-UTC sessions.
+    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    // The instant 1970-01-01T00:00:00Z, as a Timestamp_LTZ column.
+    List<Row> rows =
+        Arrays.asList(
+            Row.of(
+                1, LocalDateTime.parse("1970-01-01 00:00:00", formatter).toInstant(ZoneOffset.UTC)),
+            Row.of(2, null));
+    createSimpleBoundedValuesTable("tblLtzToStr", "a int, c Timestamp_LTZ(3) NULL", rows);
+    String ltzToString = "select CAST(c AS VARCHAR) from tblLtzToStr";
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(ltzToString, Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[null]"));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(ltzToString, Arrays.asList("+I[1969-12-31 16:00:00.000]", "+I[null]"));
+
+    // The session wall clock "1970-01-01 08:00:00" parsed into a Timestamp_LTZ column,
+    // read back as the instant: 1970-01-01T00:00:00Z renders as 08:00:00 again in Shanghai.
+    rows =
+        Arrays.asList(
+            Row.of(1, "1970-01-01 08:00:00"),
+            Row.of(2, "1970-01-01 00:00:00Z"), // explicit offset is kept
+            Row.of(3, null));
+    createSimpleBoundedValuesTable("tblStrToLtz", "a int, s VARCHAR NULL", rows);
+    String strToLtz = "select CAST(CAST(s AS TIMESTAMP_LTZ(3)) AS VARCHAR) from tblStrToLtz";
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(
+        strToLtz,
+        Arrays.asList(
+            "+I[1970-01-01 08:00:00.000]",
+            "+I[1970-01-01 08:00:00.000]", // 00:00:00Z is 08:00:00 in Shanghai
+            "+I[null]"));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    // The same strings denote other instants under this zone and render back in it:
+    // "08:00:00" is 16:00Z; "00:00:00Z" keeps its explicit offset.
+    runAndCheck(
+        strToLtz,
+        Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[1969-12-31 16:00:00.000]", "+I[null]"));
+
+    // Not asserted here: CAST(TIMESTAMP(3) AS VARCHAR) on a no-timezone column is still rendered in
+    // the session zone on the Java side instead of the wall clock — that needs the LTZ type kept
+    // through the plan (apache/gluten #13860), not a planner route.
+  }
+
+  @Test
   void testTimestampAddSubDayOnDate() {
     // Flink: TIMESTAMPADD with sub-day units on a DATE returns a TIMESTAMP;
     // the converter casts DATE -> TIMESTAMP before the plus call. DATE_FORMAT
