@@ -234,5 +234,15 @@ fi
 
 apply_provided_velox_patch
 
+# Opt in only for source builds of the experimental constant-key path.
+if [[ "${GLUTEN_ENABLE_CONSTANT_KEY_AGGREGATION:-OFF}" == "ON" ]]; then
+  patch_file="$CURRENT_DIR/constant_key_aggregation.patch"
+  if git apply --reverse --check "$patch_file" 2>/dev/null; then
+    echo "Constant-key aggregation patch already applied"
+  else
+    git apply --check "$patch_file"
+    git apply "$patch_file"
+  fi
+fi
 
 echo "Finished getting Velox code"

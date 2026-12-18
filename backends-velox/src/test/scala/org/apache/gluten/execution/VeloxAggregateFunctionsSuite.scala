@@ -20,7 +20,7 @@ import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{Complete, Final, Partial, PartialMerge, RegrR2}
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
@@ -1383,6 +1383,42 @@ class VeloxAggregateFunctionsFlushSuite extends VeloxAggregateFunctionsSuite {
       .set(VeloxConfig.VELOX_FLUSHABLE_PARTIAL_AGGREGATION_ENABLED.key, "true")
       .set(VeloxConfig.ABANDON_PARTIAL_AGGREGATION_MIN_PCT.key, "1")
       .set(VeloxConfig.ABANDON_PARTIAL_AGGREGATION_MIN_ROWS.key, "10")
+  }
+
+  test("constant partition keys with multiple partial aggregates and nulls") {
+    withTempPath {
+      path =>
+        spark
+          .range(0, 49152, 1, 4)
+          .selectExpr(
+            "CASE WHEN id % 3 != 0 THEN CAST(id % 3 AS INT) END AS a",
+            "CASE WHEN id % 3 != 2 THEN CAST(id % 6 AS BIGINT) END AS b")
+          .write
+          .partitionBy("a")
+          .parquet(path.getCanonicalPath)
+        withTempView("constant_keys") {
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("constant_keys")
+          Seq("false", "true").foreach {
+            enabled =>
+              withSQLConf(
+                SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+                SQLConf.SHUFFLE_PARTITIONS.key -> "2",
+                VeloxConfig.CONSTANT_KEY_AGGREGATION_ENABLED.key -> enabled
+              ) {
+                val df = spark.sql(
+                  "SELECT a, MIN(b), MAX(b), SUM(b), COUNT(b), COUNT(*), AVG(b) " +
+                    "FROM constant_keys GROUP BY a")
+                checkAnswer(
+                  df,
+                  Seq(
+                    Row(null, 0L, 3L, 24576L, 16384L, 16384L, 1.5d),
+                    Row(1, 1L, 4L, 40960L, 16384L, 16384L, 2.5d),
+                    Row(2, null, null, null, 0L, 16384L, null)))
+                checkGlutenPlan[FlushableHashAggregateExecTransformer](df)
+              }
+          }
+        }
+    }
   }
 
   test("flushable aggregate rule") {

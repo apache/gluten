@@ -157,6 +157,12 @@ add_velox_test(spark_functions_test SOURCES SparkFunctionTest.cc
                FunctionTest.cc IncrementMetricFunctionTest.cc)
 add_velox_test(runtime_test SOURCES RuntimeTest.cc)
 add_velox_test(velox_backend_test SOURCES VeloxBackendTest.cc)
+
+if("$ENV{GLUTEN_ENABLE_CONSTANT_KEY_AGGREGATION}" STREQUAL "ON")
+  add_velox_test(velox_constant_key_aggregation_test SOURCES
+                 ConstantKeyAggregationTest.cc)
+endif()
+
 add_velox_test(config_extractor_test SOURCES ConfigExtractorTest.cc)
 add_velox_test(velox_java_exception_test SOURCES VeloxJavaExceptionTest.cc)
 add_velox_test(velox_error_metadata_test SOURCES VeloxErrorMetadataTest.cc)

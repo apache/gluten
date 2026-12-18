@@ -125,6 +125,38 @@ The commands:
 ./dev/buildbundle-veloxbe.sh --enable_enhanced_features=ON 
 ```
 
+## Experimental constant-key partial aggregation
+
+To try this optimization, build from source with the optional Velox patch.
+The build script checks that the patch applies before modifying the Velox checkout.
+The option also enables the `velox_constant_key_aggregation_test` target when building tests.
+
+```bash
+GLUTEN_ENABLE_CONSTANT_KEY_AGGREGATION=ON ./dev/buildbundle-veloxbe.sh --build_tests=ON
+```
+
+Enable it for a query in a session using that build. The query option defaults to
+`false` and has no effect on a Velox build without the patch. For a Parquet
+table partitioned by `a` with a BIGINT column `b`, try the following query.
+
+```sql
+SET spark.gluten.sql.columnar.backend.velox.flushablePartialAggregation=true;
+SET spark.gluten.sql.columnar.backend.velox.constantKeyAggregation.enabled=true;
+SELECT a, MIN(b), MAX(b), SUM(b), COUNT(b), COUNT(*), AVG(b)
+FROM test GROUP BY a;
+```
+
+A flushable partial hash aggregate can probe once for a fully selected batch
+of at least 1,024 rows when its only grouping key has constant encoding.
+Every batch probes independently, so the same key can recur across files in
+any order. The native metric `constantKeySkippedProbeRows` counts the rows
+that avoided a group lookup. All input rows still contribute to aggregation.
+
+The optimization supports BIGINT inputs to MIN, MAX, SUM and AVG, as well as
+COUNT with zero or one argument. MIN, MAX and SUM retain the reader hook when
+available. A mask, DISTINCT, aggregate ordering or an unsupported aggregate
+keeps the whole batch on the regular path.
+
 ## Dependency library deployment
 
 With build option `enable_vcpkg=ON`, all dependency libraries will be statically linked to `libvelox.so` and `libgluten.so` which are packed into the gluten-jar.

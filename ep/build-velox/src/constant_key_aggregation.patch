@@ -1,0 +1,111 @@
+diff --git a/velox/exec/AggregateInfo.h b/velox/exec/AggregateInfo.h
+--- a/velox/exec/AggregateInfo.h
++++ b/velox/exec/AggregateInfo.h
+@@ -49,4 +49,8 @@
+   bool distinct{false};
+
++  // How this partial aggregate can consume a batch with a single key.
++  enum class ConstantKeyMode : uint8_t { kDisabled, kSingleGroup, kValueHook };
++  ConstantKeyMode constantKeyMode{ConstantKeyMode::kDisabled};
++
+   /// Index of the result column in the output RowVector.
+   column_index_t output{0};
+diff --git a/velox/exec/AggregateInfo.cpp b/velox/exec/AggregateInfo.cpp
+--- a/velox/exec/AggregateInfo.cpp
++++ b/velox/exec/AggregateInfo.cpp
+@@ -138,4 +138,25 @@
+     }
+
++    // Check the original call even when the execution metadata drops
++    // redundant DISTINCT or ordering requirements.
++    if (step == core::AggregationNode::Step::kPartial && !isStreaming &&
++        !aggregate.distinct && !aggregate.mask && aggregate.sortingKeys.empty() &&
++        operatorCtx.driverCtx()->queryConfig().get<bool>(
++            "constantKeyAggregation.enabled", false)) {
++      using Mode = AggregateInfo::ConstantKeyMode;
++      const auto& args = aggregate.call->inputs();
++      if (name == "count_partial" && args.size() <= 1) {
++        info.constantKeyMode = Mode::kSingleGroup;
++      } else if (args.size() == 1 && args[0]->type() == BIGINT()) {
++        if (name == "avg_partial") {
++          info.constantKeyMode = Mode::kSingleGroup;
++        } else if (
++            name == "min_partial" || name == "max_partial" ||
++            name == "sum_partial") {
++          info.constantKeyMode = Mode::kValueHook;
++        }
++      }
++    }
++
+     info.output = index;
+     aggregates.emplace_back(std::move(info));
+diff --git a/velox/exec/GroupingSet.cpp b/velox/exec/GroupingSet.cpp
+--- a/velox/exec/GroupingSet.cpp
++++ b/velox/exec/GroupingSet.cpp
+@@ -16,4 +16,5 @@
+ #include "velox/exec/GroupingSet.h"
+ #include "velox/common/base/BitUtil.h"
++#include "velox/common/base/RuntimeMetrics.h"
+ #include "velox/common/testutil/TestValue.h"
+ #include "velox/exec/OperatorUtils.h"
+@@ -298,8 +299,28 @@
+       "facebook::velox::exec::GroupingSet::addInputForActiveRows", this);
+
++  // Only the probe sees one row. All accumulators still see the original
++  // rows, including nulls. Re-probe each batch so keys may recur in any order.
++  using Mode = AggregateInfo::ConstantKeyMode;
++  constexpr vector_size_t kMinBatchRows = 1024;
++  const bool singleGroup = isPartial_ && isRawInput_ && !ignoreNullKeys_ &&
++      preGroupedKeyChannels_.empty() && keyChannels_.size() == 1 &&
++      !aggregates_.empty() &&
++      aggregates_[0].constantKeyMode != Mode::kDisabled &&
++      input->size() >= kMinBatchRows &&
++      !input->mayHaveNulls() && activeRows_.size() == input->size() &&
++      activeRows_.isAllSelected() &&
++      input->childAt(keyChannels_[0])->isConstantEncoding() &&
++      std::all_of(aggregates_.begin(), aggregates_.end(), [](const auto& agg) {
++        return agg.constantKeyMode != Mode::kDisabled;
++      });
++  SelectivityVector oneRow;
++  if (singleGroup) {
++    oneRow.resize(1);
++    oneRow.setAll();
++  }
+   table_->prepareForGroupProbe(
+       *lookup_,
+       input,
+-      activeRows_,
++      singleGroup ? oneRow : activeRows_,
+       BaseHashTable::kNoSpillInputStartPartitionBit);
+   if (lookup_->rows.empty()) {
+@@ -310,4 +331,8 @@
+
+   table_->groupProbe(*lookup_, BaseHashTable::kNoSpillInputStartPartitionBit);
++  if (singleGroup) {
++    addThreadLocalRuntimeStat(
++        "constantKeySkippedProbeRows", RuntimeCounter(input->size() - 1));
++  }
+   masks_.addInput(input, activeRows_);
+
+@@ -349,5 +374,20 @@
+     const bool canPushdown = (&rows == &activeRows_) && mayPushdown &&
+         mayPushdown_[i] && areAllLazyNotLoaded(tempVectors_);
+-    if (isRawInput_) {
++    if (singleGroup) {
++      if (canPushdown && aggregates_[i].constantKeyMode == Mode::kValueHook) {
++        // Numeric single-group updates may materialize lazy vectors. Preserve
++        // the reader hook and share one expanded pointer array across calls.
++        if (lookup_->hits.size() == 1) {
++          auto* group = groups[0];
++          lookup_->hits.resize(input->size());
++          groups = lookup_->hits.data();
++          std::fill_n(groups, input->size(), group);
++        }
++        function->addRawInput(groups, rows, tempVectors_, true);
++      } else {
++        function->addSingleGroupRawInput(
++            groups[0], rows, tempVectors_, canPushdown);
++      }
++    } else if (isRawInput_) {
+       function->addRawInput(groups, rows, tempVectors_, canPushdown);
+     } else {
