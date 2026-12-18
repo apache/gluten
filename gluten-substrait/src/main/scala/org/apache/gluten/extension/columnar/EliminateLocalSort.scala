@@ -18,7 +18,7 @@ package org.apache.gluten.extension.columnar
 
 import org.apache.gluten.execution.{ProjectExecTransformer, ShuffledHashJoinExecTransformerBase, SortAggregateExecTransformer, SortExecTransformer, WindowGroupLimitExecTransformer}
 
-import org.apache.spark.sql.catalyst.expressions.SortOrder
+import org.apache.spark.sql.catalyst.expressions.{ExpressionSet, SortOrder}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.{OrderPreservingUnaryExecNode, ProjectExec, SortExec, SparkPlan, UnaryExecNode}
 
@@ -42,8 +42,9 @@ object EliminateLocalSort extends Rule[SparkPlan] {
   }
 
   private def canThrough(p: SparkPlan): Boolean = p match {
-    case _: ProjectExec => true
-    case _: ProjectExecTransformer => true
+    // A nondeterministic project, e.g. monotonically_increasing_id(), depends on its input order.
+    case p: ProjectExec => p.projectList.forall(_.deterministic)
+    case p: ProjectExecTransformer => p.projectList.forall(_.deterministic)
     // e.g. ColumnarPartialProjectExec, which sits between a pulled-out project and its sort.
     case p: OrderPreservingUnaryExecNode => p.requiredChildOrdering.forall(_.isEmpty)
     case _ => false
@@ -59,20 +60,37 @@ object EliminateLocalSort extends Rule[SparkPlan] {
         val requiredChildOrdering = p.requiredChildOrdering
         assert(requiredChildOrdering.size == p.children.size)
         val newChildren = p.children.zip(requiredChildOrdering).map {
-          case (child, ordering) => eliminateSort(child, ordering)
+          case (child, ordering) => eliminateSort(child, ordering, maxSortKeys(p))
         }
         p.withNewChildren(newChildren)
     }
   }
 
+  // A sort aggregate requires its input sorted by the grouping keys, so a local sort below it sorts
+  // by the grouping keys first. A sort by more distinct keys also orders the rows within each
+  // group, which order-sensitive functions such as collect_list observe, so it must be kept.
+  private def maxSortKeys(p: SparkPlan): Int = p match {
+    case agg: SortAggregateExecTransformer => agg.groupingExpressions.size
+    case _ => Int.MaxValue
+  }
+
+  private def numSortKeys(plan: SparkPlan): Int = plan.collectFirst {
+    case s: SortExec => ExpressionSet(s.sortOrder.map(_.child)).size
+    case s: SortExecTransformer => ExpressionSet(s.sortOrder.map(_.child)).size
+  }.get
+
   // There may be more than one project between target operator and sort, e.g., both hash
   // aggregate and sort pull out project, or a partial project is inserted.
-  private def eliminateSort(plan: SparkPlan, requiredOrdering: Seq[SortOrder]): SparkPlan =
+  private def eliminateSort(
+      plan: SparkPlan,
+      requiredOrdering: Seq[SortOrder],
+      maxSortKeys: Int): SparkPlan =
     plan match {
-      case SortWithChild(gChild) if orderingSatisfies(gChild, requiredOrdering) =>
+      case SortWithChild(gChild)
+          if orderingSatisfies(gChild, requiredOrdering) && numSortKeys(plan) <= maxSortKeys =>
         gChild
       case p: UnaryExecNode if canThrough(p) =>
-        p.withNewChildren(eliminateSort(p.child, requiredOrdering) :: Nil)
+        p.withNewChildren(eliminateSort(p.child, requiredOrdering, maxSortKeys) :: Nil)
       case p => p
     }
 }
