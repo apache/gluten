@@ -149,10 +149,10 @@ class ArrayValueHasher final : public ValueHasher {
   std::unique_ptr<ValueHasher> elements_;
 };
 
-// A map hashes its size, then each key and value in the stored entry order, which is part of the map
-// value in Spark's UnsafeRow too. A flat map has no entry order of its own: it converts to entries in
-// the order of its batch's distinct keys, which depends on the other rows in the batch. So a flat map
-// hashes its size, then the sum of its entry hashes, which does not depend on the entry order.
+// A map hashes its size, then the sum of its entry hashes, which does not depend on the entry order.
+// A flat map has no entry order of its own: it converts to entries in the order of its batch's distinct
+// keys, which depends on the other rows in the batch. Flattening the writer's input can copy a flat map
+// into a map in that order too, so a map's stored entry order cannot count either.
 class MapValueHasher final : public ValueHasher {
  public:
   explicit MapValueHasher(const BaseVector& vector)
@@ -173,12 +173,6 @@ class MapValueHasher final : public ValueHasher {
     const auto offset = base_->offsetAt(baseIndex);
     const auto size = base_->sizeAt(baseIndex);
     uint64_t hash = XxHash64::hashInt32(size, seed);
-    if (converted_ == nullptr) {
-      for (auto i = offset; i < offset + size; ++i) {
-        hash = values_->hashAt(i, keys_->hashAt(i, hash));
-      }
-      return hash;
-    }
     uint64_t entrySum = 0;
     for (auto i = offset; i < offset + size; ++i) {
       entrySum += values_->hashAt(i, keys_->hashAt(i, kRowSeed));

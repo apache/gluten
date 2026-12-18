@@ -338,6 +338,27 @@ TEST_F(RowBasedChecksumTest, flatMapHashDoesNotDependOnItsBatch) {
   EXPECT_NE(hashOf(alone, 0), hashOf(makeFlatMapVector<int32_t, int64_t>({{{1, 20}, {2, 10}}}), 0));
 }
 
+TEST_F(RowBasedChecksumTest, mapHashDoesNotDependOnItsEncodingOrEntryOrder) {
+  // Flattening copies a flat map that is referenced elsewhere into a map, whose entries then follow the
+  // batch's distinct keys: [2, 1] for {1: 10, 2: 20} after a row {2: 20}.
+  auto alone = makeFlatMapVector<int32_t, int64_t>({{{1, 10}, {2, 20}}});
+  auto afterOther = makeFlatMapVector<int32_t, int64_t>({{{2, 20}}, {{1, 10}, {2, 20}}});
+  VectorPtr materialized = afterOther;
+  BaseVector::flattenVector(materialized);
+  ASSERT_EQ(VectorEncoding::Simple::MAP, materialized->encoding());
+  auto materializedMap = materialized->as<MapVector>();
+  ASSERT_EQ(2, materializedMap->mapKeys()->as<SimpleVector<int32_t>>()->valueAt(materializedMap->offsetAt(1)));
+
+  const auto expected = hashOf(alone, 0);
+  EXPECT_EQ(expected, hashOf(materialized, 1));
+  EXPECT_EQ(expected, hashOf(makeMapVector<int32_t, int64_t>({{{1, 10}, {2, 20}}}), 0));
+  EXPECT_EQ(expected, hashOf(makeMapVector<int32_t, int64_t>({{{2, 20}, {1, 10}}}), 0));
+  // An empty map hashes the same in both encodings.
+  EXPECT_EQ(hashOf(makeFlatMapVector<int32_t, int64_t>({{}}), 0), hashOf(makeMapVector<int32_t, int64_t>({{}}), 0));
+  // The hash still sees which value belongs to which key.
+  EXPECT_NE(expected, hashOf(makeMapVector<int32_t, int64_t>({{{1, 20}, {2, 10}}}), 0));
+}
+
 TEST_F(RowBasedChecksumTest, rowsWithAnAllValidNullBufferHashAsRows) {
   auto rows = makeRowVector({makeFlatVector<int64_t>({1, 2})});
   auto expected = hashes(rows);
@@ -404,6 +425,21 @@ TEST_F(RowBasedChecksumTest, writerChecksumChangesOnlyWithThePartitionContent) {
   auto thriceChecksums = checksums(2, {thrice});
   EXPECT_NE(onceChecksums[0], thriceChecksums[0]);
   EXPECT_EQ(onceChecksums[1], thriceChecksums[1]);
+}
+
+// The writer flattens its input, which copies a flat map referenced elsewhere into a map whose entries
+// follow the batch's distinct keys, and keeps a flat map referenced only by the batch.
+TEST_F(RowBasedChecksumTest, writerChecksumIgnoresHowAFlatMapIsBatchedOrMaterialized) {
+  // Partition 0 holds {1: 10, 2: 20} and partition 1 holds {2: 20}, in one batch whose flat map the
+  // test still references.
+  auto shared = makeFlatMapVector<int32_t, int64_t>({{{2, 20}}, {{1, 10}, {2, 20}}});
+  auto oneBatch = checksums(2, {makeRowVector({makeFlatVector<int32_t>({1, 0}), shared})});
+  // The same rows in two batches: a flat map referenced only by its batch, and a map.
+  auto twoBatches = checksums(
+      2,
+      {makeRowVector({makeFlatVector<int32_t>({0}), makeFlatMapVector<int32_t, int64_t>({{{1, 10}, {2, 20}}})}),
+       makeRowVector({makeFlatVector<int32_t>({1}), makeMapVector<int32_t, int64_t>({{{2, 20}}})})});
+  EXPECT_EQ(oneBatch, twoBatches);
 }
 
 // The values under a null array element, a null map value or a null struct field are not part of the
