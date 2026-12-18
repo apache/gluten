@@ -23,6 +23,7 @@ import io.github.zhztheplayer.velox4j.data.RowVector;
 import io.github.zhztheplayer.velox4j.memory.AllocationListener;
 import io.github.zhztheplayer.velox4j.memory.MemoryManager;
 import io.github.zhztheplayer.velox4j.session.Session;
+import io.github.zhztheplayer.velox4j.type.Type;
 
 import org.apache.flink.table.data.ArrayData;
 import org.apache.flink.table.data.GenericArrayData;
@@ -31,11 +32,14 @@ import org.apache.flink.table.data.GenericRowData;
 import org.apache.flink.table.data.MapData;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
+import org.apache.flink.table.data.TimestampData;
 import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.IntType;
+import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.VarCharType;
 import org.apache.flink.types.RowKind;
 
@@ -45,6 +49,8 @@ import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.TinyIntVector;
 import org.apache.arrow.vector.VarCharVector;
+import org.apache.arrow.vector.complex.ListVector;
+import org.apache.arrow.vector.complex.StructVector;
 import org.apache.arrow.vector.table.Table;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.FieldType;
@@ -213,6 +219,89 @@ public class FlinkRowToVLVectorConvertorTest {
     } finally {
       rv.close();
     }
+  }
+
+  @Test
+  public void testFromRowDataSessionTimeZoneOnNestedAndArrayLtz() {
+    String sessionTz = "Asia/Shanghai";
+    long epochMs = 1_700_000_000_123L;
+    TimestampData ts = TimestampData.fromEpochMillis(epochMs);
+
+    RowType innerFlink =
+        RowType.of(
+            new LogicalType[] {new TimestampType(3), new LocalZonedTimestampType(3)},
+            new String[] {"row_time", "ltz_time"});
+    io.github.zhztheplayer.velox4j.type.RowType structVeloxType =
+        (io.github.zhztheplayer.velox4j.type.RowType)
+            org.apache.gluten.util.LogicalTypeConverter.toVLType(
+                RowType.of(
+                    new LogicalType[] {new IntType(), innerFlink, new ArrayType(innerFlink)},
+                    new String[] {"id", "nested", "nested_arr"}));
+
+    RowData innerRow = GenericRowData.of(ts, ts);
+    Object[] arrayElements = {innerRow, innerRow};
+    RowData input = GenericRowData.of(1, innerRow, new GenericArrayData(arrayElements));
+
+    // Inspect Arrow column metadata on the Java write path (before fromArrowTable), matching
+    // FlinkRowToVLVectorConvertor.fromRowData(..., sessionTimeZoneId).
+    List<FieldVector> withSessionTzColumns =
+        writeRowToArrowColumns(input, structVeloxType, sessionTz);
+    try {
+      StructVector nested = (StructVector) withSessionTzColumns.get(1);
+      assertTimestampArrowZoneOnWrite(nested.getChild("row_time"), "UTC");
+      assertTimestampArrowZoneOnWrite(nested.getChild("ltz_time"), sessionTz);
+      ListVector nestedArr = (ListVector) withSessionTzColumns.get(2);
+      StructVector elements = (StructVector) nestedArr.getDataVector();
+      assertTimestampArrowZoneOnWrite(elements.getChild("ltz_time"), sessionTz);
+    } finally {
+      withSessionTzColumns.forEach(FieldVector::close);
+    }
+
+    List<FieldVector> withoutSessionTzColumns =
+        writeRowToArrowColumns(input, structVeloxType, null);
+    try {
+      StructVector nested = (StructVector) withoutSessionTzColumns.get(1);
+      assertTimestampArrowZoneOnWrite(nested.getChild("ltz_time"), "UTC");
+    } finally {
+      withoutSessionTzColumns.forEach(FieldVector::close);
+    }
+
+    RowVector rowVector =
+        FlinkRowToVLVectorConvertor.fromRowData(
+            input, allocator, session, structVeloxType, sessionTz);
+    try {
+      List<RowData> roundTrip =
+          FlinkRowToVLVectorConvertor.toRowData(rowVector, allocator, structVeloxType);
+      assertThat(roundTrip).hasSize(1);
+      assertThat(roundTrip.get(0).getInt(0)).isEqualTo(1);
+      assertThat(roundTrip.get(0).getRow(1, 2).getTimestamp(1, 3).getMillisecond())
+          .isEqualTo(epochMs);
+    } finally {
+      rowVector.close();
+    }
+  }
+
+  /** Same column build as {@link FlinkRowToVLVectorConvertor#fromRowData} (without $row_kind). */
+  private List<FieldVector> writeRowToArrowColumns(
+      RowData row, io.github.zhztheplayer.velox4j.type.RowType rowType, String sessionTimeZoneId) {
+    List<Type> fieldTypes = rowType.getChildren();
+    List<String> fieldNames = rowType.getNames();
+    List<FieldVector> arrowVectors = new ArrayList<>(rowType.size());
+    for (int i = 0; i < rowType.size(); i++) {
+      ArrowVectorWriter writer =
+          ArrowVectorWriter.create(
+              fieldNames.get(i), fieldTypes.get(i), allocator, sessionTimeZoneId);
+      writer.write(i, row);
+      writer.finish();
+      arrowVectors.add(writer.getVector());
+    }
+    return arrowVectors;
+  }
+
+  private static void assertTimestampArrowZoneOnWrite(FieldVector vector, String expectedZone) {
+    ArrowType arrowType = vector.getField().getType();
+    assertThat(arrowType.getTypeID()).isEqualTo(ArrowType.ArrowTypeID.Timestamp);
+    assertThat(((ArrowType.Timestamp) arrowType).getTimezone()).isEqualTo(expectedZone);
   }
 
   @Test

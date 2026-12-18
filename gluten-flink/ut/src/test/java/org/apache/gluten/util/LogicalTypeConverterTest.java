@@ -61,11 +61,26 @@ public class LogicalTypeConverterTest {
   // not conflated with the timestamp family.
   @Test
   public void testTimestampAnchorsMapToTimestamp() {
-    Type timestamp =
-        LogicalTypeConverter.toVLType(new org.apache.flink.table.types.logical.TimestampType(3));
-    assertThat(timestamp).isInstanceOf(TimestampType.class);
+    TimestampType timestamp =
+        (TimestampType)
+            LogicalTypeConverter.toVLType(
+                new org.apache.flink.table.types.logical.TimestampType(3));
+    assertThat(timestamp.getPrecision()).isEqualTo(3);
+    assertThat(timestamp.isLocalZoned()).isFalse();
 
-    Type timestampLtz = LogicalTypeConverter.toVLType(new LocalZonedTimestampType(3));
-    assertThat(timestampLtz).isInstanceOf(TimestampType.class);
+    TimestampType timestampLtz =
+        (TimestampType) LogicalTypeConverter.toVLType(new LocalZonedTimestampType(6));
+    assertThat(timestampLtz.getPrecision()).isEqualTo(6);
+    assertThat(timestampLtz.isLocalZoned()).isTrue();
+  }
+
+  @Test
+  public void testSameTimestampMetadata() {
+    TimestampType rowTime = new TimestampType(3, false);
+    TimestampType ltz = new TimestampType(3, true);
+    assertThat(LogicalTypeConverter.sameTimestampMetadata(rowTime, rowTime)).isTrue();
+    assertThat(LogicalTypeConverter.sameTimestampMetadata(rowTime, ltz)).isFalse();
+    assertThat(LogicalTypeConverter.sameTimestampMetadata(rowTime, new TimestampType(6, false)))
+        .isFalse();
   }
 }
