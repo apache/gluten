@@ -16,16 +16,18 @@
  */
 package org.apache.spark.sql.errors
 
-import org.apache.spark.{QueryContext, SparkRuntimeException}
+import org.apache.spark.{QueryContext, SparkArrayIndexOutOfBoundsException, SparkRuntimeException}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
 /**
- * Translates Velox errors into the matching Spark exceptions by their messages.
+ * Translates Velox errors into the matching Spark exceptions that NativeErrorTranslator does not
+ * translate.
  *
- * This is the fallback for errors that NativeErrorTranslator does not translate by their error
- * condition. The translation for an error can be removed once Velox attaches its error condition.
+ * An error with an error condition is translated by VeloxErrorConditionTranslator. Any other error
+ * is translated by its message. The translation by message for an error can be removed once Velox
+ * attaches its error condition.
  */
 object VeloxNativeErrorTranslator extends Logging {
 
@@ -52,6 +54,14 @@ object VeloxNativeErrorTranslator extends Logging {
     ("\\((-?\\d+) vs\\. -?\\d+\\) The value of 'pos' argument must " +
       "(be greater than or equal to zero|not exceed the number of bits in 'x' - 1)\\.").r
 
+  // Velox's bitmap_construct_agg uses a fixed 4096-byte bitmap, same as Spark's implementation.
+  private val BitmapNumBytes = 4096L
+
+  // Velox's check failure message for an invalid bitmap_construct_agg position, e.g.
+  // "(-1 vs. 0) Bitmap position out of bounds". The first operand is the failing position.
+  private val InvalidBitmapPosition =
+    "\\((-?\\d+) vs\\. -?\\d+\\)[^\\n]*Bitmap position out of bounds".r
+
   // Velox's message when assert_not_null finds a null in a non-nullable field.
   private val NotNullAssertViolated = "(?m)^Reason: Null value appeared in non-nullable field$".r
 
@@ -60,11 +70,13 @@ object VeloxNativeErrorTranslator extends Logging {
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
   /**
-   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if its
-   * message is not recognized.
+   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if
+   * neither its error condition nor its message is recognized.
    */
   def translate(error: Throwable): RuntimeException =
-    Option(error).flatMap(translateByMessage).orNull
+    Option(error)
+      .flatMap(e => VeloxErrorConditionTranslator.translate(e).orElse(translateByMessage(e)))
+      .orNull
 
   private def translateByMessage(error: Throwable): Option[RuntimeException] = {
     val translated = firstNonNullMessage(error).flatMap {
@@ -75,6 +87,7 @@ object VeloxNativeErrorTranslator extends Logging {
           .orElse(toDuplicatedMapKeyException(message, error))
           .orElse(toNullMapKeyException(message, error))
           .orElse(toInvalidBitPositionException(message, error))
+          .orElse(toInvalidBitmapPositionException(message, error))
           .orElse(toNotNullAssertViolation(message, error))
           .orElse(toLongOverflowException(message, error))
     }
@@ -192,6 +205,33 @@ object VeloxNativeErrorTranslator extends Logging {
           val reason =
             if (m.group(2).startsWith("be")) "is less than zero" else "exceeds the bit upper limit"
           new IllegalArgumentException(s"Invalid bit position: ${m.group(1)} $reason", error)
+      }
+    }
+  }
+
+  // Translates a Velox bitmap_construct_agg position check failure into the exception Spark throws
+  // for a position outside the bitmap.
+  private def toInvalidBitmapPositionException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    // Spark 3.4 has no bitmap functions and no INVALID_BITMAP_POSITION error class.
+    if (!SparkVersionUtil.gteSpark35) {
+      None
+    } else {
+      InvalidBitmapPosition.findFirstMatchIn(message).map {
+        m =>
+          // Builds the exception QueryExecutionErrors.invalidBitmapPositionError builds.
+          val bitmapError = new SparkArrayIndexOutOfBoundsException(
+            "INVALID_BITMAP_POSITION",
+            Map(
+              "bitPosition" -> m.group(1),
+              "bitmapNumBytes" -> BitmapNumBytes.toString,
+              "bitmapNumBits" -> (BitmapNumBytes * 8).toString),
+            Array.empty[QueryContext],
+            ""
+          )
+          bitmapError.initCause(error)
+          bitmapError
       }
     }
   }
