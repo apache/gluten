@@ -2100,6 +2100,32 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("str_to_map preserves regex delimiters") {
+    val input = "concat('a', cast(id AS string))"
+    for (keyValueDelimiter <- Seq("'.'", "if(id = 0, '.', ':')")) {
+      runQueryAndCompare(
+        s"SELECT str_to_map($input, ',', $keyValueDelimiter) FROM range(2)",
+        noFallBack = false)(_ => ())
+    }
+    runQueryAndCompare(
+      "SELECT str_to_map(concat('a^', cast(id AS string)), '^', ':') FROM range(2)",
+      noFallBack = false)(_ => ())
+  }
+
+  test("str_to_map falls back for a delimiter that is not one ASCII character") {
+    runQueryAndCompare(
+      "SELECT str_to_map(concat('a: ', cast(id AS string), ', b: 2'), ', ', ': ') FROM range(2)",
+      noFallBack = false)(_ => ())
+    // Spark folds this delimiter to a one-byte literal, which Velox receives as the three-byte
+    // replacement character.
+    withSQLConf(("spark.sql.optimizer.excludedRules", "")) {
+      runQueryAndCompare(
+        "SELECT str_to_map(concat('a:', cast(id AS string)), cast(unhex('80') AS string), ':') " +
+          "FROM range(2)",
+        noFallBack = false)(_ => ())
+    }
+  }
+
   test("str_to_map with MAP_KEY_DEDUP_POLICY EXCEPTION") {
     withTempPath {
       path =>
