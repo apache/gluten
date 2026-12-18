@@ -1067,6 +1067,9 @@ class VeloxTestSettings extends BackendTestSettings {
     ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenParquetV1AggregatePushDownSuite]
   enableSuite[GlutenParquetV2AggregatePushDownSuite]
+    // Velox writes no statistics for INT96 columns (Spark's default outputTimestampType), so
+    // Spark cannot push count(timestamp) down: "Number of nulls not set for Parquet file".
+    .exclude("aggregate push down - different data types")
     .exclude(
       "SPARK-57746: aggregate push-down fails when Parquet statistics are missing"
     ) // GLUTEN-13517 Spark 4.3 UT enablement

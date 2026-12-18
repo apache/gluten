@@ -30,8 +30,9 @@ import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.{MapType, TimestampNTZType}
+import org.apache.spark.sql.types.{MapType, StructField, StructType, TimestampNTZType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
 import org.apache.spark.util.SerializableConfiguration
 
@@ -82,6 +83,17 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       logInfo(
         "The Velox Parquet writer loses TimestampNTZ types on map keys and values. " +
           "Falling back to the vanilla Delta write path.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
+    val unsupportedTimestampEncoding = VeloxParquetWriterInjects
+      .nativeOutputTimestampType(
+        SQLConf.get.parquetOutputTimestampType.toString,
+        StructType(output.map(a => StructField(a.name, a.dataType, a.nullable))))
+      .left
+      .toOption
+    if (unsupportedTimestampEncoding.isDefined) {
+      logInfo(
+        s"${unsupportedTimestampEncoding.get}. Falling back to the vanilla Delta write path.")
       return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
     }
     // Use the track set from the transaction if set,
