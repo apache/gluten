@@ -113,11 +113,12 @@ Type: ⚓ Static - can only be set before the Spark application starts; 🔄 Dyn
 
 Type: ⚓ Static - can only be set before the Spark application starts; 🔄 Dynamic - can be changed at runtime, e.g. with `SET`.
 
-|                           Key                            | Type | Default |                                                               Description                                                               |
-|----------------------------------------------------------|------|---------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| spark.gluten.velox.abandonDedupHashMap.minPct            | 🔄   | 0       | Experimental: abandon hashmap build if duplicated rows are more than this percentile. Value is integer based and range is [0, 100].     |
-| spark.gluten.velox.abandonDedupHashMap.minRows           | 🔄   | 100000  | Experimental: abandon hashmap build if duplicated rows more than this number.                                                           |
-| spark.gluten.velox.joinBuildVectorHasherMaxNumDistinct   | 🔄   | 1000000 | Experimental: maximum number of distinct values to keep when merging vector hashers in join HashBuild.                                  |
-| spark.gluten.velox.minTableRowsForParallelJoinBuild      | 🔄   | 1000    | Experimental: the minimum number of table rows that can trigger the parallel hash join table build.                                     |
-| spark.gluten.velox.offHeapBroadcastBuildRelation.enabled | 🔄   | false   | Experimental: If enabled, broadcast build relation will use offheap memory. Otherwise, broadcast build relation will use onheap memory. |
+|                                  Key                                   | Type | Default |                                                                              Description                                                                               |
+|------------------------------------------------------------------------|------|---------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| spark.gluten.sql.columnar.backend.velox.constantKeyAggregation.enabled | 🔄   | false   | Probe one key per constant batch of at least 1024 rows for eligible flushable partial aggregates. Requires Velox built with GLUTEN_ENABLE_CONSTANT_KEY_AGGREGATION=ON. |
+| spark.gluten.velox.abandonDedupHashMap.minPct                          | 🔄   | 0       | Experimental: abandon hashmap build if duplicated rows are more than this percentile. Value is integer based and range is [0, 100].                                    |
+| spark.gluten.velox.abandonDedupHashMap.minRows                         | 🔄   | 100000  | Experimental: abandon hashmap build if duplicated rows more than this number.                                                                                          |
+| spark.gluten.velox.joinBuildVectorHasherMaxNumDistinct                 | 🔄   | 1000000 | Experimental: maximum number of distinct values to keep when merging vector hashers in join HashBuild.                                                                 |
+| spark.gluten.velox.minTableRowsForParallelJoinBuild                    | 🔄   | 1000    | Experimental: the minimum number of table rows that can trigger the parallel hash join table build.                                                                    |
+| spark.gluten.velox.offHeapBroadcastBuildRelation.enabled               | 🔄   | false   | Experimental: If enabled, broadcast build relation will use offheap memory. Otherwise, broadcast build relation will use onheap memory.                                |
 

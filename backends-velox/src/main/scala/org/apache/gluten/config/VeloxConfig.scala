@@ -533,6 +533,15 @@ object VeloxConfig extends ConfigRegistry {
       .booleanConf
       .createWithDefault(true)
 
+  val CONSTANT_KEY_AGGREGATION_ENABLED =
+    buildConf("spark.gluten.sql.columnar.backend.velox.constantKeyAggregation.enabled")
+      .experimental()
+      .doc(
+        "Probe one key per constant batch of at least 1024 rows for eligible flushable partial " +
+          "aggregates. Requires Velox built with GLUTEN_ENABLE_CONSTANT_KEY_AGGREGATION=ON.")
+      .booleanConf
+      .createWithDefault(false)
+
   val MAX_PARTIAL_AGGREGATION_MEMORY =
     buildConf("spark.gluten.sql.columnar.backend.velox.maxPartialAggregationMemory")
       .doc(
