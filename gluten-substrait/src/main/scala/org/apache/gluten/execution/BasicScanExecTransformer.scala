@@ -62,7 +62,7 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
     }
   }
 
-  private def isSupportedScanFilter(filter: Expression): Boolean = {
+  protected def isSupportedScanFilter(filter: Expression): Boolean = {
     !filter.references.exists(isRowIndexMetadataColumn) &&
     BackendsApiManager.getSparkPlanExecApiInstance.isSupportedScanFilter(filter, this)
   }
