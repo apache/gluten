@@ -24,8 +24,14 @@ import org.apache.flink.streaming.api.transformations.LegacySinkTransformation;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.runtime.operators.sink.SinkOperator;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.types.logical.ArrayType;
+import org.apache.flink.table.types.logical.BigIntType;
 import org.apache.flink.table.types.logical.IntType;
+import org.apache.flink.table.types.logical.MapType;
+import org.apache.flink.table.types.logical.MultisetType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.VarBinaryType;
+import org.apache.flink.table.types.logical.VarCharType;
 
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +41,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PrintSinkFactoryTest {
@@ -65,7 +73,11 @@ class PrintSinkFactoryTest {
 
   private static final class StubTransformation extends Transformation<RowData> {
     StubTransformation() {
-      super("stub", InternalTypeInfo.of(RowType.of(new IntType())), 1);
+      this(InternalTypeInfo.of(RowType.of(new IntType())));
+    }
+
+    StubTransformation(InternalTypeInfo<RowData> outputType) {
+      super("stub", outputType, 1);
     }
 
     @Override
@@ -115,5 +127,59 @@ class PrintSinkFactoryTest {
     PrintSinkFactory.PrintOptions opts = PrintSinkFactory.extractPrintOptions(tx);
     assertEquals("", opts.getPrintIdentifier());
     assertFalse(opts.isStdErr());
+  }
+
+  // A sink whose row carries a BYTES column is left to Flink: the velox print
+  // connector rejects VARBINARY, so offloading it would fail at runtime.
+  @Test
+  void testBuildSinkFallsBackToFlinkForBinaryColumn() throws Exception {
+    LegacySinkTransformation<RowData> bytesTx =
+        buildSinkTransformation(
+            newRowDataPrintFunction("foo", false),
+            RowType.of(new BigIntType(), new VarBinaryType(VarBinaryType.MAX_LENGTH)));
+    assertSame(bytesTx, VeloxSourceSinkFactory.buildSink(bytesTx, Collections.emptyMap()));
+  }
+
+  // The dispatcher's column check runs on every table, so container columns that hold
+  // no binary value at all must pass through it without an error. MULTISET is not an
+  // ArrayType, so it needs a branch of its own in that check.
+  @Test
+  void testBuildSinkLeavesNonVeloxSinkWithContainerColumnsToFlink() {
+    LegacySinkTransformation<RowData> tx =
+        buildSinkTransformation(
+            new OtherSinkFunction(),
+            RowType.of(
+                new ArrayType(new IntType()),
+                new MultisetType(new IntType()),
+                new MapType(new VarCharType(), new IntType()),
+                RowType.of(new IntType())));
+    assertFalse(VeloxSourceSinkFactory.hasBinaryColumn(tx));
+    assertSame(tx, VeloxSourceSinkFactory.buildSink(tx, Collections.emptyMap()));
+  }
+
+  @Test
+  void testBuildSinkFallsBackToFlinkForBinaryInMultiset() throws Exception {
+    LegacySinkTransformation<RowData> tx =
+        buildSinkTransformation(
+            newRowDataPrintFunction("foo", false),
+            RowType.of(new MultisetType(new VarBinaryType(VarBinaryType.MAX_LENGTH))));
+    assertTrue(VeloxSourceSinkFactory.hasBinaryColumn(tx));
+    assertSame(tx, VeloxSourceSinkFactory.buildSink(tx, Collections.emptyMap()));
+  }
+
+  @Test
+  void testBuildSinkOffloadsPrintSinkWithoutBinaryColumn() throws Exception {
+    LegacySinkTransformation<RowData> intTx =
+        buildSinkTransformation(newRowDataPrintFunction("foo", false));
+    assertNotSame(intTx, VeloxSourceSinkFactory.buildSink(intTx, Collections.emptyMap()));
+  }
+
+  private static LegacySinkTransformation<RowData> buildSinkTransformation(
+      SinkFunction<RowData> userFunction, RowType rowType) {
+    SinkOperator sinkOp = new SinkOperator(userFunction, -1);
+    SimpleOperatorFactory<Object> factory = SimpleOperatorFactory.of(sinkOp);
+    Transformation<RowData> input = new StubTransformation(InternalTypeInfo.of(rowType));
+    // The sink's output type follows its input, so the BYTES column arrives via the input.
+    return new LegacySinkTransformation<>(input, "print-sink", factory, 1);
   }
 }
