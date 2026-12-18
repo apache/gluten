@@ -13,6 +13,16 @@ df.write.option("parquet.block.rows").save()
 
 ```
 
+Native Parquet writes honor these Spark settings. Since Spark 4.2, a value in the write's options
+takes precedence over the session config, as in Spark.
+
+- `spark.sql.parquet.outputTimestampType`: TIMESTAMP columns are written as `INT96`, INT64
+  microseconds (`TIMESTAMP_MICROS`) or INT64 milliseconds (`TIMESTAMP_MILLIS`). Hive SerDe writes
+  ignore it and write `INT96`, as Hive does. Writes with TIMESTAMP_NTZ columns fall back, except
+  native Delta writes on Spark 3.5 (see [Delta Lake](get-started/VeloxDelta.md)).
+- `spark.sql.parquet.writeLegacyFormat`: applied to DECIMAL columns only. Arrays and maps keep the
+  standard layout.
+
 
 <table class="spark-config">
 <thead>

@@ -42,16 +42,19 @@ const int32_t kZSTDDefaultCompressionLevel = 3;
 // writes, must keep Velox's defaults.
 const std::string kGlutenParquetWrite = "gluten.parquet.write";
 
-// Maps spark.sql.parquet.outputTimestampType to the unit of INT64 timestamps: TIMESTAMP_MILLIS writes
-// milliseconds (truncating sub-millisecond digits, as Spark does), TIMESTAMP_MICROS writes microseconds.
-// The Velox Parquet writer cannot write INT96, Spark's default, so INT96 is written as INT64
-// microseconds, which keeps the values.
+bool hasOutputTimestampType(const std::unordered_map<std::string, std::string>& sparkConfs, const char* type) {
+  auto it = sparkConfs.find(kParquetOutputTimestampType);
+  return it != sparkConfs.end() && boost::iequals(it->second, type);
+}
+
+// Maps spark.sql.parquet.outputTimestampType to the unit of the timestamps: TIMESTAMP_MILLIS writes INT64
+// milliseconds (truncating sub-millisecond digits, as Spark does), TIMESTAMP_MICROS writes INT64
+// microseconds, and INT96 (see writeInt96AsTimestamp) converts microseconds. The writer uses one encoding
+// for all timestamp columns, so Gluten passes TIMESTAMP_MICROS when the file has no TIMESTAMP column,
+// because Spark writes TIMESTAMP_NTZ as INT64 microseconds.
 TimestampPrecision parquetWriteTimestampUnit(const std::unordered_map<std::string, std::string>& sparkConfs) {
-  if (auto it = sparkConfs.find(kParquetOutputTimestampType);
-      it != sparkConfs.end() && boost::iequals(it->second, "TIMESTAMP_MILLIS")) {
-    return TimestampPrecision::kMilliseconds;
-  }
-  return TimestampPrecision::kMicroseconds;
+  return hasOutputTimestampType(sparkConfs, "TIMESTAMP_MILLIS") ? TimestampPrecision::kMilliseconds
+                                                                : TimestampPrecision::kMicroseconds;
 }
 } // namespace
 
@@ -95,6 +98,7 @@ std::shared_ptr<facebook::velox::dwio::common::WriterOptions> makeParquetWriteOp
   auto writeOption = std::make_shared<facebook::velox::dwio::common::WriterOptions>();
   auto parquetOptions = std::make_shared<ParquetWriterOptions>();
   parquetOptions->parquetWriteTimestampUnit = parquetWriteTimestampUnit(sparkConfs);
+  parquetOptions->writeInt96AsTimestamp = hasOutputTimestampType(sparkConfs, "INT96");
   bool writeLegacyParquetFormat = false;
   if (auto it = sparkConfs.find(kParquetStoreDecimalAsInteger); it != sparkConfs.end()) {
     writeLegacyParquetFormat = boost::iequals(it->second, "true");

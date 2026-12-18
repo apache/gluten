@@ -385,7 +385,8 @@ Delta data files are Parquet, and Gluten reads them with Velox's Parquet reader.
 |---|---|
 | Compression | snappy (default), gzip, zstd (always level 3), lz4 (Hadoop framing), none. From code. Other codecs fall back on Spark 4.x; for Spark 3.5, see [Write problems](#write-problems). |
 | Row groups | Sized by `spark.gluten.sql.columnar.parquet.write.blockSize` and `spark.gluten.sql.native.parquet.write.blockRows`. `parquet.*` settings are ignored. From code. |
-| TIMESTAMP | INT64 microseconds. On Spark 3.5, `spark.sql.parquet.outputTimestampType` is ignored, and Delta Lake's writer uses INT96 by default. On Spark 4.x, writes with TIMESTAMP columns fall back unless that setting is `TIMESTAMP_MICROS`. Spark reads both. From code. |
+| TIMESTAMP | On Spark 3.5, as `spark.sql.parquet.outputTimestampType` says: INT96 (the default), INT64 microseconds or INT64 milliseconds. Velox writes all timestamp columns of a file with one encoding, so a write with both TIMESTAMP and TIMESTAMP_NTZ columns falls back unless that setting is `TIMESTAMP_MICROS`. On Spark 4.x, writes with TIMESTAMP columns fall back unless that setting is `TIMESTAMP_MICROS`, and are written as INT64 microseconds. From code. |
+| TIMESTAMP_NTZ | INT64 microseconds, as Spark writes it. From code. |
 | Parquet field IDs | Not written. Writes to column-mapped and UniForm tables fall back. On Spark 4.x, so do writes of other columns with `parquet.field.id` metadata. From code. |
 | Spark schema footer entry | `org.apache.spark.sql.parquet.row.metadata` is not written ([#13288](https://github.com/apache/gluten/issues/13288)). Seen on 4.1. |
 | Nested field names | Lowercased below the top level when `spark.sql.caseSensitive=false`. Spark and Gluten match them case-insensitively. A case-sensitive reader can miss them. From code. |
@@ -533,7 +534,7 @@ A blank cell means unknown.
 | spark.sql.maxConcurrentOutputFileWriters | 0 | Above 0, partitioned native writes on Spark 3.5 sort by the partition columns, as with 0, and the table content is the same. On Spark 4.x they fall back. | ⚠️ |
 | spark.sql.files.ignoreMissingFiles | false | Passed to Velox. Native scans skip missing files when true. Tested on Spark 3.5 and 4.0, seen on 4.1, from code on 3.4. | ✅ |
 | spark.sql.parquet.mergeSchema | false | Spark's Parquet read option. When true, Delta scans fall back. Delta Lake's `mergeSchema` write option is a different setting (see [Write options](#write-options)). From code. | ❌ |
-| spark.sql.parquet.outputTimestampType | INT96 | Ignored by native writes on Spark 3.5. On Spark 4.x, writes with TIMESTAMP columns fall back unless it is `TIMESTAMP_MICROS`. From code. See [Natively written files](#natively-written-files). | ⚠️ |
+| spark.sql.parquet.outputTimestampType | INT96 | Native writes on Spark 3.5 follow it; a write with both TIMESTAMP and TIMESTAMP_NTZ columns falls back unless it is `TIMESTAMP_MICROS`. On Spark 4.x, writes with TIMESTAMP columns fall back unless it is `TIMESTAMP_MICROS`. From code. See [Natively written files](#natively-written-files). | ⚠️ |
 | spark.sql.parquet.writeLegacyFormat | false | Native writes apply it to DECIMAL only. On Spark 4.x, writes with array or map columns fall back when it is set. From code. See [Natively written files](#natively-written-files). | ⚠️ |
 | spark.sql.caseSensitive | false | When false, native writes lowercase nested struct field names. From code. | ⚠️ |
 | spark.sql.sources.partitionOverwriteMode | STATIC | With native write on, Velox writes the files of a dynamic overwrite through `save(path)` (from code). The results are correct (seen on 4.1). | ✅ |

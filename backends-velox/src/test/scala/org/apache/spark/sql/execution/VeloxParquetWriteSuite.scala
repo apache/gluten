@@ -183,12 +183,15 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
 
   test("test write parquet timestamp with outputTimestampType") {
     Seq(
-      "TIMESTAMP_MICROS" -> TimeUnit.MICROS,
-      "TIMESTAMP_MILLIS" -> TimeUnit.MILLIS
+      ("INT96", PrimitiveType.PrimitiveTypeName.INT96, None),
+      ("TIMESTAMP_MICROS", PrimitiveType.PrimitiveTypeName.INT64, Some(TimeUnit.MICROS)),
+      ("TIMESTAMP_MILLIS", PrimitiveType.PrimitiveTypeName.INT64, Some(TimeUnit.MILLIS))
     ).foreach {
-      case (outputTimestampType, expectedUnit) =>
+      case (outputTimestampType, expectedType, expectedUnit) =>
         withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> outputTimestampType) {
-          assert(timestampUnit(checkTimestampWrite("")).contains(expectedUnit))
+          val column = checkTimestampWrite("")
+          assert(column.getPrimitiveTypeName == expectedType)
+          assert(timestampUnit(column) == expectedUnit)
         }
     }
   }

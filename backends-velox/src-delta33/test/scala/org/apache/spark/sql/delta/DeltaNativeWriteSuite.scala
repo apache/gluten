@@ -347,6 +347,56 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
     }
   }
 
+  test("Delta native writes follow outputTimestampType and write TimestampNTZ as microseconds") {
+    val ts = "TIMESTAMP'2024-01-02 03:04:05.123456'"
+    val ntz = "TIMESTAMP_NTZ'2024-01-02 03:04:05.123456'"
+    // The Velox writer writes all timestamp columns of a file with one encoding, so a file with
+    // both TIMESTAMP and TIMESTAMP_NTZ columns is written natively only as TIMESTAMP_MICROS.
+    val cases = Seq(
+      ("INT96", s"$ts AS ts", true),
+      ("TIMESTAMP_MILLIS", s"$ts AS ts", true),
+      ("INT96", s"$ntz AS ntz", true),
+      ("TIMESTAMP_MILLIS", s"$ntz AS ntz", true),
+      ("TIMESTAMP_MICROS", s"$ts AS ts, $ntz AS ntz", true),
+      ("INT96", s"$ts AS ts, $ntz AS ntz", false),
+      ("TIMESTAMP_MILLIS", s"$ts AS ts, $ntz AS ntz", false)
+    )
+    withNativeWriteOffloadConf {
+      for ((outputTimestampType, columns, expectNative) <- cases) {
+        withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> outputTimestampType) {
+          withTempDir {
+            dir =>
+              val nativePath = new java.io.File(dir, "native").getCanonicalPath
+              val vanillaPath = new java.io.File(dir, "vanilla").getCanonicalPath
+              withSQLConf(VeloxDeltaConfig.ENABLE_NATIVE_WRITE.key -> "true") {
+                sql(s"SELECT $columns").write.format("delta").save(nativePath)
+              }
+              withSQLConf(VeloxDeltaConfig.ENABLE_NATIVE_WRITE.key -> "false") {
+                sql(s"SELECT $columns").write.format("delta").save(vanillaPath)
+              }
+              val context = s"$outputTimestampType, $columns"
+              val native = footers(nativePath)
+              assert(native.nonEmpty, context)
+              native.foreach {
+                case (_, footer) => assert(writtenByVelox(footer) == expectNative, context)
+              }
+              // The same Parquet types as Delta Lake's writer.
+              val vanillaFields = footers(vanillaPath).head._2.getFileMetaData.getSchema.getFields
+              native.foreach {
+                case (_, footer) =>
+                  assert(footer.getFileMetaData.getSchema.getFields == vanillaFields, context)
+              }
+              withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+                QueryTest.checkAnswer(
+                  spark.read.format("delta").load(nativePath),
+                  spark.read.format("delta").load(vanillaPath).collect().toSeq)
+              }
+          }
+        }
+      }
+    }
+  }
+
   test("Delta writes with shuffled TimestampNTZ map keys or values fall back to Spark") {
     withNativeWriteOffloadConf {
       withSQLConf(
