@@ -377,6 +377,41 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     checkLengthAndPlan(df, 7)
   }
 
+  test("orderby complex type with nested nulls") {
+    withTempView("t") {
+      spark
+        .sql("""select * from values
+               |  (1, array(1), named_struct('x', 1)),
+               |  (2, array(cast(null as int)), named_struct('x', cast(null as int))),
+               |  (3, array(0), named_struct('x', 0)),
+               |  (4, null, null) as t(id, a, s)""".stripMargin)
+        .repartition(2)
+        .createOrReplaceTempView("t")
+      // Spark orders nested nulls as the smallest value regardless of NULLS FIRST/LAST, which only
+      // applies to top-level nulls. Velox applies the sort key's null order to nested values.
+      Seq("a", "s").foreach {
+        key =>
+          Seq("asc nulls last", "desc nulls first").foreach {
+            order =>
+              runQueryAndCompare(s"select id from t order by $key $order", noFallBack = false) {
+                df => assert(getExecutedPlan(df).exists(_.isInstanceOf[SortExec]))
+              }
+              runQueryAndCompare(
+                s"select id, rank() over (order by $key $order) from t",
+                noFallBack = false) {
+                df => assert(getExecutedPlan(df).exists(_.isInstanceOf[WindowExec]))
+              }
+          }
+          Seq("asc nulls first", "desc nulls last").foreach {
+            order =>
+              runQueryAndCompare(s"select id from t order by $key $order") {
+                checkGlutenPlan[SortExecTransformer]
+              }
+          }
+      }
+    }
+  }
+
   test("window expression") {
     runQueryAndCompare(
       "select max(l_partkey) over" +
@@ -2701,6 +2736,27 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
           assert(metrics("numOutputBatches").value == expectedNumBatches)
         }
       })
+  }
+
+  test("RowToVeloxColumnar nextBufferSize") {
+    // Geometric 2x growth: (offset + sizeInBytes) * 2 rather than offset + sizeInBytes * 2.
+    assert(RowToVeloxColumnarExec.nextBufferSize(1024L, 256, 10000L) == 2560L)
+
+    // Capped at columnBatchBytes when doubling exceeds the batch byte limit.
+    val limit32MiB = 32L << 20
+    assert(RowToVeloxColumnarExec.nextBufferSize(16L << 20, 4 << 20, limit32MiB) == limit32MiB)
+
+    // When the incoming row pushes the batch past columnBatchBytes, allocate exact required size.
+    assert(
+      RowToVeloxColumnarExec.nextBufferSize(16L << 20, 20 << 20, limit32MiB) ==
+        (36L << 20))
+
+    // Guard against Int overflow when sizeInBytes > Int.MaxValue / 2: widening via offset: Long
+    // keeps the doubled size positive instead of overflowing Int multiplication.
+    val largeRowBytes = (Int.MaxValue / 2) + 1
+    assert(
+      RowToVeloxColumnarExec.nextBufferSize(16L, largeRowBytes, 4L << 30) ==
+        (16L + largeRowBytes) * 2L)
   }
 
   test("range shuffle of TimestampNTZ produced by RowToVeloxColumnar") {

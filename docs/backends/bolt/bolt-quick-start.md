@@ -124,4 +124,25 @@ Once inside the `spark-shell`, run the following Scala code. It creates a small 
     The key is to inspect Spark UI(ip:4040) `SQL/DataFrame` tab. If you see *Transformer, like `FilterExecTransformer`,`ProjectExecTransformer`, it confirms that Gluten has offloaded the computation to the Bolt backend.
     ![Boltbe_sqlframe](../../image/boltbe_sqlframe.png)
 
+### 3.3. Verify native ORC writes
+
+For a Spark 4 smoke test, disable ANSI mode in the test session to avoid Gluten's
+ANSI fallback. Set both `spark.gluten.sql.native.writer.enabled` and
+`spark.gluten.sql.columnar.backend.bolt.orc.write.enabled` to `true`.
+The Bolt ORC switch defaults to `false`. Write a non-empty
+DataFrame with `df.write.orc(path)`, and check the file with Apache ORC's
+`Reader.getWriterVersion`. Bolt writes `ORC_CPP_ORIGINAL`.
+
+Bolt accepts arrays and maps of supported scalar types, including nested
+collections. Structs and timestamps at any depth use Spark's writer.
+
+Bolt ignores unsupported ORC options without falling back to Spark. If your
+workload requires ORC encryption or masking, keep
+`spark.gluten.sql.columnar.backend.bolt.orc.write.enabled` set to `false`.
+Bolt does not apply `orc.encrypt` or `orc.mask`.
+
+Converted Hive ORC tables can use native Hive-compatible bucketing. Spark
+bucketed tables created with `USING ORC` and unconverted Hive ORC SerDe tables
+use Spark's writer.
+
 ---
