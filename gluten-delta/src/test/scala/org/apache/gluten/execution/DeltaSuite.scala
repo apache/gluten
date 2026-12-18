@@ -1203,6 +1203,28 @@ abstract class DeltaSuite extends WholeStageTransformerSuite {
   private def flattenPlanInfo(info: SparkPlanInfo): Seq[SparkPlanInfo] =
     info +: info.children.flatMap(flattenPlanInfo)
 
+  /**
+   * The nodes from the probe side of a `BuildRight` hash join down to its scan, failing unless all
+   * of them are native operators in the join's own stage.
+   */
+  private def nativeProbePath(join: SparkPlanInfo): Seq[SparkPlanInfo] = {
+    val path = Iterator
+      .iterate(join.children.headOption)(_.flatMap(_.children.headOption))
+      .takeWhile(_.isDefined)
+      .map(_.get)
+      .toList
+    val stageBoundary = Seq("InputIteratorTransformer", "WholeStageCodegenTransformer")
+    assert(
+      path.nonEmpty && path.init.forall(
+        n =>
+          n.nodeName.endsWith("Transformer") && n.children.size == 1 &&
+            !stageBoundary.exists(n.nodeName.startsWith)) &&
+        path.last.nodeName.contains("ScanTransformer"),
+      path.map(n => s"${n.nodeName}: ${n.simpleString}")
+    )
+    path
+  }
+
   /** The nodes above every node matching `target`, nearest first, excluding the node itself. */
   private def ancestorsOf(
       info: SparkPlanInfo,
@@ -1304,6 +1326,58 @@ abstract class DeltaSuite extends WholeStageTransformerSuite {
         }
         assert(sameStage.nonEmpty, plans.map(flattenPlanInfo(_).map(_.nodeName)))
         assert(!sameStage.exists(_.nodeName == "RowToVeloxColumnar"), sameStage.map(_.nodeName))
+      }
+    }
+  }
+
+  testWithMinSparkVersion(
+    "delta: merge counts every source row when the target is broadcast",
+    "3.5") {
+    // With a broadcast target, the join could push a filter on the target keys into the source
+    // scan, below the projection that counts numSourceRows. Unmatched source rows were then never
+    // counted: 10 instead of 10000 here. The pushdown stops at the counter because it is a
+    // non-deterministic native function, so the test needs native counting.
+    assume(BackendsApiManager.getSettings.supportNativeIncrementMetric())
+    withSQLConf("spark.sql.autoBroadcastJoinThreshold" -> "10MB") {
+      withTable("broadcast_merge_target", "broadcast_merge_source") {
+        spark.sql("create table broadcast_merge_target (id bigint, name string) using delta")
+        spark.sql(
+          "insert into broadcast_merge_target select id, concat('t', id) from range(0, 10, 1, 1)")
+        spark.sql("create table broadcast_merge_source (id bigint, name string) using delta")
+        spark.sql(
+          "insert into broadcast_merge_source " +
+            "select id, concat('s', id) from range(0, 10000, 1, 1)")
+        val plans = collectExecutedPlanInfos {
+          spark.sql("""
+                      |merge into broadcast_merge_target t
+                      |using broadcast_merge_source s
+                      |on t.id = s.id
+                      |when matched then update set name = s.name
+                      |""".stripMargin)
+        }
+        checkAnswer(
+          spark.sql("select * from broadcast_merge_target"),
+          (0 until 10).map(i => Row(i.toLong, s"s$i")))
+        val metrics = lastOperationMetrics("broadcast_merge_target", "MERGE")
+        assert(metrics("numSourceRows") === "10000", metrics)
+        assert(metrics("numTargetRowsUpdated") === "10", metrics)
+
+        // Only a native join that broadcasts the target can filter the source scan, and only when
+        // the source counter runs natively between the two, in the join's own stage.
+        val nodes = plans.flatMap(flattenPlanInfo)
+        val joins = nodes.filter(
+          n =>
+            n.nodeName == "BroadcastHashJoinExecTransformer" &&
+              n.simpleString.contains("Inner") && n.simpleString.contains("BuildRight"))
+        assert(joins.size == 1, nodes.filter(_.nodeName.contains("Join")).map(_.simpleString))
+        val probePath = nativeProbePath(joins.head)
+        // Gluten builds a DeltaProjectExecTransformer only for a projection that calls a counter.
+        assert(
+          probePath.exists(
+            n =>
+              n.nodeName == "DeltaProjectExecTransformer" &&
+                n.simpleString.contains("_source_row_present_")),
+          probePath.map(_.simpleString))
       }
     }
   }
