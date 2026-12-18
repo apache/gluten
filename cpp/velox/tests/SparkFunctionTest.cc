@@ -181,6 +181,18 @@ TEST_F(SparkFunctionTest, dateFormatAlternatingYearWidths) {
       evaluate("date_format(c0, 'yyyy/yyyyy-MM')", input));
 }
 
+TEST_F(SparkFunctionTest, dateFormatConstantYearFields) {
+  setTimezone("+02:00");
+  const auto input = makeRowVector(
+      {makeFlatVector<Timestamp>({parseTimestamp("9999-12-31 23:00:00"), parseTimestamp("12345-07-15 18:00:00")})});
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"01:00 yyyy 00", "20:00 yyyy 45"}),
+      evaluate("date_format(c0, 'HH:mm ''yyyy'' yy')", input));
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"01:00 yyyy 00 +10000", "20:00 yyyy 45 +12345"}),
+      evaluate("date_format(c0, 'HH:mm ''yyyy'' yy yyyy')", input));
+}
+
 TEST_F(SparkFunctionTest, dateFormatYearFields) {
   setTimezone("+02:00");
   const auto input = makeRowVector(

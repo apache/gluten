@@ -47,8 +47,13 @@ struct DateFormatFunction {
     timeZone_ = velox::functions::getTimeZoneFromConfig(config);
     legacy_ = velox::functions::sparksql::SparkQueryConfig{config}.legacyDateFormatter();
     constantPattern_ = pattern != nullptr;
+    checkYearSign_ = !legacy_;
     if (constantPattern_) {
       setPattern(*pattern);
+      if (checkYearSign_) {
+        const auto& tokens = formatter_->tokens();
+        checkYearSign_ = std::any_of(tokens.begin(), tokens.end(), canHaveYearSign);
+      }
     }
   }
 
@@ -64,7 +69,7 @@ struct DateFormatFunction {
     constexpr auto kCheckYearFrom =
         velox::date::sys_days{velox::date::year{9999} / 12 / 31}.time_since_epoch().count() *
         velox::Timestamp::kSecondsInDay;
-    if (FOLLY_UNLIKELY(timestamp.getSeconds() >= kCheckYearFrom && !legacy_)) {
+    if (FOLLY_UNLIKELY(timestamp.getSeconds() >= kCheckYearFrom && checkYearSign_)) {
       const auto year = velox::functions::getYear(velox::functions::getDateTime(timestamp, timeZone_));
       if (const auto* extended = withYearSigns(velox::countDigits(year))) {
         format(result, timestamp, extended->formatter, extended->maxResultSize);
@@ -76,6 +81,7 @@ struct DateFormatFunction {
   }
 
  private:
+  using DateTimeToken = velox::functions::DateTimeToken;
   using Formatter = velox::functions::DateTimeFormatter;
 
   struct SignedFormatter {
@@ -101,6 +107,13 @@ struct DateFormatFunction {
     maxResultSize_ = formatter_->maxResultSize(timeZone_);
   }
 
+  // Java's EXCEEDS_PAD applies to each unquoted year field of width four or more.
+  static bool canHaveYearSign(const DateTimeToken& token) {
+    return token.type == DateTimeToken::Type::kPattern &&
+        token.pattern.specifier == velox::functions::DateTimeFormatSpecifier::YEAR &&
+        token.pattern.minRepresentDigits >= 4;
+  }
+
   const SignedFormatter* withYearSigns(size_t digits) {
     for (const auto& cached : signedFormatters_) {
       if (cached.digits == digits) {
@@ -108,12 +121,8 @@ struct DateFormatFunction {
       }
     }
 
-    using velox::functions::DateTimeFormatSpecifier;
-    using velox::functions::DateTimeToken;
-    // Java's EXCEEDS_PAD applies to each unquoted year field of width four or more.
     const auto needsSign = [digits](const DateTimeToken& token) {
-      return token.type == DateTimeToken::Type::kPattern && token.pattern.specifier == DateTimeFormatSpecifier::YEAR &&
-          token.pattern.minRepresentDigits >= 4 && token.pattern.minRepresentDigits < digits;
+      return canHaveYearSign(token) && token.pattern.minRepresentDigits < digits;
     };
     const auto& original = formatter_->tokens();
     const auto signs = std::count_if(original.begin(), original.end(), needsSign);
@@ -143,6 +152,7 @@ struct DateFormatFunction {
   const velox::tz::TimeZone* timeZone_{nullptr};
   bool legacy_{false};
   bool constantPattern_{false};
+  bool checkYearSign_{false};
   std::shared_ptr<Formatter> formatter_;
   uint32_t maxResultSize_{0};
   std::vector<SignedFormatter> signedFormatters_;
