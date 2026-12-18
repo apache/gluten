@@ -45,7 +45,7 @@ import org.apache.spark.shuffle.{ColumnarShuffleDependency, LookupKey, ShuffleMa
 import org.apache.spark.shuffle.sort.ColumnarShuffleManager
 import org.apache.spark.sql.execution.ColumnarCachedBatchSerializer
 import org.apache.spark.sql.execution.datasources.velox.{VeloxParquetWriterInjects, VeloxRowSplitter}
-import org.apache.spark.sql.expression.UDFResolver
+import org.apache.spark.sql.expression.{RpcLibraryResolver, UDFResolver}
 import org.apache.spark.sql.internal.{GlutenConfigUtil, StaticSQLConf}
 import org.apache.spark.sql.internal.SparkConfigUtil._
 import org.apache.spark.util.{SparkDirectoryUtil, SparkResourceUtil, SparkShutdownManagerUtil}
@@ -187,6 +187,7 @@ class VeloxListenerApi extends ListenerApi with Logging {
     }
 
     UDFResolver.resolveUdfConf(conf, isDriver)
+    RpcLibraryResolver.resolveRpcConf(conf, isDriver)
 
     // Do row / batch type initializations.
     Convention.ensureSparkRowAndBatchTypesRegistered()
