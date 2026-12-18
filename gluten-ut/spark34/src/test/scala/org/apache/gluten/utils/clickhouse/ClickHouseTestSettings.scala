@@ -115,8 +115,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
 
   enableSuite[GlutenApproxCountDistinctForIntervalsQuerySuite].exclude(
     "test ApproxCountDistinctForIntervals with large number of endpoints")
-  enableSuite[GlutenApproximatePercentileQuerySuite].exclude(
-    "SPARK-32908: maximum target error in percentile_approx")
+  enableSuite[GlutenApproximatePercentileQuerySuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuite]
     .exclude("Test bloom_filter_agg and might_contain")
     .excludeGlutenTest("Test bloom_filter_agg with big RUNTIME_BLOOM_FILTER_MAX_NUM_ITEMS")

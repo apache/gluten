@@ -79,8 +79,6 @@ class ClickHouseTestSettings extends BackendTestSettings {
   enableSuite[GlutenApproxCountDistinctForIntervalsQuerySuite]
     .excludeCH("test ApproxCountDistinctForIntervals with large number of endpoints")
   enableSuite[GlutenApproximatePercentileQuerySuite]
-    // requires resource files from Vanilla spark jar
-    .exclude("SPARK-32908: maximum target error in percentile_approx")
   enableSuite[GlutenArithmeticExpressionSuite]
     .exclude("SPARK-45786: Decimal multiply, divide, remainder, quot")
     .excludeCH("% (Remainder)")
@@ -1761,7 +1759,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
     // Velox doesn't write file metadata into parquet file.
     .excludeByPrefix("SPARK-33163, SPARK-37705: write the metadata keys")
     .excludeByPrefix("SPARK-33160, SPARK-37705: write the metadata key")
-    // jar path and ignore PARQUET_REBASE_MODE_IN_READ, rewrite some
+    // ignore PARQUET_REBASE_MODE_IN_READ, rewrite some
     .excludeByPrefix("SPARK-31159")
     .excludeByPrefix("SPARK-35427")
     .excludeCH("Gluten - SPARK-31159: rebasing dates in write")
@@ -1769,7 +1767,7 @@ class ClickHouseTestSettings extends BackendTestSettings {
     // Velox doesn't write file metadata into parquet file.
     .excludeByPrefix("SPARK-33163, SPARK-37705: write the metadata keys")
     .excludeByPrefix("SPARK-33160, SPARK-37705: write the metadata key")
-    // jar path and ignore PARQUET_REBASE_MODE_IN_READ
+    // ignore PARQUET_REBASE_MODE_IN_READ
     .excludeByPrefix("SPARK-31159")
     .excludeByPrefix("SPARK-35427")
   enableSuite[GlutenParquetRowIndexSuite]
