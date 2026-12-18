@@ -17,9 +17,28 @@
 package org.apache.gluten;
 
 import org.apache.iceberg.ContentFile;
+import org.apache.iceberg.DeleteFile;
+import org.apache.iceberg.FileContent;
+import org.apache.iceberg.FileFormat;
 
 public class ContentFileUtil {
   public static String getFilePath(ContentFile<?> file) {
     return file.location();
+  }
+
+  public static boolean isValidDeletionVector(DeleteFile delete, String dataPath) {
+    Long offset = delete.contentOffset();
+    Long size = delete.contentSizeInBytes();
+    Long sequence = delete.dataSequenceNumber();
+    return delete.format() == FileFormat.PUFFIN
+        && delete.content() == FileContent.POSITION_DELETES
+        && dataPath.equals(delete.referencedDataFile())
+        && offset != null
+        && offset >= 0
+        && size != null
+        && size > 0
+        && size <= delete.fileSizeInBytes() - offset
+        && sequence != null
+        && sequence >= 0;
   }
 }
