@@ -145,8 +145,14 @@ class VeloxLiteralSuite extends VeloxWholeStageTransformerSuite {
   }
 
   test("Arrays with empty struct literals fall back") {
-    // Spark 3.4's row encoder cannot serialize a top-level empty struct field.
+    // VeloxValidatorApi.validateNested rejects the empty struct in the output schema.
     validateFallbackResult("SELECT array(struct())")
+  }
+
+  test("Empty struct literals offload inside a scalar projection") {
+    // A row-dependent slice length prevents Spark from folding away the projection.
+    validateOffloadResult(
+      "SELECT size(slice(array(struct(), struct()), 1, CAST(id AS INT) + 2)) FROM range(1)")
   }
 
   test("Scalar Type Literal") {

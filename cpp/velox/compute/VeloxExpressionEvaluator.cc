@@ -554,15 +554,7 @@ bool hasLazyBacking(const VectorPtr& vector) {
          base->valueVector()) {
     base = base->valueVector().get();
   }
-  if (base->isLazy()) {
-    return true;
-  }
-  if (base->encoding() == VectorEncoding::Simple::ROW) {
-    const auto& children = base->asUnchecked<RowVector>()->children();
-    return std::any_of(
-        children.begin(), children.end(), [](const VectorPtr& child) { return child && hasLazyBacking(child); });
-  }
-  return false;
+  return base->isLazy();
 }
 
 struct ResolvedInputRow {
@@ -842,7 +834,8 @@ std::shared_ptr<VeloxColumnarBatch> VeloxExpressionEvaluator::prepareInput(
     return batch;
   }
   return std::make_shared<VeloxColumnarBatch>(
-      std::make_shared<RowVector>(pool_.get(), inputType_, nullptr, row->size(), std::move(columns)));
+      std::make_shared<RowVector>(pool_.get(), inputType_, nullptr, row->size(), std::move(columns)),
+      VeloxColumnarBatch::FlattenMode::kPreserveSharedChildren);
 }
 
 VeloxExpressionEvaluator::PreparedInput VeloxExpressionEvaluator::prepare(const std::shared_ptr<ColumnarBatch>& input) {

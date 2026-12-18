@@ -508,6 +508,31 @@ TEST_P(VeloxExpressionEvaluatorTest, exportingProjectionDoesNotFlattenPreparedIn
   }
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, exportingNormalizedBatchDoesNotFlattenSharedInputColumns) {
+  auto expression = rtrimExpression();
+  expression.clear_extensions();
+  auto* schema = expression.mutable_base_schema();
+  schema->mutable_struct_()->mutable_types(0)->mutable_list()->mutable_type()->mutable_i32();
+  schema->add_names("other");
+  schema->mutable_struct_()->add_types()->mutable_struct_()->add_types()->mutable_i32();
+  selectInput(expression.mutable_referred_expr(0)->mutable_expression(), 0);
+
+  auto elements = makeConstant<int32_t>(7, 3);
+  auto arrays = makeArrayVector({0, 1}, elements);
+  auto renamed = makeRowVector({"renamed"}, {makeFlatVector<int32_t>({11, 12})});
+  auto input = std::make_shared<VeloxColumnarBatch>(makeRowVector({"arrays", "other"}, {arrays, renamed}));
+  auto prepared = compile(expression)->prepareInput(input);
+  ASSERT_NE(prepared, input);
+  ASSERT_EQ(prepared->getRowVector()->childAt(0), arrays);
+
+  auto arrowSchema = prepared->exportArrowSchema();
+  EXPECT_EQ(arrays->elements(), elements);
+  auto arrowArray = prepared->exportArrowArray();
+  EXPECT_EQ(arrays->elements(), elements);
+  auto exported = importFromArrowAsOwner(*arrowSchema, *arrowArray, pool());
+  test::assertEqualVectors(arrays, exported->as<RowVector>()->childAt(0));
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, preservesSortedMapKeysDuringPreparation) {
   auto expression = rtrimExpression();
   expression.clear_extensions();

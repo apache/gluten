@@ -67,6 +67,7 @@ class VeloxExpressionEvaluator final {
   // into the expected type, bounding native copies to logical rows at every nested level.
   // Bounds oversized scalar columns, including cross-pool string copies.
   // This may flatten encodings. Other columns are shared; empty batches are not copied.
+  // When preparation returns the original batch, Arrow export can still flatten it in place.
   // Reusing the returned batch avoids repeated normalization, not validation.
   // The caller's logical input values/types are unchanged.
   std::shared_ptr<VeloxColumnarBatch> prepareInput(const std::shared_ptr<ColumnarBatch>& input);
@@ -74,6 +75,7 @@ class VeloxExpressionEvaluator final {
   // Validates and prepares once, retaining ownership of the returned batch in an opaque handle.
   // Call outside benchmark timing and pass the handle to evaluate() to skip preparation.
   // Do not mutate shared input vectors, buffers, schemas, or row counts while reusing the handle.
+  // This includes exporting the original input to Arrow if the export can flatten it in place.
   // Reuse with other evaluators requires exactly the same ordinal column types, including nested field names.
   // Synthetic top-level field names are not part of handle compatibility.
   // The input/output pool lifetime requirements also apply to the handle.
