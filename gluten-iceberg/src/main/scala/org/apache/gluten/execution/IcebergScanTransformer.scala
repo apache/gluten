@@ -19,12 +19,12 @@ package org.apache.gluten.execution
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.exception.GlutenNotSupportException
-import org.apache.gluten.execution.IcebergScanTransformer.{containsMetadataColumn, containsUuidOrFixedType}
+import org.apache.gluten.execution.IcebergScanTransformer.{containsMetadataColumn, containsUuidOrFixedType, hasCaseVariantSiblings}
 import org.apache.gluten.expression.ConverterUtils
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.{ExpressionBuilder, ExpressionNode}
-import org.apache.gluten.substrait.rel.{LocalFilesNode, RelBuilder, SplitInfo}
+import org.apache.gluten.substrait.rel.{IcebergFieldId, LocalFilesNode, RelBuilder, SplitInfo}
 import org.apache.gluten.substrait.rel.LocalFilesNode.ColumnMappingMode
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
@@ -36,7 +36,9 @@ import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.Scan
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.metric.SQLMetrics
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{ArrayType, DataType, IntegerType, LongType, StringType, StructType}
+import org.apache.spark.sql.types.{MapType => SparkMapType}
 
 import org.apache.iceberg.{BaseTable, MetadataColumns, SnapshotSummary, TableProperties}
 import org.apache.iceberg.avro.AvroSchemaUtil
@@ -46,7 +48,7 @@ import org.apache.iceberg.types.{Type, Types, TypeUtil}
 import org.apache.iceberg.types.Type.TypeID
 import org.apache.iceberg.types.Types.{ListType, MapType, NestedField}
 
-import java.util.{HashMap => JHashMap}
+import java.util.{ArrayList => JArrayList, Locale}
 
 import scala.collection.JavaConverters._
 
@@ -77,7 +79,7 @@ case class IcebergScanTransformer(
 
   private lazy val icebergFieldIds =
     if (icebergInitialDefaults.isEmpty) {
-      new JHashMap[String, Integer]()
+      new JArrayList[IcebergFieldId]()
     } else {
       GlutenIcebergSourceUtil.getFieldIds(scan)
     }
@@ -94,6 +96,14 @@ case class IcebergScanTransformer(
     if (GlutenIcebergSourceUtil.hasVendedCredentials(scan)) {
       return ValidationResult.failed(
         "Iceberg scan uses catalog-vended credentials, which native readers do not support")
+    }
+
+    // Case-insensitive native plans lower-case column names, so sibling columns whose names differ
+    // only in case would collide.
+    if (!SQLConf.get.caseSensitiveAnalysis && hasCaseVariantSiblings(scan.readSchema())) {
+      return ValidationResult.failed(
+        "Iceberg scan reads sibling columns whose names differ only in case, " +
+          "with spark.sql.caseSensitive=false")
     }
 
     if (GlutenIcebergSourceUtil.hasOrcScanTask(scan)) {
@@ -172,6 +182,16 @@ case class IcebergScanTransformer(
       !icebergInitialDefaults.isEmpty
     ) {
       return ValidationResult.failed("Iceberg initial-default reads are not supported")
+    }
+    // Initial defaults are matched by field ID. A name mapping marks tables with imported data
+    // files that may lack field IDs (add_files, migrate, snapshot); every column of such a file
+    // would be read as missing.
+    if (
+      !icebergInitialDefaults.isEmpty &&
+      metadata.properties().containsKey(TableProperties.DEFAULT_NAME_MAPPING)
+    ) {
+      return ValidationResult.failed(
+        "Iceberg initial-default reads on tables with a name mapping are not supported")
     }
     if (metadata.formatVersion() >= 3) {
       val hasUnsupportedDelete = finalPartitions.exists {
@@ -370,9 +390,12 @@ case class IcebergScanTransformer(
               false
             } else {
               val field = iceberg.field(currentField.fieldId())
-              // The field does not exist in old schema, add column case
               if (field == null) {
-                true
+                // Added column. If the old schema had a field with the same name, the column was
+                // dropped and re-added: old files hold the dropped values under this name.
+                // Scan the fields instead of calling caseInsensitiveField(), whose lower-case
+                // index throws on case-variant sibling names, which Iceberg permits.
+                !iceberg.fields().asScala.exists(_.name().equalsIgnoreCase(sparkField.name))
               } else {
                 // Maybe rename column
                 field.name() == sparkField.name &&
@@ -427,6 +450,17 @@ object IcebergScanTransformer {
 
   def supportsBatchScan(scan: Scan): Boolean = {
     GlutenIcebergSourceUtil.isSupportedScan(scan)
+  }
+
+  /** Returns true if some struct in the type has two fields whose names differ only in case. */
+  private def hasCaseVariantSiblings(dataType: DataType): Boolean = dataType match {
+    case struct: StructType =>
+      struct.fieldNames.map(_.toLowerCase(Locale.ROOT)).distinct.length != struct.length ||
+      struct.fields.exists(field => hasCaseVariantSiblings(field.dataType))
+    case array: ArrayType => hasCaseVariantSiblings(array.elementType)
+    case map: SparkMapType =>
+      hasCaseVariantSiblings(map.keyType) || hasCaseVariantSiblings(map.valueType)
+    case _ => false
   }
 
   private def containsUuidOrFixedType(dataType: Type): Boolean = {
