@@ -61,6 +61,10 @@ case class SampleExecTransformer(
   // The sample starts above 0, so a single comparison with the random number is not enough.
   private def needsRandomColumn: Boolean = lowerBound != 0.0d
 
+  // TODO: Once Spark 3.5 is no longer supported, this can become
+  //   Between(Rand(seed), Literal(lowerBound), Literal(Math.nextDown(upperBound)))
+  // when Gluten and Velox support `Between` and evaluate `rand(seed)` once per row.
+  // `Between` does not exist in Spark 3.5.
   def condition: Expression = {
     val randExpr: Expression = Rand(seed)
     val sampleRateExpr: Expression = Literal(fraction, DoubleType)
