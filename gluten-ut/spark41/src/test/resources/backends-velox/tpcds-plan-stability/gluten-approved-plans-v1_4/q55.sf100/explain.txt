@@ -101,7 +101,7 @@ Aggregate Attributes [1]: [sum#11]
 Results [3]: [i_brand#7, i_brand_id#6, sum#12]
 
 (18) ProjectExecTransformer
-Output [4]: [hash(i_brand#7, i_brand_id#6, 42) AS hash_partition_key#13, i_brand#7, i_brand_id#6, sum#12]
+Output [4]: [pmod(collation_aware_hash(i_brand#7, i_brand_id#6, 42), 1) AS hash_partition_key#13, i_brand#7, i_brand_id#6, sum#12]
 Input [3]: [i_brand#7, i_brand_id#6, sum#12]
 
 (19) WholeStageCodegenTransformer (4)

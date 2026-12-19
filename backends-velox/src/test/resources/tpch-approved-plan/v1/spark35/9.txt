@@ -145,7 +145,7 @@ Input [2]: [p_partkey#X, p_name#X]
 Arguments: ((isnotnull(p_name#X) AND Contains(p_name#X, green)) AND isnotnull(p_partkey#X))
 
 (3) ProjectExecTransformer
-Output [2]: [hash(p_partkey#X, 42) AS hash_partition_key#X, p_partkey#X]
+Output [2]: [pmod(hash(p_partkey#X, 42), 1) AS hash_partition_key#X, p_partkey#X]
 Input [2]: [p_partkey#X, p_name#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -181,7 +181,7 @@ Input [6]: [l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedpric
 Arguments: ((isnotnull(l_partkey#X) AND isnotnull(l_suppkey#X)) AND isnotnull(l_orderkey#X))
 
 (12) ProjectExecTransformer
-Output [7]: [hash(l_partkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X]
+Output [7]: [pmod(hash(l_partkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X]
 Input [6]: [l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -212,7 +212,7 @@ Join type: Inner
 Join condition: None
 
 (20) ProjectExecTransformer
-Output [7]: [hash(l_suppkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X]
+Output [7]: [pmod(hash(l_suppkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X]
 Input [7]: [p_partkey#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X]
 
 (21) WholeStageCodegenTransformer (X)
@@ -248,7 +248,7 @@ Input [2]: [s_suppkey#X, s_nationkey#X]
 Arguments: (isnotnull(s_suppkey#X) AND isnotnull(s_nationkey#X))
 
 (29) ProjectExecTransformer
-Output [3]: [hash(s_suppkey#X, 42) AS hash_partition_key#X, s_suppkey#X, s_nationkey#X]
+Output [3]: [pmod(hash(s_suppkey#X, 42), 1) AS hash_partition_key#X, s_suppkey#X, s_nationkey#X]
 Input [2]: [s_suppkey#X, s_nationkey#X]
 
 (30) WholeStageCodegenTransformer (X)
@@ -279,7 +279,7 @@ Join type: Inner
 Join condition: None
 
 (37) ProjectExecTransformer
-Output [8]: [hash(l_suppkey#X, l_partkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X]
+Output [8]: [pmod(hash(l_suppkey#X, l_partkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X]
 Input [8]: [l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_suppkey#X, s_nationkey#X]
 
 (38) WholeStageCodegenTransformer (X)
@@ -315,7 +315,7 @@ Input [3]: [ps_partkey#X, ps_suppkey#X, ps_supplycost#X]
 Arguments: (isnotnull(ps_suppkey#X) AND isnotnull(ps_partkey#X))
 
 (46) ProjectExecTransformer
-Output [4]: [hash(ps_suppkey#X, ps_partkey#X, 42) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X, ps_supplycost#X]
+Output [4]: [pmod(hash(ps_suppkey#X, ps_partkey#X, 42), 1) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X, ps_supplycost#X]
 Input [3]: [ps_partkey#X, ps_suppkey#X, ps_supplycost#X]
 
 (47) WholeStageCodegenTransformer (X)
@@ -346,7 +346,7 @@ Join type: Inner
 Join condition: None
 
 (54) ProjectExecTransformer
-Output [7]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X, ps_supplycost#X]
+Output [7]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X, ps_supplycost#X]
 Input [10]: [l_orderkey#X, l_partkey#X, l_suppkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X, ps_partkey#X, ps_suppkey#X, ps_supplycost#X]
 
 (55) WholeStageCodegenTransformer (X)
@@ -382,7 +382,7 @@ Input [2]: [o_orderkey#X, o_orderdate#X]
 Arguments: isnotnull(o_orderkey#X)
 
 (63) ProjectExecTransformer
-Output [3]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_orderdate#X]
+Output [3]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_orderdate#X]
 Input [2]: [o_orderkey#X, o_orderdate#X]
 
 (64) WholeStageCodegenTransformer (X)
@@ -413,7 +413,7 @@ Join type: Inner
 Join condition: None
 
 (71) ProjectExecTransformer
-Output [7]: [hash(s_nationkey#X, 42) AS hash_partition_key#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X, ps_supplycost#X, o_orderdate#X]
+Output [7]: [pmod(hash(s_nationkey#X, 42), 1) AS hash_partition_key#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X, ps_supplycost#X, o_orderdate#X]
 Input [8]: [l_orderkey#X, l_quantity#X, l_extendedprice#X, l_discount#X, s_nationkey#X, ps_supplycost#X, o_orderkey#X, o_orderdate#X]
 
 (72) WholeStageCodegenTransformer (X)
@@ -449,7 +449,7 @@ Input [2]: [n_nationkey#X, n_name#X]
 Arguments: isnotnull(n_nationkey#X)
 
 (80) ProjectExecTransformer
-Output [3]: [hash(n_nationkey#X, 42) AS hash_partition_key#X, n_nationkey#X, n_name#X]
+Output [3]: [pmod(hash(n_nationkey#X, 42), 1) AS hash_partition_key#X, n_nationkey#X, n_name#X]
 Input [2]: [n_nationkey#X, n_name#X]
 
 (81) WholeStageCodegenTransformer (X)
@@ -491,7 +491,7 @@ Aggregate Attributes [2]: [sum#X, isEmpty#X]
 Results [4]: [nation#X, o_year#X, sum#X, isEmpty#X]
 
 (90) ProjectExecTransformer
-Output [5]: [hash(nation#X, o_year#X, 42) AS hash_partition_key#X, nation#X, o_year#X, sum#X, isEmpty#X]
+Output [5]: [pmod(hash(nation#X, o_year#X, 42), 1) AS hash_partition_key#X, nation#X, o_year#X, sum#X, isEmpty#X]
 Input [4]: [nation#X, o_year#X, sum#X, isEmpty#X]
 
 (91) WholeStageCodegenTransformer (X)

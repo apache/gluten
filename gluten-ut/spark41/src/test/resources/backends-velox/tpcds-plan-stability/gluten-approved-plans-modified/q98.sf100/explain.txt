@@ -65,7 +65,7 @@ Join type: Inner
 Join condition: None
 
 (7) ProjectExecTransformer
-Output [3]: [hash(ss_item_sk#1, 42) AS hash_partition_key#6, ss_item_sk#1, ss_ext_sales_price#2]
+Output [3]: [pmod(collation_aware_hash(ss_item_sk#1, 42), 1) AS hash_partition_key#6, ss_item_sk#1, ss_ext_sales_price#2]
 Input [4]: [ss_item_sk#1, ss_ext_sales_price#2, ss_sold_date_sk#3, d_date_sk#5]
 
 (8) WholeStageCodegenTransformer (3)
@@ -97,7 +97,7 @@ Input [6]: [i_item_sk#7, i_item_id#8, i_item_desc#9, i_current_price#10, i_class
 Arguments: (i_category#12 IN (Jewelry                                           ,Sports                                            ,Books                                             ) AND isnotnull(i_item_sk#7))
 
 (15) ProjectExecTransformer
-Output [7]: [hash(i_item_sk#7, 42) AS hash_partition_key#13, i_item_sk#7, i_item_id#8, i_item_desc#9, i_current_price#10, i_class#11, i_category#12]
+Output [7]: [pmod(collation_aware_hash(i_item_sk#7, 42), 1) AS hash_partition_key#13, i_item_sk#7, i_item_id#8, i_item_desc#9, i_current_price#10, i_class#11, i_category#12]
 Input [6]: [i_item_sk#7, i_item_id#8, i_item_desc#9, i_current_price#10, i_class#11, i_category#12]
 
 (16) WholeStageCodegenTransformer (4)
@@ -135,7 +135,7 @@ Aggregate Attributes [1]: [sum#15]
 Results [6]: [i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, sum#16]
 
 (24) ProjectExecTransformer
-Output [7]: [hash(i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, 42) AS hash_partition_key#17, i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, sum#16]
+Output [7]: [pmod(collation_aware_hash(i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, 42), 1) AS hash_partition_key#17, i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, sum#16]
 Input [6]: [i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, sum#16]
 
 (25) WholeStageCodegenTransformer (5)
@@ -163,7 +163,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_ext_sales_price#2))#18]
 Results [6]: [i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, sum(UnscaledValue(ss_ext_sales_price#2))#18]
 
 (31) ProjectExecTransformer
-Output [8]: [hash(i_class#11, 42) AS hash_partition_key#19, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, MakeDecimal(sum(UnscaledValue(ss_ext_sales_price#2))#18,17,2) AS itemrevenue#20, MakeDecimal(sum(UnscaledValue(ss_ext_sales_price#2))#18,17,2) AS _w0#21, i_item_id#8]
+Output [8]: [pmod(collation_aware_hash(i_class#11, 42), 1) AS hash_partition_key#19, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, MakeDecimal(sum(UnscaledValue(ss_ext_sales_price#2))#18,17,2) AS itemrevenue#20, MakeDecimal(sum(UnscaledValue(ss_ext_sales_price#2))#18,17,2) AS _w0#21, i_item_id#8]
 Input [6]: [i_item_id#8, i_item_desc#9, i_category#12, i_class#11, i_current_price#10, sum(UnscaledValue(ss_ext_sales_price#2))#18]
 
 (32) WholeStageCodegenTransformer (6)

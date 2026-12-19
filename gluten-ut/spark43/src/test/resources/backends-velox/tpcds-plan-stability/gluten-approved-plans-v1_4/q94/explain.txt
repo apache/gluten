@@ -59,7 +59,7 @@ Input [8]: [ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_warehouse
 Arguments: ((isnotnull(ws_ship_date_sk#1) AND isnotnull(ws_ship_addr_sk#2)) AND isnotnull(ws_web_site_sk#3))
 
 (3) ProjectExecTransformer
-Output [8]: [hash(ws_order_number#5, 42) AS hash_partition_key#9, ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_warehouse_sk#4, ws_order_number#5, ws_ext_ship_cost#6, ws_net_profit#7]
+Output [8]: [pmod(collation_aware_hash(ws_order_number#5, 42), 1) AS hash_partition_key#9, ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_warehouse_sk#4, ws_order_number#5, ws_ext_ship_cost#6, ws_net_profit#7]
 Input [8]: [ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_warehouse_sk#4, ws_order_number#5, ws_ext_ship_cost#6, ws_net_profit#7, ws_sold_date_sk#8]
 
 (4) WholeStageCodegenTransformer (1)
@@ -86,7 +86,7 @@ Location: CatalogFileIndex [{warehouse_dir}/web_sales]
 ReadSchema: struct<ws_warehouse_sk:int,ws_order_number:int>
 
 (10) ProjectExecTransformer
-Output [3]: [hash(ws_order_number#11, 42) AS hash_partition_key#13, ws_warehouse_sk#10, ws_order_number#11]
+Output [3]: [pmod(collation_aware_hash(ws_order_number#11, 42), 1) AS hash_partition_key#13, ws_warehouse_sk#10, ws_order_number#11]
 Input [3]: [ws_warehouse_sk#10, ws_order_number#11, ws_sold_date_sk#12]
 
 (11) WholeStageCodegenTransformer (2)
@@ -123,7 +123,7 @@ Location: CatalogFileIndex [{warehouse_dir}/web_returns]
 ReadSchema: struct<wr_order_number:int>
 
 (19) ProjectExecTransformer
-Output [2]: [hash(wr_order_number#14, 42) AS hash_partition_key#16, wr_order_number#14]
+Output [2]: [pmod(collation_aware_hash(wr_order_number#14, 42), 1) AS hash_partition_key#16, wr_order_number#14]
 Input [2]: [wr_order_number#14, wr_returned_date_sk#15]
 
 (20) WholeStageCodegenTransformer (3)

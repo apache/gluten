@@ -39,7 +39,7 @@ Aggregate Attributes [15]: [sum#13, isEmpty#14, sum#15, isEmpty#16, sum#17, isEm
 Results [17]: [l_returnflag#5, l_linestatus#6, sum#28, isEmpty#29, sum#30, isEmpty#31, sum#32, isEmpty#33, sum#34, isEmpty#35, sum#36, count#37, sum#38, count#39, sum#40, count#41, count#42]
 
 (5) ProjectExecTransformer
-Output [18]: [hash(l_returnflag#5, l_linestatus#6, 42) AS hash_partition_key#43, l_returnflag#5, l_linestatus#6, sum#28, isEmpty#29, sum#30, isEmpty#31, sum#32, isEmpty#33, sum#34, isEmpty#35, sum#36, count#37, sum#38, count#39, sum#40, count#41, count#42]
+Output [18]: [pmod(collation_aware_hash(l_returnflag#5, l_linestatus#6, 42), 1) AS hash_partition_key#43, l_returnflag#5, l_linestatus#6, sum#28, isEmpty#29, sum#30, isEmpty#31, sum#32, isEmpty#33, sum#34, isEmpty#35, sum#36, count#37, sum#38, count#39, sum#40, count#41, count#42]
 Input [17]: [l_returnflag#5, l_linestatus#6, sum#28, isEmpty#29, sum#30, isEmpty#31, sum#32, isEmpty#33, sum#34, isEmpty#35, sum#36, count#37, sum#38, count#39, sum#40, count#41, count#42]
 
 (6) WholeStageCodegenTransformer (1)

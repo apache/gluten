@@ -137,7 +137,7 @@ Aggregate Attributes [1]: [sum#12]
 Results [2]: [ca_zip#9, sum#13]
 
 (25) ProjectExecTransformer
-Output [3]: [hash(ca_zip#9, 42) AS hash_partition_key#14, ca_zip#9, sum#13]
+Output [3]: [pmod(collation_aware_hash(ca_zip#9, 42), 1) AS hash_partition_key#14, ca_zip#9, sum#13]
 Input [2]: [ca_zip#9, sum#13]
 
 (26) WholeStageCodegenTransformer (5)

@@ -71,7 +71,7 @@ Input [6]: [ss_item_sk#1, ss_customer_sk#2, ss_store_sk#3, ss_ticket_number#4, s
 Arguments: (((isnotnull(ss_ticket_number#4) AND isnotnull(ss_item_sk#1)) AND isnotnull(ss_store_sk#3)) AND isnotnull(ss_customer_sk#2))
 
 (3) ProjectExecTransformer
-Output [6]: [hash(ss_ticket_number#4, ss_item_sk#1, 42) AS hash_partition_key#7, ss_item_sk#1, ss_customer_sk#2, ss_store_sk#3, ss_ticket_number#4, ss_net_paid#5]
+Output [6]: [pmod(collation_aware_hash(ss_ticket_number#4, ss_item_sk#1, 42), 1) AS hash_partition_key#7, ss_item_sk#1, ss_customer_sk#2, ss_store_sk#3, ss_ticket_number#4, ss_net_paid#5]
 Input [6]: [ss_item_sk#1, ss_customer_sk#2, ss_store_sk#3, ss_ticket_number#4, ss_net_paid#5, ss_sold_date_sk#6]
 
 (4) WholeStageCodegenTransformer (9)
@@ -103,7 +103,7 @@ Input [3]: [sr_item_sk#8, sr_ticket_number#9, sr_returned_date_sk#10]
 Arguments: (isnotnull(sr_ticket_number#9) AND isnotnull(sr_item_sk#8))
 
 (11) ProjectExecTransformer
-Output [3]: [hash(sr_ticket_number#9, sr_item_sk#8, 42) AS hash_partition_key#11, sr_item_sk#8, sr_ticket_number#9]
+Output [3]: [pmod(collation_aware_hash(sr_ticket_number#9, sr_item_sk#8, 42), 1) AS hash_partition_key#11, sr_item_sk#8, sr_ticket_number#9]
 Input [3]: [sr_item_sk#8, sr_ticket_number#9, sr_returned_date_sk#10]
 
 (12) WholeStageCodegenTransformer (10)
@@ -285,7 +285,7 @@ Aggregate Attributes [1]: [sum#33]
 Results [11]: [c_last_name#26, c_first_name#25, s_store_name#13, ca_state#29, s_state#15, i_color#20, i_current_price#18, i_manager_id#22, i_units#21, i_size#19, sum#34]
 
 (53) ProjectExecTransformer
-Output [12]: [hash(c_last_name#26, c_first_name#25, s_store_name#13, ca_state#29, s_state#15, i_color#20, i_current_price#18, i_manager_id#22, i_units#21, i_size#19, 42) AS hash_partition_key#35, c_last_name#26, c_first_name#25, s_store_name#13, ca_state#29, s_state#15, i_color#20, i_current_price#18, i_manager_id#22, i_units#21, i_size#19, sum#34]
+Output [12]: [pmod(collation_aware_hash(c_last_name#26, c_first_name#25, s_store_name#13, ca_state#29, s_state#15, i_color#20, i_current_price#18, i_manager_id#22, i_units#21, i_size#19, 42), 1) AS hash_partition_key#35, c_last_name#26, c_first_name#25, s_store_name#13, ca_state#29, s_state#15, i_color#20, i_current_price#18, i_manager_id#22, i_units#21, i_size#19, sum#34]
 Input [11]: [c_last_name#26, c_first_name#25, s_store_name#13, ca_state#29, s_state#15, i_color#20, i_current_price#18, i_manager_id#22, i_units#21, i_size#19, sum#34]
 
 (54) WholeStageCodegenTransformer (15)
@@ -324,7 +324,7 @@ Aggregate Attributes [2]: [sum#38, isEmpty#39]
 Results [5]: [c_last_name#26, c_first_name#25, s_store_name#13, sum#40, isEmpty#41]
 
 (62) ProjectExecTransformer
-Output [6]: [hash(c_last_name#26, c_first_name#25, s_store_name#13, 42) AS hash_partition_key#42, c_last_name#26, c_first_name#25, s_store_name#13, sum#40, isEmpty#41]
+Output [6]: [pmod(collation_aware_hash(c_last_name#26, c_first_name#25, s_store_name#13, 42), 1) AS hash_partition_key#42, c_last_name#26, c_first_name#25, s_store_name#13, sum#40, isEmpty#41]
 Input [5]: [c_last_name#26, c_first_name#25, s_store_name#13, sum#40, isEmpty#41]
 
 (63) WholeStageCodegenTransformer (16)
@@ -550,7 +550,7 @@ Aggregate Attributes [1]: [sum#73]
 Results [11]: [c_last_name#66, c_first_name#65, s_store_name#54, ca_state#69, s_state#55, i_color#60, i_current_price#58, i_manager_id#62, i_units#61, i_size#59, sum#74]
 
 (110) ProjectExecTransformer
-Output [12]: [hash(c_last_name#66, c_first_name#65, s_store_name#54, ca_state#69, s_state#55, i_color#60, i_current_price#58, i_manager_id#62, i_units#61, i_size#59, 42) AS hash_partition_key#75, c_last_name#66, c_first_name#65, s_store_name#54, ca_state#69, s_state#55, i_color#60, i_current_price#58, i_manager_id#62, i_units#61, i_size#59, sum#74]
+Output [12]: [pmod(collation_aware_hash(c_last_name#66, c_first_name#65, s_store_name#54, ca_state#69, s_state#55, i_color#60, i_current_price#58, i_manager_id#62, i_units#61, i_size#59, 42), 1) AS hash_partition_key#75, c_last_name#66, c_first_name#65, s_store_name#54, ca_state#69, s_state#55, i_color#60, i_current_price#58, i_manager_id#62, i_units#61, i_size#59, sum#74]
 Input [11]: [c_last_name#66, c_first_name#65, s_store_name#54, ca_state#69, s_state#55, i_color#60, i_current_price#58, i_manager_id#62, i_units#61, i_size#59, sum#74]
 
 (111) WholeStageCodegenTransformer (7)

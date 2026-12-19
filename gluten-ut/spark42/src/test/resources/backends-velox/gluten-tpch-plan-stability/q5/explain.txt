@@ -248,7 +248,7 @@ Aggregate Attributes [2]: [sum#18, isEmpty#19]
 Results [3]: [n_name#13, sum#20, isEmpty#21]
 
 (46) ProjectExecTransformer
-Output [4]: [hash(n_name#13, 42) AS hash_partition_key#22, n_name#13, sum#20, isEmpty#21]
+Output [4]: [pmod(collation_aware_hash(n_name#13, 42), 1) AS hash_partition_key#22, n_name#13, sum#20, isEmpty#21]
 Input [3]: [n_name#13, sum#20, isEmpty#21]
 
 (47) WholeStageCodegenTransformer (6)

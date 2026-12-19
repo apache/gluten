@@ -306,7 +306,7 @@ Aggregate Attributes [2]: [sum#X, isEmpty#X]
 Results [4]: [nation#X, o_year#X, sum#X, isEmpty#X]
 
 (50) ProjectExecTransformer
-Output [5]: [hash(nation#X, o_year#X, 42) AS hash_partition_key#X, nation#X, o_year#X, sum#X, isEmpty#X]
+Output [5]: [pmod(hash(nation#X, o_year#X, 42), 1) AS hash_partition_key#X, nation#X, o_year#X, sum#X, isEmpty#X]
 Input [4]: [nation#X, o_year#X, sum#X, isEmpty#X]
 
 (51) WholeStageCodegenTransformer (X)

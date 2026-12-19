@@ -74,7 +74,7 @@ Aggregate Attributes [2]: [sum#9, isEmpty#10]
 Results [3]: [l_orderkey#7, sum#11, isEmpty#12]
 
 (7) ProjectExecTransformer
-Output [4]: [hash(l_orderkey#7, 42) AS hash_partition_key#13, l_orderkey#7, sum#11, isEmpty#12]
+Output [4]: [pmod(collation_aware_hash(l_orderkey#7, 42), 1) AS hash_partition_key#13, l_orderkey#7, sum#11, isEmpty#12]
 Input [3]: [l_orderkey#7, sum#11, isEmpty#12]
 
 (8) WholeStageCodegenTransformer (1)
@@ -211,7 +211,7 @@ Aggregate Attributes [2]: [sum#18, isEmpty#19]
 Results [7]: [c_name#2, c_custkey#1, o_orderkey#3, o_orderdate#6, o_totalprice#5, sum#20, isEmpty#21]
 
 (40) ProjectExecTransformer
-Output [8]: [hash(c_name#2, c_custkey#1, o_orderkey#3, o_orderdate#6, o_totalprice#5, 42) AS hash_partition_key#22, c_name#2, c_custkey#1, o_orderkey#3, o_orderdate#6, o_totalprice#5, sum#20, isEmpty#21]
+Output [8]: [pmod(collation_aware_hash(c_name#2, c_custkey#1, o_orderkey#3, o_orderdate#6, o_totalprice#5, 42), 1) AS hash_partition_key#22, c_name#2, c_custkey#1, o_orderkey#3, o_orderdate#6, o_totalprice#5, sum#20, isEmpty#21]
 Input [7]: [c_name#2, c_custkey#1, o_orderkey#3, o_orderdate#6, o_totalprice#5, sum#20, isEmpty#21]
 
 (41) WholeStageCodegenTransformer (7)

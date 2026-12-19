@@ -204,7 +204,7 @@ Aggregate Attributes [4]: [sum#29, sum#30, sum#31, sum#32]
 Results [5]: [s_store_id#24, sum#33, sum#34, sum#35, sum#36]
 
 (26) ProjectExecTransformer
-Output [6]: [hash(s_store_id#24, 42) AS hash_partition_key#37, s_store_id#24, sum#33, sum#34, sum#35, sum#36]
+Output [6]: [pmod(collation_aware_hash(s_store_id#24, 42), 1) AS hash_partition_key#37, s_store_id#24, sum#33, sum#34, sum#35, sum#36]
 Input [5]: [s_store_id#24, sum#33, sum#34, sum#35, sum#36]
 
 (27) WholeStageCodegenTransformer (7)
@@ -350,7 +350,7 @@ Aggregate Attributes [4]: [sum#74, sum#75, sum#76, sum#77]
 Results [5]: [cp_catalog_page_id#69, sum#78, sum#79, sum#80, sum#81]
 
 (60) ProjectExecTransformer
-Output [6]: [hash(cp_catalog_page_id#69, 42) AS hash_partition_key#82, cp_catalog_page_id#69, sum#78, sum#79, sum#80, sum#81]
+Output [6]: [pmod(collation_aware_hash(cp_catalog_page_id#69, 42), 1) AS hash_partition_key#82, cp_catalog_page_id#69, sum#78, sum#79, sum#80, sum#81]
 Input [5]: [cp_catalog_page_id#69, sum#78, sum#79, sum#80, sum#81]
 
 (61) WholeStageCodegenTransformer (15)
@@ -526,7 +526,7 @@ Aggregate Attributes [4]: [sum#124, sum#125, sum#126, sum#127]
 Results [5]: [web_site_id#119, sum#128, sum#129, sum#130, sum#131]
 
 (101) ProjectExecTransformer
-Output [6]: [hash(web_site_id#119, 42) AS hash_partition_key#132, web_site_id#119, sum#128, sum#129, sum#130, sum#131]
+Output [6]: [pmod(collation_aware_hash(web_site_id#119, 42), 1) AS hash_partition_key#132, web_site_id#119, sum#128, sum#129, sum#130, sum#131]
 Input [5]: [web_site_id#119, sum#128, sum#129, sum#130, sum#131]
 
 (102) WholeStageCodegenTransformer (24)
@@ -582,7 +582,7 @@ Aggregate Attributes [6]: [sum#145, isEmpty#146, sum#147, isEmpty#148, sum#149, 
 Results [9]: [channel#142, id#143, spark_grouping_id#144, sum#151, isEmpty#152, sum#153, isEmpty#154, sum#155, isEmpty#156]
 
 (115) ProjectExecTransformer
-Output [10]: [hash(channel#142, id#143, spark_grouping_id#144, 42) AS hash_partition_key#157, channel#142, id#143, spark_grouping_id#144, sum#151, isEmpty#152, sum#153, isEmpty#154, sum#155, isEmpty#156]
+Output [10]: [pmod(collation_aware_hash(channel#142, id#143, spark_grouping_id#144, 42), 1) AS hash_partition_key#157, channel#142, id#143, spark_grouping_id#144, sum#151, isEmpty#152, sum#153, isEmpty#154, sum#155, isEmpty#156]
 Input [9]: [channel#142, id#143, spark_grouping_id#144, sum#151, isEmpty#152, sum#153, isEmpty#154, sum#155, isEmpty#156]
 
 (116) WholeStageCodegenTransformer (26)

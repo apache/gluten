@@ -137,7 +137,7 @@ Input [4]: [s_suppkey#X, s_name#X, s_address#X, s_nationkey#X]
 Arguments: isnotnull(s_nationkey#X)
 
 (3) ProjectExecTransformer
-Output [5]: [hash(s_suppkey#X, 42) AS hash_partition_key#X, s_suppkey#X, s_name#X, s_address#X, s_nationkey#X]
+Output [5]: [pmod(hash(s_suppkey#X, 42), 1) AS hash_partition_key#X, s_suppkey#X, s_name#X, s_address#X, s_nationkey#X]
 Input [4]: [s_suppkey#X, s_name#X, s_address#X, s_nationkey#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -173,7 +173,7 @@ Input [3]: [ps_partkey#X, ps_suppkey#X, ps_availqty#X]
 Arguments: ((isnotnull(ps_availqty#X) AND isnotnull(ps_partkey#X)) AND isnotnull(ps_suppkey#X))
 
 (12) ProjectExecTransformer
-Output [4]: [hash(ps_partkey#X, 42) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X, ps_availqty#X]
+Output [4]: [pmod(hash(ps_partkey#X, 42), 1) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X, ps_availqty#X]
 Input [3]: [ps_partkey#X, ps_suppkey#X, ps_availqty#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -209,7 +209,7 @@ Input [2]: [p_partkey#X, p_name#X]
 Arguments: (isnotnull(p_name#X) AND StartsWith(p_name#X, forest))
 
 (21) ProjectExecTransformer
-Output [2]: [hash(p_partkey#X, 42) AS hash_partition_key#X, p_partkey#X]
+Output [2]: [pmod(hash(p_partkey#X, 42), 1) AS hash_partition_key#X, p_partkey#X]
 Input [2]: [p_partkey#X, p_name#X]
 
 (22) WholeStageCodegenTransformer (X)
@@ -240,7 +240,7 @@ Join type: LeftSemi
 Join condition: None
 
 (29) ProjectExecTransformer
-Output [4]: [hash(ps_partkey#X, ps_suppkey#X, 42) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X, ps_availqty#X]
+Output [4]: [pmod(hash(ps_partkey#X, ps_suppkey#X, 42), 1) AS hash_partition_key#X, ps_partkey#X, ps_suppkey#X, ps_availqty#X]
 Input [3]: [ps_partkey#X, ps_suppkey#X, ps_availqty#X]
 
 (30) WholeStageCodegenTransformer (X)
@@ -276,7 +276,7 @@ Input [4]: [l_partkey#X, l_suppkey#X, l_quantity#X, l_shipdate#X]
 Arguments: ((((isnotnull(l_shipdate#X) AND (l_shipdate#X >= 1994-01-01)) AND (l_shipdate#X < 1995-01-01)) AND isnotnull(l_partkey#X)) AND isnotnull(l_suppkey#X))
 
 (38) ProjectExecTransformer
-Output [4]: [hash(l_partkey#X, 42) AS hash_partition_key#X, l_partkey#X, l_suppkey#X, l_quantity#X]
+Output [4]: [pmod(hash(l_partkey#X, 42), 1) AS hash_partition_key#X, l_partkey#X, l_suppkey#X, l_quantity#X]
 Input [4]: [l_partkey#X, l_suppkey#X, l_quantity#X, l_shipdate#X]
 
 (39) WholeStageCodegenTransformer (X)
@@ -335,7 +335,7 @@ Input [3]: [(0.5 * sum(l_quantity))#X, l_partkey#X, l_suppkey#X]
 Arguments: isnotnull((0.5 * sum(l_quantity))#X)
 
 (53) ProjectExecTransformer
-Output [4]: [hash(l_partkey#X, l_suppkey#X, 42) AS hash_partition_key#X, (0.5 * sum(l_quantity))#X, l_partkey#X, l_suppkey#X]
+Output [4]: [pmod(hash(l_partkey#X, l_suppkey#X, 42), 1) AS hash_partition_key#X, (0.5 * sum(l_quantity))#X, l_partkey#X, l_suppkey#X]
 Input [3]: [(0.5 * sum(l_quantity))#X, l_partkey#X, l_suppkey#X]
 
 (54) WholeStageCodegenTransformer (X)
@@ -366,7 +366,7 @@ Join type: Inner
 Join condition: (cast(ps_availqty#X as decimal(24,3)) > (0.5 * sum(l_quantity))#X)
 
 (61) ProjectExecTransformer
-Output [2]: [hash(ps_suppkey#X, 42) AS hash_partition_key#X, ps_suppkey#X]
+Output [2]: [pmod(hash(ps_suppkey#X, 42), 1) AS hash_partition_key#X, ps_suppkey#X]
 Input [6]: [ps_partkey#X, ps_suppkey#X, ps_availqty#X, (0.5 * sum(l_quantity))#X, l_partkey#X, l_suppkey#X]
 
 (62) WholeStageCodegenTransformer (X)
@@ -397,7 +397,7 @@ Join type: LeftSemi
 Join condition: None
 
 (69) ProjectExecTransformer
-Output [4]: [hash(s_nationkey#X, 42) AS hash_partition_key#X, s_name#X, s_address#X, s_nationkey#X]
+Output [4]: [pmod(hash(s_nationkey#X, 42), 1) AS hash_partition_key#X, s_name#X, s_address#X, s_nationkey#X]
 Input [4]: [s_suppkey#X, s_name#X, s_address#X, s_nationkey#X]
 
 (70) WholeStageCodegenTransformer (X)
@@ -433,7 +433,7 @@ Input [2]: [n_nationkey#X, n_name#X]
 Arguments: ((isnotnull(n_name#X) AND (n_name#X = CANADA)) AND isnotnull(n_nationkey#X))
 
 (78) ProjectExecTransformer
-Output [2]: [hash(n_nationkey#X, 42) AS hash_partition_key#X, n_nationkey#X]
+Output [2]: [pmod(hash(n_nationkey#X, 42), 1) AS hash_partition_key#X, n_nationkey#X]
 Input [2]: [n_nationkey#X, n_name#X]
 
 (79) WholeStageCodegenTransformer (X)

@@ -149,7 +149,7 @@ Aggregate Attributes [1]: [sum#19]
 Results [3]: [i_manufact_id#5, d_qoy#17, sum#20]
 
 (26) ProjectExecTransformer
-Output [4]: [hash(i_manufact_id#5, d_qoy#17, 42) AS hash_partition_key#21, i_manufact_id#5, d_qoy#17, sum#20]
+Output [4]: [pmod(collation_aware_hash(i_manufact_id#5, d_qoy#17, 42), 1) AS hash_partition_key#21, i_manufact_id#5, d_qoy#17, sum#20]
 Input [3]: [i_manufact_id#5, d_qoy#17, sum#20]
 
 (27) WholeStageCodegenTransformer (5)
@@ -177,7 +177,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_sales_price#12))#22]
 Results [3]: [i_manufact_id#5, d_qoy#17, sum(UnscaledValue(ss_sales_price#12))#22]
 
 (33) ProjectExecTransformer
-Output [4]: [hash(i_manufact_id#5, 42) AS hash_partition_key#23, i_manufact_id#5, MakeDecimal(sum(UnscaledValue(ss_sales_price#12))#22,17,2) AS sum_sales#24, MakeDecimal(sum(UnscaledValue(ss_sales_price#12))#22,17,2) AS _w0#25]
+Output [4]: [pmod(collation_aware_hash(i_manufact_id#5, 42), 1) AS hash_partition_key#23, i_manufact_id#5, MakeDecimal(sum(UnscaledValue(ss_sales_price#12))#22,17,2) AS sum_sales#24, MakeDecimal(sum(UnscaledValue(ss_sales_price#12))#22,17,2) AS _w0#25]
 Input [3]: [i_manufact_id#5, d_qoy#17, sum(UnscaledValue(ss_sales_price#12))#22]
 
 (34) WholeStageCodegenTransformer (6)

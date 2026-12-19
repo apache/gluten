@@ -72,7 +72,7 @@ Input [7]: [ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_num
 Arguments: ((isnotnull(ws_ship_date_sk#1) AND isnotnull(ws_ship_addr_sk#2)) AND isnotnull(ws_web_site_sk#3))
 
 (3) ProjectExecTransformer
-Output [7]: [hash(ws_order_number#4, 42) AS hash_partition_key#8, ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_number#4, ws_ext_ship_cost#5, ws_net_profit#6]
+Output [7]: [pmod(collation_aware_hash(ws_order_number#4, 42), 1) AS hash_partition_key#8, ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_number#4, ws_ext_ship_cost#5, ws_net_profit#6]
 Input [7]: [ws_ship_date_sk#1, ws_ship_addr_sk#2, ws_web_site_sk#3, ws_order_number#4, ws_ext_ship_cost#5, ws_net_profit#6, ws_sold_date_sk#7]
 
 (4) WholeStageCodegenTransformer (1)
@@ -104,7 +104,7 @@ Input [3]: [ws_warehouse_sk#9, ws_order_number#10, ws_sold_date_sk#11]
 Arguments: (isnotnull(ws_order_number#10) AND isnotnull(ws_warehouse_sk#9))
 
 (11) ProjectExecTransformer
-Output [3]: [hash(ws_order_number#10, 42) AS hash_partition_key#12, ws_warehouse_sk#9, ws_order_number#10]
+Output [3]: [pmod(collation_aware_hash(ws_order_number#10, 42), 1) AS hash_partition_key#12, ws_warehouse_sk#9, ws_order_number#10]
 Input [3]: [ws_warehouse_sk#9, ws_order_number#10, ws_sold_date_sk#11]
 
 (12) WholeStageCodegenTransformer (2)
@@ -161,7 +161,7 @@ Input [2]: [wr_order_number#15, wr_returned_date_sk#16]
 Arguments: isnotnull(wr_order_number#15)
 
 (25) ProjectExecTransformer
-Output [2]: [hash(wr_order_number#15, 42) AS hash_partition_key#17, wr_order_number#15]
+Output [2]: [pmod(collation_aware_hash(wr_order_number#15, 42), 1) AS hash_partition_key#17, wr_order_number#15]
 Input [2]: [wr_order_number#15, wr_returned_date_sk#16]
 
 (26) WholeStageCodegenTransformer (4)

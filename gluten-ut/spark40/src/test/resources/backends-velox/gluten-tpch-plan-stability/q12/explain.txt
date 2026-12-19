@@ -79,7 +79,7 @@ Aggregate Attributes [2]: [sum#10, sum#11]
 Results [3]: [l_shipmode#7, sum#12, sum#13]
 
 (13) ProjectExecTransformer
-Output [4]: [hash(l_shipmode#7, 42) AS hash_partition_key#14, l_shipmode#7, sum#12, sum#13]
+Output [4]: [pmod(collation_aware_hash(l_shipmode#7, 42), 1) AS hash_partition_key#14, l_shipmode#7, sum#12, sum#13]
 Input [3]: [l_shipmode#7, sum#12, sum#13]
 
 (14) WholeStageCodegenTransformer (2)

@@ -243,7 +243,7 @@ Aggregate Attributes [2]: [sum#21, isEmpty#22]
 Results [4]: [nation#18, o_year#19, sum#23, isEmpty#24]
 
 (45) ProjectExecTransformer
-Output [5]: [hash(nation#18, o_year#19, 42) AS hash_partition_key#25, nation#18, o_year#19, sum#23, isEmpty#24]
+Output [5]: [pmod(collation_aware_hash(nation#18, o_year#19, 42), 1) AS hash_partition_key#25, nation#18, o_year#19, sum#23, isEmpty#24]
 Input [4]: [nation#18, o_year#19, sum#23, isEmpty#24]
 
 (46) WholeStageCodegenTransformer (6)

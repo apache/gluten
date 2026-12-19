@@ -168,7 +168,7 @@ Aggregate Attributes [5]: [n#12, avg#13, m2#14, sum#15, count#16]
 Results [9]: [w_warehouse_name#8, w_warehouse_sk#7, i_item_sk#6, d_moy#10, n#17, avg#18, m2#19, sum#20, count#21]
 
 (25) ProjectExecTransformer
-Output [10]: [hash(w_warehouse_name#8, w_warehouse_sk#7, i_item_sk#6, d_moy#10, 42) AS hash_partition_key#22, w_warehouse_name#8, w_warehouse_sk#7, i_item_sk#6, d_moy#10, n#17, avg#18, m2#19, sum#20, count#21]
+Output [10]: [pmod(collation_aware_hash(w_warehouse_name#8, w_warehouse_sk#7, i_item_sk#6, d_moy#10, 42), 1) AS hash_partition_key#22, w_warehouse_name#8, w_warehouse_sk#7, i_item_sk#6, d_moy#10, n#17, avg#18, m2#19, sum#20, count#21]
 Input [9]: [w_warehouse_name#8, w_warehouse_sk#7, i_item_sk#6, d_moy#10, n#17, avg#18, m2#19, sum#20, count#21]
 
 (26) WholeStageCodegenTransformer (5)
@@ -284,7 +284,7 @@ Aggregate Attributes [5]: [n#39, avg#40, m2#41, sum#42, count#43]
 Results [9]: [w_warehouse_name#35, w_warehouse_sk#34, i_item_sk#33, d_moy#37, n#44, avg#45, m2#46, sum#47, count#48]
 
 (53) ProjectExecTransformer
-Output [10]: [hash(w_warehouse_name#35, w_warehouse_sk#34, i_item_sk#33, d_moy#37, 42) AS hash_partition_key#49, w_warehouse_name#35, w_warehouse_sk#34, i_item_sk#33, d_moy#37, n#44, avg#45, m2#46, sum#47, count#48]
+Output [10]: [pmod(collation_aware_hash(w_warehouse_name#35, w_warehouse_sk#34, i_item_sk#33, d_moy#37, 42), 1) AS hash_partition_key#49, w_warehouse_name#35, w_warehouse_sk#34, i_item_sk#33, d_moy#37, n#44, avg#45, m2#46, sum#47, count#48]
 Input [9]: [w_warehouse_name#35, w_warehouse_sk#34, i_item_sk#33, d_moy#37, n#44, avg#45, m2#46, sum#47, count#48]
 
 (54) WholeStageCodegenTransformer (10)

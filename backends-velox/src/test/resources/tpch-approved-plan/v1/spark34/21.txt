@@ -131,7 +131,7 @@ Input [3]: [s_suppkey#X, s_name#X, s_nationkey#X]
 Arguments: (isnotnull(s_suppkey#X) AND isnotnull(s_nationkey#X))
 
 (3) ProjectExecTransformer
-Output [4]: [hash(s_suppkey#X, 42) AS hash_partition_key#X, s_suppkey#X, s_name#X, s_nationkey#X]
+Output [4]: [pmod(hash(s_suppkey#X, 42), 1) AS hash_partition_key#X, s_suppkey#X, s_name#X, s_nationkey#X]
 Input [3]: [s_suppkey#X, s_name#X, s_nationkey#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -167,7 +167,7 @@ Input [4]: [l_orderkey#X, l_suppkey#X, l_commitdate#X, l_receiptdate#X]
 Arguments: ((((isnotnull(l_receiptdate#X) AND isnotnull(l_commitdate#X)) AND (l_receiptdate#X > l_commitdate#X)) AND isnotnull(l_suppkey#X)) AND isnotnull(l_orderkey#X))
 
 (12) ProjectExecTransformer
-Output [3]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
+Output [3]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
 Input [4]: [l_orderkey#X, l_suppkey#X, l_commitdate#X, l_receiptdate#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -198,7 +198,7 @@ Location: InMemoryFileIndex [*]
 ReadSchema: struct<l_orderkey:bigint,l_suppkey:bigint>
 
 (20) ProjectExecTransformer
-Output [3]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
+Output [3]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
 Input [2]: [l_orderkey#X, l_suppkey#X]
 
 (21) WholeStageCodegenTransformer (X)
@@ -240,7 +240,7 @@ Input [4]: [l_orderkey#X, l_suppkey#X, l_commitdate#X, l_receiptdate#X]
 Arguments: ((isnotnull(l_receiptdate#X) AND isnotnull(l_commitdate#X)) AND (l_receiptdate#X > l_commitdate#X))
 
 (30) ProjectExecTransformer
-Output [3]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
+Output [3]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
 Input [4]: [l_orderkey#X, l_suppkey#X, l_commitdate#X, l_receiptdate#X]
 
 (31) WholeStageCodegenTransformer (X)
@@ -271,7 +271,7 @@ Join type: LeftAnti
 Join condition: NOT (l_suppkey#X = l_suppkey#X)
 
 (38) ProjectExecTransformer
-Output [3]: [hash(l_suppkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
+Output [3]: [pmod(hash(l_suppkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X]
 Input [2]: [l_orderkey#X, l_suppkey#X]
 
 (39) WholeStageCodegenTransformer (X)
@@ -302,7 +302,7 @@ Join type: Inner
 Join condition: None
 
 (46) ProjectExecTransformer
-Output [4]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, s_name#X, s_nationkey#X, l_orderkey#X]
+Output [4]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, s_name#X, s_nationkey#X, l_orderkey#X]
 Input [5]: [s_suppkey#X, s_name#X, s_nationkey#X, l_orderkey#X, l_suppkey#X]
 
 (47) WholeStageCodegenTransformer (X)
@@ -338,7 +338,7 @@ Input [2]: [o_orderkey#X, o_orderstatus#X]
 Arguments: ((isnotnull(o_orderstatus#X) AND (o_orderstatus#X = F)) AND isnotnull(o_orderkey#X))
 
 (55) ProjectExecTransformer
-Output [2]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, o_orderkey#X]
+Output [2]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X]
 Input [2]: [o_orderkey#X, o_orderstatus#X]
 
 (56) WholeStageCodegenTransformer (X)
@@ -369,7 +369,7 @@ Join type: Inner
 Join condition: None
 
 (63) ProjectExecTransformer
-Output [3]: [hash(s_nationkey#X, 42) AS hash_partition_key#X, s_name#X, s_nationkey#X]
+Output [3]: [pmod(hash(s_nationkey#X, 42), 1) AS hash_partition_key#X, s_name#X, s_nationkey#X]
 Input [4]: [s_name#X, s_nationkey#X, l_orderkey#X, o_orderkey#X]
 
 (64) WholeStageCodegenTransformer (X)
@@ -405,7 +405,7 @@ Input [2]: [n_nationkey#X, n_name#X]
 Arguments: ((isnotnull(n_name#X) AND (n_name#X = SAUDI ARABIA)) AND isnotnull(n_nationkey#X))
 
 (72) ProjectExecTransformer
-Output [2]: [hash(n_nationkey#X, 42) AS hash_partition_key#X, n_nationkey#X]
+Output [2]: [pmod(hash(n_nationkey#X, 42), 1) AS hash_partition_key#X, n_nationkey#X]
 Input [2]: [n_nationkey#X, n_name#X]
 
 (73) WholeStageCodegenTransformer (X)
@@ -447,7 +447,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [s_name#X, count#X]
 
 (82) ProjectExecTransformer
-Output [3]: [hash(s_name#X, 42) AS hash_partition_key#X, s_name#X, count#X]
+Output [3]: [pmod(hash(s_name#X, 42), 1) AS hash_partition_key#X, s_name#X, count#X]
 Input [2]: [s_name#X, count#X]
 
 (83) WholeStageCodegenTransformer (X)

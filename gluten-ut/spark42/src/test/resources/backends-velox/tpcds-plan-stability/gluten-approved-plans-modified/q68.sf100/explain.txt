@@ -205,7 +205,7 @@ Aggregate Attributes [3]: [sum#22, sum#23, sum#24]
 Results [7]: [ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#18, sum#25, sum#26, sum#27]
 
 (35) ProjectExecTransformer
-Output [8]: [hash(ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#18, 42) AS hash_partition_key#28, ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#18, sum#25, sum#26, sum#27]
+Output [8]: [pmod(collation_aware_hash(ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#18, 42), 1) AS hash_partition_key#28, ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#18, sum#25, sum#26, sum#27]
 Input [7]: [ss_ticket_number#5, ss_customer_sk#1, ss_addr_sk#3, ca_city#18, sum#25, sum#26, sum#27]
 
 (36) WholeStageCodegenTransformer (6)
@@ -268,7 +268,7 @@ Join type: Inner
 Join condition: None
 
 (50) ProjectExecTransformer
-Output [9]: [hash(c_current_addr_sk#37, 42) AS hash_partition_key#40, ss_ticket_number#5, bought_city#32, extended_price#33, list_price#34, extended_tax#35, c_current_addr_sk#37, c_first_name#38, c_last_name#39]
+Output [9]: [pmod(collation_aware_hash(c_current_addr_sk#37, 42), 1) AS hash_partition_key#40, ss_ticket_number#5, bought_city#32, extended_price#33, list_price#34, extended_tax#35, c_current_addr_sk#37, c_first_name#38, c_last_name#39]
 Input [10]: [ss_ticket_number#5, ss_customer_sk#1, bought_city#32, extended_price#33, list_price#34, extended_tax#35, c_customer_sk#36, c_current_addr_sk#37, c_first_name#38, c_last_name#39]
 
 (51) WholeStageCodegenTransformer (8)
@@ -300,7 +300,7 @@ Input [2]: [ca_address_sk#41, ca_city#42]
 Arguments: (isnotnull(ca_address_sk#41) AND isnotnull(ca_city#42))
 
 (58) ProjectExecTransformer
-Output [3]: [hash(ca_address_sk#41, 42) AS hash_partition_key#43, ca_address_sk#41, ca_city#42]
+Output [3]: [pmod(collation_aware_hash(ca_address_sk#41, 42), 1) AS hash_partition_key#43, ca_address_sk#41, ca_city#42]
 Input [2]: [ca_address_sk#41, ca_city#42]
 
 (59) WholeStageCodegenTransformer (9)

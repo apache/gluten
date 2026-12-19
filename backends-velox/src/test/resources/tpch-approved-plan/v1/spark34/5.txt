@@ -146,7 +146,7 @@ Input [2]: [c_custkey#X, c_nationkey#X]
 Arguments: (isnotnull(c_custkey#X) AND isnotnull(c_nationkey#X))
 
 (3) ProjectExecTransformer
-Output [3]: [hash(c_custkey#X, 42) AS hash_partition_key#X, c_custkey#X, c_nationkey#X]
+Output [3]: [pmod(hash(c_custkey#X, 42), 1) AS hash_partition_key#X, c_custkey#X, c_nationkey#X]
 Input [2]: [c_custkey#X, c_nationkey#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -182,7 +182,7 @@ Input [3]: [o_orderkey#X, o_custkey#X, o_orderdate#X]
 Arguments: ((((isnotnull(o_orderdate#X) AND (o_orderdate#X >= 1994-01-01)) AND (o_orderdate#X < 1995-01-01)) AND isnotnull(o_custkey#X)) AND isnotnull(o_orderkey#X))
 
 (12) ProjectExecTransformer
-Output [3]: [hash(o_custkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_custkey#X]
+Output [3]: [pmod(hash(o_custkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_custkey#X]
 Input [3]: [o_orderkey#X, o_custkey#X, o_orderdate#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -213,7 +213,7 @@ Join type: Inner
 Join condition: None
 
 (20) ProjectExecTransformer
-Output [3]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, c_nationkey#X, o_orderkey#X]
+Output [3]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, c_nationkey#X, o_orderkey#X]
 Input [4]: [c_custkey#X, c_nationkey#X, o_orderkey#X, o_custkey#X]
 
 (21) WholeStageCodegenTransformer (X)
@@ -249,7 +249,7 @@ Input [4]: [l_orderkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
 Arguments: (isnotnull(l_orderkey#X) AND isnotnull(l_suppkey#X))
 
 (29) ProjectExecTransformer
-Output [5]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
+Output [5]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
 Input [4]: [l_orderkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
 
 (30) WholeStageCodegenTransformer (X)
@@ -280,7 +280,7 @@ Join type: Inner
 Join condition: None
 
 (37) ProjectExecTransformer
-Output [5]: [hash(l_suppkey#X, c_nationkey#X, 42) AS hash_partition_key#X, c_nationkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
+Output [5]: [pmod(hash(l_suppkey#X, c_nationkey#X, 42), 1) AS hash_partition_key#X, c_nationkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
 Input [6]: [c_nationkey#X, o_orderkey#X, l_orderkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X]
 
 (38) WholeStageCodegenTransformer (X)
@@ -316,7 +316,7 @@ Input [2]: [s_suppkey#X, s_nationkey#X]
 Arguments: (isnotnull(s_suppkey#X) AND isnotnull(s_nationkey#X))
 
 (46) ProjectExecTransformer
-Output [3]: [hash(s_suppkey#X, s_nationkey#X, 42) AS hash_partition_key#X, s_suppkey#X, s_nationkey#X]
+Output [3]: [pmod(hash(s_suppkey#X, s_nationkey#X, 42), 1) AS hash_partition_key#X, s_suppkey#X, s_nationkey#X]
 Input [2]: [s_suppkey#X, s_nationkey#X]
 
 (47) WholeStageCodegenTransformer (X)
@@ -347,7 +347,7 @@ Join type: Inner
 Join condition: None
 
 (54) ProjectExecTransformer
-Output [4]: [hash(s_nationkey#X, 42) AS hash_partition_key#X, l_extendedprice#X, l_discount#X, s_nationkey#X]
+Output [4]: [pmod(hash(s_nationkey#X, 42), 1) AS hash_partition_key#X, l_extendedprice#X, l_discount#X, s_nationkey#X]
 Input [6]: [c_nationkey#X, l_suppkey#X, l_extendedprice#X, l_discount#X, s_suppkey#X, s_nationkey#X]
 
 (55) WholeStageCodegenTransformer (X)
@@ -383,7 +383,7 @@ Input [3]: [n_nationkey#X, n_name#X, n_regionkey#X]
 Arguments: (isnotnull(n_nationkey#X) AND isnotnull(n_regionkey#X))
 
 (63) ProjectExecTransformer
-Output [4]: [hash(n_nationkey#X, 42) AS hash_partition_key#X, n_nationkey#X, n_name#X, n_regionkey#X]
+Output [4]: [pmod(hash(n_nationkey#X, 42), 1) AS hash_partition_key#X, n_nationkey#X, n_name#X, n_regionkey#X]
 Input [3]: [n_nationkey#X, n_name#X, n_regionkey#X]
 
 (64) WholeStageCodegenTransformer (X)
@@ -414,7 +414,7 @@ Join type: Inner
 Join condition: None
 
 (71) ProjectExecTransformer
-Output [5]: [hash(n_regionkey#X, 42) AS hash_partition_key#X, l_extendedprice#X, l_discount#X, n_name#X, n_regionkey#X]
+Output [5]: [pmod(hash(n_regionkey#X, 42), 1) AS hash_partition_key#X, l_extendedprice#X, l_discount#X, n_name#X, n_regionkey#X]
 Input [6]: [l_extendedprice#X, l_discount#X, s_nationkey#X, n_nationkey#X, n_name#X, n_regionkey#X]
 
 (72) WholeStageCodegenTransformer (X)
@@ -450,7 +450,7 @@ Input [2]: [r_regionkey#X, r_name#X]
 Arguments: ((isnotnull(r_name#X) AND (r_name#X = ASIA)) AND isnotnull(r_regionkey#X))
 
 (80) ProjectExecTransformer
-Output [2]: [hash(r_regionkey#X, 42) AS hash_partition_key#X, r_regionkey#X]
+Output [2]: [pmod(hash(r_regionkey#X, 42), 1) AS hash_partition_key#X, r_regionkey#X]
 Input [2]: [r_regionkey#X, r_name#X]
 
 (81) WholeStageCodegenTransformer (X)
@@ -492,7 +492,7 @@ Aggregate Attributes [2]: [sum#X, isEmpty#X]
 Results [3]: [n_name#X, sum#X, isEmpty#X]
 
 (90) ProjectExecTransformer
-Output [4]: [hash(n_name#X, 42) AS hash_partition_key#X, n_name#X, sum#X, isEmpty#X]
+Output [4]: [pmod(hash(n_name#X, 42), 1) AS hash_partition_key#X, n_name#X, sum#X, isEmpty#X]
 Input [3]: [n_name#X, sum#X, isEmpty#X]
 
 (91) WholeStageCodegenTransformer (X)

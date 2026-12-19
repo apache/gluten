@@ -239,7 +239,7 @@ Aggregate Attributes [1]: [count#18]
 Results [2]: [s_name#2, count#19]
 
 (45) ProjectExecTransformer
-Output [3]: [hash(s_name#2, 42) AS hash_partition_key#20, s_name#2, count#19]
+Output [3]: [pmod(collation_aware_hash(s_name#2, 42), 1) AS hash_partition_key#20, s_name#2, count#19]
 Input [2]: [s_name#2, count#19]
 
 (46) WholeStageCodegenTransformer (6)

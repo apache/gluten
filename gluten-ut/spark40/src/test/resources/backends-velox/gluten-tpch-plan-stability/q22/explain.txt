@@ -68,7 +68,7 @@ Aggregate Attributes [3]: [count#7, sum#8, isEmpty#9]
 Results [4]: [cntrycode#6, count#10, sum#11, isEmpty#12]
 
 (11) ProjectExecTransformer
-Output [5]: [hash(cntrycode#6, 42) AS hash_partition_key#13, cntrycode#6, count#10, sum#11, isEmpty#12]
+Output [5]: [pmod(collation_aware_hash(cntrycode#6, 42), 1) AS hash_partition_key#13, cntrycode#6, count#10, sum#11, isEmpty#12]
 Input [4]: [cntrycode#6, count#10, sum#11, isEmpty#12]
 
 (12) WholeStageCodegenTransformer (6)

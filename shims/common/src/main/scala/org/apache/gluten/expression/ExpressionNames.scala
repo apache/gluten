@@ -265,6 +265,7 @@ object ExpressionNames {
 
   // Hash functions
   final val MURMUR3HASH = "murmur3hash"
+  final val COLLATION_AWARE_HASH = "collation_aware_hash"
   final val XXHASH64 = "xxhash64"
   final val MD5 = "md5"
   final val SHA1 = "sha1"
@@ -374,7 +375,7 @@ object ExpressionNames {
   final val KNOWN_NOT_NULL = "known_not_null"
   final val KNOWN_FLOATING_POINT_NORMALIZED = "known_floating_point_normalized"
   final val KNOWN_NOT_CONTAINS_NULL = "known_not_contains_null"
-  final val NORMALIZE_NANAND_ZERO = "normalize_nanand_zero"
+  final val NORMALIZE_NAN_AND_ZERO = "normalize_nan_and_zero"
 
   // Window functions used by Substrait plan.
   final val RANK = "rank"

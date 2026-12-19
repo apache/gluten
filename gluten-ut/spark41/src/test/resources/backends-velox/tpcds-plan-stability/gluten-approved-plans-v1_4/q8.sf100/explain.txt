@@ -129,7 +129,7 @@ Join type: Inner
 Join condition: None
 
 (15) ProjectExecTransformer
-Output [4]: [hash(substr(s_zip#8, 1, 2), 42) AS hash_partition_key#9, ss_net_profit#2, s_store_name#7, s_zip#8]
+Output [4]: [pmod(collation_aware_hash(substr(s_zip#8, 1, 2), 42), 1) AS hash_partition_key#9, ss_net_profit#2, s_store_name#7, s_zip#8]
 Input [5]: [ss_store_sk#1, ss_net_profit#2, s_store_sk#6, s_store_name#7, s_zip#8]
 
 (16) WholeStageCodegenTransformer (4)
@@ -175,7 +175,7 @@ Input [2]: [ca_address_sk#12, ca_zip#13]
 Arguments: isnotnull(ca_address_sk#12)
 
 (26) ProjectExecTransformer
-Output [3]: [hash(ca_address_sk#12, 42) AS hash_partition_key#14, ca_address_sk#12, ca_zip#13]
+Output [3]: [pmod(collation_aware_hash(ca_address_sk#12, 42), 1) AS hash_partition_key#14, ca_address_sk#12, ca_zip#13]
 Input [2]: [ca_address_sk#12, ca_zip#13]
 
 (27) WholeStageCodegenTransformer (5)
@@ -207,7 +207,7 @@ Input [2]: [c_current_addr_sk#15, c_preferred_cust_flag#16]
 Arguments: ((isnotnull(c_preferred_cust_flag#16) AND (c_preferred_cust_flag#16 = Y)) AND isnotnull(c_current_addr_sk#15))
 
 (34) ProjectExecTransformer
-Output [2]: [hash(c_current_addr_sk#15, 42) AS hash_partition_key#17, c_current_addr_sk#15]
+Output [2]: [pmod(collation_aware_hash(c_current_addr_sk#15, 42), 1) AS hash_partition_key#17, c_current_addr_sk#15]
 Input [2]: [c_current_addr_sk#15, c_preferred_cust_flag#16]
 
 (35) WholeStageCodegenTransformer (6)
@@ -245,7 +245,7 @@ Aggregate Attributes [1]: [count#18]
 Results [2]: [ca_zip#13, count#19]
 
 (43) ProjectExecTransformer
-Output [3]: [hash(ca_zip#13, 42) AS hash_partition_key#20, ca_zip#13, count#19]
+Output [3]: [pmod(collation_aware_hash(ca_zip#13, 42), 1) AS hash_partition_key#20, ca_zip#13, count#19]
 Input [2]: [ca_zip#13, count#19]
 
 (44) WholeStageCodegenTransformer (7)
@@ -312,7 +312,7 @@ Aggregate Attributes: []
 Results [1]: [ca_zip#11]
 
 (59) ProjectExecTransformer
-Output [2]: [hash(ca_zip#11, 42) AS hash_partition_key#24, ca_zip#11]
+Output [2]: [pmod(collation_aware_hash(ca_zip#11, 42), 1) AS hash_partition_key#24, ca_zip#11]
 Input [1]: [ca_zip#11]
 
 (60) WholeStageCodegenTransformer (9)
@@ -340,7 +340,7 @@ Aggregate Attributes: []
 Results [1]: [ca_zip#11]
 
 (66) ProjectExecTransformer
-Output [2]: [hash(substr(ca_zip#11, 1, 2), 42) AS hash_partition_key#25, ca_zip#11]
+Output [2]: [pmod(collation_aware_hash(substr(ca_zip#11, 1, 2), 42), 1) AS hash_partition_key#25, ca_zip#11]
 Input [1]: [ca_zip#11]
 
 (67) WholeStageCodegenTransformer (10)
@@ -378,7 +378,7 @@ Aggregate Attributes [1]: [sum#27]
 Results [2]: [s_store_name#7, sum#28]
 
 (75) ProjectExecTransformer
-Output [3]: [hash(s_store_name#7, 42) AS hash_partition_key#29, s_store_name#7, sum#28]
+Output [3]: [pmod(collation_aware_hash(s_store_name#7, 42), 1) AS hash_partition_key#29, s_store_name#7, sum#28]
 Input [2]: [s_store_name#7, sum#28]
 
 (76) WholeStageCodegenTransformer (11)
