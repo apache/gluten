@@ -21,7 +21,7 @@ import org.apache.gluten.config.{GlutenConfig, HashShuffleWriterType, ReservedKe
 import org.apache.gluten.exception.{GlutenExceptionUtil, GlutenNotSupportException}
 import org.apache.gluten.execution._
 import org.apache.gluten.expression._
-import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxBloomFilterAggregate, VeloxCollectList, VeloxCollectSet}
+import org.apache.gluten.expression.aggregate.{HLLAdapter, VeloxBloomFilterAggregate, VeloxCollectList, VeloxCollectSet, VeloxHLLAdapter}
 import org.apache.gluten.extension.{BroadcastJoinContextInfo, BroadcastJoinContextTag}
 import org.apache.gluten.extension.columnar.FallbackTags
 import org.apache.gluten.extension.columnar.offload.OffloadJoin
@@ -51,6 +51,8 @@ import org.apache.spark.sql.catalyst.plans.physical._
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.AQEShuffleReadExec
 import org.apache.spark.sql.execution.datasources.FileFormat
+import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
+import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SortMergeJoinExec, SparkHashJoinUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -375,6 +377,18 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       condition: Expression,
       child: SparkPlan): FilterExecTransformerBase = {
     FilterExecTransformer(condition, child)
+  }
+
+  override def isSupportedScanFilter(filter: Expression, scan: LeafExecNode): Boolean = {
+    // Spark keeps a residual for Parquet data filters. When pushdown is off, leave it there:
+    // a finite Parquet footer max need not include NaN, which Spark orders above finite values.
+    val parquetPushdownDisabled = !scan.conf.parquetFilterPushDown && (scan match {
+      case s: FileSourceScanExecTransformerBase =>
+        s.relation.fileFormat.isInstanceOf[ParquetFileFormat]
+      case s: BatchScanExecTransformerBase => s.scan.isInstanceOf[ParquetScan]
+      case _ => false
+    })
+    !parquetPushdownDisabled && super.isSupportedScanFilter(filter, scan)
   }
 
   /** Generate HashAggregateExecTransformer. */
@@ -1463,6 +1477,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
   override def extraExpressionMappings: Seq[Sig] = {
     Seq(
       Sig[HLLAdapter](ExpressionNames.APPROX_DISTINCT),
+      Sig[VeloxHLLAdapter](ExpressionNames.APPROX_DISTINCT),
+      Sig[HLLNormalizeFloatingPoint](ExpressionNames.CASE_WHEN),
       Sig[UDFExpression](ExpressionNames.UDF_PLACEHOLDER),
       Sig[UserDefinedAggregateFunction](ExpressionNames.UDAF_PLACEHOLDER),
       Sig[NaNvl](ExpressionNames.NANVL),
@@ -1540,6 +1556,10 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             ExpressionConverter.replaceWithExpressionTransformer(rf.child, attributeSeq),
             rf,
             rf.scale))
+      case n: HLLNormalizeFloatingPoint =>
+        // Spark rejects non-deterministic aggregate arguments, so Velox compiles the repeated
+        // child once.
+        Some(ExpressionConverter.replaceWithExpressionTransformer(n.asCaseWhen, attributeSeq))
       case _ => None
     }
   }

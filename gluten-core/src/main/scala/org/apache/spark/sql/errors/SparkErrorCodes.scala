@@ -24,5 +24,14 @@ package org.apache.spark.sql.errors
  */
 object SparkErrorCodes {
 
+  val ArithmeticOverflow = "ARITHMETIC_OVERFLOW"
+  val CannotParseTimestamp = "CANNOT_PARSE_TIMESTAMP"
+  val DatetimeFieldOutOfBoundsWithoutSuggestion = "DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION"
   val DivideByZero = "DIVIDE_BY_ZERO"
+  val IllegalDayOfWeek = "ILLEGAL_DAY_OF_WEEK"
+  val IntervalArithmeticOverflowWithoutSuggestion =
+    "INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION"
+  val InvalidFractionOfSecond = "INVALID_FRACTION_OF_SECOND"
+  val InvalidTimezone = "INVALID_TIMEZONE"
+  val RemainderByZero = "REMAINDER_BY_ZERO"
 }

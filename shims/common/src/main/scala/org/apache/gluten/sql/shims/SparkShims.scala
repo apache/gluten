@@ -227,6 +227,12 @@ trait SparkShims {
     None
   }
 
+  /**
+   * Whether this file scan reads archive files (e.g. zip, tar, tar.gz, 7z) as directories of their
+   * entries (Spark 4.3+, `spark.sql.files.archive.reader.enabled`).
+   */
+  def readsArchiveFiles(scan: FileSourceScanLike): Boolean = false
+
   def unsupportedCodec: Seq[CompressionCodecName] = {
     Seq(CompressionCodecName.LZO, CompressionCodecName.BROTLI)
   }
