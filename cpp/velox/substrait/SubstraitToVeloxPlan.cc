@@ -1292,17 +1292,11 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(
       sortingOrders.emplace_back(rawSortingOrders[i]);
     }
   }
-  const std::optional<std::string> rowNumberColumnName = std::nullopt;
-
-  if (sortingKeys.empty()) {
-    // Handle if all sorting keys are also used as partition keys.
-
-    return std::make_shared<core::RowNumberNode>(
-        nextPlanNodeId(),
-        partitionKeys,
-        rowNumberColumnName,
-        static_cast<int32_t>(windowGroupLimitRel.limit()),
-        childNode);
+  VELOX_USER_CHECK_GT(windowGroupLimitRel.limit(), 0);
+  VELOX_USER_CHECK(!(windowGroupLimitRel.partial() && windowGroupLimitRel.generate_rank()));
+  std::optional<std::string> rowNumberColumnName;
+  if (windowGroupLimitRel.generate_rank()) {
+    rowNumberColumnName = SubstraitParser::makeNodeName(planNodeId_, inputType->size());
   }
 
   auto windowFunc = core::TopNRowNumberNode::RankFunction::kRowNumber;
@@ -1314,6 +1308,24 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(
     }
   }
 
+  if (sortingKeys.empty()) {
+    if (windowFunc == core::TopNRowNumberNode::RankFunction::kRowNumber) {
+      return std::make_shared<core::RowNumberNode>(
+          nextPlanNodeId(), partitionKeys, rowNumberColumnName, windowGroupLimitRel.limit(), childNode);
+    }
+    // All rows in the group are peers: rank and dense_rank are 1 for every row.
+    std::vector<std::string> names = inputType->names();
+    std::vector<core::TypedExprPtr> expressions;
+    for (auto i = 0; i < inputType->size(); ++i) {
+      expressions.emplace_back(std::make_shared<core::FieldAccessTypedExpr>(inputType->childAt(i), names[i]));
+    }
+    if (rowNumberColumnName) {
+      names.emplace_back(*rowNumberColumnName);
+      expressions.emplace_back(std::make_shared<core::ConstantTypedExpr>(BIGINT(), variant(int64_t{1})));
+    }
+    return std::make_shared<core::ProjectNode>(nextPlanNodeId(), std::move(names), std::move(expressions), childNode);
+  }
+
   return std::make_shared<core::TopNRowNumberNode>(
       nextPlanNodeId(),
       windowFunc,
@@ -1322,7 +1334,7 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(
       sortingOrders,
       rowNumberColumnName,
       static_cast<int32_t>(windowGroupLimitRel.limit()),
-      /*partial=*/true,
+      windowGroupLimitRel.partial(),
       childNode);
 }
 

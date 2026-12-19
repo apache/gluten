@@ -127,6 +127,8 @@ case class CHAggregateGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        false, // partial
+        false, // generateRank
         extensionNode,
         context,
         operatorId)
@@ -144,6 +146,8 @@ case class CHAggregateGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        false, // partial
+        false, // generateRank
         extensionNode,
         context,
         operatorId)
