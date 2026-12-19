@@ -27,6 +27,11 @@ ENABLE_ENHANCED_FEATURES=OFF
 # Developer use only for testing Velox PR.
 UPSTREAM_VELOX_PR_ID=""
 
+# TEMPORARY: backport of velox-foundation/velox#21150, a perf fix to the Velox Python worker
+# that calls a UDF in a tight per-row loop. It is merged upstream but not yet in the pinned
+# branch. Remove this and velox-python-worker-perf.patch once the pinned branch contains it.
+VELOX_PYTHON_WORKER_PERF_PATCH="$CURRENT_DIR/velox-python-worker-perf.patch"
+
 OS=`uname -s`
 
 for arg in "$@"; do
@@ -156,6 +161,21 @@ function apply_provided_velox_patch {
   fi
 }
 
+function apply_python_worker_perf_patch {
+  if [[ -f "$VELOX_PYTHON_WORKER_PERF_PATCH" ]]; then
+    pushd $VELOX_HOME
+    if git apply --reverse --check "$VELOX_PYTHON_WORKER_PERF_PATCH" 2>/dev/null; then
+      echo "Velox Python worker perf patch already applied."
+    else
+      git apply "$VELOX_PYTHON_WORKER_PERF_PATCH" || {
+        echo "Failed to apply $VELOX_PYTHON_WORKER_PERF_PATCH"
+        exit 1
+      }
+    fi
+    popd
+  fi
+}
+
 function setup_linux {
   local LINUX_DISTRIBUTION=$(. /etc/os-release && echo ${ID})
   local LINUX_VERSION_ID=$(. /etc/os-release && echo ${VERSION_ID})
@@ -233,6 +253,7 @@ if [[ "$RUN_SETUP_SCRIPT" == "ON" ]]; then
 fi
 
 apply_provided_velox_patch
+apply_python_worker_perf_patch
 
 
 echo "Finished getting Velox code"

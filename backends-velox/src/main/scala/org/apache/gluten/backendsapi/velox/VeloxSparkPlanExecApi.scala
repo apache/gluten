@@ -56,7 +56,7 @@ import org.apache.spark.sql.execution.datasources.v2.parquet.ParquetScan
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, HashedRelationBroadcastMode, SortMergeJoinExec, SparkHashJoinUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
-import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, ArrowEvalPythonUDTFShim, ColumnarArrowEvalPythonUDTFExec}
+import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, ArrowEvalPythonUDTFShim, BatchEvalPythonExec, BatchEvalPythonExecTransformer, ColumnarArrowEvalPythonUDTFExec, PullOutBatchEvalPythonPreProjectHelper}
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.execution.utils.ExecUtil
 import org.apache.spark.sql.expression.{UDFExpression, UDFResolver, UserDefinedAggregateFunction}
@@ -758,6 +758,19 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     case ArrowEvalPythonUDTFShim(udtf, requiredChildOutput, resultAttrs, child, evalType) =>
       ColumnarArrowEvalPythonUDTFExec(udtf, requiredChildOutput, resultAttrs, child, evalType)
     case other => other
+  }
+
+  override def genBatchEvalPythonExecTransformer(
+      udfs: Seq[PythonUDF],
+      resultAttrs: Seq[Attribute],
+      child: SparkPlan): SparkPlan = {
+    if (GlutenConfig.get.enableNativePythonUDF) {
+      // Evaluate plain Python UDFs natively via the Velox PythonCall operator. If the plan or the
+      // Velox build does not support it, validation fails and the node falls back to vanilla Spark.
+      BatchEvalPythonExecTransformer(udfs, resultAttrs, child)
+    } else {
+      super.genBatchEvalPythonExecTransformer(udfs, resultAttrs, child)
+    }
   }
 
   /**
@@ -1597,6 +1610,11 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
   override def genPreProjectForArrowEvalPythonExec(
       arrowEvalPythonExec: ArrowEvalPythonExec): SparkPlan = {
     PullOutArrowEvalPythonPreProjectHelper.pullOutPreProject(arrowEvalPythonExec)
+  }
+
+  override def genPreProjectForBatchEvalPythonExec(
+      batchEvalPythonExec: BatchEvalPythonExec): SparkPlan = {
+    PullOutBatchEvalPythonPreProjectHelper.pullOutPreProject(batchEvalPythonExec)
   }
 
   override def maybeCollapseTakeOrderedAndProject(
