@@ -79,14 +79,12 @@ abstract class Affinity(val manager: AffinityManager) extends LogLevelUtil with 
     if (host.isEmpty) executor else ExecutorCacheTaskLocation(host, executor).toString
   }
 
-  /** Update the RDD id to SoftAffinityManager */
+  /** Register file partitions from all scan inputs in a single update for this RDD. */
   def updateFilePartitionLocations(inputPartitions: Seq[Seq[Partition]], rddId: Int): Unit = {
     if (SoftAffinityManager.usingSoftAffinity && SoftAffinityManager.detectDuplicateReading) {
-      inputPartitions.foreach(_.foreach {
-        case f: FilePartition =>
-          SoftAffinityManager.updatePartitionMap(f, rddId)
-        case _ =>
-      })
+      val files =
+        inputPartitions.iterator.flatMap(_.iterator).collect { case f: FilePartition => f }
+      SoftAffinityManager.updatePartitionMap(files, rddId)
     }
   }
 }
