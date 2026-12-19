@@ -153,15 +153,15 @@ class ArrayValueHasher final : public ValueHasher {
 // A flat map has no entry order of its own: it converts to entries in the order of its batch's distinct
 // keys, which depends on the other rows in the batch. Flattening the writer's input can copy a flat map
 // into a map in that order too, so a map's stored entry order cannot count either.
+FOLLY_ALWAYS_INLINE uint64_t hashMap(vector_size_t size, uint64_t entrySum, uint64_t seed) {
+  return XxHash64::hashInt64(static_cast<int64_t>(entrySum), XxHash64::hashInt32(size, seed));
+}
+
 class MapValueHasher final : public ValueHasher {
  public:
   explicit MapValueHasher(const BaseVector& vector)
       : ValueHasher(vector),
-        converted_(
-            decoded_.base()->encoding() == VectorEncoding::Simple::FLAT_MAP
-                ? decoded_.base()->asUnchecked<FlatMapVector>()->toMapVector()
-                : nullptr),
-        base_(converted_ ? converted_.get() : decoded_.base()->asChecked<MapVector>()),
+        base_(decoded_.base()->asChecked<MapVector>()),
         keys_(ValueHasher::create(*base_->mapKeys())),
         values_(ValueHasher::create(*base_->mapValues())) {}
 
@@ -172,19 +172,56 @@ class MapValueHasher final : public ValueHasher {
     const auto baseIndex = decoded_.index(index);
     const auto offset = base_->offsetAt(baseIndex);
     const auto size = base_->sizeAt(baseIndex);
-    uint64_t hash = XxHash64::hashInt32(size, seed);
     uint64_t entrySum = 0;
     for (auto i = offset; i < offset + size; ++i) {
       entrySum += values_->hashAt(i, keys_->hashAt(i, kRowSeed));
     }
-    return XxHash64::hashInt64(static_cast<int64_t>(entrySum), hash);
+    return hashMap(size, entrySum, seed);
   }
 
  private:
-  const MapVectorPtr converted_;
   const MapVector* base_;
   std::unique_ptr<ValueHasher> keys_;
   std::unique_ptr<ValueHasher> values_;
+};
+
+// Hashes a flat map in place, as the map it converts to: each distinct key present in a row is one
+// entry. Reading it in place hashes only the rows asked for, without copying the whole flat map.
+class FlatMapValueHasher final : public ValueHasher {
+ public:
+  explicit FlatMapValueHasher(const BaseVector& vector)
+      : ValueHasher(vector),
+        base_(decoded_.base()->asChecked<FlatMapVector>()),
+        keys_(base_->distinctKeys() ? ValueHasher::create(*base_->distinctKeys()) : nullptr) {
+    values_.reserve(base_->numDistinctKeys());
+    for (column_index_t key = 0; key < base_->numDistinctKeys(); ++key) {
+      const auto& values = base_->mapValuesAt(key);
+      values_.push_back(values ? ValueHasher::create(*values) : nullptr);
+    }
+  }
+
+  uint64_t hashAt(vector_size_t index, uint64_t seed) const override {
+    if (decoded_.isNullAt(index)) {
+      return hashNull(seed);
+    }
+    const auto baseIndex = decoded_.index(index);
+    vector_size_t size = 0;
+    uint64_t entrySum = 0;
+    for (column_index_t key = 0; key < values_.size(); ++key) {
+      if (!base_->isInMap(key, baseIndex)) {
+        continue;
+      }
+      VELOX_CHECK_NOT_NULL(values_[key], "A flat map key present in a row must have values");
+      ++size;
+      entrySum += values_[key]->hashAt(baseIndex, keys_->hashAt(key, kRowSeed));
+    }
+    return hashMap(size, entrySum, seed);
+  }
+
+ private:
+  const FlatMapVector* base_;
+  std::unique_ptr<ValueHasher> keys_;
+  std::vector<std::unique_ptr<ValueHasher>> values_;
 };
 
 // A struct hashes its field count, then its fields in order. The count makes a present struct whose
@@ -226,6 +263,9 @@ std::unique_ptr<ValueHasher> ValueHasher::create(const BaseVector& vector) {
     case TypeKind::ARRAY:
       return std::make_unique<ArrayValueHasher>(vector);
     case TypeKind::MAP:
+      if (vector.wrappedVector()->encoding() == VectorEncoding::Simple::FLAT_MAP) {
+        return std::make_unique<FlatMapValueHasher>(vector);
+      }
       return std::make_unique<MapValueHasher>(vector);
     case TypeKind::ROW:
       return std::make_unique<RowValueHasher>(vector);

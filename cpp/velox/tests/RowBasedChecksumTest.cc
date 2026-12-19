@@ -359,6 +359,21 @@ TEST_F(RowBasedChecksumTest, mapHashDoesNotDependOnItsEncodingOrEntryOrder) {
   EXPECT_NE(expected, hashOf(makeMapVector<int32_t, int64_t>({{{1, 20}, {2, 10}}}), 0));
 }
 
+TEST_F(RowBasedChecksumTest, hashingAFlatMapCopiesNothing) {
+  // An array that references one row of a large flat map: hashing it must not copy the whole flat map.
+  std::vector<std::vector<std::pair<int32_t, std::optional<int64_t>>>> maps(10'000);
+  for (int32_t i = 0; i < maps.size(); ++i) {
+    maps[i] = {{i % 7, i}, {7 + i % 3, std::nullopt}};
+  }
+  auto flatMap = makeFlatMapVector<int32_t, int64_t>(maps);
+  auto rows = makeRowVector({makeArrayVector({5, 6}, flatMap)->slice(0, 1)});
+
+  const auto allocsBefore = pool()->stats().numAllocs;
+  const auto hash = hashes(rows)[0];
+  EXPECT_EQ(allocsBefore, pool()->stats().numAllocs);
+  EXPECT_EQ(hash, hashOf(makeArrayVector({0}, makeMapVector<int32_t, int64_t>({{{5, 5}, {9, std::nullopt}}})), 0));
+}
+
 TEST_F(RowBasedChecksumTest, rowsWithAnAllValidNullBufferHashAsRows) {
   auto rows = makeRowVector({makeFlatVector<int64_t>({1, 2})});
   auto expected = hashes(rows);
