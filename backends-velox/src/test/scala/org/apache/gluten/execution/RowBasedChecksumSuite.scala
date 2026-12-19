@@ -164,8 +164,8 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     "a map stage retry over NULL elements of arrays and maps returns all rows",
     "4.1") {
     // The values under NULL elements of arrays and maps are not part of the row and can differ
-    // between two runs of the same map task. The hash writer does not hash them; with the sort
-    // writer, such schemas get no full-retry flag.
+    // between two runs of the same map task. The hash writer does not hash them; the schemas it
+    // does not check get no full-retry flag.
     val nullEveryThird = when(col("id") % 3 === 0, lit(null)).otherwise(col("id"))
     Seq(
       array(nullEveryThird),
@@ -199,24 +199,18 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
   }
 
   testWithMinSparkVersion(
-    "hash shuffle: a changed array element or map value after a map stage retry rolls back",
+    "hash shuffle: a changed array element after a map stage retry rolls back",
     "4.2") {
-    Seq(
-      array(tagWithStageAttempt(col("id"))),
-      map(lit(1), tagWithStageAttempt(col("id")))
-    ).foreach {
-      column =>
-        val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
-        withSQLConf(thresholdKey -> Int.MaxValue.toString, fullRetryKey -> "true") {
-          val result =
-            collectAcrossMapStageRetry(HashShuffleWriterType, col("id").as("v"), column.as("a"))
-          result match {
-            case Success(values) =>
-              fail(s"shuffle of $column: the job returned ${values.size} rows")
-            case Failure(e) =>
-              assert(e.getMessage.contains("cannot rollback the ResultStage"), e.getMessage)
-          }
-        }
+    val column = array(tagWithStageAttempt(col("id")))
+    val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
+    withSQLConf(thresholdKey -> Int.MaxValue.toString, fullRetryKey -> "true") {
+      val result =
+        collectAcrossMapStageRetry(HashShuffleWriterType, col("id").as("v"), column.as("a"))
+      result match {
+        case Success(values) => fail(s"the job returned ${values.size} rows")
+        case Failure(e) =>
+          assert(e.getMessage.contains("cannot rollback the ResultStage"), e.getMessage)
+      }
     }
   }
 
@@ -238,11 +232,10 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
             }
             id
         }
-        // Arrays and maps only with the hash writer: with the sort writer they get no full-retry
-        // flag.
-        val arraysAndMaps =
+        // Arrays only with the hash writer: with the sort writer they get no full-retry flag.
+        val arrays =
           if (writerType == HashShuffleWriterType) {
-            Seq(array(nullEveryThird, col("id")).as("a"), map(lit(1), nullEveryThird).as("m"))
+            Seq(array(nullEveryThird, col("id")).as("a"))
           } else {
             Seq.empty
           }
@@ -253,7 +246,7 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
               countRetried(col("id")).as("v"),
               nullEveryThird.cast("string").as("s"),
               (nullEveryThird * 0.5).as("d"),
-              struct(nullEveryThird.as("x")).as("t")) ++ arraysAndMaps: _*
+              struct(nullEveryThird.as("x")).as("t")) ++ arrays: _*
           ).get
           assert(values.sorted == (0L until 1000L), s"${writerType.name} shuffle")
           assert(retriedRows.value > 0, s"${writerType.name} shuffle: the map stage did not rerun")
@@ -266,27 +259,33 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     withSQLConf(fullRetryKey -> "true") {
       assert(dependencyFlag("checksumMismatchFullRetryEnabled", hashShuffle))
       // The hash writer hashes row values. The sort writer hashes row bytes, which for arrays and
-      // maps include the bytes under NULL elements.
+      // maps include the bytes under NULL elements. The hash writer hashes the entries of a map in
+      // any order, so it misses a retry that only reorders them; posexplode can see the order.
       val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
-      Seq(
-        array(col("id")),
-        map(lit(1), col("id")),
-        struct(array(col("id")).as("a"))
-      ).foreach {
+      def fullRetryFlag(column: Column, writerType: ShuffleWriterType): Boolean = {
+        val exchange = onlyColumnarExchange(
+          spark.range(100).select(col("id"), column.as("c")).repartition(5, col("id")))
+        assert(exchange.shuffleWriterType == writerType)
+        ShuffleChecksumTestUtil.dependencyFlag(
+          exchange.columnarShuffleDependency,
+          "checksumMismatchFullRetryEnabled")
+      }
+      Seq(array(col("id")), struct(array(col("id")).as("a"))).foreach {
         column =>
-          def fullRetryFlag(writerType: ShuffleWriterType): Boolean = {
-            val exchange = onlyColumnarExchange(
-              spark.range(100).select(col("id"), column.as("c")).repartition(5, col("id")))
-            assert(exchange.shuffleWriterType == writerType)
-            ShuffleChecksumTestUtil.dependencyFlag(
-              exchange.columnarShuffleDependency,
-              "checksumMismatchFullRetryEnabled")
-          }
           withSQLConf(thresholdKey -> Int.MaxValue.toString) {
-            assert(fullRetryFlag(HashShuffleWriterType), s"$column")
+            assert(fullRetryFlag(column, HashShuffleWriterType), s"$column")
           }
           withSQLConf(thresholdKey -> "1") {
-            assert(!fullRetryFlag(SortShuffleWriterType), s"$column")
+            assert(!fullRetryFlag(column, SortShuffleWriterType), s"$column")
+          }
+      }
+      Seq(map(lit(1), col("id")), array(map(lit(1), col("id")))).foreach {
+        column =>
+          withSQLConf(thresholdKey -> Int.MaxValue.toString) {
+            assert(!fullRetryFlag(column, HashShuffleWriterType), s"$column")
+          }
+          withSQLConf(thresholdKey -> "1") {
+            assert(!fullRetryFlag(column, SortShuffleWriterType), s"$column")
           }
       }
       // The hash shuffle writer computes no row-based checksum for a single partition, so a
