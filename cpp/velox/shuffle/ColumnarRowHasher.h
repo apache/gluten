@@ -29,7 +29,7 @@ namespace gluten {
 /// shuffle row checksum (SPARK-51756).
 ///
 /// Within one schema, a row's hash depends only on its logical content: the column order, each
-/// value's exact bits (floating point included; timestamps to the microsecond, Spark's precision),
+/// value's exact bits (floating point included; timestamps to the nanosecond, as the writer keeps them),
 /// and which values are null. It does not depend on the vector encoding (flat, dictionary, constant),
 /// on the batch the row is in, or on the bytes under a null value or a null element, which are never
 /// read. A map's hash does not depend on its entry order, nor on whether it is a map or a flat map: a

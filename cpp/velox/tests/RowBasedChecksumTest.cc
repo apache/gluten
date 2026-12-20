@@ -258,11 +258,12 @@ TEST_F(RowBasedChecksumTest, hashSeesEveryContentChange) {
       rowHash({makeArrayVector<int64_t>({{1, 2}}), makeArrayVector<int64_t>({{3}})}),
       rowHash({makeArrayVector<int64_t>({{1}}), makeArrayVector<int64_t>({{2, 3}})}));
   EXPECT_NE(hashOf(makeMapVector<int64_t, int64_t>({{{1, 2}}})), hashOf(makeMapVector<int64_t, int64_t>({{{2, 1}}})));
-  // Parts of wide values; a timestamp counts to the microsecond, Spark's precision.
+  // Parts of wide values; a timestamp counts to the nanosecond, as the writer keeps it.
   EXPECT_NE(
       hashOf(makeFlatVector<Timestamp>({Timestamp(1, 2000)})), hashOf(makeFlatVector<Timestamp>({Timestamp(1, 3000)})));
-  EXPECT_EQ(
+  EXPECT_NE(
       hashOf(makeFlatVector<Timestamp>({Timestamp(1, 2000)})), hashOf(makeFlatVector<Timestamp>({Timestamp(1, 2001)})));
+  EXPECT_NE(hashOf(makeFlatVector<Timestamp>({Timestamp(1, 0)})), hashOf(makeFlatVector<Timestamp>({Timestamp(2, 0)})));
   EXPECT_NE(
       hashOf(makeFlatVector<int128_t>({HugeInt::build(1, 5)}, DECIMAL(30, 0))),
       hashOf(makeFlatVector<int128_t>({HugeInt::build(2, 5)}, DECIMAL(30, 0))));
@@ -503,7 +504,7 @@ const std::vector<TypePtr>& fuzzScalarTypes() {
 }
 
 // Random options per iteration: batch size, null ratio, string and container lengths. Timestamps are
-// generated in microseconds, Spark's precision, which the hash keeps.
+// generated in microseconds, Spark's precision.
 VectorFuzzer::Options fuzzerOptions(std::mt19937_64& rng) {
   static const std::vector<double> kNullRatios{0, 0.05, 0.3, 0.7, 1};
   VectorFuzzer::Options options;

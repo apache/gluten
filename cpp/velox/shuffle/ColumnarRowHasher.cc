@@ -74,9 +74,10 @@ FOLLY_ALWAYS_INLINE uint64_t hashValue(float value, uint64_t seed) {
 FOLLY_ALWAYS_INLINE uint64_t hashValue(double value, uint64_t seed) {
   return XxHash64::hashInt64(std::bit_cast<int64_t>(value), seed);
 }
-// Timestamps hash their microseconds, Spark's precision.
+// Timestamps hash their seconds and nanoseconds: the writer keeps the nanoseconds, so a consumer can
+// tell apart two values within one microsecond.
 FOLLY_ALWAYS_INLINE uint64_t hashValue(Timestamp value, uint64_t seed) {
-  return XxHash64::hashTimestamp(value, seed);
+  return XxHash64::hashInt64(static_cast<int64_t>(value.getNanos()), XxHash64::hashInt64(value.getSeconds(), seed));
 }
 FOLLY_ALWAYS_INLINE uint64_t hashValue(StringView value, uint64_t seed) {
   return XXH64(value.data(), value.size(), seed);
