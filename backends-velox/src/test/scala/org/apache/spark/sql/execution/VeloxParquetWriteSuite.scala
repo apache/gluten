@@ -21,8 +21,10 @@ import org.apache.gluten.execution.VeloxWholeStageTransformerSuite
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.util.Utils
+import org.apache.spark.sql.types.{StructField, StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.util.{SparkVersionUtil, Utils}
 
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
@@ -196,16 +198,35 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
     }
   }
 
-  testWithMinSparkVersion("test write parquet with outputTimestampType write option", "4.2") {
-    // Since Spark 4.2, the write option takes precedence over the session config.
+  test("test write parquet with outputTimestampType write option") {
+    // Since Spark 4.2, the write option takes precedence over the session config; before, the
+    // write option is ignored.
     withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
       val options = s"OPTIONS ('${SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key}' 'TIMESTAMP_MILLIS')"
-      assert(timestampUnit(checkTimestampWrite(options)).contains(TimeUnit.MILLIS))
+      val expectedUnit = if (SparkVersionUtil.gteSpark42) TimeUnit.MILLIS else TimeUnit.MICROS
+      assert(timestampUnit(checkTimestampWrite(options)).contains(expectedUnit))
     }
   }
 
-  testWithMinSparkVersion("test write parquet decimal with writeLegacyFormat write option", "4.2") {
-    // Since Spark 4.2, the write option takes precedence over the session config.
+  test("withNativeOutputTimestampType throws for timestamp encodings Velox cannot write") {
+    val key = SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key
+    val ntz = StructField("ntz", TimestampNTZType)
+    val both = StructType(Seq(StructField("ts", TimestampType), ntz))
+    val e = intercept[IllegalStateException] {
+      VeloxParquetWriterInjects.withNativeOutputTimestampType(
+        new java.util.HashMap(),
+        "INT96",
+        both)
+    }
+    assert(e.getMessage.contains("should have fallen back"))
+    val ntzOnly = VeloxParquetWriterInjects
+      .withNativeOutputTimestampType(new java.util.HashMap(), "INT96", StructType(Seq(ntz)))
+    assert(ntzOnly.get(key) == "TIMESTAMP_MICROS")
+  }
+
+  test("test write parquet decimal with writeLegacyFormat write option") {
+    // Since Spark 4.2, the write option takes precedence over the session config; before, the
+    // write option is ignored.
     withSQLConf(SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key -> "false") {
       withTempPath {
         f =>
@@ -213,9 +234,10 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
             s"INSERT OVERWRITE DIRECTORY '${f.getCanonicalPath}' USING PARQUET " +
               s"OPTIONS ('${SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key}' 'true') " +
               "SELECT CAST(123.456 AS DECIMAL(8, 3)) AS value")
-          assert(
-            firstParquetColumn(f).getPrimitiveTypeName ==
-              PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY)
+          val expectedType =
+            if (SparkVersionUtil.gteSpark42) PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY
+            else PrimitiveType.PrimitiveTypeName.INT32
+          assert(firstParquetColumn(f).getPrimitiveTypeName == expectedType)
       }
     }
   }

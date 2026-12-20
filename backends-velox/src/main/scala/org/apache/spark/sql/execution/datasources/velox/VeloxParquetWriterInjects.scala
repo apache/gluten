@@ -120,7 +120,10 @@ object VeloxParquetWriterInjects {
     }
   }
 
-  /** Sets the timestamp encoding in the `nativeConf` of a write of `dataSchema`. */
+  /**
+   * Sets the timestamp encoding in the `nativeConf` of a write of `dataSchema`. Throws if the Velox
+   * writer cannot write the timestamps as Spark does; such writes must fall back before this.
+   */
   def withNativeOutputTimestampType(
       nativeConf: java.util.Map[String, String],
       outputTimestampType: String,
@@ -128,7 +131,10 @@ object VeloxParquetWriterInjects {
     val conf = new java.util.HashMap[String, String](nativeConf)
     conf.put(
       SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
-      nativeOutputTimestampType(outputTimestampType, dataSchema).getOrElse(outputTimestampType))
+      nativeOutputTimestampType(outputTimestampType, dataSchema).fold(
+        reason => throw new IllegalStateException(s"$reason; the write should have fallen back"),
+        identity)
+    )
     conf
   }
 }
