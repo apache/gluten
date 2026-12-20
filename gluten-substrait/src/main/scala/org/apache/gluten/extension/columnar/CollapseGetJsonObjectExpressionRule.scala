@@ -71,20 +71,19 @@ case class CollapseGetJsonObjectExpressionRule(spark: SparkSession) extends Rule
 
     def getPathLiteral(path: Expression): Option[String] = path match {
       case l: Literal =>
-        Option.apply(l.value.toString)
+        Option(l.value)
+          .map(_.toString)
+          .filter(p => p.startsWith("$.") || p.startsWith("$["))
       case _ =>
         Option.empty
     }
 
     expr match {
       case g: GetJsonObject =>
-        val gPath = getPathLiteral(g.path).orNull
-        var newPath = ""
-        if (gPath != null) {
-          newPath = gPath.replace("$", "") + path
-        }
+        val gPath = getPathLiteral(g.path)
+        val newPath = gPath.map(_.substring(1) + path).getOrElse("")
         val res = optimizeNestedFunctions(g.json, newPath, isNested = true)
-        if (gPath != null) {
+        if (gPath.nonEmpty) {
           res
         } else {
           var newChildren = Seq.empty[Expression]

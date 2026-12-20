@@ -45,11 +45,10 @@ Spark can distribute tasks across multiple executors.
   with `includeHeaders=true` fall back to Spark for the Kafka scan. Filters run
   above the scan; Kafka predicate pushdown is not supported.
 - Spark's driver uses the Java Kafka client; native readers use librdkafka.
-  Unknown native properties are skipped, and Java JAAS, callback, and credential
-  settings are not translated. Validate both client paths before using TLS or
-  SASL. Unsupported authentication settings can cause native reads to fail;
-  these failures do not automatically fall back to Spark's Java Kafka reader.
-  The example uses a local PLAINTEXT broker.
+  Unsupported consumer settings, including SASL and TLS authentication, cause
+  the Kafka scan to fall back to Spark's Java Kafka reader during planning.
+  See [Verify Gluten offloading](#verify-gluten-offloading) for examples. The
+  example uses a local PLAINTEXT broker.
 
 To use Spark's Java Kafka reader explicitly, set
 `spark.gluten.sql.columnar.kafkaScan=false` before starting the streaming query,
@@ -222,8 +221,26 @@ that output or the executed streaming plan in Spark UI for
 node; console output alone does not confirm native Kafka execution.
 
 If the Kafka scan remains on Spark, check the Gluten bundle, native library,
-Kafka offload integration, and requested columns. Native operators elsewhere
-in the plan do not prove that the Kafka scan was offloaded.
+Kafka offload integration, requested columns, and consumer configuration.
+Gluten validates the effective executor consumer settings, including
+authentication settings Spark derives from delegation tokens. Unsupported
+settings cause the Kafka scan to fall back to Spark during planning. Examples
+include:
+
+- SASL or TLS settings, such as `kafka.sasl.jaas.config`, `kafka.ssl.truststore.location`,
+  or a `kafka.security.protocol` other than `PLAINTEXT`.
+- Unknown consumer properties and Java-only settings such as
+  `kafka.request.timeout.ms` and `kafka.default.api.timeout.ms`.
+- `kafka.receive.buffer.bytes` other than Spark's default of `65536`.
+- `kafka.metadata.max.age.ms` that is not an integer from `1` through `86400000`
+  milliseconds, inclusive.
+
+The fallback reason reports `Unsupported Kafka consumer property <name> for
+native Kafka scan.` It includes the property name without the `kafka.` prefix,
+but omits its value because values may contain credentials. Supported downstream
+operators can still run natively when the Kafka scan falls back to Spark;
+native operators elsewhere in the plan do not prove that the Kafka scan was
+offloaded.
 
 ## Troubleshooting
 
@@ -231,8 +248,9 @@ in the plan do not prove that the Kafka scan was offloaded.
 | --- | --- |
 | Kafka data source missing | Supply the matching `spark-sql-kafka-0-10` runtime package. |
 | Kafka scan stays in Spark | Confirm `GlutenPlugin` is loaded, both Kafka build options are enabled, the bundle contains the Kafka classes and component resource listed above, and `spark.gluten.sql.columnar.kafkaScan` is `true`. |
+| Unsupported Kafka consumer property | Check the property named in the fallback reason against the configuration limits above. SASL/TLS, delegation-token authentication, and other unsupported settings use Spark's reader. |
 | Unsupported native schema | Use the supported Kafka columns listed above; requesting `headers` falls back to Spark. |
-| Native read times out | Check broker reachability, authentication compatibility, offset availability, and `kafkaConsumer.pollTimeoutMs`. |
+| Native read times out | Check broker reachability, advertised listener addresses, offset availability, and `kafkaConsumer.pollTimeoutMs`. |
 
 Set the source option `.option("kafkaConsumer.pollTimeoutMs", "120000")` to allow
 up to 120 seconds for executor polling. When omitted, Spark derives this timeout

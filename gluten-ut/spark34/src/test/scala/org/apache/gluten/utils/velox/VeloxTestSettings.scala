@@ -215,7 +215,8 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-33933",
       "SPARK-31220",
       "SPARK-35874",
-      "SPARK-39551"
+      "SPARK-39551",
+      "SPARK-39915"
     )
     .include(
       "Union/Except/Intersect queries",
@@ -684,8 +685,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("map_zip_with function - map of primitive types")
     // Exception class different.
     .exclude("array_insert functions")
-    // Overridden.
-    .exclude("map with arrays")
   enableSuite[GlutenDataFrameHintSuite]
   enableSuite[GlutenDataFrameImplicitsSuite]
   enableSuite[GlutenDataFrameJoinSuite]

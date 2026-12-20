@@ -83,11 +83,11 @@ class ColumnarArrowPythonRunner(
       startTime: Long,
       env: SparkEnv,
       worker: PythonWorker,
-      pid: scala.Option[scala.Int],
+      handle: WorkerHandle,
       releasedOrClosed: AtomicBoolean,
       context: TaskContext): Iterator[ColumnarBatch] = {
 
-    new ReaderIterator(stream, writer, startTime, env, worker, pid, releasedOrClosed, context) {
+    new ReaderIterator(stream, writer, startTime, env, worker, handle, releasedOrClosed, context) {
       private val allocator = ArrowBufferAllocators.contextInstance()
 
       private var reader: ArrowStreamReader = _
@@ -267,13 +267,10 @@ class ColumnarArrowPythonRunner(
         }
       }
 
+      // Called once per partition. The Python worker always expects an Arrow stream, so write
+      // the schema and the end-of-stream marker even if the partition has no input. Otherwise
+      // the worker fails with "Invalid IPC stream: negative continuation token".
       def writeToStreamHelper(dataOut: DataOutputStream): Boolean = {
-        if (!inputIterator.hasNext) {
-          // See https://issues.apache.org/jira/browse/SPARK-44705:
-          // Starting from Spark 4.0, we should return false once the iterator is drained out,
-          // otherwise Spark won't stop calling this method repeatedly.
-          return false
-        }
         var numRows: Long = 0
         val arrowSchema = SparkSchemaUtil.toArrowSchema(schema, timeZoneId)
         val allocator = ArrowBufferAllocators.contextInstance()
