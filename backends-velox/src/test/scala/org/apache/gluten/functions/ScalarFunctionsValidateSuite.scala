@@ -1337,19 +1337,37 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
   test("exists") {
     withTempPath {
       path =>
-        Seq[Seq[Integer]](Seq(1, null, 5, 4), Seq(5, -1, 8, 9, -7, 2), Seq.empty, null)
+        Seq[Seq[Integer]](
+          Seq(1, null, 5, 4),
+          Seq(5, -1, 8, 9, -7, 2),
+          Seq(1, null, 3),
+          Seq.empty,
+          null)
           .toDF("value")
           .write
           .parquet(path.getCanonicalPath)
 
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("array_tbl")
 
-        runQueryAndCompare("select exists(value, x -> x % 2 == 1) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
-        }
+        Seq("true", "false").foreach {
+          followThreeValuedLogic =>
+            withSQLConf(
+              SQLConf.LEGACY_ARRAY_EXISTS_FOLLOWS_THREE_VALUED_LOGIC.key ->
+                followThreeValuedLogic) {
+              runQueryAndCompare("select exists(value, x -> x % 2 == 1) as res from array_tbl;") {
+                checkGlutenPlan[ProjectExecTransformer]
+              }
 
-        runQueryAndCompare("select exists(value, x -> x is not null) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
+              // [1, null, 3] has no even element and one NULL predicate result, so the result is
+              // NULL under three-valued logic and false otherwise.
+              runQueryAndCompare("select exists(value, x -> x % 2 == 0) as res from array_tbl;") {
+                checkGlutenPlan[ProjectExecTransformer]
+              }
+
+              runQueryAndCompare("select exists(value, x -> x is not null) as res from array_tbl;") {
+                checkGlutenPlan[ProjectExecTransformer]
+              }
+            }
         }
     }
   }

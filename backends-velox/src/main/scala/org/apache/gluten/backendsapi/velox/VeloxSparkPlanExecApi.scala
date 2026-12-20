@@ -265,7 +265,13 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       argument: ExpressionTransformer,
       function: ExpressionTransformer,
       expr: ArrayExists): ExpressionTransformer = {
-    GenericExpressionTransformer(substraitExprName, Seq(argument, function), expr)
+    // Velox's exists follows three-valued logic unless the flag is passed as false.
+    val children = if (expr.followThreeValuedLogic) {
+      Seq(argument, function)
+    } else {
+      Seq(argument, function, LiteralTransformer(Literal.FalseLiteral))
+    }
+    GenericExpressionTransformer(substraitExprName, children, expr)
   }
 
   /** Transform array transform to Substrait. */
