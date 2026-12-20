@@ -206,6 +206,19 @@ class VeloxCastErrorsSuite extends SparkFunSuite {
     }
   }
 
+  test("unknown string conversion details stay native even when Spark rejects the value") {
+    Seq(
+      "Invalid input",
+      "Invalid leading character",
+      "Invalid leading character: \"bad\"",
+      "Invalid leading character: \"\"\nReason: Duplicate map key was found: 1"
+    ).foreach {
+      detail =>
+        val native = castError(s"Cannot cast VARCHAR 'bad' to INTEGER. $detail")
+        assert(VeloxNativeErrorTranslator.translate(native) eq native, detail)
+    }
+  }
+
   test("unknown, malformed and ambiguous cast reasons retain the native error") {
     val reasons = Seq(
       "integer overflow",
@@ -232,10 +245,10 @@ class VeloxCastErrorsSuite extends SparkFunSuite {
       "Cannot cast DOUBLE 'NaN' to DECIMAL(5, 2). The input value should be finite.",
       "Cannot cast DOUBLE 'Infinity' to DECIMAL(5, 2). The input value should be finite.",
       "Cannot cast DOUBLE '1e309' to DECIMAL(5, 2). Result overflows.",
-      "Cannot cast VARCHAR 'prefix' to INTEGER. suffix' to INTEGER. Invalid leading character",
-      "Cannot cast VARCHAR 'prefix' to TINYINT. suffix' to BIGINT. Invalid leading character",
-      "Cannot cast VARCHAR 'prefix' to INTEGER. suffix' to DATE. Invalid date",
-      "Cannot cast VARCHAR 'prefix' to DATE. suffix' to INTEGER. Invalid leading character",
+      "Cannot cast VARCHAR 'bad' to INTEGER. text' to INTEGER. Invalid leading character: \"\"",
+      "Cannot cast VARCHAR 'bad' to TINYINT. text' to BIGINT. Invalid leading character: \"\"",
+      "Cannot cast VARCHAR 'bad' to INTEGER. text' to DATE. Invalid date",
+      "Cannot cast VARCHAR 'bad' to DATE. text' to INTEGER. Invalid leading character: \"\"",
       "Context: Cannot cast INTEGER '2147483647' to TINYINT. " +
         "Overflow during arithmetic conversion: "
     )
