@@ -343,7 +343,8 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
   }
 
   test("a cast exception delivered by a future survives a second native iterator") {
-    val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. Invalid input"
+    val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. " +
+      "Invalid leading character: \"\""
     val original = new GlutenNativeException("cast", reason, reason)
     withNativeIterator(failingInput(original, failInHasNext = true)) {
       inner =>

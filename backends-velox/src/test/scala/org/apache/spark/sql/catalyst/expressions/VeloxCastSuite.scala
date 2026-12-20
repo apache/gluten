@@ -238,7 +238,11 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
       (12345.678, DoubleType, DecimalType(5, 2)),
       (1e20, DoubleType, DecimalType(5, 2)),
       ("bad' to sleep", StringType, ByteType),
+      ("-129", StringType, ByteType),
       ("99999", StringType, ShortType),
+      ("1a", StringType, ShortType),
+      ("-", StringType, IntegerType),
+      ("+x", StringType, IntegerType),
       ("", StringType, LongType)
     )
     withSQLConf(

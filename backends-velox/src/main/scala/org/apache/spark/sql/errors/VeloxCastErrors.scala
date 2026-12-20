@@ -57,6 +57,17 @@ private[errors] object VeloxCastErrors {
     (s"Cannot cast DOUBLE '(-?$floatingMagnitude)' to $decimalShape" + """\. (.+)""").r
   private val stringToIntegral =
     """(?s)Cannot cast VARCHAR '(.*)' to (TINYINT|SMALLINT|INTEGER|BIGINT)\. (.+)""".r
+  // CastExpr handles empty strings directly. For other failures Velox passes "" to
+  // folly::makeConversionError because the cast message already includes the input.
+  private val stringToIntegralDetails = Set(
+    "Empty string",
+    "Invalid leading character: \"\"",
+    "No digits found in input string: \"\"",
+    "Non-digit character found: \"\"",
+    "Non-whitespace character found after end of conversion: \"\"",
+    "Overflow during conversion: \"\"",
+    "Negative overflow during conversion: \"\""
+  )
   private val castTargetDelimiter = """' to [A-Z][A-Z0-9_ ]*(?:\([^'\r\n]*\)|<[^'\r\n]*>)?\. """.r
 
   private def integralValue(number: BigInt, from: DataType): Option[Any] = {
@@ -199,10 +210,10 @@ private[errors] object VeloxCastErrors {
           error <- decimalPrecisionError(Decimal(number), to)
         } yield error
 
-      // Velox doesn't escape the value. Reject a second complete cast header in it or
-      // a match inside the value of a different cast (whose closing quote is in details).
+      // Velox doesn't escape the value, so a second target delimiter makes the cast ambiguous.
       case stringToIntegral(value, to, details)
-          if castTargetDelimiter.findFirstIn(value).isEmpty && !details.contains("' to ") =>
+          if stringToIntegralDetails.contains(details) &&
+            castTargetDelimiter.findFirstIn(value).isEmpty =>
         stringToIntegralError(value, to)
 
       case _ => None
