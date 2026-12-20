@@ -49,8 +49,10 @@ starts failing** (a regression).
 ## Temporary Delta test patches
 
 The patcher uses `cherry_pick_delta_fix` for upstream fixes. If a cherry-pick
-conflicts, the helper logs the failure, restores the affected files, and
-continues with the remaining fixes.
+conflicts, the helper logs the failure and restores the affected files.
+Before applying local patches, setup checks that both data-skipping fixtures
+use the deterministic 11-row range. This accepts a checkout that already
+contains the fix but fails setup if a conflict leaves the old layout in place.
 
 Local workarounds live in `patches/`, one file per purpose. The patcher applies
 an explicit ordered list with `git apply` after the upstream cherry-picks,
@@ -64,13 +66,15 @@ Validate patched Scala sources with Delta's `spark/testScalastyle` task as well
 as targeted `spark/testOnly` runs. `spark/test` invokes this style gate, but
 `testOnly` does not.
 
-The data-skipping cherry-pick uses `spark.range(0, 11, 1, numPartitions = 2)`
+The data-skipping fix replaces Delta v4.4.1's shuffle with
+`spark.range(0, 11, 1, numPartitions = 2)`
 in the `data skipping flags` and `data skipping stats before and after optimize`
 tests. Without a shuffle, one file has five IDs (0–4) and the other has six
 (5–10). The unequal counts catch a writer that reports the same count for both
 files. After `OPTIMIZE`, the test expects one file with all 11 IDs. The
-file-pruning checks are unchanged. Remove this cherry-pick when the pinned
-Delta ref contains the fix.
+file-pruning checks are unchanged. Remove the cherry-pick and its layout
+check when the pinned Delta release includes
+[delta-io/delta#8356](https://github.com/delta-io/delta/pull/8356).
 
 The `dv-2b-row-fail-fast.patch` keeps the two memory-hog DV tests failing
 immediately rather than skipping them. Their known-failure entries remain
