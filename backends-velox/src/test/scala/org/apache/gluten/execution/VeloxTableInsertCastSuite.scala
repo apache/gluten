@@ -21,6 +21,8 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.spark.{SparkConf, SparkException}
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.catalyst.expressions.CheckOverflowInTableInsert
+import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.internal.SQLConf
 
 import org.apache.hadoop.fs.Path
@@ -94,6 +96,63 @@ class VeloxTableInsertCastSuite extends VeloxWholeStageTransformerSuite {
       "12.345",
       BigDecimal("12.35").bigDecimal,
       ansiEnabled = true)
+  }
+
+  test("optimized conditional ANSI inserts preserve native routing and selected values") {
+    withAssignment("ANSI") {
+      withTable("insert_cast_src", "insert_cast_dst") {
+        sql("CREATE TABLE insert_cast_src (p BOOLEAN, v DOUBLE, k INT) USING PARQUET")
+        sql("INSERT INTO insert_cast_src VALUES " +
+          "(true, 12.345D, 127), (false, 1000D, 1000), " +
+          "(true, NULL, -128), (NULL, 1000D, -1000)").collect()
+        sql("CREATE TABLE insert_cast_dst (v DECIMAL(5,2), k TINYINT) USING PARQUET")
+        val insert = sql("INSERT INTO insert_cast_dst SELECT " +
+          "IF(p, v, 0D), CASE WHEN p THEN k WHEN k < 0 THEN NULL ELSE 0 END " +
+          "FROM insert_cast_src")
+        insert.collect()
+        checkGlutenPlan[ProjectExecTransformer](insert)
+        val fallback = getExecutedPlan(insert).collect {
+          case project: ProjectExec
+              if project.projectList.exists(_.exists(_.isInstanceOf[CheckOverflowInTableInsert])) =>
+            project
+        }
+        assert(fallback.isEmpty, insert.queryExecution.executedPlan.toString)
+        checkAnswer(
+          spark.table("insert_cast_dst"),
+          Seq(
+            Row(BigDecimal("12.35").bigDecimal, 127.toByte),
+            Row(BigDecimal("0.00").bigDecimal, 0.toByte),
+            Row(null, (-128).toByte),
+            Row(BigDecimal("0.00").bigDecimal, null)
+          )
+        )
+      }
+    }
+  }
+
+  test("optimized conditional ANSI overflow leaves destination contents unchanged") {
+    withAssignment("ANSI") {
+      withTable("insert_cast_src", "insert_cast_dst") {
+        sql("CREATE TABLE insert_cast_src (p BOOLEAN, v DOUBLE) USING PARQUET")
+        sql("INSERT INTO insert_cast_src VALUES (true, 999.995D)").collect()
+        sql("CREATE TABLE insert_cast_dst (v DECIMAL(5,2)) USING PARQUET")
+        sql("INSERT INTO insert_cast_dst VALUES (1)").collect()
+        val before = spark.table("insert_cast_dst").collect().toSeq
+        val location = new Path(spark.sessionState.catalog
+          .getTableMetadata(TableIdentifier("insert_cast_dst")).location)
+        val beforeFiles = tableFiles(location)
+        Seq("IF(p, v, 0D)", "CASE WHEN p THEN v ELSE 0D END").foreach {
+          expression =>
+            val error = intercept[SparkException] {
+              sql(s"INSERT INTO insert_cast_dst SELECT $expression FROM insert_cast_src").collect()
+            }
+            val causes = Iterator.iterate[Throwable](error)(_.getCause).takeWhile(_ != null).toSeq
+            assert(causes.exists(_.getClass.getName.contains("GlutenException")), error.toString)
+            checkAnswer(spark.table("insert_cast_dst"), before)
+            assert(tableFiles(location) == beforeFiles)
+        }
+      }
+    }
   }
 
   test("native ANSI overflow aborts the append without committing invalid rows") {
