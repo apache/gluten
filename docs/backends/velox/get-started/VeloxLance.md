@@ -163,9 +163,13 @@ are (see `spark.gluten.sql.columnar.maxBatchSize`).
   values need smaller batches.
 - The batches Gluten hands to Lance count as task memory, but Lance's own encode and upload buffers
   don't, so leave room in `spark.executor.memoryOverhead` (lance-spark's writer has the same gap).
-  By default Lance buffers up to 8 MiB per column per file, plus about 55 MiB per file on an object
-  store: the part being filled and up to 10 in flight (`LANCE_UPLOAD_CONCURRENCY`), 5 MiB each. So
-  8 tasks writing 20 columns to S3 can use about 8 × (20 × 8 + 55) MiB, or 1.7 GiB.
+  By default Lance buffers up to 8 MiB per column per file. On an object store it also buffers up
+  to about 55 MiB per file for files up to ~500 MiB: the part being filled and up to 10 in flight
+  (`LANCE_UPLOAD_CONCURRENCY`), 5 MiB each. Larger files use larger parts, so they need more, and so
+  does a larger `LANCE_INITIAL_UPLOAD_SIZE` (see Lance's
+  [`object_writer.rs`](https://github.com/lance-format/lance/blob/v14.0.3/rust/lance-io/src/object_writer.rs#L354-L361)).
+  So 8 tasks writing 20 columns to S3, in files under ~500 MiB, can use about
+  8 × (20 × 8 + 55) MiB, or 1.7 GiB.
 - If a task is stopped while Lance is blocked, for example retrying an object store request, it
   waits up to `spark.gluten.sql.columnar.lance.writeStopTimeout` (5 minutes by default) for Lance
   to stop. If Lance is still running after that, the task logs an error and ends without freeing
