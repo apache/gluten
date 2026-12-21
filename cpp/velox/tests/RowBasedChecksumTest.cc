@@ -55,14 +55,18 @@ class RowBasedChecksumTest : public VeloxShuffleWriterTestBase, public testing::
     tearDownVeloxBackend();
   }
 
-  // Writes the batches, whose first column is the partition id, with the hash shuffle writer and returns
-  // its row-based checksums.
+  // Writes the batches, whose first column is the partition id unless the partitioning is round robin,
+  // with the hash shuffle writer and returns its row-based checksums. Sets `maxBatchSize`, when given, to
+  // the writer's limit after the last batch: a larger batch is split into slices.
   std::vector<int64_t> checksums(
       uint32_t numPartitions,
       const std::vector<RowVectorPtr>& batches,
-      Partitioning partitioning = Partitioning::kHash) {
+      Partitioning partitioning = Partitioning::kHash,
+      int32_t splitBufferSize = kDefaultShuffleWriterBufferSize,
+      int32_t* maxBatchSize = nullptr) {
     auto options = std::make_shared<HashShuffleWriterOptions>();
     options->partitioning = partitioning;
+    options->splitBufferSize = splitBufferSize;
     options->rowBasedChecksumEnabled = true;
     auto partitionWriter = std::make_shared<RssPartitionWriter>(
         numPartitions,
@@ -76,6 +80,9 @@ class RowBasedChecksumTest : public VeloxShuffleWriterTestBase, public testing::
     for (const auto& batch : batches) {
       auto status = writer->write(std::make_shared<VeloxColumnarBatch>(batch), ShuffleWriter::kMinMemLimit);
       EXPECT_TRUE(status.ok()) << status.ToString();
+    }
+    if (maxBatchSize != nullptr) {
+      *maxBatchSize = writer->maxBatchSize();
     }
     auto status = writer->stop();
     EXPECT_TRUE(status.ok()) << status.ToString();
@@ -491,6 +498,30 @@ TEST_F(RowBasedChecksumTest, writerChecksumIgnoresAnAllValidNullBuffer) {
   withNullBuffer->mutableNulls(withNullBuffer->size());
   ASSERT_TRUE(withNullBuffer->nulls() != nullptr);
   EXPECT_EQ(checksums(2, {sixRows()}, Partitioning::kRange), checksums(2, {withNullBuffer}, Partitioning::kRange));
+}
+
+// Round robin reads no partition id column: rows go to partitions 0, 1, 0, ... in order, across batches.
+TEST_F(RowBasedChecksumTest, writerChecksumFollowsTheRoundRobinAssignment) {
+  // sixRows() assigns its rows to partitions 0, 1, 0, 1, 0, 1, as round robin does.
+  auto expected = checksums(2, {sixRows()});
+  auto withoutPid = [&](vector_size_t offset, vector_size_t length) {
+    auto rows = std::dynamic_pointer_cast<RowVector>(sixRows()->slice(offset, length));
+    return makeRowVector(std::vector<VectorPtr>(rows->children().begin() + 1, rows->children().end()));
+  };
+  EXPECT_EQ(expected, checksums(2, {withoutPid(0, 6)}, Partitioning::kRoundRobin));
+  // The second batch starts at partition 1, where the first one stopped.
+  EXPECT_EQ(expected, checksums(2, {withoutPid(0, 3), withoutPid(3, 3)}, Partitioning::kRoundRobin));
+}
+
+// The writer splits a batch larger than its limit into slices, and checksums each slice's rows.
+TEST_F(RowBasedChecksumTest, writerChecksumIgnoresHowABatchIsSliced) {
+  auto expected = checksums(2, {sixRows(), sixRows()});
+  // The first batch sets the limit to one row per partition, so the second batch is sliced.
+  int32_t maxBatchSize = 0;
+  auto sliced = checksums(2, {sixRows(), sixRows()}, Partitioning::kHash, 1, &maxBatchSize);
+  ASSERT_GT(maxBatchSize, 0);
+  ASSERT_LT(maxBatchSize, sixRows()->size());
+  EXPECT_EQ(expected, sliced);
 }
 
 namespace {
