@@ -16,13 +16,15 @@
  */
 package org.apache.gluten.serialization
 
-import org.apache.gluten.execution.{ColumnarPartialProjectExec, RowToVeloxColumnarExec}
+import org.apache.gluten.execution.{ColumnarCollectTailExec, ColumnarPartialProjectExec, RowToVeloxColumnarExec}
 import org.apache.gluten.utils.Arm
 
-import org.apache.spark.SparkConf
+import org.apache.spark.{ShuffleDependency, SparkConf}
+import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.GlutenQueryTest
 import org.apache.spark.sql.catalyst.expressions.{Add, Alias, Literal}
 import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.test.SharedSparkSession
 
 import com.google.common.io.ByteStreams
@@ -47,7 +49,40 @@ class VeloxTaskSerializationSuite extends GlutenQueryTest with SharedSparkSessio
     val input = RowToVeloxColumnarExec(rows)
     val projection = Alias(Add(input.output.head, Literal(1L)), "incremented")()
     val plan = ColumnarPartialProjectExec(Seq(projection), input)(Seq(projection))
-    assertNoSparkPlan(plan.executeColumnar())
+    assert(assertNoSparkPlanInStages(plan.executeColumnar()) == 1)
+  }
+
+  test("ColumnarCollectTailExec") {
+    Seq(1 -> 1, 3 -> 2).foreach {
+      case (partitions, stages) =>
+        withSQLConf(SQLConf.LEAF_NODE_DEFAULT_PARALLELISM.key -> partitions.toString) {
+          val rows = spark.sql("VALUES (1L), (2L), (3L)").queryExecution.sparkPlan
+          val plan = ColumnarCollectTailExec(2, RowToVeloxColumnarExec(rows))
+          assert(assertNoSparkPlanInStages(plan.executeColumnar()) == stages)
+        }
+    }
+  }
+
+  // Checks each stage's task payload the way DAGScheduler.submitMissingTasks builds it: the final
+  // RDD for the result stage and (rdd, dependency) for each shuffle map stage.
+  private def assertNoSparkPlanInStages(rdd: RDD[_]): Int = {
+    val shuffleDeps = mutable.LinkedHashMap.empty[Int, ShuffleDependency[_, _, _]]
+    val visited = mutable.Set.empty[Int]
+    def visit(r: RDD[_]): Unit = if (visited.add(r.id)) {
+      r.dependencies.foreach {
+        dep =>
+          dep match {
+            case s: ShuffleDependency[_, _, _] => shuffleDeps(s.shuffleId) = s
+            case _ =>
+          }
+          visit(dep.rdd)
+      }
+    }
+    // Walk first: like DAGScheduler, this materializes `dependencies_` before serializing.
+    visit(rdd)
+    val payloads = (rdd: AnyRef) +: shuffleDeps.values.toSeq.map(d => (d.rdd, d): AnyRef)
+    payloads.foreach(assertNoSparkPlan)
+    payloads.size
   }
 
   private def assertNoSparkPlan(payload: AnyRef): Unit = {

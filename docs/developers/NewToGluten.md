@@ -150,6 +150,25 @@ exception users see. A Java exception raised while creating the
 failure, such as a provider exception of any type, keeps the `GlutenException`
 fallback with the original diagnostic.
 
+For every backend, `NativeErrorTranslator` raises the Spark exception for the
+conditions `DIVIDE_BY_ZERO`, `REMAINDER_BY_ZERO` and
+`INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION`. For the Velox backend,
+`VeloxErrorConditionTranslator` raises it for the conditions `ARITHMETIC_OVERFLOW`,
+`CANNOT_PARSE_TIMESTAMP`, `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`,
+`ILLEGAL_DAY_OF_WEEK`, `INVALID_FRACTION_OF_SECOND` and `INVALID_TIMEZONE`. Both use
+the condition and message parameters of the running Spark version:
+
+- `CANNOT_PARSE_TIMESTAMP`, `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`,
+  `ILLEGAL_DAY_OF_WEEK`, `INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION`,
+  `INVALID_FRACTION_OF_SECOND` and `INVALID_TIMEZONE` are translated only on Spark
+  4.0+, even though Spark 3.x raises some of them.
+- `ARITHMETIC_OVERFLOW` is translated on all Spark versions, except for a `TINYINT`
+  or `SMALLINT` overflow, which is translated only on Spark 4.0+, and for a `ceil` or
+  `floor` overflow of a `DOUBLE`, which is translated only on Spark 4.3+.
+- `REMAINDER_BY_ZERO` is raised as `DIVIDE_BY_ZERO` before Spark 4.1, as Spark does.
+
+A native error that is not translated keeps the `GlutenException` fallback.
+
 The Velox JNI input iterator uses `wrapJavaException` for both initial inputs
 and inputs added later through `addIteratorSplits`. This preserves the throwable
 before the driver, whose generic native-exception handler keeps only the message.
@@ -162,6 +181,9 @@ failed Java callbacks. Other native errors keep their existing handling; this
 mechanism does not classify or translate native cast failures.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
+When a wrapped Java exception ends a Velox task, `WholeStageResultIterator` logs
+the operator context Velox recorded in the wrapper, since the restored Java
+throwable does not carry it.
 
 `gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
 these cases through JUnit and Maven Surefire without starting Spark or a backend.

@@ -31,6 +31,42 @@ namespace gluten {
 
 class SubstraitVeloxExprConverterExecutionTest : public exec::test::OperatorTestBase {};
 
+TEST(SubstraitVeloxExprConverterTest, emptyStructLiteral) {
+  memory::MemoryManager::testingSetInstance({});
+  auto pool = memory::memoryManager()->addLeafPool();
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool.get(), functionMap);
+  ::substrait::Expression expression;
+  expression.mutable_literal()->mutable_struct_();
+
+  auto result =
+      std::dynamic_pointer_cast<const core::ConstantTypedExpr>(converter.toVeloxExpr(expression, ROW({}, {})));
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(result->type()->equivalent(*ROW({}, {})));
+  ASSERT_TRUE(result->hasValueVector());
+  ASSERT_EQ(result->valueVector()->wrappedVector()->size(), 1);
+  EXPECT_FALSE(result->isNull());
+}
+
+TEST(SubstraitVeloxExprConverterTest, arrayOfEmptyStructLiterals) {
+  memory::MemoryManager::testingSetInstance({});
+  auto pool = memory::memoryManager()->addLeafPool();
+  const std::unordered_map<uint64_t, std::string> functionMap;
+  SubstraitVeloxExprConverter converter(pool.get(), functionMap);
+  ::substrait::Expression expression;
+  auto* list = expression.mutable_literal()->mutable_list();
+  list->add_values()->mutable_struct_();
+  list->add_values()->mutable_struct_();
+
+  auto result =
+      std::dynamic_pointer_cast<const core::ConstantTypedExpr>(converter.toVeloxExpr(expression, ROW({}, {})));
+  ASSERT_NE(result, nullptr);
+  ASSERT_TRUE(result->hasValueVector());
+  auto* array = result->valueVector()->wrappedVector()->as<ArrayVector>();
+  ASSERT_NE(array, nullptr);
+  EXPECT_EQ(array->sizeAt(0), 2);
+}
+
 TEST_F(SubstraitVeloxExprConverterExecutionTest, timestampLiterals) {
   const std::unordered_map<uint64_t, std::string> functionMap;
   SubstraitVeloxExprConverter converter(pool(), functionMap);
