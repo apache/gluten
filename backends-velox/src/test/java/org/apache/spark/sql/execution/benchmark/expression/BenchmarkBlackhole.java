@@ -35,11 +35,30 @@ public final class BenchmarkBlackhole {
   private BenchmarkBlackhole() {}
 
   public static void requireEnabled() {
-    final String vmName = System.getProperty("java.vm.name", "");
+    requireEnabled(
+        System.getProperty("java.vm.name", ""),
+        System.getProperty("java.specification.version"),
+        ManagementFactory.getRuntimeMXBean().getInputArguments());
+  }
+
+  static void requireEnabled(String vmName, String javaVersion, List<String> arguments) {
     if (!vmName.contains("OpenJDK") && !vmName.contains("HotSpot")) {
       throw new IllegalStateException("Timed expression benchmarks require a HotSpot JVM");
     }
-    final List<String> arguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
+    final int majorVersion;
+    try {
+      majorVersion =
+          Integer.parseInt(
+              javaVersion != null && javaVersion.startsWith("1.")
+                  ? javaVersion.substring(2)
+                  : javaVersion);
+    } catch (NumberFormatException e) {
+      throw new IllegalStateException("Unrecognized Java specification version: " + javaVersion, e);
+    }
+    if (majorVersion < 17) {
+      throw new IllegalStateException(
+          "Timed expression benchmarks require JDK 17 or later; found " + javaVersion);
+    }
     if (!arguments.contains(UNLOCK) || !arguments.contains(COMMAND)) {
       throw new IllegalStateException(
           "Timed expression benchmarks require JVM arguments: " + UNLOCK + " " + COMMAND);

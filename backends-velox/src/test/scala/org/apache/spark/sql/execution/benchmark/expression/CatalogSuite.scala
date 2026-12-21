@@ -170,4 +170,19 @@ class CatalogSuite extends SparkFunSuite {
     assert(cases.nonEmpty)
     assert(cases.map(_.id).distinct.size == cases.size)
   }
+
+  test("timed runs require HotSpot 17 or later even when blackhole flags are present") {
+    val vmName = "OpenJDK 64-Bit Server VM"
+    val flags = java.util.Arrays.asList(BenchmarkBlackhole.UNLOCK, BenchmarkBlackhole.COMMAND)
+    Seq("1.8", "11", "16").foreach {
+      version =>
+        val error = intercept[IllegalStateException] {
+          BenchmarkBlackhole.requireEnabled(vmName, version, flags)
+        }
+        assert(error.getMessage.contains("require JDK 17 or later"))
+    }
+    Seq("17", "21").foreach {
+      version => BenchmarkBlackhole.requireEnabled(vmName, version, flags)
+    }
+  }
 }
