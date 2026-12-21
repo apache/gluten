@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.{GlutenConfig, GlutenLanceConfig}
 import org.apache.gluten.connector.write.LanceColumnarBatchDataWriterFactory
 
-import org.apache.spark.SparkConf
+import org.apache.spark.{SparkConf, Success}
 import org.apache.spark.scheduler.{SparkListener, SparkListenerTaskEnd}
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.connector.write.{BatchWrite, DataWriterFactory, PhysicalWriteInfo, Write, WriterCommitMessage}
@@ -39,7 +39,7 @@ import org.lance.spark.utils.{BlobUtils, JsonUtils}
 
 import java.io.File
 import java.util.Collections
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ConcurrentLinkedQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicLong
 
 import scala.collection.JavaConverters._
@@ -355,20 +355,46 @@ class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
         val dataFiles = new File(uri, "data").list().toSet
         // 1,000-row batches and files, so Lance has finished several files before id 19000 fails.
         val failing = rows(50, 20000).where("assert_true(id < 19000) is null")
-        val plans = executedPlans {
-          assertNoArrowLeak {
-            val e = intercept[Exception] {
-              failing.write
-                .format("lance")
-                .mode("append")
-                .option("path", uri)
-                .option("max_row_per_file", "1000")
-                .save()
+        // The output metrics of each failed task, as Spark adds them to the stage.
+        val failedTasks = new ConcurrentLinkedQueue[(Long, Long)]()
+        val listener = new SparkListener {
+          override def onTaskEnd(taskEnd: SparkListenerTaskEnd): Unit = {
+            if (taskEnd.reason != Success) {
+              Option(taskEnd.taskMetrics).foreach {
+                metrics =>
+                  failedTasks.add(
+                    (metrics.outputMetrics.recordsWritten, metrics.outputMetrics.bytesWritten))
+              }
             }
-            assert(causedBy(e, "is not true"), e)
           }
         }
+        GlutenSuiteUtils.waitUntilEmpty(spark.sparkContext)
+        spark.sparkContext.addSparkListener(listener)
+        val plans =
+          try {
+            executedPlans {
+              assertNoArrowLeak {
+                val e = intercept[Exception] {
+                  failing.write
+                    .format("lance")
+                    .mode("append")
+                    .option("path", uri)
+                    .option("max_row_per_file", "1000")
+                    .save()
+                }
+                assert(causedBy(e, "is not true"), e)
+              }
+            }
+          } finally {
+            GlutenSuiteUtils.waitUntilEmpty(spark.sparkContext)
+            spark.sparkContext.removeSparkListener(listener)
+          }
         assertOffloaded[VeloxLanceAppendDataExec](plans)
+        // abort() resets the task's metrics, so a retry wouldn't count these rows twice.
+        assert(!failedTasks.isEmpty, "No failed task reported its metrics")
+        failedTasks.asScala.foreach {
+          case (records, bytes) => assert(records == 0 && bytes == 0, (records, bytes))
+        }
         checkAnswer(read(uri), rows(0, 50))
         // Abort fails the stream, so Lance deletes everything it wrote for the task.
         assert(new File(uri, "data").list().toSet == dataFiles)
