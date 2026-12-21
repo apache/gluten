@@ -23,21 +23,44 @@ import io.github.zhztheplayer.velox4j.expression.TypedExpr;
 
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexNode;
-import org.apache.calcite.sql.type.SqlTypeName;
+
+import java.util.Map;
 
 /**
- * Converts Flink CAST, routing the one form whose Flink semantics differ from velox's CAST once
- * {@code adjust_timestamp_to_session_timezone} is off: CAST(TIMESTAMP_LTZ AS DATE).
+ * Converts Flink CAST, routing the forms whose Flink semantics differ from velox's generic CAST
+ * once {@code adjust_timestamp_to_session_timezone} is off. The planner maps Timestamp_LTZ to velox
+ * TIMESTAMP (type erased, value kept as the UTC instant), and the generic CAST's presto hooks only
+ * apply the session timezone with that flag on — so every conversion that needs a zone for an LTZ
+ * operand or result is routed by name, by Flink source/target type, to a flinksql entry that reads
+ * the session timezone directly:
  *
- * <p>The planner maps Timestamp_LTZ to velox TIMESTAMP (type erased, value kept as the UTC
- * instant). Flink takes the session-zone date of that instant ({@code
- * DateTimeUtils.timestampWithLocalZoneToDate}); with the flag on, velox's CAST(... AS DATE) took
- * the session-zone date by accident of the presto fold, with it off it takes the UTC date. The
- * operand is routed by name to the flinksql {@code date_from_instant} entry — the same type-erasure
- * stopgap DATE_FORMAT uses ({@code date_format_ltz}).
+ * <ul>
+ *   <li>CAST(TIMESTAMP_LTZ AS DATE) → {@code date_from_instant} (session-zone date of the instant)
+ *   <li>CAST(TIMESTAMP_LTZ AS VARCHAR) → {@code ltz_to_string} (instant rendered in the session
+ *       timezone, Flink's TIMESTAMP_LTZ string form)
+ *   <li>CAST(VARCHAR AS TIMESTAMP_LTZ) → {@code string_to_ltz} (session wall clock parsed into the
+ *       instant; strings with their own offset keep it)
+ * </ul>
+ *
+ * <p>Every other CAST keeps the default conversion. These routes are the same type-erasure stopgap
+ * DATE_FORMAT uses ({@code date_format_ltz}).
  */
 public class CastRexCallConverter extends BaseRexCallConverter {
-  private static final String DATE_FROM_INSTANT = "date_from_instant";
+  private static final String LTZ = "TIMESTAMP_WITH_LOCAL_TIME_ZONE";
+
+  /** Flink source type -> Flink target type -> flinksql entry reading the session timezone. */
+  private static final Map<String, Map<String, String>> LTZ_ROUTES =
+      Map.of(
+          LTZ,
+          Map.of(
+              "DATE", "date_from_instant",
+              "VARCHAR", "ltz_to_string",
+              "CHAR", "ltz_to_string"),
+          "VARCHAR",
+          Map.of(LTZ, "string_to_ltz"),
+          "CHAR",
+          Map.of(LTZ, "string_to_ltz"));
+
   private final DefaultRexCallConverter defaultConverter = new DefaultRexCallConverter("cast");
 
   public CastRexCallConverter() {
@@ -46,20 +69,16 @@ public class CastRexCallConverter extends BaseRexCallConverter {
 
   @Override
   public TypedExpr toTypedExpr(RexCall callNode, RexConversionContext context) {
-    if (isLtzToDate(callNode)) {
-      TypedExpr source = getParams(callNode, context).get(0);
-      return new CallTypedExpr(
-          getResultType(callNode), java.util.List.of(source), DATE_FROM_INSTANT);
+    if (callNode.getOperands().size() == 1) {
+      RexNode operand = callNode.getOperands().get(0);
+      String source = operand.getType().getSqlTypeName().getName();
+      String target = callNode.getType().getSqlTypeName().getName();
+      String route = LTZ_ROUTES.getOrDefault(source, Map.of()).get(target);
+      if (route != null) {
+        TypedExpr sourceExpr = getParams(callNode, context).get(0);
+        return new CallTypedExpr(getResultType(callNode), java.util.List.of(sourceExpr), route);
+      }
     }
     return defaultConverter.toTypedExpr(callNode, context);
-  }
-
-  private static boolean isLtzToDate(RexCall callNode) {
-    if (callNode.getOperands().size() != 1) {
-      return false;
-    }
-    RexNode operand = callNode.getOperands().get(0);
-    return operand.getType().getSqlTypeName() == SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE
-        && callNode.getType().getSqlTypeName() == SqlTypeName.DATE;
   }
 }
