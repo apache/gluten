@@ -94,7 +94,7 @@ jobs:
 
       - name: "Save ccache"
         if: always() && inputs.save-cache
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-almalinux8-release-default-${{ hashFiles('ep/build-velox/src/**') }}

@@ -103,7 +103,7 @@ jobs:
         run: rm -rf '${{ env.CCACHE_DIR }}/tmp'
       - name: Save Ccache to Apache Stash
         if: always()
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-weekly-centos-${{ matrix.os }}-${{ hashFiles('ep/build-velox/src/**') }}
@@ -187,7 +187,7 @@ jobs:
         run: rm -rf '${{ env.CCACHE_DIR }}/tmp'
       - name: Save Ccache to Apache Stash
         if: always()
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-weekly-ubuntu-${{ matrix.os }}-${{ hashFiles('ep/build-velox/src/**') }}
@@ -247,7 +247,7 @@ jobs:
         run: rm -rf '${{ env.CCACHE_DIR }}/tmp'
       - name: Save Ccache to Apache Stash
         if: always()
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-weekly-openeuler-${{runner.arch}}-${{ hashFiles('ep/build-velox/src/**') }}
@@ -306,7 +306,7 @@ jobs:
         run: rm -rf '${{ env.CCACHE_DIR }}/tmp'
       - name: Save Ccache to Apache Stash
         if: always()
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-weekly-openeuler-vcpkg-${{runner.arch}}-${{ hashFiles('ep/build-velox/src/**') }}
@@ -354,7 +354,7 @@ jobs:
         run: rm -rf '${{ env.CCACHE_DIR }}/tmp'
       - name: Save Ccache to Apache Stash
         if: always()
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-weekly-macos-${{runner.arch}}-${{ hashFiles('ep/build-velox/src/**') }}
