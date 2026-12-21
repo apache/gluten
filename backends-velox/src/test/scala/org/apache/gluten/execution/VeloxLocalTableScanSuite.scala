@@ -26,7 +26,7 @@ import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.AttributeReference
 import org.apache.spark.sql.catalyst.plans.logical.LocalRelation
 import org.apache.spark.sql.classic.ClassicDataset
-import org.apache.spark.sql.execution.{ExplainUtils, LocalTableScanExec, ProjectExec}
+import org.apache.spark.sql.execution.{ExplainUtils, LocalTableScanExec, ProjectExec, SparkPlan}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.functions.{count, sum}
@@ -123,7 +123,7 @@ class VeloxLocalTableScanSuite
           scan.outputOrdering,
           scan)
         val explain = new StringBuilder
-        ExplainUtils.processPlan(native, s => explain.append(s))
+        ExplainUtils.processPlan[SparkPlan](native, s => explain.append(s))
         val arguments = if (rows != null && rows.isEmpty) s"<empty>, $attributes" else attributes
         assert(
           explain.toString.trim ==
