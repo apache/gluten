@@ -32,6 +32,8 @@
 
 namespace gluten {
 
+class VeloxExpressionEvaluator;
+
 class VeloxRuntime final : public Runtime {
  public:
   explicit VeloxRuntime(
@@ -64,6 +66,8 @@ class VeloxRuntime final : public Runtime {
   void requestBarrier(ResultIterator* iter) override;
 
   std::shared_ptr<ColumnarToRowConverter> createColumnar2RowConverter(int64_t column2RowMemThreshold) override;
+
+  std::shared_ptr<VeloxExpressionEvaluator> createExpressionEvaluator(const uint8_t* data, int32_t size);
 
   std::shared_ptr<ColumnarBatch> createOrGetEmptySchemaBatch(int32_t numRows) override;
 

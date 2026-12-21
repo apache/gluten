@@ -29,6 +29,7 @@
 #include "JniUdf.h"
 #include "compute/Runtime.h"
 #include "compute/VeloxBackend.h"
+#include "compute/VeloxExpressionEvaluator.h"
 #include "compute/VeloxRuntime.h"
 #include "config/GlutenConfig.h"
 #include "config/VeloxConfig.h"
@@ -540,6 +541,88 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_utils_VeloxHllJniWrapper_cardinal
   }
   return velox::common::hll::DenseHlls::cardinality(bytes.data());
   JNI_METHOD_END(0)
+}
+
+JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativeCreate( // NOLINT
+    JNIEnv* env,
+    jobject wrapper,
+    jbyteArray expression) {
+  JNI_METHOD_START
+  auto* runtime = dynamic_cast<VeloxRuntime*>(getRuntime(env, wrapper));
+  GLUTEN_CHECK(runtime != nullptr, "Expression evaluation requires a Velox runtime");
+  GLUTEN_CHECK(expression != nullptr, "ExtendedExpression must not be null");
+  const auto size = env->GetArrayLength(expression);
+  GLUTEN_CHECK(size > 0, "ExtendedExpression must not be empty");
+  std::vector<uint8_t> data(size);
+  env->GetByteArrayRegion(expression, 0, size, reinterpret_cast<jbyte*>(data.data()));
+  checkException(env);
+  return runtime->saveObject(runtime->createExpressionEvaluator(data.data(), size));
+  JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativePrepareInput( // NOLINT
+    JNIEnv* env,
+    jobject wrapper,
+    jlong evaluatorHandle,
+    jlong batchHandle) {
+  JNI_METHOD_START
+  auto* runtime = getRuntime(env, wrapper);
+  auto evaluator = ObjectStore::retrieve<VeloxExpressionEvaluator>(evaluatorHandle);
+  auto input = ObjectStore::retrieve<ColumnarBatch>(batchHandle);
+  std::shared_ptr<ColumnarBatch> prepared = evaluator->prepareInput(input);
+  return runtime->saveObject(std::move(prepared));
+  JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativeEvaluate( // NOLINT
+    JNIEnv* env,
+    jobject wrapper,
+    jlong evaluatorHandle,
+    jlong batchHandle) {
+  JNI_METHOD_START
+  auto* runtime = getRuntime(env, wrapper);
+  auto evaluator = ObjectStore::retrieve<VeloxExpressionEvaluator>(evaluatorHandle);
+  auto input = ObjectStore::retrieve<ColumnarBatch>(batchHandle);
+  std::shared_ptr<ColumnarBatch> output = evaluator->evaluate(input);
+  return runtime->saveObject(std::move(output));
+  JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativePrepare( // NOLINT
+    JNIEnv* env,
+    jobject wrapper,
+    jlong evaluatorHandle,
+    jlong batchHandle) {
+  JNI_METHOD_START
+  auto* runtime = getRuntime(env, wrapper);
+  auto evaluator = ObjectStore::retrieve<VeloxExpressionEvaluator>(evaluatorHandle);
+  auto input = ObjectStore::retrieve<ColumnarBatch>(batchHandle);
+  return runtime->saveObject(std::make_shared<VeloxExpressionEvaluator::PreparedInput>(evaluator->prepare(input)));
+  JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativeEvaluatePrepared( // NOLINT
+    JNIEnv* env,
+    jobject wrapper,
+    jlong evaluatorHandle,
+    jlong preparedHandle) {
+  JNI_METHOD_START
+  auto* runtime = getRuntime(env, wrapper);
+  auto evaluator = ObjectStore::retrieve<VeloxExpressionEvaluator>(evaluatorHandle);
+  auto input = ObjectStore::retrieve<VeloxExpressionEvaluator::PreparedInput>(preparedHandle);
+  std::shared_ptr<ColumnarBatch> output = evaluator->evaluate(*input);
+  return runtime->saveObject(std::move(output));
+  JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT void JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativeClose( // NOLINT
+    JNIEnv* env,
+    jobject wrapper,
+    jlong evaluatorHandle) {
+  JNI_METHOD_START
+  getRuntime(env, wrapper);
+  ObjectStore::release(evaluatorHandle);
+  JNI_METHOD_END()
 }
 
 JNIEXPORT jlong JNICALL Java_org_apache_gluten_utils_VeloxBatchResizerJniWrapper_create( // NOLINT
