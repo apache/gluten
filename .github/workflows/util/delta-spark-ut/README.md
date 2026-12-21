@@ -43,10 +43,16 @@ starts failing** (a regression).
 | `run-delta-tests.sh` | The shard step's body: runs `sbt spark/test` (tuned JVM/heap flags) under a hang watchdog, prints memory forensics, then gates the results against the baseline via `compare-test-results.py`. |
 | `java-test-args.sh` | Shared Gluten Spark defaults and JVM flags (`--add-opens` + Netty property). Sourced by `run-delta-tests.sh` and by local runs. |
 | `setup-delta.sh` | Clones Delta, drops in the Gluten bundle, and applies temporary compatibility patches. Takes `<delta_ref> <delta_dir> <gluten_bundle_jar>`. |
-| `apply-delta-test-patches.sh` | Cherry-picks upstream scan fixes, applies the ordered local patch list, and verifies the resulting test sources. Called by `setup-delta.sh` with `<delta_ref> <delta_dir>`. |
+| `apply-delta-test-patches.sh` | Cherry-picks upstream test fixes, applies the ordered local patch list, and verifies the resulting test sources. Called by `setup-delta.sh` with `<delta_ref> <delta_dir>`. |
 | `patches/*.patch` | Temporary Delta test adaptations. Each patch documents its rationale and removal condition. |
 
 ## Temporary Delta test patches
+
+The patcher uses `cherry_pick_delta_fix` for upstream fixes. If a cherry-pick
+conflicts, the helper logs the failure and restores the affected files.
+Before applying local patches, setup checks that both data-skipping fixtures
+use the deterministic 11-row range. This accepts a checkout that already
+contains the fix but fails setup if a conflict leaves the old layout in place.
 
 Local workarounds live in `patches/`, one file per purpose. The patcher applies
 an explicit ordered list with `git apply` after the upstream cherry-picks,
@@ -60,12 +66,15 @@ Validate patched Scala sources with Delta's `spark/testScalastyle` task as well
 as targeted `spark/testOnly` runs. `spark/test` invokes this style gate, but
 `testOnly` does not.
 
-`data-skipping-stats-file-layout.patch` uses `spark.range(0, 11, 1, numPartitions = 2)`
+The data-skipping fix replaces Delta v4.4.1's shuffle with
+`spark.range(0, 11, 1, numPartitions = 2)`
 in the `data skipping flags` and `data skipping stats before and after optimize`
 tests. Without a shuffle, one file has five IDs (0–4) and the other has six
 (5–10). The unequal counts catch a writer that reports the same count for both
 files. After `OPTIMIZE`, the test expects one file with all 11 IDs. The
-file-pruning checks are unchanged.
+file-pruning checks are unchanged. Remove the cherry-pick and its layout
+check when the pinned Delta release includes
+[delta-io/delta#8356](https://github.com/delta-io/delta/pull/8356).
 
 The `dv-2b-row-fail-fast.patch` keeps the two memory-hog DV tests failing
 immediately rather than skipping them. Their known-failure entries remain
