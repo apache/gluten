@@ -24,6 +24,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.connector.catalog.{Identifier, TableCatalog}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.utils.GlutenSuiteUtils
 
 import org.apache.iceberg.{FileScanTask, UpdateSchema}
@@ -279,6 +280,24 @@ class VeloxIcebergSuite extends IcebergSuite {
         df =>
           checkAnswer(df, Seq(Row(1, "IN"), Row(2, "IN")))
           checkGlutenPlan[IcebergScanTransformer](df)
+      }
+    }
+  }
+
+  test("iceberg added column read beside case-variant sibling columns") {
+    withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
+      withTable("iceberg_case_variant_added") {
+        spark.sql(
+          "CREATE TABLE iceberg_case_variant_added (id INT, Name INT, name INT) USING iceberg")
+        spark.sql("INSERT INTO iceberg_case_variant_added VALUES (1, 2, 3)")
+        spark.sql("ALTER TABLE iceberg_case_variant_added ADD COLUMN age INT")
+        spark.sql("INSERT INTO iceberg_case_variant_added VALUES (4, 5, 6, 7)")
+
+        runQueryAndCompare("SELECT id, age FROM iceberg_case_variant_added ORDER BY id") {
+          df =>
+            checkAnswer(df, Seq(Row(1, null), Row(4, 7)))
+            checkGlutenPlan[IcebergScanTransformer](df)
+        }
       }
     }
   }
