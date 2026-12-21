@@ -16,7 +16,7 @@
  */
 package org.apache.iceberg.spark.source
 
-import org.apache.gluten.IcebergDefaultValueUtil
+import org.apache.gluten.{ContentFileUtil, IcebergDefaultValueUtil}
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.execution.SparkDataSourceRDDPartition
@@ -53,11 +53,12 @@ object GlutenIcebergSourceUtil {
   def isSparkStagedScan(sparkScan: Scan): Boolean = sparkScan.isInstanceOf[SparkStagedScan]
 
   def hasOrcScanTask(sparkScan: Scan): Boolean =
-    getScanTasks(sparkScan).exists {
-      case task if task.isFileScanTask =>
-        task.asFileScanTask().file().format() == FileFormat.ORC
-      case task: CombinedScanTask =>
-        task.tasks().asScala.exists(_.file().format() == FileFormat.ORC)
+    fileScanTasks(getScanTasks(sparkScan)).exists(_.file().format() == FileFormat.ORC)
+
+  private def fileScanTasks(tasks: Iterator[ScanTask]): Iterator[FileScanTask] =
+    tasks.flatMap {
+      case task if task.isFileScanTask => Iterator.single(task.asFileScanTask())
+      case task: CombinedScanTask => task.tasks().asScala.iterator
       case _ =>
         throw new UnsupportedOperationException(
           "Only support iceberg CombinedScanTask and FileScanTask.")
@@ -92,13 +93,26 @@ object GlutenIcebergSourceUtil {
     }
   }
 
-  def deleteExists(p: SparkDataSourceRDDPartition): Boolean = {
-    p.inputPartitions.exists {
-      case ip: SparkInputPartition =>
-        val tasks = ip.taskGroup[ScanTask]().tasks().asScala
-        asFileScanTask(tasks.toList).exists(task => !task.deletes().isEmpty())
-      case _ => throw new UnsupportedOperationException(s"Unsupported InputPartition type")
-    }
+  def validateDeleteFiles(scan: Scan): Option[String] = {
+    val settings = BackendsApiManager.getSettings
+    fileScanTasks(getScanTasks(scan)).map {
+      task =>
+        task.deletes().asScala.collectFirst {
+          case d
+              if d.content() == FileContent.EQUALITY_DELETES &&
+                !settings.supportIcebergEqualityDeleteRead() =>
+            "Contains equality delete files"
+          case d
+              if d.format() == FileFormat.PUFFIN &&
+                (!settings.supportIcebergDeletionVectorRead() ||
+                  !ContentFileUtil.isValidDeletionVector(d, task.file().location())) =>
+            "Unsupported or invalid Iceberg deletion vector"
+          case d
+              if d.format() != FileFormat.PUFFIN &&
+                d.format() != FileFormat.PARQUET && d.format() != FileFormat.ORC =>
+            s"Unsupported Iceberg delete file format: ${d.format()}"
+        }
+    }.collectFirst { case Some(reason) => reason }
   }
 
   def genSplitInfo(
@@ -118,7 +132,7 @@ object GlutenIcebergSourceUtil {
     partition.inputPartitions.foreach {
       case partition: SparkInputPartition =>
         val tasks = partition.taskGroup[ScanTask]().tasks().asScala
-        asFileScanTask(tasks.toList).foreach {
+        fileScanTasks(tasks.iterator).foreach {
           task =>
             val filePath = task.file().path().toString
             paths.add(BackendsApiManager.getTransformerApiInstance.encodeFilePathIfNeed(filePath))
@@ -248,7 +262,7 @@ object GlutenIcebergSourceUtil {
       }
     }
 
-    val tasks = asFileScanTask(getScanTasks(sparkScan).toList)
+    val tasks = fileScanTasks(getScanTasks(sparkScan))
     if (tasks.isEmpty) {
       return (ReadFileFormat.ParquetReadFormat, Seq.empty)
     }
@@ -271,7 +285,7 @@ object GlutenIcebergSourceUtil {
   }
 
   def getReadPartitionSchema(sparkScan: Scan): StructType = {
-    val tasks = asFileScanTask(getScanTasks(sparkScan).toList)
+    val tasks = fileScanTasks(getScanTasks(sparkScan))
     // No splits are generated, so this schema never lays out any output rows.
     if (tasks.isEmpty) {
       return new StructType()
@@ -332,17 +346,6 @@ object GlutenIcebergSourceUtil {
     case _ =>
       throw new GlutenNotSupportException(
         s"Unsupported Iceberg scan: ${sparkScan.getClass.getName}.")
-  }
-
-  private def asFileScanTask(tasks: List[ScanTask]): List[FileScanTask] = {
-    if (tasks.forall(_.isFileScanTask)) {
-      tasks.map(_.asFileScanTask())
-    } else if (tasks.forall(_.isInstanceOf[CombinedScanTask])) {
-      tasks.flatMap(_.asCombinedScanTask().tasks().asScala)
-    } else {
-      throw new UnsupportedOperationException(
-        "Only support iceberg CombinedScanTask and FileScanTask.")
-    }
   }
 
   private def getPartitionColumns(

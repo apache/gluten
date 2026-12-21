@@ -138,22 +138,13 @@ function prepare_velox_source_code {
 }
 
 function apply_provided_velox_patch {
-  if [[ -n "$UPSTREAM_VELOX_PR_ID" ]]; then
-     echo "Applying patch for PR #$UPSTREAM_VELOX_PR_ID ..."
-     local patch_name="$UPSTREAM_VELOX_PR_ID.patch"
-     pushd $VELOX_HOME
-     rm -f $patch_name
-     wget -nv "https://patch-diff.githubusercontent.com/raw/facebookincubator/velox/pull/$UPSTREAM_VELOX_PR_ID.patch" \
-       -O "$patch_name" || {
-       echo "Failed to download the Velox patch from GitHub"
-       exit 1
-     }
-     (git apply --check $patch_name && git apply $patch_name) || {
-       echo "Failed to apply the provided Velox patch"
-       exit 1
-     }
-     popd
-  fi
+  local url="$1"
+  shift
+  pushd "$VELOX_HOME"
+  curl -fsSL "$url" -o gluten-velox.patch
+  git apply "$@" gluten-velox.patch
+  rm -f gluten-velox.patch
+  popd
 }
 
 function setup_linux {
@@ -232,7 +223,15 @@ if [[ "$RUN_SETUP_SCRIPT" == "ON" ]]; then
   apply_setup_fixes
 fi
 
-apply_provided_velox_patch
+# Backport the delete count fix from Velox #20084 until the pin includes it.
+# Its test fixture is newer than our pin, so use Gluten's scan regression test.
+apply_provided_velox_patch \
+  "https://github.com/velox-foundation/velox/commit/e94d8b0fefcc7a72e1d74adb3f3859ac36fbbc3c.patch" \
+  --include=velox/connectors/hive/iceberg/IcebergSplitReader.cpp
 
+if [[ -n "$UPSTREAM_VELOX_PR_ID" ]]; then
+  apply_provided_velox_patch \
+    "https://patch-diff.githubusercontent.com/raw/facebookincubator/velox/pull/$UPSTREAM_VELOX_PR_ID.patch"
+fi
 
 echo "Finished getting Velox code"

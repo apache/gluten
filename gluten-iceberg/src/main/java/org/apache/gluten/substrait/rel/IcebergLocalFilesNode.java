@@ -23,9 +23,14 @@ import io.substrait.proto.AdvancedExtension;
 import io.substrait.proto.ReadRel;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.FileContent;
+import org.apache.iceberg.FileFormat;
 
 import java.nio.ByteBuffer;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class IcebergLocalFilesNode extends LocalFilesNode {
   private final List<List<DeleteFile>> deleteFilesList;
@@ -118,23 +123,29 @@ public class IcebergLocalFilesNode extends LocalFilesNode {
               "Unsupported FileCount " + delete.content().name() + " for delete file.");
       }
       deleteFileBuilder.setFileContent(fileContent);
-      deleteFileBuilder.setFilePath(delete.path().toString());
+      deleteFileBuilder.setFilePath(delete.location());
       deleteFileBuilder.setFileSize(delete.fileSizeInBytes());
       deleteFileBuilder.setRecordCount(delete.recordCount());
-      if (delete.content() == FileContent.POSITION_DELETES) {
+      if (delete.content() == FileContent.POSITION_DELETES
+          && delete.format() != FileFormat.PUFFIN) {
         deleteFileBuilder.setLowerBounds(encodeBounds(delete.lowerBounds()));
         deleteFileBuilder.setUpperBounds(encodeBounds(delete.upperBounds()));
       }
       switch (delete.format()) {
         case PARQUET:
-          ReadRel.LocalFiles.FileOrFiles.ParquetReadOptions parquetReadOptions =
-              ReadRel.LocalFiles.FileOrFiles.ParquetReadOptions.newBuilder().build();
-          deleteFileBuilder.setParquet(parquetReadOptions);
+          deleteFileBuilder.setParquet(
+              ReadRel.LocalFiles.FileOrFiles.ParquetReadOptions.getDefaultInstance());
           break;
         case ORC:
-          ReadRel.LocalFiles.FileOrFiles.OrcReadOptions orcReadOptions =
-              ReadRel.LocalFiles.FileOrFiles.OrcReadOptions.newBuilder().build();
-          deleteFileBuilder.setOrc(orcReadOptions);
+          deleteFileBuilder.setOrc(
+              ReadRel.LocalFiles.FileOrFiles.OrcReadOptions.getDefaultInstance());
+          break;
+        case PUFFIN:
+          deleteFileBuilder
+              .setPuffin(ReadRel.LocalFiles.FileOrFiles.PuffinReadOptions.getDefaultInstance())
+              .setContentOffset(delete.contentOffset())
+              .setContentSizeInBytes(delete.contentSizeInBytes())
+              .setReferencedDataFile(delete.referencedDataFile());
           break;
         default:
           throw new UnsupportedOperationException(
@@ -142,6 +153,9 @@ public class IcebergLocalFilesNode extends LocalFilesNode {
       }
       if (delete.equalityFieldIds() != null && !delete.equalityFieldIds().isEmpty()) {
         deleteFileBuilder.addAllEqualityFieldIds(delete.equalityFieldIds());
+      }
+      if (delete.dataSequenceNumber() != null) {
+        deleteFileBuilder.setDataSequenceNumber(delete.dataSequenceNumber());
       }
       icebergBuilder.addDeleteFiles(deleteFileBuilder);
     }

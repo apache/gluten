@@ -67,9 +67,8 @@ case class IcebergScanTransformer(
     commonPartitionValues = commonPartitionValues
   ) {
 
-  // PartitionReader reports the metric by currentMetricsValues,
-  // but the implementation is different.
-  // So use Metric to get NumSplits, NumDeletes is not reported by native metric
+  // Native scans do not use PartitionReader.currentMetricsValues.
+  // Track NumSplits while constructing the native splits.
   private val numSplits = SQLMetrics.createMetric(sparkContext, new NumSplits().description())
 
   private lazy val icebergInitialDefaults =
@@ -174,15 +173,9 @@ case class IcebergScanTransformer(
       return ValidationResult.failed("Iceberg initial-default reads are not supported")
     }
     if (metadata.formatVersion() >= 3) {
-      val hasUnsupportedDelete = finalPartitions.exists {
-        case p: SparkDataSourceRDDPartition =>
-          GlutenIcebergSourceUtil.deleteExists(p)
-        case other =>
-          return ValidationResult.failed(
-            s"Unsupported partition type: ${other.getClass.getSimpleName}")
-      }
-      if (hasUnsupportedDelete) {
-        return ValidationResult.failed("Delete file format puffin is not supported")
+      GlutenIcebergSourceUtil.validateDeleteFiles(scan) match {
+        case Some(reason) => return ValidationResult.failed(reason)
+        case None =>
       }
     }
     // https://github.com/apache/gluten/issues/11135
