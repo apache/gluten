@@ -1538,10 +1538,14 @@ TEST_P(VeloxExpressionEvaluatorTest, nestedCpuValidationPreservesNullRowsAndLogi
       ->mutable_child()
       ->mutable_struct_field()
       ->set_field(0);
+  auto evaluator = compile(expression);
+  auto constantBacking = makeRowVector({"col_0"}, {makeFlatVector<int32_t>({7})});
+  auto constantInput = batch(BaseVector::wrapInConstant(2, 0, constantBacking));
+  EXPECT_EQ(evaluator->prepareInput(constantInput), constantInput);
+
   auto row = std::make_shared<RowVector>(
       pool(), ROW({"col_0"}, {INTEGER()}), nullptr, 2, std::vector<VectorPtr>{makeFlatVector<int32_t>({7})});
   row->setNull(1, true);
-  auto evaluator = compile(expression);
   test::assertEqualVectors(
       makeNullableFlatVector<int32_t>({7, std::nullopt}), evaluator->evaluate(batch(row))->getRowVector()->childAt(0));
   auto dictionary = wrapInDictionary(makeIndices({1, 0}), 2, row);

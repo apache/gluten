@@ -63,11 +63,14 @@ class VeloxExpressionEvaluator final {
   // Rejects unloaded lazy vectors anywhere in the input; callers must materialize them first.
   // For preloaded lazy vectors, callers must ensure all logical rows are materialized.
   // Loaded lazy vectors and ordinary wrappers are validated and normalized as needed.
-  // Materializes nonempty complex encoded inputs and columns with differing nested names
-  // into the expected type, bounding native copies to logical rows at every nested level.
+  // Materializes nonempty complex inputs that require normalization, including dictionary-encoded inputs
+  // and inputs with differing nested names, bounding native copies to logical rows at every nested level.
   // Bounds oversized scalar columns, including cross-pool string copies.
   // This may flatten encodings. Other columns are shared; empty batches are not copied.
   // When preparation returns the original batch, Arrow export can still flatten it in place.
+  // Export protection for shared children is retained by evaluator outputs and select()/compose().
+  // Other derived batches, including JNI slices, resized batches and partition splits, may flatten shared
+  // children in place when exported; avoid exporting them while reusing a prepared handle.
   // Reusing the returned batch avoids repeated normalization, not validation.
   // The caller's logical input values/types are unchanged.
   std::shared_ptr<VeloxColumnarBatch> prepareInput(const std::shared_ptr<ColumnarBatch>& input);
