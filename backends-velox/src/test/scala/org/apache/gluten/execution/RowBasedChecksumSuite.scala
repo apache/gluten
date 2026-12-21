@@ -95,10 +95,13 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
   /**
    * Runs a query that shuffles `columns` over `spark.range(0, 1000)`, partitioned by the first
    * column `v` of type long, and fails one result task once with a fetch failure so that the map
-   * stage runs again. Returns the values of `v`, or the error that failed the job.
+   * stage runs again. Checks that the shuffle dependency's full-retry flag is `fullRetry`: without
+   * the flag the rerun's checksums are never compared, and all rows come back either way. Returns
+   * the values of `v`, or the error that failed the job.
    */
   private def collectAcrossMapStageRetry(
       writerType: ShuffleWriterType,
+      fullRetry: Boolean,
       columns: Column*): Try[Seq[Long]] = {
     val numPartitions = 5
     val df = spark
@@ -107,6 +110,12 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
       .repartition(numPartitions, col("v"))
     val exchange = onlyColumnarExchange(df)
     assert(exchange.getShuffleWriterType == writerType)
+    assert(
+      ShuffleChecksumTestUtil.dependencyFlag(
+        exchange.columnarShuffleDependency,
+        "checksumMismatchFullRetryEnabled") == fullRetry,
+      s"${writerType.name} shuffle: the full-retry flag is not $fullRetry"
+    )
     val shuffleId = exchange.shuffleId
     // Runs the job outside SQL execution, as a `Dataset.rdd` job does: the map tasks then see no
     // session configuration, so the shuffle dependency must carry the checksum decision.
@@ -138,7 +147,10 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
           GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key -> sortPartitionsThreshold) {
           // The full-retry flag alone turns the checksum on.
           withSQLConf(fullRetryKey -> "true", checksumKey -> "false") {
-            collectAcrossMapStageRetry(writerType, tagWithStageAttempt(col("id")).as("v")) match {
+            collectAcrossMapStageRetry(
+              writerType,
+              fullRetry = true,
+              tagWithStageAttempt(col("id")).as("v")) match {
               case Success(values) =>
                 fail(
                   s"${writerType.name} shuffle: the job returned ${values.size} rows from map " +
@@ -153,7 +165,10 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
           // result tasks, but does not roll back result tasks that already finished.
           withSQLConf(fullRetryKey -> "false") {
             val values =
-              collectAcrossMapStageRetry(writerType, tagWithStageAttempt(col("id")).as("v")).get
+              collectAcrossMapStageRetry(
+                writerType,
+                fullRetry = false,
+                tagWithStageAttempt(col("id")).as("v")).get
             assert(values.exists(_ % 10 == 1), "the map stage did not run again")
           }
         }
@@ -165,20 +180,25 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     "4.1") {
     // The values under NULL elements of arrays and maps are not part of the row and can differ
     // between two runs of the same map task. The hash writer does not hash them; the schemas it
-    // does not check get no full-retry flag.
+    // does not check get no full-retry flag. Spark 4.1 has no full-retry flag.
     val nullEveryThird = when(col("id") % 3 === 0, lit(null)).otherwise(col("id"))
     Seq(
-      array(nullEveryThird),
-      map(lit(1), nullEveryThird),
-      struct(array(nullEveryThird).as("a"))
+      array(nullEveryThird) -> true,
+      map(lit(1), nullEveryThird) -> false,
+      struct(array(nullEveryThird).as("a")) -> true
     ).foreach {
-      column =>
+      case (column, hashWriterFullRetry) =>
         writerTypes.foreach {
           case (writerType, sortPartitionsThreshold) =>
             val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
+            val fullRetry = isSparkVersionGE("4.2") && hashWriterFullRetry &&
+              writerType == HashShuffleWriterType
             withSQLConf(thresholdKey -> sortPartitionsThreshold, fullRetryKey -> "true") {
-              val values =
-                collectAcrossMapStageRetry(writerType, col("id").as("v"), column.as("a")).get
+              val values = collectAcrossMapStageRetry(
+                writerType,
+                fullRetry,
+                col("id").as("v"),
+                column.as("a")).get
               assert(values.sorted == (0L until 1000L), s"${writerType.name} shuffle of $column")
             }
         }
@@ -205,7 +225,11 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
     val thresholdKey = GlutenConfig.COLUMNAR_SHUFFLE_SORT_PARTITIONS_THRESHOLD.key
     withSQLConf(thresholdKey -> Int.MaxValue.toString, fullRetryKey -> "true") {
       val result =
-        collectAcrossMapStageRetry(HashShuffleWriterType, col("id").as("v"), column.as("a"))
+        collectAcrossMapStageRetry(
+          HashShuffleWriterType,
+          fullRetry = true,
+          col("id").as("v"),
+          column.as("a"))
       result match {
         case Success(values) => fail(s"the job returned ${values.size} rows")
         case Failure(e) =>
@@ -242,6 +266,7 @@ class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
         withSQLConf(thresholdKey -> sortPartitionsThreshold, fullRetryKey -> "true") {
           val values = collectAcrossMapStageRetry(
             writerType,
+            fullRetry = true,
             Seq(
               countRetried(col("id")).as("v"),
               nullEveryThird.cast("string").as("s"),
