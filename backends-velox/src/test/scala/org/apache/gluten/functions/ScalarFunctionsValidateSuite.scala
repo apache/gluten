@@ -885,6 +885,58 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("least and greatest offload to Velox for array and struct arguments") {
+    // The arguments come from table columns: Spark folds constant arguments before the query
+    // reaches Velox.
+    // Arrays compare element by element, and a shorter array that is a prefix of a longer one is
+    // smaller.
+    runQueryAndCompare(
+      """select least(array(l_orderkey, l_partkey), array(l_orderkey, l_suppkey)),
+        |  greatest(array(l_orderkey, l_partkey), array(l_orderkey, l_suppkey)),
+        |  least(array(l_orderkey), array(l_orderkey, l_partkey)),
+        |  greatest(array(l_orderkey), array(l_orderkey, l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+
+    // A null element is smaller than any non-null element, and a null argument is skipped.
+    runQueryAndCompare(
+      """select least(array(l_orderkey, null), array(l_orderkey, l_partkey)),
+        |  greatest(array(l_orderkey, null), array(l_orderkey, l_partkey)),
+        |  least(cast(null as array<bigint>), array(l_orderkey), array(l_partkey)),
+        |  greatest(cast(null as array<bigint>), array(l_orderkey), array(l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+
+    // Structs compare field by field.
+    runQueryAndCompare(
+      """select least(named_struct('a', l_orderkey, 'b', l_partkey),
+        |    named_struct('a', l_orderkey, 'b', l_suppkey)),
+        |  greatest(named_struct('a', l_orderkey, 'b', l_partkey),
+        |    named_struct('a', l_orderkey, 'b', l_suppkey)),
+        |  least(named_struct('a', l_orderkey, 'b', cast(null as bigint)),
+        |    named_struct('a', l_orderkey, 'b', l_partkey)),
+        |  greatest(named_struct('a', l_orderkey, 'b', cast(null as bigint)),
+        |    named_struct('a', l_orderkey, 'b', l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
+  test("least and greatest offload to Velox for arrays of NaN and signed zero") {
+    // Spark orders NaN above every other double and treats -0.0 as equal to 0.0. The NaN comes
+    // from a column so that Spark does not fold it.
+    runQueryAndCompare(
+      """select least(array(cast('NaN' as double) * l_orderkey, 1.0d), array(2.0d, 1.0d)),
+        |  greatest(array(cast('NaN' as double) * l_orderkey, 1.0d), array(2.0d, 1.0d)),
+        |  least(array(-0.0d * l_orderkey, 1.0d), array(0.0d, 2.0d)),
+        |  greatest(array(-0.0d * l_orderkey, 1.0d), array(0.0d, 2.0d))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
   test("raise_error, assert_true") {
     runQueryAndCompare("""SELECT assert_true(l_orderkey >= 1), l_orderkey
                          | from lineitem limit 100""".stripMargin) {
