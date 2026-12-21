@@ -291,6 +291,17 @@ TEST_F(RowBasedChecksumTest, hashSeesEveryContentChange) {
   EXPECT_NE(hashOf(makeArrayVector({0}, nullStruct)), hashOf(makeArrayVector({0}, structOfNull)));
 }
 
+// A value of type UNKNOWN is always null, and the hash writer writes no buffer for it, so its null bit
+// does not count.
+TEST_F(RowBasedChecksumTest, unknownValueHashesAsNullWhateverItsNullBit) {
+  auto null = BaseVector::create(UNKNOWN(), 1, pool());
+  auto clearedNullBit = BaseVector::create(UNKNOWN(), 1, pool());
+  clearedNullBit->setNull(0, false);
+  ASSERT_FALSE(clearedNullBit->isNullAt(0));
+  EXPECT_EQ(hashOf(null), hashOf(clearedNullBit));
+  EXPECT_EQ(hashOf(makeArrayVector({0}, null)), hashOf(makeArrayVector({0}, clearedNullBit)));
+}
+
 TEST_F(RowBasedChecksumTest, hashDoesNotDependOnSlicesOrNestedEncoding) {
   auto flat = makeRowVector(allKindsColumns());
   auto expected = hashes(flat);

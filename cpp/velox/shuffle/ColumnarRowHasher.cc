@@ -112,13 +112,13 @@ class ScalarValueHasher final : public ValueHasher {
   }
 };
 
-// A column of type UNKNOWN holds only nulls.
+// A value of type UNKNOWN is always null. It hashes as a null whatever its null bit says, as the hash
+// writer writes no buffer for an UNKNOWN column.
 class UnknownValueHasher final : public ValueHasher {
  public:
   explicit UnknownValueHasher(const BaseVector& vector) : ValueHasher(vector) {}
 
-  uint64_t hashAt(vector_size_t index, uint64_t seed) const override {
-    VELOX_CHECK(decoded_.isNullAt(index), "A value of type UNKNOWN must be null");
+  uint64_t hashAt(vector_size_t /*index*/, uint64_t seed) const override {
     return hashNull(seed);
   }
 };
