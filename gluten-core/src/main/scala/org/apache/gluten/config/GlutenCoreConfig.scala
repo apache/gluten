@@ -106,11 +106,13 @@ object GlutenCoreConfig extends ConfigRegistry {
 
   val COLUMNAR_MEMORY_ISOLATION =
     buildConf("spark.gluten.memory.isolation")
-      .doc("Enable isolated memory mode. If true, Gluten controls the maximum off-heap memory " +
-        "can be used by each task to X, X = executor memory / max task slots. It's recommended " +
-        "to set true if Gluten serves concurrent queries within a single session, since not all " +
-        "memory Gluten allocated is guaranteed to be spillable. In the case, the feature should " +
-        "be enabled to avoid OOM.")
+      .doc(
+        "Enable isolated memory mode. If true, Gluten limits each task's off-heap memory " +
+          "to X = off-heap execution memory / max task slots, where off-heap execution " +
+          "memory = spark.memory.offHeap.size * (1 - spark.memory.storageFraction) to " +
+          "reserve room for non-borrowable storage memory. Recommended for concurrent " +
+          "queries within a single session to avoid OOM, since not all memory Gluten " +
+          "allocates is guaranteed to be spillable.")
       .booleanConf
       .createWithDefault(false)
 
