@@ -535,6 +535,52 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
   }
 
   @Test
+  void testCastLtzToFromTimestamp() {
+    // CAST(TIMESTAMP_LTZ AS TIMESTAMP) is the instant's session-timezone wall clock and
+    // CAST(TIMESTAMP AS TIMESTAMP_LTZ) is the instant denoted by the session-timezone wall
+    // clock (Flink's timestampWithLocalZoneToTimestamp / timestampToTimestampWithLocalZone);
+    // both are routed by Flink source/target type. Flink 1.19 reference values.
+    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    List<Row> rows =
+        Arrays.asList(
+            Row.of(
+                LocalDateTime.parse("2024-03-15 06:15:30", formatter),
+                LocalDateTime.parse("2024-03-15 06:15:30", formatter).toInstant(ZoneOffset.UTC)));
+    createSimpleBoundedValuesTable("tblLtzTs", "ts Timestamp(3), ltz Timestamp_LTZ(3)", rows);
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    // The instant 06:15:30Z is 14:15:30 on the wall clock in Shanghai.
+    runAndCheck(
+        "select CAST(ltz AS TIMESTAMP) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15T14:15:30.000]"));
+    // The wall clock 06:15:30 in Shanghai denotes the instant 22:15:30Z of the day before;
+    // a TIMESTAMP_LTZ result prints as its UTC wall clock.
+    runAndCheck(
+        "select CAST(ts AS TIMESTAMP_LTZ) from tblLtzTs",
+        Arrays.asList("+I[2024-03-14T22:15:30.000]"));
+    // Round trips are lossless, and the no-timezone identity cast is untouched.
+    runAndCheck(
+        "select CAST(CAST(ts AS TIMESTAMP_LTZ) AS STRING) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15 06:15:30.000]"));
+    runAndCheck(
+        "select CAST(CAST(ltz AS TIMESTAMP) AS TIMESTAMP_LTZ) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15T06:15:30.000]"));
+    runAndCheck(
+        "select CAST(ts AS TIMESTAMP) from tblLtzTs", Arrays.asList("+I[2024-03-15T06:15:30.000]"));
+    runAndCheck("select CAST(ts AS BIGINT) from tblLtzTs", Arrays.asList("+I[1710483330]"));
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    // 06:15:30Z is 23:15:30 on 03-14 in Los Angeles (PDT, -7 since 2024-03-10).
+    runAndCheck(
+        "select CAST(ltz AS TIMESTAMP) from tblLtzTs",
+        Arrays.asList("+I[2024-03-14T23:15:30.000]"));
+    // The wall clock 06:15:30 in Los Angeles denotes 13:15:30Z.
+    runAndCheck(
+        "select CAST(ts AS TIMESTAMP_LTZ) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15T13:15:30.000]"));
+  }
+
+  @Test
   void testTimestampAddSubDayOnDate() {
     // Flink: TIMESTAMPADD with sub-day units on a DATE returns a TIMESTAMP;
     // the converter casts DATE -> TIMESTAMP before the plus call. DATE_FORMAT

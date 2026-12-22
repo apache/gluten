@@ -40,6 +40,10 @@ import java.util.Map;
  *       timezone, Flink's TIMESTAMP_LTZ string form)
  *   <li>CAST(VARCHAR AS TIMESTAMP_LTZ) → {@code string_to_ltz} (session wall clock parsed into the
  *       instant; strings with their own offset keep it)
+ *   <li>CAST(TIMESTAMP_LTZ AS TIMESTAMP) → {@code ltz_to_timestamp} (the instant's session-timezone
+ *       wall clock; Flink's timestampWithLocalZoneToTimestamp)
+ *   <li>CAST(TIMESTAMP AS TIMESTAMP_LTZ) → {@code timestamp_to_ltz} (the instant denoted by the
+ *       session-timezone wall clock; Flink's timestampToTimestampWithLocalZone)
  * </ul>
  *
  * <p>Every other CAST keeps the default conversion. These routes are the same type-erasure stopgap
@@ -55,11 +59,17 @@ public class CastRexCallConverter extends BaseRexCallConverter {
           Map.of(
               "DATE", "date_from_instant",
               "VARCHAR", "ltz_to_string",
-              "CHAR", "ltz_to_string"),
+              "CHAR", "ltz_to_string",
+              "TIMESTAMP", "ltz_to_timestamp"),
           "VARCHAR",
           Map.of(LTZ, "string_to_ltz"),
           "CHAR",
-          Map.of(LTZ, "string_to_ltz"));
+          Map.of(LTZ, "string_to_ltz"),
+          // The no-timezone TIMESTAMP as a source: only its cast to LTZ needs a
+          // route (the wall clock read in the session zone); every other cast
+          // from it keeps the default wall-clock conversion.
+          "TIMESTAMP",
+          Map.of(LTZ, "timestamp_to_ltz"));
 
   private final DefaultRexCallConverter defaultConverter = new DefaultRexCallConverter("cast");
 
