@@ -972,11 +972,13 @@ VeloxRssSortShuffleReaderDeserializer::VeloxRssSortShuffleReaderDeserializer(
     const RowTypePtr& rowType,
     int32_t batchSize,
     facebook::velox::common::CompressionKind veloxCompressionType,
-    int64_t& deserializeTime)
+    int64_t& deserializeTime,
+    int64_t preferredBatchBytes)
     : streamReader_(streamReader),
       memoryManager_(memoryManager),
       rowType_(rowType),
       batchSize_(batchSize),
+      preferredBatchBytes_(preferredBatchBytes),
       veloxCompressionType_(veloxCompressionType),
       serde_(getNamedVectorSerde("Presto")),
       deserializeTime_(deserializeTime) {
@@ -992,25 +994,45 @@ VeloxRssSortShuffleReaderDeserializer::~VeloxRssSortShuffleReaderDeserializer() 
 }
 
 std::shared_ptr<ColumnarBatch> VeloxRssSortShuffleReaderDeserializer::next() {
-  if (in_ == nullptr || !in_->hasNext()) {
-    do {
-      loadNextStream();
-      if (reachedEos_) {
-        return nullptr;
-      }
-    } while (!in_->hasNext());
+  RowVectorPtr rowVector;
+  if (pendingRowVector_ != nullptr) {
+    rowVector = std::move(pendingRowVector_);
+  } else {
+    if (in_ == nullptr || !in_->hasNext()) {
+      do {
+        loadNextStream();
+        if (reachedEos_) {
+          return nullptr;
+        }
+      } while (!in_->hasNext());
+    }
+    ScopedTimer timer(&deserializeTime_);
+    rowVector = readPage();
   }
 
-  ScopedTimer timer(&deserializeTime_);
-
-  auto rowVector = readPage();
-
-  if (rowVector->size() >= batchSize_) {
+  const bool enforceBytes = preferredBatchBytes_ >= 0;
+  const uint64_t byteLimit = enforceBytes ? static_cast<uint64_t>(preferredBatchBytes_) : 0;
+  uint64_t currentBytes = enforceBytes ? rowVector->estimateFlatSize() : 0;
+  if (rowVector->size() >= batchSize_ || (enforceBytes && currentBytes >= byteLimit)) {
     return std::make_shared<VeloxColumnarBatch>(std::move(rowVector));
   }
 
-  while (rowVector->size() < batchSize_ && in_->hasNext()) {
-    rowVector->append(readPage().get());
+  if (in_ != nullptr && in_->hasNext()) {
+    ScopedTimer timer(&deserializeTime_);
+    while (rowVector->size() < batchSize_ && (!enforceBytes || currentBytes < byteLimit) && in_->hasNext()) {
+      auto nextPage = readPage();
+      const uint64_t nextBytes = enforceBytes ? nextPage->estimateFlatSize() : 0;
+      const bool exceedsRows = static_cast<int64_t>(rowVector->size()) + nextPage->size() > batchSize_;
+      const bool exceedsBytes = enforceBytes && currentBytes + nextBytes > byteLimit;
+      if (rowVector->size() > 0 && (exceedsRows || exceedsBytes)) {
+        pendingRowVector_ = std::move(nextPage);
+        break;
+      }
+      rowVector->append(nextPage.get());
+      if (enforceBytes) {
+        currentBytes = rowVector->estimateFlatSize();
+      }
+    }
   }
 
   return std::make_shared<VeloxColumnarBatch>(std::move(rowVector));
@@ -1283,7 +1305,13 @@ void VeloxShuffleReader::createDeserializer(
       break;
     case ShuffleWriterType::kRssSortShuffle:
       deserializer_ = std::make_unique<VeloxRssSortShuffleReaderDeserializer>(
-          streamReader, memoryManager_, rowType_, options_->batchSize, veloxCompressionType_, deserializeTime_);
+          streamReader,
+          memoryManager_,
+          rowType_,
+          options_->batchSize,
+          veloxCompressionType_,
+          deserializeTime_,
+          options_->preferredBatchBytes);
       break;
     default:
       VELOX_UNREACHABLE();

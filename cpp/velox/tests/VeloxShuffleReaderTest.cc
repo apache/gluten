@@ -183,15 +183,18 @@ class VeloxShuffleReaderTest : public ::testing::Test, public test::VectorTestBa
 
   std::shared_ptr<VeloxRssSortShuffleReaderDeserializer> makeDeserializer(
       std::shared_ptr<arrow::io::InputStream> in,
-      const RowTypePtr& rowType = ROW({"c0"}, {INTEGER()})) {
+      const RowTypePtr& rowType = ROW({"c0"}, {INTEGER()}),
+      int32_t batchSize = 1024,
+      int64_t preferredBatchBytes = -1) {
     auto streamReader = std::make_shared<TestStreamReader>(std::move(in));
     return std::make_shared<VeloxRssSortShuffleReaderDeserializer>(
         streamReader,
         getDefaultMemoryManager(),
         rowType,
-        /*batchSize=*/1024,
+        batchSize,
         common::CompressionKind_NONE,
-        deserializeTime_);
+        deserializeTime_,
+        preferredBatchBytes);
   }
 
   // Serializes `rowVector` into a single uncompressed Presto page
@@ -232,6 +235,14 @@ class VeloxShuffleReaderTest : public ::testing::Test, public test::VectorTestBa
     auto arrayVector = std::make_shared<ArrayVector>(
         pool(), ARRAY(ROW({"a"}, {INTEGER()})), BufferPtr(nullptr), numArrays, offsets, sizes, elements);
     return makeRowVector({arrayVector});
+  }
+
+  int64_t deserializedPageBytes(const RowVectorPtr& rowVector) {
+    auto page = serializePage(rowVector);
+    auto in = std::make_shared<FakeInputStream>(std::move(page));
+    auto deserializer = makeDeserializer(std::move(in), asRowType(rowVector->type()), /*batchSize=*/4096);
+    auto batch = deserializer->next();
+    return static_cast<int64_t>(VeloxColumnarBatch::from(pool(), batch)->getRowVector()->estimateFlatSize());
   }
 
   int64_t deserializeTime_{0};
@@ -355,6 +366,143 @@ TEST_F(VeloxShuffleReaderTest, PageDeserializesWithChecksum) {
   ASSERT_NE(batch, nullptr);
   auto result = VeloxColumnarBatch::from(pool(), batch)->getRowVector();
   assertEqualVectors(rowVector, result);
+  ASSERT_EQ(deserializer->next(), nullptr);
+}
+
+TEST_F(VeloxShuffleReaderTest, RespectsPreferredBatchBytes) {
+  const std::string str512(512, 'x');
+  const StringView sv512(str512.data(), str512.size());
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({sv512, sv512})})};
+
+  std::vector<uint8_t> payload;
+  for (const auto& rv : inputs) {
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+  }
+
+  const int64_t singlePageBytes = deserializedPageBytes(inputs[0]);
+  const int64_t preferredBatchBytes = singlePageBytes * 2 + singlePageBytes / 2;
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      asRowType(inputs[0]->type()),
+      /*batchSize=*/4096,
+      preferredBatchBytes);
+
+  auto sv4 = makeFlatVector<StringView>({sv512, sv512, sv512, sv512});
+  auto expected0 = makeRowVector({makeFlatVector<int32_t>({1, 2, 3, 4}), sv4});
+  auto expected1 = makeRowVector({makeFlatVector<int32_t>({5, 6, 7, 8}), sv4});
+
+  auto batch0 = deserializer->next();
+  ASSERT_NE(batch0, nullptr);
+  assertEqualVectors(expected0, VeloxColumnarBatch::from(pool(), batch0)->getRowVector());
+
+  auto batch1 = deserializer->next();
+  ASSERT_NE(batch1, nullptr);
+  assertEqualVectors(expected1, VeloxColumnarBatch::from(pool(), batch1)->getRowVector());
+
+  ASSERT_EQ(deserializer->next(), nullptr);
+}
+
+TEST_F(VeloxShuffleReaderTest, SingleOversizedPageEmittedAsIs) {
+  const std::string str512(512, 'y');
+  const StringView sv512(str512.data(), str512.size());
+  auto sv4 = makeFlatVector<StringView>({sv512, sv512, sv512, sv512});
+  auto large = makeRowVector({makeFlatVector<int32_t>({1, 2, 3, 4}), sv4});
+  auto small = makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({"a", "b"})});
+
+  auto payload = serializePage(large);
+  auto pageSmall = serializePage(small);
+  payload.insert(payload.end(), pageSmall.begin(), pageSmall.end());
+
+  const int64_t preferredBatchBytes = deserializedPageBytes(large) / 2;
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      asRowType(large->type()),
+      /*batchSize=*/4096,
+      preferredBatchBytes);
+
+  auto batch0 = deserializer->next();
+  ASSERT_NE(batch0, nullptr);
+  assertEqualVectors(large, VeloxColumnarBatch::from(pool(), batch0)->getRowVector());
+
+  auto batch1 = deserializer->next();
+  ASSERT_NE(batch1, nullptr);
+  assertEqualVectors(small, VeloxColumnarBatch::from(pool(), batch1)->getRowVector());
+
+  ASSERT_EQ(deserializer->next(), nullptr);
+}
+
+TEST_F(VeloxShuffleReaderTest, PreferredBatchBytesZeroAndUnlimited) {
+  const std::string str512(512, 'z');
+  const StringView sv512(str512.data(), str512.size());
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})})};
+
+  std::vector<uint8_t> payload;
+  for (const auto& rv : inputs) {
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+  }
+
+  // 0 acts as an active zero-byte cap (no merging), matching VeloxBatchResizer and hash reader.
+  {
+    auto deserializer = makeDeserializer(
+        std::make_shared<FakeInputStream>(payload),
+        asRowType(inputs[0]->type()),
+        /*batchSize=*/4096,
+        /*preferredBatchBytes=*/0);
+    for (const auto& expected : inputs) {
+      auto batch = deserializer->next();
+      ASSERT_NE(batch, nullptr);
+      assertEqualVectors(expected, VeloxColumnarBatch::from(pool(), batch)->getRowVector());
+    }
+    ASSERT_EQ(deserializer->next(), nullptr);
+  }
+
+  // -1 disables the byte cap so all pages merge up to batchSize.
+  {
+    auto deserializer = makeDeserializer(
+        std::make_shared<FakeInputStream>(payload),
+        asRowType(inputs[0]->type()),
+        /*batchSize=*/4096,
+        /*preferredBatchBytes=*/-1);
+    auto sv4 = makeFlatVector<StringView>({sv512, sv512, sv512, sv512});
+    auto expected = makeRowVector({makeFlatVector<int32_t>({1, 2, 3, 4}), sv4});
+    auto batch = deserializer->next();
+    ASSERT_NE(batch, nullptr);
+    assertEqualVectors(expected, VeloxColumnarBatch::from(pool(), batch)->getRowVector());
+    ASSERT_EQ(deserializer->next(), nullptr);
+  }
+}
+
+TEST_F(VeloxShuffleReaderTest, DoesNotOvershootBatchSize) {
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2, 3})}),
+      makeRowVector({makeFlatVector<int32_t>({4, 5, 6})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8, 9})})};
+
+  std::vector<uint8_t> payload;
+  for (const auto& rv : inputs) {
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+  }
+
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      asRowType(inputs[0]->type()),
+      /*batchSize=*/5,
+      /*preferredBatchBytes=*/-1);
+
+  for (const auto& expected : inputs) {
+    auto batch = deserializer->next();
+    ASSERT_NE(batch, nullptr);
+    assertEqualVectors(expected, VeloxColumnarBatch::from(pool(), batch)->getRowVector());
+  }
   ASSERT_EQ(deserializer->next(), nullptr);
 }
 
