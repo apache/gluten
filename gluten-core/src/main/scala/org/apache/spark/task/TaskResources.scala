@@ -215,10 +215,14 @@ object TaskResources extends TaskListener with Logging {
             TaskErrorLogger.logTaskFailure(context, error)
           }
         })
+      // Look the registry up by `tc`, the context it was registered under, rather than by the
+      // listener's argument. A barrier task's `TaskContext.get()` is a `BarrierTaskContext`
+      // that hands its listeners to the inner `TaskContextImpl`, which then passes itself to
+      // them, so the argument is not the object the registry is keyed by.
       tc.addTaskCompletionListener(new TaskCompletionListener {
         override def onTaskCompletion(context: TaskContext): Unit = {
           val currentTaskRegistries = RESOURCE_REGISTRIES.synchronized {
-            val r = RESOURCE_REGISTRIES.get(context)
+            val r = RESOURCE_REGISTRIES.get(tc)
             if (r == null) {
               throw new IllegalStateException(
                 "TaskResourceRegistry is not initialized, this should not happen")
@@ -248,8 +252,8 @@ object TaskResources extends TaskListener with Logging {
             } finally {
               RESOURCE_REGISTRIES.synchronized {
                 // Remove only if the map still points at the registry we released.
-                if (RESOURCE_REGISTRIES.get(context) eq currentTaskRegistries) {
-                  RESOURCE_REGISTRIES.remove(context)
+                if (RESOURCE_REGISTRIES.get(tc) eq currentTaskRegistries) {
+                  RESOURCE_REGISTRIES.remove(tc)
                 }
               }
             }
