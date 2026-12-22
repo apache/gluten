@@ -27,6 +27,7 @@ import org.apache.spark.sql.catalyst.optimizer.NullPropagation
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.util.SparkVersionUtil
 
 class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
 
@@ -43,6 +44,25 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
           .getOption(p)
           .orElse(p.logicalLink.flatMap(FallbackTags.getOption))
           .map(_.reason())
+    }
+  }
+
+  /**
+   * Since Spark 4.3, the generated code of higher-order functions such as `transform`, `filter` and
+   * `forall` reads each array element before checking whether it is null. For a null element of a
+   * dictionary-encoded Parquet array read into an `OffHeapColumnVector` (the default here, as
+   * `spark.memory.offHeap.enabled` is true), the dictionary id is uninitialized memory, so vanilla
+   * Spark can fail with an `ArrayIndexOutOfBoundsException` while computing the expected answer.
+   * Gluten's native scan doesn't use Spark column vectors, so make vanilla Spark read into on-heap
+   * column vectors, whose dictionary ids are zero-initialized.
+   *
+   * TODO: Remove once Spark checks whether an array element is null before reading it.
+   */
+  private def withVanillaNullSafeArrayElements(f: => Unit): Unit = {
+    if (SparkVersionUtil.gteSpark43) {
+      withSQLConf(SQLConf.COLUMN_VECTOR_OFFHEAP_ENABLED.key -> "false")(f)
+    } else {
+      f
     }
   }
 
@@ -865,6 +885,58 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("least and greatest offload to Velox for array and struct arguments") {
+    // The arguments come from table columns: Spark folds constant arguments before the query
+    // reaches Velox.
+    // Arrays compare element by element, and a shorter array that is a prefix of a longer one is
+    // smaller.
+    runQueryAndCompare(
+      """select least(array(l_orderkey, l_partkey), array(l_orderkey, l_suppkey)),
+        |  greatest(array(l_orderkey, l_partkey), array(l_orderkey, l_suppkey)),
+        |  least(array(l_orderkey), array(l_orderkey, l_partkey)),
+        |  greatest(array(l_orderkey), array(l_orderkey, l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+
+    // A null element is smaller than any non-null element, and a null argument is skipped.
+    runQueryAndCompare(
+      """select least(array(l_orderkey, null), array(l_orderkey, l_partkey)),
+        |  greatest(array(l_orderkey, null), array(l_orderkey, l_partkey)),
+        |  least(cast(null as array<bigint>), array(l_orderkey), array(l_partkey)),
+        |  greatest(cast(null as array<bigint>), array(l_orderkey), array(l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+
+    // Structs compare field by field.
+    runQueryAndCompare(
+      """select least(named_struct('a', l_orderkey, 'b', l_partkey),
+        |    named_struct('a', l_orderkey, 'b', l_suppkey)),
+        |  greatest(named_struct('a', l_orderkey, 'b', l_partkey),
+        |    named_struct('a', l_orderkey, 'b', l_suppkey)),
+        |  least(named_struct('a', l_orderkey, 'b', cast(null as bigint)),
+        |    named_struct('a', l_orderkey, 'b', l_partkey)),
+        |  greatest(named_struct('a', l_orderkey, 'b', cast(null as bigint)),
+        |    named_struct('a', l_orderkey, 'b', l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
+  test("least and greatest offload to Velox for arrays of NaN and signed zero") {
+    // Spark orders NaN above every other double and treats -0.0 as equal to 0.0. The NaN comes
+    // from a column so that Spark does not fold it.
+    runQueryAndCompare(
+      """select least(array(cast('NaN' as double) * l_orderkey, 1.0d), array(2.0d, 1.0d)),
+        |  greatest(array(cast('NaN' as double) * l_orderkey, 1.0d), array(2.0d, 1.0d)),
+        |  least(array(-0.0d * l_orderkey, 1.0d), array(0.0d, 2.0d)),
+        |  greatest(array(-0.0d * l_orderkey, 1.0d), array(0.0d, 2.0d))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
   test("raise_error, assert_true") {
     runQueryAndCompare("""SELECT assert_true(l_orderkey >= 1), l_orderkey
                          | from lineitem limit 100""".stripMargin) {
@@ -1173,17 +1245,19 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
 
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("array_tbl")
 
-        runQueryAndCompare("select filter(value, x -> x % 2 == 1) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
-        }
+        withVanillaNullSafeArrayElements {
+          runQueryAndCompare("select filter(value, x -> x % 2 == 1) as res from array_tbl;") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
 
-        runQueryAndCompare("select filter(value, x -> x is not null) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
-        }
+          runQueryAndCompare("select filter(value, x -> x is not null) as res from array_tbl;") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
 
-        runQueryAndCompare(
-          "select filter(value, (x, i) -> i < size(value) - 1) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
+          runQueryAndCompare(
+            "select filter(value, (x, i) -> i < size(value) - 1) as res from array_tbl;") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
         }
     }
   }
@@ -1195,11 +1269,13 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
         "insert into t values " +
           "(array(named_struct('a', 1), named_struct('a', cast(null as int))), null), " +
           "(array(named_struct('a', 2), null), 3)")
-      runQueryAndCompare("select filter(arr, x -> x.a is not null) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
-      }
-      runQueryAndCompare("select filter(arr, x -> c is not null) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+      withVanillaNullSafeArrayElements {
+        runQueryAndCompare("select filter(arr, x -> x.a is not null) from t") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+        runQueryAndCompare("select filter(arr, x -> c is not null) from t") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
       }
     }
   }
@@ -1225,11 +1301,13 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     withTable("t") {
       sql("create table t (arr ARRAY<INT>) using parquet")
       sql("insert into t values (array(1, 2, 3, null)), (array()), (null)")
-      runQueryAndCompare("select transform(arr, x -> x + 1) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
-      }
-      runQueryAndCompare("select transform(arr, (x, i) -> x + i) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+      withVanillaNullSafeArrayElements {
+        runQueryAndCompare("select transform(arr, x -> x + 1) from t") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+        runQueryAndCompare("select transform(arr, (x, i) -> x + i) from t") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
       }
     }
   }
@@ -1244,12 +1322,14 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
 
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("array_tbl")
 
-        runQueryAndCompare("select forall(value, x -> x % 2 == 1) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
-        }
+        withVanillaNullSafeArrayElements {
+          runQueryAndCompare("select forall(value, x -> x % 2 == 1) as res from array_tbl;") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
 
-        runQueryAndCompare("select forall(value, x -> x is not null) as res from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
+          runQueryAndCompare("select forall(value, x -> x is not null) as res from array_tbl;") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
         }
     }
   }
@@ -2126,6 +2206,42 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
             checkGlutenPlan[ProjectExecTransformer]
           }
         }
+    }
+  }
+
+  // Casting the keys to strings tells -0.0 from 0.0, which map equality does not.
+  private def checkMapKeysOfNegativeZero(): Unit = {
+    withTempPath {
+      path =>
+        Seq((-0.0d, 0.0d)).toDF("a", "b").write.parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("map_key_tbl")
+        Seq(
+          "map(a, 1, b, 2)",
+          "map_from_arrays(array(a, b), array(1, 2))",
+          "map_from_entries(array(named_struct('k', a, 'v', 1), named_struct('k', b, 'v', 2)))",
+          "transform_keys(map(1, a, 2, b), (k, v) -> v)"
+        ).foreach {
+          m =>
+            runQueryAndCompare(
+              s"SELECT transform(map_keys($m), k -> CAST(k AS STRING)), map_values($m) " +
+                "FROM map_key_tbl") {
+              checkGlutenPlan[ProjectExecTransformer]
+            }
+        }
+    }
+  }
+
+  test("map keys -0.0 and 0.0") {
+    // Spark 4.0 normalizes -0.0 map keys to 0.0 (SPARK-47563), so LAST_WIN keeps one key. Earlier
+    // versions keep two keys.
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.LAST_WIN.toString) {
+      checkMapKeysOfNegativeZero()
+    }
+  }
+
+  testWithMinSparkVersion("map keys -0.0 and 0.0 with disableMapKeyNormalization", "4.0") {
+    withSQLConf("spark.sql.legacy.disableMapKeyNormalization" -> "true") {
+      checkMapKeysOfNegativeZero()
     }
   }
 

@@ -43,6 +43,69 @@ RowVectorPtr makeRowVector(
   auto rowType = ROW(std::move(childNames), std::move(childTypes));
   return std::make_shared<RowVector>(pool, rowType, nulls, numRows, std::move(children));
 }
+
+// Detach only containers whose child pointers change when flattening.
+VectorPtr flattenSharedVector(const VectorPtr& vector) {
+  if (!vector) {
+    return nullptr;
+  }
+  switch (vector->encoding()) {
+    case VectorEncoding::Simple::ROW: {
+      const auto* row = vector->asUnchecked<RowVector>();
+      auto children = row->children();
+      for (auto& child : children) {
+        child = flattenSharedVector(child);
+      }
+      if (children == row->children()) {
+        return vector;
+      }
+      return std::make_shared<RowVector>(
+          row->pool(), row->type(), row->nulls(), row->size(), std::move(children), row->getNullCount());
+    }
+    case VectorEncoding::Simple::ARRAY: {
+      const auto* array = vector->asUnchecked<ArrayVector>();
+      auto elements = flattenSharedVector(array->elements());
+      if (elements == array->elements()) {
+        return vector;
+      }
+      return std::make_shared<ArrayVector>(
+          array->pool(),
+          array->type(),
+          array->nulls(),
+          array->size(),
+          array->offsets(),
+          array->sizes(),
+          std::move(elements),
+          array->getNullCount());
+    }
+    case VectorEncoding::Simple::MAP: {
+      const auto* map = vector->asUnchecked<MapVector>();
+      auto keys = flattenSharedVector(map->mapKeys());
+      auto values = flattenSharedVector(map->mapValues());
+      if (keys == map->mapKeys() && values == map->mapValues()) {
+        return vector;
+      }
+      return std::make_shared<MapVector>(
+          map->pool(),
+          map->type(),
+          map->nulls(),
+          map->size(),
+          map->offsets(),
+          map->sizes(),
+          std::move(keys),
+          std::move(values),
+          map->getNullCount(),
+          map->hasSortedKeys());
+    }
+    case VectorEncoding::Simple::LAZY:
+      return flattenSharedVector(vector->asUnchecked<LazyVector>()->loadedVectorShared());
+    default: {
+      auto result = vector;
+      BaseVector::flattenVector(result);
+      return result;
+    }
+  }
+}
 } // namespace
 
 void VeloxColumnarBatch::ensureFlattened() {
@@ -50,7 +113,11 @@ void VeloxColumnarBatch::ensureFlattened() {
     return;
   }
   for (auto& child : rowVector_->children()) {
-    facebook::velox::BaseVector::flattenVector(child);
+    if (flattenMode_ == FlattenMode::kPreserveSharedChildren) {
+      child = flattenSharedVector(child);
+    } else {
+      BaseVector::flattenVector(child);
+    }
     if (child->isLazy()) {
       child = child->as<facebook::velox::LazyVector>()->loadedVectorShared();
       VELOX_DCHECK_NOT_NULL(child);
@@ -126,8 +193,12 @@ std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::compose(
 
   std::vector<std::string> childNames;
   std::vector<VectorPtr> children;
+  auto flattenMode = FlattenMode::kInPlace;
   for (const auto& batch : batches) {
     auto vb = std::dynamic_pointer_cast<VeloxColumnarBatch>(batch);
+    if (vb->flattenMode_ == FlattenMode::kPreserveSharedChildren) {
+      flattenMode = FlattenMode::kPreserveSharedChildren;
+    }
     auto rv = vb->getRowVector();
     for (const std::string& name : rv->type()->asRow().names()) {
       childNames.push_back(name);
@@ -137,7 +208,7 @@ std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::compose(
     }
   }
   RowVectorPtr outRv = makeRowVector(pool, numRows, std::move(childNames), nullptr, std::move(children));
-  return std::make_shared<VeloxColumnarBatch>(outRv);
+  return std::make_shared<VeloxColumnarBatch>(outRv, flattenMode);
 }
 
 std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::select(
@@ -157,7 +228,7 @@ std::shared_ptr<VeloxColumnarBatch> VeloxColumnarBatch::select(
   }
 
   auto rowVector = makeRowVector(pool, numRows(), std::move(childNames), rowVector_->nulls(), std::move(childVectors));
-  return std::make_shared<VeloxColumnarBatch>(rowVector);
+  return std::make_shared<VeloxColumnarBatch>(rowVector, flattenMode_);
 }
 
 int32_t VeloxColumnarBatch::firstNullColumnIndex(const std::vector<int32_t>& columnIndices) const {

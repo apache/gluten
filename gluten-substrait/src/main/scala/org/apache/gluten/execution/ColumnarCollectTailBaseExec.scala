@@ -77,16 +77,19 @@ abstract class ColumnarCollectTailBaseExec(
       return sparkContext.parallelize(Seq.empty[ColumnarBatch], 1)
     }
 
+    val collectTail = tailCollector(limit)
     val processedRDD =
       if (childExecution.getNumPartitions == 1) childExecution
-      else shuffleLimitedPartitions(childExecution)
+      else shuffleLimitedPartitions(childExecution, collectTail)
 
-    processedRDD.mapPartitions(partition => collectTailRows(partition, limit))
+    processedRDD.mapPartitions(collectTail)
   }
 
-  private def shuffleLimitedPartitions(childRDD: RDD[ColumnarBatch]): RDD[ColumnarBatch] = {
+  private def shuffleLimitedPartitions(
+      childRDD: RDD[ColumnarBatch],
+      collectTail: Iterator[ColumnarBatch] => Iterator[ColumnarBatch]): RDD[ColumnarBatch] = {
     val locallyLimited = if (limit >= 0) {
-      childRDD.mapPartitions(partition => collectTailRows(partition, limit))
+      childRDD.mapPartitions(collectTail)
     } else {
       childRDD
     }
@@ -105,8 +108,6 @@ abstract class ColumnarCollectTailBaseExec(
     )
   }
 
-  protected def collectTailRows(
-      partitionIter: Iterator[ColumnarBatch],
-      limit: Int
-  ): Iterator[ColumnarBatch]
+  // The returned task function must not capture this plan.
+  protected def tailCollector(limit: Int): Iterator[ColumnarBatch] => Iterator[ColumnarBatch]
 }
