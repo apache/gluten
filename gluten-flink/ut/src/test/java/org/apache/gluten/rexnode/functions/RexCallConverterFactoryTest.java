@@ -23,6 +23,7 @@ import io.github.zhztheplayer.velox4j.expression.CastTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.ConstantTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
+import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.VarCharType;
 import io.github.zhztheplayer.velox4j.variant.BigIntValue;
 
@@ -352,8 +353,28 @@ public class RexCallConverterFactoryTest {
                 convertCast(ts(true, 3), typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6))))
         .isEqualTo("ltz_to_timestamp");
 
-    assertThat(convertCast(ts(false, 3), typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6)))
-        .isInstanceOf(FieldAccessTypedExpr.class);
+    // A same-kind cast to a higher precision retypes the expression with the
+    // target precision instead of passing the operand through.
+    CallTypedExpr widened =
+        (CallTypedExpr)
+            convertCast(ts(false, 3), typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6));
+    assertThat(functionName(widened)).isEqualTo("truncate_timestamp");
+    assertThat(widened.getInputs().get(0)).isInstanceOf(FieldAccessTypedExpr.class);
+    assertThat(((ConstantTypedExpr) widened.getInputs().get(1)).getValue())
+        .isEqualTo(new BigIntValue(6L));
+    TimestampType widenedType = (TimestampType) widened.getReturnType();
+    assertThat(widenedType.getPrecision()).isEqualTo(6);
+    assertThat(widenedType.isLocalZoned()).isFalse();
+
+    CallTypedExpr widenedLtz =
+        (CallTypedExpr)
+            convertCast(
+                ts(true, 3),
+                typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6));
+    assertThat(functionName(widenedLtz)).isEqualTo("truncate_timestamp");
+    TimestampType widenedLtzType = (TimestampType) widenedLtz.getReturnType();
+    assertThat(widenedLtzType.getPrecision()).isEqualTo(6);
+    assertThat(widenedLtzType.isLocalZoned()).isTrue();
 
     CallTypedExpr sameKind =
         (CallTypedExpr)
@@ -368,6 +389,43 @@ public class RexCallConverterFactoryTest {
                 typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3));
     assertThat(functionName(otherKind)).isEqualTo("truncate_timestamp");
     assertThat(functionName(otherKind.getInputs().get(0))).isEqualTo("timestamp_to_ltz");
+  }
+
+  /** Flink formats CAST(CAST(x AS TIMESTAMP(6)) AS STRING) with six fraction digits. */
+  @Test
+  public void testCastWidenedTimestampToStringSeesTheTargetPrecision() {
+    RexNode widened =
+        rexBuilder.makeAbstractCast(
+            typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6), ts(false, 3));
+    TypedExpr formatted = convertCast(widened, typeFactory.createSqlType(SqlTypeName.VARCHAR));
+    assertThat(functionName(formatted)).isEqualTo("timestamp_to_string");
+    TimestampType printedType = (TimestampType) formatted.getInputs().get(0).getReturnType();
+    assertThat(printedType.getPrecision()).isEqualTo(6);
+  }
+
+  @Test
+  public void testTimestampComparisonAlignsPrecisions() {
+    RexNode ts = ts(false, 6);
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeLiteral(
+                new org.apache.calcite.util.TimestampString("2020-01-01 00:00:00"),
+                typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 0),
+                false);
+    RexCall call = (RexCall) rexBuilder.makeCall(SqlStdOperatorTable.GREATER_THAN, ts, literal);
+    RexConversionContext namedContext = new RexConversionContext(List.of("f0"));
+    CallTypedExpr expr =
+        (CallTypedExpr)
+            RexCallConverterFactory.getConverter(call, namedContext)
+                .toTypedExpr(call, namedContext);
+    assertThat(expr.getFunctionName()).isEqualTo("greaterthan");
+    assertThat(((TimestampType) expr.getInputs().get(0).getReturnType()).getPrecision())
+        .isEqualTo(6);
+    CallTypedExpr retyped = (CallTypedExpr) expr.getInputs().get(1);
+    assertThat(retyped.getFunctionName()).isEqualTo("truncate_timestamp");
+    assertThat(((TimestampType) retyped.getReturnType()).getPrecision()).isEqualTo(6);
+    assertThat(((ConstantTypedExpr) retyped.getInputs().get(1)).getValue())
+        .isEqualTo(new BigIntValue(6L));
   }
 
   @Test
