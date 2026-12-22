@@ -792,6 +792,11 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_columnarbatch_VeloxColumnarBatchJ
   VELOX_CHECK_NOT_NULL(veloxBatch, "Expected VeloxColumnarBatch but got a different type.");
 
   auto rowVector = veloxBatch->getRowVector();
+  // The columnar table cache hands out batches whose columns are lazy, and a lazy vector cannot be sliced before it
+  // is loaded.
+  for (auto& child : rowVector->children()) {
+    child->loadedVector();
+  }
   auto prunedVector = rowVector->slice(offset, limit);
 
   auto prunedRowVector = std::dynamic_pointer_cast<facebook::velox::RowVector>(prunedVector);
