@@ -230,6 +230,12 @@ jobs:
             -Pscala-2.12 -Pjava-17 -Pspark-ut -Pfast-build \
             -Dsuites=org.apache.gluten.execution.VeloxKafkaScanValidationSuite
 
+      - name: Check delegation-token scan fallback without a broker
+        run: |
+          ./build/mvn -B -ntp test -pl backends-velox -Pbackends-velox \
+            -Pspark-${{ matrix.spark }} -Pscala-${{ matrix.scala }} -Pjava-17 \
+            -Pkafka -Pfast-build -Dmaven.compiler.release=17 \
+            -Dsuites=org.apache.spark.sql.kafka010.VeloxKafkaTokenValidationSuite
       - name: Check native micro-batch reads and headers fallback
         run: |
           ./build/mvn -B -ntp test -pl backends-velox -Pbackends-velox \
@@ -262,7 +268,7 @@ jobs:
         run: |
           ./build/mvn -B -ntp test -pl gluten-ut/spark35 -Pbackends-velox -Pspark-3.5 \
             -Pscala-2.12 -Pjava-17 -Pkafka -Pspark-ut -Pfast-build \
-            -Dsuites=org.apache.spark.sql.kafka010.GlutenKafkaMicroBatchV2SourceSuite
+            -Dsuites=org.apache.spark.sql.kafka010.GlutenKafkaMicroBatchV2SourceSuite,org.apache.spark.sql.kafka010.GlutenKafkaHybridSourceSuite
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7

@@ -19,7 +19,7 @@ package org.apache.spark.shuffle
 import org.apache.gluten.config.{HashShuffleWriterType, ShuffleWriterType}
 import org.apache.gluten.vectorized.NativePartitioning
 
-import org.apache.spark.{Aggregator, Partitioner, ShuffleDependency, SparkEnv}
+import org.apache.spark.{Aggregator, Partitioner, SparkEnv}
 import org.apache.spark.rdd.RDD
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -49,6 +49,9 @@ import scala.reflect.ClassTag
  *   hold partitioning parameters needed by native shuffle writer
  * @param metrics
  *   the metrics for the columnar shuffle
+ * @param rowBasedChecksumSupported
+ *   whether the shuffle writer can compute Spark's row-based checksum and report it in its map
+ *   status; see [[AbstractShuffleDependency]].
  */
 class ColumnarShuffleDependency[K: ClassTag, V: ClassTag, C: ClassTag](
     @transient private val _rdd: RDD[_ <: Product2[K, V]],
@@ -60,12 +63,14 @@ class ColumnarShuffleDependency[K: ClassTag, V: ClassTag, C: ClassTag](
     override val shuffleWriterProcessor: ShuffleWriteProcessor = new ShuffleWriteProcessor,
     val nativePartitioning: NativePartitioning,
     val metrics: Map[String, SQLMetric],
-    val shuffleWriterType: ShuffleWriterType = HashShuffleWriterType)
-  extends ShuffleDependency[K, V, C](
+    val shuffleWriterType: ShuffleWriterType = HashShuffleWriterType,
+    rowBasedChecksumSupported: Boolean = false)
+  extends AbstractShuffleDependency[K, V, C](
     _rdd,
     partitioner,
     serializer,
     keyOrdering,
     aggregator,
     mapSideCombine,
-    shuffleWriterProcessor) {}
+    shuffleWriterProcessor,
+    rowBasedChecksumSupported) {}
