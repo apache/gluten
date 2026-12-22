@@ -287,19 +287,24 @@ private[expression] object Catalog {
   }
 
   def parseIndex(text: String, file: String): Seq[String] = {
-    val entries = text.linesIterator.map(_.trim).filter(_.nonEmpty).toVector
+    val entries = text.linesIterator.zipWithIndex.flatMap {
+      case (line, index) =>
+        val entry = line.trim
+        if (entry.isEmpty) None else Some(entry -> (index + 1))
+    }.toVector
     if (entries.isEmpty) fail(SourceLocation(file, 1, 1), "index", "Empty index")
     val seen = mutable.HashSet.empty[String]
     entries.foreach {
-      entry =>
+      case (entry, line) =>
+        val location = SourceLocation(file, line, 1)
         if (!entry.matches(s"$IdPattern\\.md")) {
-          fail(SourceLocation(file, 1, 1), "index", s"Invalid filename: $entry")
+          fail(location, "index", s"Invalid filename: $entry")
         }
         if (!seen.add(entry)) {
-          fail(SourceLocation(file, 1, 1), "index", s"Duplicate index entry: $entry")
+          fail(location, "index", s"Duplicate index entry: $entry")
         }
     }
-    entries
+    entries.map(_._1)
   }
 
   def load(

@@ -99,8 +99,17 @@ class ScalarExpressionCorrectnessSuite extends VeloxWholeStageTransformerSuite {
 
   test("non-scalar and nondeterministic expressions are rejected before evaluation") {
     val plan = Data.compile(Catalog.parseInputs("n = long()"))
-    Seq("sum(n)", "rand() + n", "explode(array(n))", "row_number() over (order by n)").foreach {
-      sql => intercept[Exception](ScalarExpression.prepare(spark, sql, plan.schema))
+    Seq(
+      "sum(n)" -> "Expected one scalar projection",
+      "rand() + n" -> "Nondeterministic expressions are not supported",
+      "explode(array(n))" -> "Expected one scalar projection",
+      "row_number() over (order by n)" -> "Expected one scalar projection",
+      "(select 1) + n" -> "Not a scalar expression"
+    ).foreach {
+      case (sql, message) =>
+        val error =
+          intercept[IllegalArgumentException](ScalarExpression.prepare(spark, sql, plan.schema))
+        assert(error.getMessage.contains(message), s"$sql: ${error.getMessage}")
     }
   }
 

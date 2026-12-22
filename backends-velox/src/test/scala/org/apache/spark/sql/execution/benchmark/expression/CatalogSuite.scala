@@ -19,6 +19,9 @@ package org.apache.spark.sql.execution.benchmark.expression
 import org.apache.spark.SparkFunSuite
 import org.apache.spark.sql.types.{IntegerType, StringType}
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Paths}
+
 class CatalogSuite extends SparkFunSuite {
   import Catalog._
 
@@ -62,6 +65,18 @@ class CatalogSuite extends SparkFunSuite {
     assert(error(table("| a | `none` | `1` | x |") + "\n[link](x)\n").contains("Only plain"))
     assert(error(table()).contains("Empty case table"))
     assert(error("# f\n\nno table\n").contains("Expected exactly one case table"))
+  }
+
+  test("reports original line numbers for invalid and duplicate index entries") {
+    val invalid = intercept[IllegalArgumentException] {
+      parseIndex("abs.md\n\nbad/name.md\n", "cases/index.txt")
+    }
+    assert(invalid.getMessage.contains("cases/index.txt:3:1"))
+
+    val duplicate = intercept[IllegalArgumentException] {
+      parseIndex("abs.md\n\nabs.md\n", "cases/index.txt")
+    }
+    assert(duplicate.getMessage.contains("cases/index.txt:3:1"))
   }
 
   test("rejects invalid input bindings") {
@@ -158,10 +173,22 @@ class CatalogSuite extends SparkFunSuite {
       selectors =>
         intercept[IllegalArgumentException](ExpressionBenchmark.parse(Seq("--cases", selectors)))
     }
+    val invalidSeed = intercept[IllegalArgumentException] {
+      ExpressionBenchmark.parse(Seq("--cases", "abs", "--seed", "abc"))
+    }
+    assert(invalidSeed.getMessage.contains("--seed"))
+    assert(invalidSeed.getMessage.contains("Options:"))
     assert(
       intercept[IllegalArgumentException] {
         ExpressionBenchmark.requireMeasurements(0)
       }.getMessage.contains("No selected cases were measured"))
+    val selected =
+      Seq(CaseDef("abs/long", Seq.empty, "abs(n)", "d", SourceLocation("f.md", 1, 1)))
+    ExpressionBenchmark.requireSingleCase(selected)
+    assert(
+      intercept[IllegalArgumentException] {
+        ExpressionBenchmark.requireSingleCase(selected :+ selected.head.copy(id = "add/long"))
+      }.getMessage.contains("exactly one case"))
     ExpressionBenchmark.requireMeasurements(1)
   }
 
@@ -169,6 +196,22 @@ class CatalogSuite extends SparkFunSuite {
     val cases = load()
     assert(cases.nonEmpty)
     assert(cases.map(_.id).distinct.size == cases.size)
+    val resource = getClass.getClassLoader.getResource(DefaultRoot)
+    assert(resource != null, s"Missing case directory: $DefaultRoot")
+    val directory = Paths.get(resource.toURI)
+    val stream = Files.list(directory)
+    val files =
+      try {
+        import scala.collection.JavaConverters._
+        stream.iterator().asScala.map(_.getFileName.toString).filter(_.endsWith(".md")).toSet
+      } finally {
+        stream.close()
+      }
+    val indexed =
+      parseIndex(
+        new String(Files.readAllBytes(directory.resolve("index.txt")), StandardCharsets.UTF_8),
+        s"$DefaultRoot/index.txt").toSet
+    assert(files == indexed, s"Unindexed or missing case files: files=$files, index=$indexed")
   }
 
   test("timed runs require HotSpot 17 or later even when blackhole flags are present") {

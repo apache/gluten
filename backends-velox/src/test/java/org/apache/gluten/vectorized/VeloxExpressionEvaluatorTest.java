@@ -78,11 +78,34 @@ public class VeloxExpressionEvaluatorTest extends VeloxBackendTestBase {
             Assert.assertNotEquals(
                 ColumnarBatches.getNativeHandle("velox", first),
                 ColumnarBatches.getNativeHandle("velox", second));
+            try (ColumnarBatch otherInput = stringInput("different", "rows", null);
+                ColumnarBatch otherOutput = evaluator.evaluate(otherInput)) {
+              assertStrings(otherOutput, "different", "rows", null);
+            }
             evaluator.close();
             evaluator.close();
             assertStrings(first, "first", null, "", "second");
             assertStrings(second, "first", null, "", "second");
             assertStrings(input, "first  ", null, "", "second ");
+          }
+          return null;
+        });
+  }
+
+  @Test
+  public void invalidatesStringEncodingBeforeRepeatedEvaluation() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          try (ColumnarBatch input = stringInput("ascii", "again");
+              VeloxExpressionEvaluator evaluator =
+                  VeloxExpressionEvaluator.create(runtime("ascii"), upperExpression())) {
+            try (ColumnarBatch first = evaluator.evaluate(input)) {
+              assertStrings(first, "ASCII", "AGAIN");
+            }
+            evaluator.invalidateStringEncodingForBenchmark(input);
+            try (ColumnarBatch second = evaluator.evaluate(input)) {
+              assertStrings(second, "ASCII", "AGAIN");
+            }
           }
           return null;
         });
@@ -340,9 +363,9 @@ public class VeloxExpressionEvaluatorTest extends VeloxBackendTestBase {
               ColumnarBatch valid = stringInput("42");
               VeloxExpressionEvaluator.PreparedInput preparedInvalid = evaluator.prepare(invalid);
               VeloxExpressionEvaluator.PreparedInput preparedValid = evaluator.prepare(valid)) {
-            Assert.assertThrows(GlutenException.class, () -> evaluator.evaluate(invalid));
-            Assert.assertThrows(GlutenException.class, () -> evaluator.evaluate(preparedInvalid));
-            Assert.assertThrows(GlutenException.class, () -> evaluator.evaluate(preparedInvalid));
+            assertNativeError(() -> evaluator.evaluate(invalid), "Cannot cast");
+            assertNativeError(() -> evaluator.evaluate(preparedInvalid), "Cannot cast");
+            assertNativeError(() -> evaluator.evaluate(preparedInvalid), "Cannot cast");
             try (ColumnarBatch output = evaluator.evaluate(valid)) {
               ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), output);
               Assert.assertEquals(42, output.column(0).getInt(0));
@@ -447,13 +470,19 @@ public class VeloxExpressionEvaluatorTest extends VeloxBackendTestBase {
   private Map<String, String> configs() {
     final Map<String, String> conf = new HashMap<>();
     conf.put(
-        "spark.gluten.sql.columnar.backend.velox.expr_eval_simplified",
+        "spark.gluten.sql.columnar.backend.velox.expression.eval_simplified",
         Boolean.toString(simplified));
     return conf;
   }
 
   private static byte[] rtrimExpression() {
     return rtrimExpressionBuilder().build().toByteArray();
+  }
+
+  private static byte[] upperExpression() {
+    final ExtendedExpression.Builder expression = rtrimExpressionBuilder();
+    expression.getExtensionsBuilder(0).getExtensionFunctionBuilder().setName("upper:str");
+    return expression.build().toByteArray();
   }
 
   private static ExtendedExpression.Builder rtrimExpressionBuilder() {

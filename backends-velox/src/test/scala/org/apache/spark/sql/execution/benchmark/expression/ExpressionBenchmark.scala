@@ -59,7 +59,7 @@ object ExpressionBenchmark extends BenchmarkBase {
   }
 
   private val usage =
-    """Options: --list | --cases id,function,...
+    """Options: --list | --cases id
       |  [--rows N] [--batch-size N] [--seed N] [--iterations N]
       |  [--warmup-seconds N] [--measurement-seconds N] [--memoization]""".stripMargin
 
@@ -86,7 +86,14 @@ object ExpressionBenchmark extends BenchmarkBase {
         loop(tail, options.copy(batchSize = positive("--batch-size", value)))
       case "--iterations" :: value :: tail =>
         loop(tail, options.copy(iterations = positive("--iterations", value)))
-      case "--seed" :: value :: tail => loop(tail, options.copy(seed = value.toLong))
+      case "--seed" :: value :: tail =>
+        val seed =
+          try value.toLong
+          catch {
+            case _: NumberFormatException =>
+              throw new IllegalArgumentException(s"--seed must be a long integer: $value\n$usage")
+          }
+        loop(tail, options.copy(seed = seed))
       case "--warmup-seconds" :: value :: tail =>
         loop(tail, options.copy(warmup = positive("--warmup-seconds", value).seconds))
       case "--measurement-seconds" :: value :: tail =>
@@ -107,6 +114,11 @@ object ExpressionBenchmark extends BenchmarkBase {
       measuredCases > 0,
       "No selected cases were measured; all selected cases may be unsupported")
 
+  private[expression] def requireSingleCase(selectedCases: Seq[Catalog.CaseDef]): Unit =
+    require(
+      selectedCases.size == 1,
+      "Select exactly one case per JVM invocation to keep the JVM call-site profile isolated")
+
   // scalastyle:off println
   private def report(message: String): Unit = {
     println(message)
@@ -121,6 +133,7 @@ object ExpressionBenchmark extends BenchmarkBase {
       return
     }
     val selected = Catalog.select(catalog, options.cases)
+    requireSingleCase(selected)
     BenchmarkBlackhole.requireEnabled()
     val conf = MockVeloxBackend
       .mockPluginContext()
@@ -194,6 +207,7 @@ object ExpressionBenchmark extends BenchmarkBase {
             _ =>
               var i = 0
               while (i < nativeInputs.length) {
+                native.invalidateStringEncodingForBenchmark(inputs.batches(i))
                 Arm.withResource(native.evaluate(nativeInputs(i)))(_ => ())
                 i += 1
               }

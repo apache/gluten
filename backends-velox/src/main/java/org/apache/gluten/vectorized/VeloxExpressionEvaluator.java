@@ -35,8 +35,10 @@ import java.util.function.LongUnaryOperator;
  * <p>Not thread-safe. Use only within the runtime's task-resource scope. Close the evaluator,
  * prepared inputs and all returned batches before that scope ends; the runtime also reclaims
  * unclosed native handles. Inputs are borrowed and are never closed or converted by this class.
- * Returned batches are independently closeable and remain valid after later evaluations or
- * evaluator closure, provided their runtime and input memory pools remain alive.
+ * Prepared inputs and returned batches may reference input buffers, including when input batches
+ * come from a different runtime. Close those handles before the source runtime releases its memory
+ * pools. Returned batches are independently closeable and remain valid after later evaluations or
+ * evaluator closure while their runtime and input memory pools remain alive.
  */
 public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAware {
   private static final long CLOSED = -1L;
@@ -129,6 +131,20 @@ public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAwa
     return ColumnarBatches.create(withInput(input, batch -> nativeEvaluate(handle, batch)));
   }
 
+  /**
+   * Clears cached string-encoding metadata on flat, top-level string columns in an input batch.
+   *
+   * <p>Intended for repeatable benchmarks that reuse prepared input vectors. This does not modify
+   * input values and makes string expressions recompute encoding metadata on the next evaluation.
+   */
+  public void invalidateStringEncodingForBenchmark(ColumnarBatch input) {
+    checkOpen();
+    withInput(input, batch -> {
+      nativeInvalidateStringEncoding(batch);
+      return 0L;
+    });
+  }
+
   /** Evaluates compatible input from the same runtime without repeating preparation. */
   public ColumnarBatch evaluate(PreparedInput input) {
     checkOpen();
@@ -176,6 +192,8 @@ public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAwa
   private native long nativeEvaluate(long evaluatorHandle, long batchHandle);
 
   private native long nativeEvaluatePrepared(long evaluatorHandle, long preparedHandle);
+
+  private native void nativeInvalidateStringEncoding(long batchHandle);
 
   private native void nativeClose(long evaluatorHandle);
 }

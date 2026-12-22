@@ -71,18 +71,23 @@ read -r -a GLUTEN_TEST_JVM_ARGS <<< "$GLUTEN_TEST_JVM_ARGS"
 java "${GLUTEN_TEST_JVM_ARGS[@]}" -XX:+UnlockExperimentalVMOptions \
   -XX:CompileCommand=blackhole,org.apache.spark.sql.execution.benchmark.expression.BenchmarkBlackhole::consume \
   -cp "$TARGET/test-classes:$TARGET/classes:$(cat /tmp/expression-benchmark.classpath)" \
-  org.apache.spark.sql.execution.benchmark.expression.ExpressionBenchmark --cases rtrim
+  org.apache.spark.sql.execution.benchmark.expression.ExpressionBenchmark --cases rtrim/nulls
 ```
 
-For a short timed smoke run, select one nullable primitive case and one nullable string case,
-reduce the input, and keep the warmup and measurement windows short:
+Each invocation measures exactly one case. Run cases in separate JVMs so other generated
+`SpecificPredicate` classes cannot change the HotSpot profile at the shared `jvm.eval` call site.
+The benchmark invalidates cached ASCII metadata on native string inputs before each timed
+evaluation, matching fresh production batches rather than allowing warmup to skip the scan.
+
+For a short timed smoke run, select one case, reduce the input, and keep the warmup and measurement
+windows short:
 
 ```bash
 java "${GLUTEN_TEST_JVM_ARGS[@]}" -XX:+UnlockExperimentalVMOptions \
   -XX:CompileCommand=blackhole,org.apache.spark.sql.execution.benchmark.expression.BenchmarkBlackhole::consume \
   -cp "$TARGET/test-classes:$TARGET/classes:$(cat /tmp/expression-benchmark.classpath)" \
   org.apache.spark.sql.execution.benchmark.expression.ExpressionBenchmark \
-  --cases abs/int-nulls,upper/ascii-nulls --rows 1024 --batch-size 256 \
+  --cases abs/int-nulls --rows 1024 --batch-size 256 \
   --iterations 1 --warmup-seconds 1 --measurement-seconds 1
 ```
 
@@ -94,7 +99,7 @@ Options:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--list` | | Print the registered cases. |
-| `--cases` | | Comma-separated case IDs or function names, for example `rtrim` or `rtrim/nulls`. |
+| `--cases` | | A case ID, for example `rtrim/nulls`. Run each case in a separate JVM invocation. |
 | `--rows` | 1000000 | Input rows per iteration. |
 | `--batch-size` | 4096 | Rows per native input batch. |
 | `--seed` | 0 | Input generator seed. |
