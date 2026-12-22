@@ -49,7 +49,7 @@ import java.util.List;
  *   <li>date to timestamp: the date's midnight, followed by the kind conversion for a TIMESTAMP_LTZ
  *       target.
  *   <li>timestamp to timestamp: the session-timezone conversion between the two kinds, plus the
- *       floor to a lower target precision.
+ *       target precision (a floor to a lower precision; a retyping to a higher one).
  *   <li>timestamp to date: the wall-clock date, or the session-timezone date of a TIMESTAMP_LTZ.
  * </ul>
  */
@@ -104,13 +104,23 @@ class TimestampCastRexCallConverter extends BaseRexCallConverter {
         resultType, List.of(source), toLtz ? "timestamp_to_ltz" : "ltz_to_timestamp");
   }
 
+  // truncate_timestamp floors the fraction of a higher source precision. A same-kind cast to a
+  // higher precision also goes through it as a value no-op: the call retypes the expression,
+  // so that Flink prints the fraction with the target precision.
   private static TypedExpr truncate(TypedExpr source, Type sourceType, TimestampType target) {
-    int sourcePrecision =
-        sourceType instanceof TimestampType ? ((TimestampType) sourceType).getPrecision() : 0;
-    return sourcePrecision > target.getPrecision()
-        ? new CallTypedExpr(
-            target, List.of(source, precision(target.getPrecision())), "truncate_timestamp")
-        : source;
+    if (!(sourceType instanceof TimestampType)) {
+      return source;
+    }
+    TimestampType sourceTimestamp = (TimestampType) sourceType;
+    // A kind conversion already carries the target precision.
+    boolean wideningAcrossKinds =
+        sourceTimestamp.getPrecision() < target.getPrecision()
+            && sourceTimestamp.isLocalZoned() != target.isLocalZoned();
+    if (sourceTimestamp.getPrecision() == target.getPrecision() || wideningAcrossKinds) {
+      return source;
+    }
+    return new CallTypedExpr(
+        target, List.of(source, precision(target.getPrecision())), "truncate_timestamp");
   }
 
   private static ConstantTypedExpr precision(int value) {
