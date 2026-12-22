@@ -283,7 +283,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
       val fileLimit = GlutenConfig.get.parquetMetadataFallbackFileLimit
       val parquetOptions = new ParquetOptions(CaseInsensitiveMap(properties), SQLConf.get)
       ParquetMetadataUtils
-        .validateMetadata(existingRootPaths, hadoopConf, parquetOptions, fileLimit)
+        .validateMetadata(existingRootPaths, hadoopConf, parquetOptions, fileLimit, dataSchema)
         .map(reason => s"Detected unsupported metadata in parquet files: $reason")
     }
 

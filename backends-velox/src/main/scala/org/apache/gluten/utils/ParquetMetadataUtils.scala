@@ -22,14 +22,32 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.DataSourceUtils
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFooterReaderShim, ParquetOptions}
+import org.apache.spark.sql.internal.LegacyBehaviorPolicy
+import org.apache.spark.sql.types._
 
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileSystem, LocatedFileStatus, Path}
 import org.apache.parquet.crypto.ParquetCryptoRuntimeException
 import org.apache.parquet.format.converter.ParquetMetadataConverter
 import org.apache.parquet.hadoop.metadata.ParquetMetadata
+import org.apache.parquet.schema.LogicalTypeAnnotation.{DateLogicalTypeAnnotation, TimestampLogicalTypeAnnotation}
+import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 
 object ParquetMetadataUtils extends Logging {
+
+  private def containsDataType(dt: DataType, predicate: DataType => Boolean): Boolean = {
+    if (predicate(dt)) {
+      return true
+    }
+    dt match {
+      case StructType(fields) => fields.exists(f => containsDataType(f.dataType, predicate))
+      case ArrayType(elementType, _) => containsDataType(elementType, predicate)
+      case MapType(keyType, valueType, _) =>
+        containsDataType(keyType, predicate) || containsDataType(valueType, predicate)
+      case udt: UserDefinedType[_] => containsDataType(udt.sqlType, predicate)
+      case _ => false
+    }
+  }
 
   /**
    * Validates whether Parquet metadata is unsupported for the given paths.
@@ -40,6 +58,9 @@ object ParquetMetadataUtils extends Logging {
    *   List of file paths to scan
    * @param hadoopConf
    *   Hadoop configuration
+   * @param dataSchema
+   *   Schema of the data being read, used to determine whether datetime/INT96 LEGACY rebase checks
+   *   apply
    * @return
    *   [[Option[String]]] Empty if the Parquet metadata is supported. Fallback reason otherwise.
    */
@@ -47,7 +68,8 @@ object ParquetMetadataUtils extends Logging {
       rootPaths: Seq[String],
       hadoopConf: Configuration,
       parquetOptions: ParquetOptions,
-      fileLimit: Int
+      fileLimit: Int,
+      dataSchema: StructType
   ): Option[String] = {
     if (!GlutenConfig.get.parquetMetadataValidationEnabled) {
       None
@@ -69,6 +91,7 @@ object ParquetMetadataUtils extends Logging {
                 new Path(rootPath),
                 hadoopConf,
                 parquetOptions,
+                dataSchema,
                 fileLimit = fileLimit)
             if (maybeReason.isDefined) {
               return maybeReason
@@ -143,6 +166,7 @@ object ParquetMetadataUtils extends Logging {
       path: Path,
       conf: Configuration,
       parquetOptions: ParquetOptions,
+      dataSchema: StructType,
       fileLimit: Int
   ): Option[String] = {
     val filesIterator = fs.listFiles(path, true)
@@ -150,7 +174,7 @@ object ParquetMetadataUtils extends Logging {
     while (filesIterator.hasNext && checkedFileCount < fileLimit) {
       val fileStatus = filesIterator.next()
       checkedFileCount += 1
-      val metadataUnsupported = isUnsupportedMetadata(fileStatus, conf, parquetOptions)
+      val metadataUnsupported = isUnsupportedMetadata(fileStatus, conf, parquetOptions, dataSchema)
       if (metadataUnsupported.isDefined) {
         return metadataUnsupported
       }
@@ -158,15 +182,11 @@ object ParquetMetadataUtils extends Logging {
     None
   }
 
-  /**
-   * Checks whether there are timezones set with Spark key SPARK_TIMEZONE_METADATA_KEY in the
-   * Parquet metadata. In this case, the Parquet scan should fall back to vanilla Spark since Velox
-   * doesn't yet support Spark legacy datetime.
-   */
   private def isUnsupportedMetadata(
       fileStatus: LocatedFileStatus,
       conf: Configuration,
-      parquetOptions: ParquetOptions): Option[String] = {
+      parquetOptions: ParquetOptions,
+      dataSchema: StructType): Option[String] = {
     val footer =
       try {
         ParquetFooterReaderShim.readFooter(conf, fileStatus, ParquetMetadataConverter.NO_FILTER)
@@ -179,7 +199,7 @@ object ParquetMetadataUtils extends Logging {
       }
     val validationChecks = Seq(
       validateCodec(footer),
-      isTimezoneFoundInMetadata(footer, parquetOptions)
+      isUnsupportedDatetimeRebase(footer, parquetOptions, dataSchema)
     )
 
     // Variant annotation check: Velox native reader does not check variant annotations,
@@ -202,23 +222,72 @@ object ParquetMetadataUtils extends Logging {
     None
   }
 
-  private def isTimezoneFoundInMetadata(
+  /**
+   * Checks whether this Parquet file requires a LEGACY datetime/INT96 rebase that Velox does not
+   * support, gated on both `dataSchema` and the Parquet file's physical/logical schema:
+   *   - `datetimeRebaseSpec` applies when reading a Parquet `DATE` column (as `DateType`, or
+   *     widened to `TimestampNTZType`) or an `INT64` timestamp column (as `TimestampType`).
+   *   - `int96RebaseSpec` applies when reading a Parquet `INT96` column (as `TimestampType`).
+   *   - Native `TimestampNTZType` (`INT64` timestamp read as `TimestampNTZType`) has no rebase
+   *     behavior and is excluded.
+   */
+  private def isUnsupportedDatetimeRebase(
       footer: ParquetMetadata,
-      parquetOptions: ParquetOptions): Option[String] = {
-    val footerFileMetaData = footer.getFileMetaData
-    val datetimeRebaseModeInRead = parquetOptions.datetimeRebaseModeInRead
-    val int96RebaseModeInRead = parquetOptions.int96RebaseModeInRead
-    val datetimeRebaseSpec = DataSourceUtils.datetimeRebaseSpec(
-      footerFileMetaData.getKeyValueMetaData.get,
-      datetimeRebaseModeInRead)
-    val int96RebaseSpec = DataSourceUtils.int96RebaseSpec(
-      footerFileMetaData.getKeyValueMetaData.get,
-      int96RebaseModeInRead)
-    if (datetimeRebaseSpec.originTimeZone.nonEmpty) {
-      return Some("Legacy timezone found.")
+      parquetOptions: ParquetOptions,
+      dataSchema: StructType): Option[String] = {
+    val schemaHasDate = containsDataType(dataSchema, _ == DateType)
+    val schemaHasTimestamp = containsDataType(dataSchema, _ == TimestampType)
+    val schemaHasTimestampNTZ = containsDataType(dataSchema, _ == TimestampNTZType)
+    if (!schemaHasDate && !schemaHasTimestamp && !schemaHasTimestampNTZ) {
+      return None
     }
-    if (int96RebaseSpec.originTimeZone.nonEmpty) {
-      return Some("Legacy timezone found.")
+
+    var fileHasDate = false
+    var fileHasInt64Timestamp = false
+    var fileHasInt96 = false
+    val fileSchema = footer.getFileMetaData.getSchema
+    if (fileSchema != null) {
+      val columns = fileSchema.getColumns
+      var i = 0
+      while (i < columns.size() && !(fileHasDate && fileHasInt64Timestamp && fileHasInt96)) {
+        val pt = columns.get(i).getPrimitiveType
+        if (pt.getPrimitiveTypeName == PrimitiveTypeName.INT96) {
+          fileHasInt96 = true
+        } else {
+          pt.getLogicalTypeAnnotation match {
+            case _: DateLogicalTypeAnnotation => fileHasDate = true
+            case _: TimestampLogicalTypeAnnotation => fileHasInt64Timestamp = true
+            case _ =>
+          }
+        }
+        i += 1
+      }
+    }
+
+    val needsDatetimeRebaseCheck =
+      ((schemaHasDate || schemaHasTimestampNTZ) && fileHasDate) ||
+        (schemaHasTimestamp && fileHasInt64Timestamp)
+    val needsInt96RebaseCheck = schemaHasTimestamp && fileHasInt96
+    if (!needsDatetimeRebaseCheck && !needsInt96RebaseCheck) {
+      return None
+    }
+
+    val keyValueMetaData = footer.getFileMetaData.getKeyValueMetaData
+    if (needsDatetimeRebaseCheck) {
+      val datetimeRebaseSpec = DataSourceUtils.datetimeRebaseSpec(
+        keyValueMetaData.get,
+        parquetOptions.datetimeRebaseModeInRead)
+      if (datetimeRebaseSpec.mode == LegacyBehaviorPolicy.LEGACY) {
+        return Some("Legacy datetime rebase mode found.")
+      }
+    }
+    if (needsInt96RebaseCheck) {
+      val int96RebaseSpec = DataSourceUtils.int96RebaseSpec(
+        keyValueMetaData.get,
+        parquetOptions.int96RebaseModeInRead)
+      if (int96RebaseSpec.mode == LegacyBehaviorPolicy.LEGACY) {
+        return Some("Legacy INT96 rebase mode found.")
+      }
     }
     None
   }
