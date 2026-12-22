@@ -1926,7 +1926,7 @@ class MiscOperatorSuite extends BoltWholeStageTransformerSuite with AdaptiveSpar
     checkAnswer(df, expected)
   }
 
-  ignore("Test json_tuple function") {
+  test("Test json_tuple function") {
     withTempView("t") {
       Seq[(String)](("{\"a\":\"b\"}"), (null), ("{\"b\":\"a\"}"))
         .toDF("json_field")

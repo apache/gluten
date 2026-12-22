@@ -17,28 +17,28 @@
 package org.apache.gluten.expression
 
 import org.apache.gluten.backendsapi.bolt.BoltSparkPlanExecApi
-import org.apache.gluten.execution.PullOutGenerateProjectHelper
+import org.apache.gluten.execution.{GenerateExecTransformer, PullOutGenerateProjectHelper}
 
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.execution.{GenerateExec, LeafExecNode, ProjectExec}
-import org.apache.spark.sql.types.{StringType, StructType}
+import org.apache.spark.sql.types.{ArrayType, StringType}
 
 import org.scalatest.funsuite.AnyFunSuite
 
 class BoltJsonTupleProjectSuite extends AnyFunSuite {
-  private case class InputPlan(attr: Attribute) extends LeafExecNode {
-    override def output: Seq[Attribute] = Seq(attr)
+  private case class InputPlan(attrs: Seq[Attribute]) extends LeafExecNode {
+    override def output: Seq[Attribute] = attrs
     override protected def doExecute(): RDD[InternalRow] =
       throw new UnsupportedOperationException("Plan-only regression")
   }
+
   for {
     keys <- Seq(Seq("test"), Seq("first", "second", "third"))
     outer <- Seq(false, true)
   } {
-    test(
-      s"json_tuple with ${keys.size} fields and outer=$outer projects native row fields") {
+    test(s"json_tuple with ${keys.size} fields and outer=$outer stays native without pre/post") {
       val json = AttributeReference("json", StringType)()
       val output = keys.indices.map(i => AttributeReference(s"c$i", StringType)())
       val original = GenerateExec(
@@ -46,29 +46,86 @@ class BoltJsonTupleProjectSuite extends AnyFunSuite {
         Nil,
         outer,
         output,
-        InputPlan(json))
-      val pre = PullOutGenerateProjectHelper.pullOutPreProject(original).asInstanceOf[GenerateExec]
-      assert(pre.generator.isInstanceOf[JsonTupleExplode])
-      val post = new BoltSparkPlanExecApi().genPostProjectForGenerate(pre)
-      assert(post.isInstanceOf[ProjectExec])
-      val project = post.asInstanceOf[ProjectExec]
-      val native = project.child.asInstanceOf[GenerateExec]
-      assert(native.generatorOutput.size == 1)
-      assert(native.generatorOutput.head.dataType.isInstanceOf[StructType])
-      assert(project.output.map(_.dataType) == output.map(_.dataType))
-      assert(project.output.map(_.exprId) == output.map(_.exprId))
-      assert(project.projectList.map(
-        _.asInstanceOf[Alias].child.asInstanceOf[GetStructField].ordinal) == keys.indices)
+        InputPlan(Seq(json)))
+      val pre = PullOutGenerateProjectHelper.pullOutPreProject(original)
+      assert(pre eq original)
+      val gen = pre.asInstanceOf[GenerateExec]
+      assert(gen.generator.isInstanceOf[JsonTuple])
+      assert(!gen.generator.isInstanceOf[JsonTupleExplode])
+      assert(gen.generator.find(_.isInstanceOf[GetJsonObject]).isEmpty)
+      val post = new BoltSparkPlanExecApi().genPostProjectForGenerate(gen)
+      assert(post eq pre)
     }
   }
+
+  for (
+    (desc, jsonExpr) <- Seq(
+      "non-attribute expression" -> StringTrim(AttributeReference("json", StringType)()),
+      "literal json" -> Literal("""{"a":"1","b":"2"}""")
+    )
+  ) {
+    test(s"json_tuple with $desc pulls out only jsonObj into pre-project") {
+      val jsonAttr = AttributeReference("json", StringType)()
+      val expr = jsonExpr match {
+        case StringTrim(_, None) => StringTrim(jsonAttr)
+        case other => other
+      }
+      val keyLiterals = Seq(Literal("a"), Literal("b"))
+      val output = keyLiterals.indices.map(i => AttributeReference(s"c$i", StringType)())
+      val input = InputPlan(Seq(jsonAttr))
+      val original = GenerateExec(JsonTuple(expr +: keyLiterals), Nil, false, output, input)
+
+      val pre = PullOutGenerateProjectHelper.pullOutPreProject(original).asInstanceOf[GenerateExec]
+      assert(pre.generator.isInstanceOf[JsonTuple])
+      assert(!pre.generator.isInstanceOf[JsonTupleExplode])
+      assert(pre.generator.find(_.isInstanceOf[GetJsonObject]).isEmpty)
+      assert(pre.generator.children.head.isInstanceOf[AttributeReference])
+      assert(pre.generator.children.tail == keyLiterals)
+      assert(pre.child.isInstanceOf[ProjectExec])
+      val project = pre.child.asInstanceOf[ProjectExec]
+      assert(project.child eq input)
+      assert(project.projectList.last.asInstanceOf[Alias].child == expr)
+      assert(project.projectList.last.toAttribute.exprId ==
+        pre.generator.children.head.asInstanceOf[AttributeReference].exprId)
+
+      val post = new BoltSparkPlanExecApi().genPostProjectForGenerate(pre)
+      assert(post eq pre)
+    }
+  }
+
+  test("validateJsonTuple accepts distinct constant keys and multiple null keys") {
+    val json = AttributeReference("json", StringType)()
+    assert(GenerateExecTransformer.validateJsonTuple(
+      JsonTuple(Seq(json, Literal("a"), Literal("b")))).ok())
+    assert(GenerateExecTransformer.validateJsonTuple(
+      JsonTuple(Seq(
+        json,
+        Literal(null, StringType),
+        Literal("b"),
+        Literal(null, StringType),
+        Literal("a")))).ok())
+  }
+
+  test("validateJsonTuple rejects empty, duplicate, and non-literal keys") {
+    val json = AttributeReference("json", StringType)()
+    val keyCol = AttributeReference("key_col", StringType)()
+    assert(!GenerateExecTransformer.validateJsonTuple(JsonTuple(Seq(json))).ok())
+    assert(!GenerateExecTransformer.validateJsonTuple(
+      JsonTuple(Seq(json, Literal("a"), Literal("a")))).ok())
+    assert(!GenerateExecTransformer.validateJsonTuple(
+      JsonTuple(Seq(json, keyCol))).ok())
+    assert(!GenerateExecTransformer.validateJsonTuple(
+      JsonTuple(Seq(json, Concat(Seq(Literal("k"), keyCol))))).ok())
+  }
+
   test("ordinary explode retains existing native generator output order") {
-    val array = AttributeReference("array", org.apache.spark.sql.types.ArrayType(StringType))()
+    val array = AttributeReference("array", ArrayType(StringType))()
     val original = GenerateExec(
       Explode(array),
       Nil,
       false,
       Seq(AttributeReference("value", StringType)()),
-      InputPlan(array))
+      InputPlan(Seq(array)))
     assert(new BoltSparkPlanExecApi().genPostProjectForGenerate(original) eq original)
   }
 }
