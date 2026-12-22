@@ -136,23 +136,11 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-59688: an identity side and a compatible transform whose reported keys coincide"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side shuffled onto a transform of an expression is not paired as it is (p.b + 1)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side is not shuffled onto a transform of an expression (p.b + 1)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
     // Rewritten to check SortMergeJoinExecTransformer.
     .exclude("SPARK-59187: a shuffled side keeps its own struct field names over shared empty keys")
     // Rewritten to check BroadcastHashJoinExecTransformer.
     .exclude(
       "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (p.b + 1)")
-    .exclude(
-      "SPARK-59887: a side shuffled onto a transform of an expression is not paired as it is (-p.b)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side is not shuffled onto a transform of an expression (-p.b)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
     // Rewritten to check BroadcastHashJoinExecTransformer.
     .exclude(
       "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (-p.b)")
