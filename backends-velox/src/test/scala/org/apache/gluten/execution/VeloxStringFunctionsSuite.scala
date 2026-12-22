@@ -116,11 +116,27 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
             s"SELECT from_unixtime(1609070400 + id, '$pattern') FROM range(2)",
             noFallBack = false)(checkSparkPlan[ProjectExec])
         }
-        // Spark accepts E for formatting but not for parsing.
+        // Except under LEGACY, Spark prints an even run of four or more quotes outside quoted text
+        // with one quote fewer than Velox.
+        for {
+          pattern <- Seq("''''", "yyyy''''''MM")
+          query <- Seq(
+            s"""SELECT date_format(timestamp_micros(1609070400123456 + id), "$pattern")""",
+            s"""SELECT from_unixtime(1609070400 + id, "$pattern")""")
+        } {
+          if (policy == "LEGACY") {
+            runQueryAndCompare(s"$query FROM range(2)")(checkGlutenPlan[ProjectExecTransformer])
+          } else {
+            runQueryAndCompare(s"$query FROM range(2)", noFallBack = false)(
+              checkSparkPlan[ProjectExec])
+          }
+        }
+        // Spark accepts E for formatting but not for parsing. A run of quotes in quoted text holds
+        // escaped quotes for both Spark and Velox.
         runQueryAndCompare(
           """SELECT date_format(timestamp_micros(1609070400123456 + id),
-            |                   "'XQ' EEE yyyy''MM-dd HH:mm:ss.SSS Z"),
-            |       from_unixtime(1609070400 + id, "'XQ' EEE yyyy''MM-dd HH:mm:ss.SSS Z")
+            |                   "'X''''Q' EEE yyyy''MM-dd HH:mm:ss.SSS Z"),
+            |       from_unixtime(1609070400 + id, "'X''''Q' EEE yyyy''MM-dd HH:mm:ss.SSS Z")
             |FROM range(2)""".stripMargin)(checkGlutenPlan[ProjectExecTransformer])
         // Spark raises an error for a pattern that it cannot build a formatter for, which Velox
         // may format.

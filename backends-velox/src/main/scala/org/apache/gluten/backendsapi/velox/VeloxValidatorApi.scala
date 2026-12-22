@@ -33,6 +33,7 @@ import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.catalyst.util.LegacyDateFormats.SIMPLE_DATE_FORMAT
 import org.apache.spark.sql.catalyst.util.TimestampFormatter
 import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
@@ -156,6 +157,15 @@ object VeloxValidatorApi {
           count += 1
         }
         if (c == '\'') {
+          // Outside quoted text, Velox prints '' as a quote, as Spark does under LEGACY. Under the
+          // other policies, Spark reads the first and last quote of an even run of four or more as
+          // the bounds of quoted text, so it prints one quote fewer.
+          if (
+            !quoted && count >= 4 && count % 2 == 0 &&
+            SQLConf.get.legacyTimeParserPolicy.toString != "LEGACY"
+          ) {
+            return false
+          }
           // '' is an escaped quote, so only an odd run opens or closes quoted text.
           if (count % 2 == 1) quoted = !quoted
         } else if (!quoted) {
