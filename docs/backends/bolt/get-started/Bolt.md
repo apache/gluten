@@ -10,6 +10,7 @@ parent: Getting-Started
 Please refer to [Bolt Getting Started](https://github.com/bytedance/bolt/blob/main/README.md#getting-started)
 
 ## Compilation of Bolt as Gluten's Backend
+
 All commands below are run from the root directory of the Gluten source code.
 
 ### Prerequisites
@@ -67,12 +68,12 @@ make jar_spark35
 
 ## Cell shuffle
 
-Cell shuffle is opt-in for local shuffle and Celeborn. All settings below use
-the prefix `spark.gluten.sql.columnar.shuffle.`.
+Cell shuffle is enabled by default for local shuffle and Celeborn. All settings
+below use the prefix `spark.gluten.sql.columnar.shuffle.`.
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `preferCellShuffle` | `false` | Select Cell whenever Bolt would use V1 or V2, including explicitly forced V1/V2. |
+| `preferCellShuffle` | `true` | Select Cell whenever Bolt would use V1 or V2, including explicitly forced V1/V2. |
 | `cell.enableStringDictionary` | `true` | Allow dictionary encoding for string columns. |
 | `cell.stringDictionaryProbeRowCount` | `64` | Minimum first-batch row count for dictionary probing, in `[0, 4294967295]`. A smaller first batch disables dictionary encoding. `0` skips the probe and allows dictionary encoding for eligible columns, including all-null columns. Requires `cell.enableStringDictionary`. |
 | `cell.enableNonTemporalStores` | `true` | Allow non-temporal stores on supported write paths. |

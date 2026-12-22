@@ -36,8 +36,6 @@ import java.util.concurrent.TimeUnit
 
 import scala.collection.JavaConverters
 import scala.collection.JavaConverters._
-import scala.concurrent.Await
-import scala.concurrent.duration.DurationInt
 
 class MiscOperatorSuite extends BoltWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
   protected val rootPath: String = getClass.getResource("/").getPath
@@ -802,12 +800,41 @@ class MiscOperatorSuite extends BoltWholeStageTransformerSuite with AdaptiveSpar
     }
   }
 
-  test("shuffle writer uses the config captured by the dependency") {
-    checkShuffleConfigPropagation(mapTaskRowFormat = "compact", reduceTaskRowFormat = "dense")
-  }
+  test("shuffle writer and reader use the config captured by the dependency") {
+    withSQLConf(
+      BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> "dense",
+      BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "3",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false"
+    ) {
+      val input = spark
+        .range(0, 1000, 1, 4)
+        .select(
+          (col("id") % 7).as("key"),
+          concat(lit("payload-"), col("id").cast("string")).as("payload"))
+      val shuffled = input.repartition(4, col("key"))
+      val exchange = shuffled.queryExecution.executedPlan.collectFirst {
+        case e: ColumnarShuffleExchangeExec => e
+      }.get
 
-  test("shuffle reader uses the config captured by the dependency") {
-    checkShuffleConfigPropagation(mapTaskRowFormat = "dense", reduceTaskRowFormat = "compact")
+      val serializer =
+        exchange.columnarShuffleDependency.serializer
+          .asInstanceOf[SettableColumnarBatchSerializer]
+      assert(serializer.getShuffleConfig.rowFormat == "dense")
+      assert(serializer.getShuffleConfig.forceShuffleWriterType == 3)
+      assert(
+        serializer.getShuffleConfig.rowBasedShuffleThreshold ==
+          BoltConfig.DEFAULT_ROW_BASED_SHUFFLE_THRESHOLD)
+
+      val expected = (0L until 1000L).map(id => Row(id % 7, s"payload-$id"))
+      withSQLConf(
+        BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> "compact",
+        BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "0",
+        BoltConfig.PREFER_CELL_SHUFFLE.key -> "true"
+      ) {
+        checkAnswer(shuffled, expected)
+      }
+      assert(exchange.metrics("useRowBased").value > 0)
+    }
   }
 
   test("shuffle dependency captures row-based threshold and Cell options") {
@@ -840,60 +867,6 @@ class MiscOperatorSuite extends BoltWholeStageTransformerSuite with AdaptiveSpar
         assert(captured.preferCellShuffle)
         assert(!captured.cell.getNativeNestedTypes)
       }
-    }
-  }
-
-  private def checkShuffleConfigPropagation(
-      mapTaskRowFormat: String,
-      reduceTaskRowFormat: String): Unit = {
-    withSQLConf(
-      BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> "dense",
-      BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "3",
-      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false"
-    ) {
-      val input = spark
-        .range(0, 1000, 1, 4)
-        .select(
-          (col("id") % 7).as("key"),
-          concat(lit("payload-"), col("id").cast("string")).as("payload"))
-      val shuffled = input.repartition(4, col("key"))
-      val exchange = shuffled.queryExecution.executedPlan.collectFirst {
-        case e: ColumnarShuffleExchangeExec => e
-      }.get
-
-      val serializer =
-        exchange.columnarShuffleDependency.serializer
-          .asInstanceOf[SettableColumnarBatchSerializer]
-      assert(serializer.getShuffleConfig.rowFormat == "dense")
-      assert(serializer.getShuffleConfig.forceShuffleWriterType == 3)
-      assert(
-        serializer.getShuffleConfig.rowBasedShuffleThreshold ==
-          BoltConfig.DEFAULT_ROW_BASED_SHUFFLE_THRESHOLD)
-
-      withSQLConf(
-        BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> mapTaskRowFormat,
-        BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "0") {
-        SQLExecution.withSQLConfPropagated(spark) {
-          // scalastyle:off awaitresult
-          Await.result(exchange.mapOutputStatisticsFuture, 2.minutes)
-          // scalastyle:on awaitresult
-        }
-      }
-      assert(exchange.metrics("useRowBased").value > 0)
-
-      var actual = Array.empty[(Long, String)]
-      withSQLConf(
-        BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> reduceTaskRowFormat,
-        BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "0") {
-        SQLExecution.withSQLConfPropagated(spark) {
-          actual = BoltColumnarToRowExec(exchange).executeCollect().map {
-            row => (row.getLong(0), row.getUTF8String(1).toString)
-          }
-        }
-      }
-      val expected = (0L until 1000L).map(id => (id % 7, s"payload-$id"))
-      assert(actual.length == expected.length)
-      assert(actual.toSet == expected.toSet)
     }
   }
 

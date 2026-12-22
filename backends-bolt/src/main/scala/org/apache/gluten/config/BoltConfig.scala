@@ -1028,7 +1028,7 @@ object BoltConfig extends ConfigRegistry {
       .doc("Use Cell for forced or adaptive V1/V2 on all partitionings. " +
         "Forced row-based and adaptive row-based hash/range exchanges take precedence.")
       .booleanConf
-      .createWithDefault(false)
+      .createWithDefault(true)
 
   val CELL_ENABLE_STRING_DICTIONARY =
     buildConf("spark.gluten.sql.columnar.shuffle.cell.enableStringDictionary")

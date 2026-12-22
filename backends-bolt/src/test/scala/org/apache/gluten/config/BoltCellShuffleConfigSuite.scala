@@ -28,7 +28,7 @@ class BoltCellShuffleConfigSuite extends AnyFunSuite {
 
     val config = conf.shuffleConfig
     assert(conf.forceShuffleWriterType == 0)
-    assert(!config.preferCellShuffle)
+    assert(config.preferCellShuffle)
     assert(config.cell.getEnableStringDictionary)
     assert(config.cell.getStringDictionaryProbeRowCount == 64L)
     assert(config.cell.getEnableNonTemporalStores)
@@ -43,7 +43,7 @@ class BoltCellShuffleConfigSuite extends AnyFunSuite {
   test("Cell shuffle flags accept overrides") {
     val sqlConf = new SQLConf
     val conf = new BoltConfig(sqlConf)
-    sqlConf.setConfString(BoltConfig.PREFER_CELL_SHUFFLE.key, "true")
+    sqlConf.setConfString(BoltConfig.PREFER_CELL_SHUFFLE.key, "false")
     sqlConf.setConfString(BoltConfig.CELL_ENABLE_STRING_DICTIONARY.key, "false")
     sqlConf.setConfString(BoltConfig.CELL_ENABLE_NON_TEMPORAL_STORES.key, "false")
     sqlConf.setConfString(BoltConfig.CELL_STREAM_COMPRESSION.key, "false")
@@ -51,7 +51,7 @@ class BoltCellShuffleConfigSuite extends AnyFunSuite {
     sqlConf.setConfString(BoltConfig.CELL_ADAPTIVE_COMPRESSION.key, "false")
 
     val config = conf.shuffleConfig
-    assert(config.preferCellShuffle)
+    assert(!config.preferCellShuffle)
     assert(!config.cell.getEnableStringDictionary)
     assert(!config.cell.getEnableNonTemporalStores)
     assert(!config.cell.getStreamCompression)
@@ -64,8 +64,10 @@ class BoltCellShuffleConfigSuite extends AnyFunSuite {
     sqlConf.setConfString(
       "spark.shuffle.manager",
       "org.apache.spark.shuffle.gluten.uniffle.UniffleShuffleManager")
-    sqlConf.setConfString(BoltConfig.PREFER_CELL_SHUFFLE.key, "true")
     val conf = new BoltConfig(sqlConf)
+    assert(!conf.shuffleConfig.preferCellShuffle)
+    assert(!conf.shuffleConfig.newReaderInfoBuilder().getPreferCellShuffle)
+    sqlConf.setConfString(BoltConfig.PREFER_CELL_SHUFFLE.key, "true")
     assert(!conf.shuffleConfig.newReaderInfoBuilder().getPreferCellShuffle)
     sqlConf.setConfString(BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key, "4")
     assert(intercept[IllegalArgumentException](conf.shuffleConfig).getMessage.contains("Uniffle"))
@@ -151,7 +153,7 @@ class BoltCellShuffleConfigSuite extends AnyFunSuite {
     val sqlConf = new SQLConf
     val conf = new BoltConfig(sqlConf)
     val defaults = conf.shuffleConfig
-    sqlConf.setConfString(BoltConfig.PREFER_CELL_SHUFFLE.key, "true")
+    sqlConf.setConfString(BoltConfig.PREFER_CELL_SHUFFLE.key, "false")
     sqlConf.setConfString(BoltConfig.CELL_NATIVE_NESTED_TYPES.key, "false")
 
     Seq(defaults, conf.shuffleConfig).foreach {
