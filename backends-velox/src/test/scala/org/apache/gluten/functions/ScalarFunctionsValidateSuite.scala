@@ -2209,6 +2209,42 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  // Casting the keys to strings tells -0.0 from 0.0, which map equality does not.
+  private def checkMapKeysOfNegativeZero(): Unit = {
+    withTempPath {
+      path =>
+        Seq((-0.0d, 0.0d)).toDF("a", "b").write.parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("map_key_tbl")
+        Seq(
+          "map(a, 1, b, 2)",
+          "map_from_arrays(array(a, b), array(1, 2))",
+          "map_from_entries(array(named_struct('k', a, 'v', 1), named_struct('k', b, 'v', 2)))",
+          "transform_keys(map(1, a, 2, b), (k, v) -> v)"
+        ).foreach {
+          m =>
+            runQueryAndCompare(
+              s"SELECT transform(map_keys($m), k -> CAST(k AS STRING)), map_values($m) " +
+                "FROM map_key_tbl") {
+              checkGlutenPlan[ProjectExecTransformer]
+            }
+        }
+    }
+  }
+
+  test("map keys -0.0 and 0.0") {
+    // Spark 4.0 normalizes -0.0 map keys to 0.0 (SPARK-47563), so LAST_WIN keeps one key. Earlier
+    // versions keep two keys.
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.LAST_WIN.toString) {
+      checkMapKeysOfNegativeZero()
+    }
+  }
+
+  testWithMinSparkVersion("map keys -0.0 and 0.0 with disableMapKeyNormalization", "4.0") {
+    withSQLConf("spark.sql.legacy.disableMapKeyNormalization" -> "true") {
+      checkMapKeysOfNegativeZero()
+    }
+  }
+
   test("str_to_map with MAP_KEY_DEDUP_POLICY set in lower case") {
     withTempPath {
       path =>

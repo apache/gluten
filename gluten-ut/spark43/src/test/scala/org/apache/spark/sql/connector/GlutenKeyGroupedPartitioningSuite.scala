@@ -17,18 +17,19 @@
 package org.apache.spark.sql.connector
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ShuffledHashJoinExecTransformerBase, SortExecTransformer, SortMergeJoinExecTransformer}
+import org.apache.gluten.execution.{BroadcastHashJoinExecTransformerBase, ColumnarUnionExec, ShuffledHashJoinExecTransformerBase, SortExecTransformer, SortMergeJoinExecTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.rdd.SortedMergeCoalescedRDD
 import org.apache.spark.sql.{DataFrame, GlutenSQLTestsBaseTrait, Row}
+import org.apache.spark.sql.catalyst.expressions.TransformExpression
 import org.apache.spark.sql.catalyst.plans.physical.KeyedPartitioning
 import org.apache.spark.sql.connector.catalog.{Column, Identifier, InMemoryTableCatalog}
 import org.apache.spark.sql.connector.distributions.Distributions
 import org.apache.spark.sql.connector.expressions.{FieldReference, NullOrdering, SortDirection, SortOrder, Transform}
 import org.apache.spark.sql.connector.expressions.Expressions.{bucket, days, identity, sort, years}
 import org.apache.spark.sql.execution.{ColumnarShuffleExchangeExec, RDDScanExec, RDDScanTransformer, SortExec, SparkPlan}
-import org.apache.spark.sql.execution.datasources.v2.GroupPartitionsExec
+import org.apache.spark.sql.execution.datasources.v2.{BatchScanExec, GroupPartitionsExec}
 import org.apache.spark.sql.execution.exchange.{ShuffleExchangeExec, ShuffleExchangeLike}
 import org.apache.spark.sql.execution.joins.SortMergeJoinExec
 import org.apache.spark.sql.functions.{col, max}
@@ -2613,6 +2614,296 @@ class GlutenKeyGroupedPartitioningSuite
           assert(
             gp.execute().isInstanceOf[SortedMergeCoalescedRDD[_]],
             "sort-merge join requires ordering: must use SortedMergeCoalescedRDD")
+      }
+    }
+  }
+
+  private val structA = new StructType().add("a", IntegerType)
+  private val structB = new StructType().add("b", IntegerType)
+
+  private def createBucketedIdTable(name: String, numBuckets: Int): Unit = {
+    createTable(
+      name,
+      Array(Column.create("id", LongType), Column.create("data", StringType)),
+      Array(bucket(numBuckets, "id")))
+    sql(
+      s"INSERT INTO testcat.ns.$name VALUES " +
+        (0 until 12).map(i => s"($i, 'v$i')").mkString(", "))
+  }
+
+  // Gluten offloads the union to ColumnarUnionExec, which must report the merged partitioning.
+  private def columnarUnion(plan: SparkPlan): ColumnarUnionExec = {
+    val unions = collect(plan) { case u: ColumnarUnionExec => u }
+    assert(unions.size == 1, plan)
+    unions.head
+  }
+
+  private def keyedPartitioning(union: ColumnarUnionExec): KeyedPartitioning =
+    union.outputPartitioning match {
+      case kp: KeyedPartitioning => kp
+      case other => fail(s"Expected the union to report KeyedPartitioning, got $other")
+    }
+
+  private val unionJoinSql: String =
+    """SELECT /*+ MERGE(u, t3) */ u.id, u.data, t3.data AS t3data
+      |FROM (
+      |  SELECT id, data FROM testcat.ns.t1
+      |  UNION ALL
+      |  SELECT id, data FROM testcat.ns.t2
+      |) u
+      |JOIN testcat.ns.t3 ON u.id = t3.id
+      |""".stripMargin
+
+  private def createUnionJoinTables(
+      partitions: Array[Transform],
+      t1: Seq[Int],
+      t2: Seq[Int],
+      t3: Seq[Int]): Unit = {
+    val cols = Array(Column.create("id", LongType), Column.create("data", StringType))
+    Seq("t1" -> ("a", t1), "t2" -> ("b", t2), "t3" -> ("c", t3)).foreach {
+      case (table, (prefix, ids)) =>
+        createTable(table, cols, partitions)
+        sql(
+          s"INSERT INTO testcat.ns.$table VALUES " +
+            ids.map(i => s"($i, '$prefix$i')").mkString(", "))
+    }
+  }
+
+  testGluten("SPARK-59121: a union does not merge an already reduced partitioning") {
+    Seq(12, 8).foreach(n => createBucketedIdTable(s"bucket$n", n))
+    // The join side's keys are reduced to `id % 4`, so merging the union's children into one
+    // `bucket(12, id)` partitioning would group unrelated keys in the aggregate above.
+    withSQLConf(
+      SQLConf.V2_BUCKETING_PUSH_PART_VALUES_ENABLED.key -> "true",
+      SQLConf.V2_BUCKETING_ALLOW_COMPATIBLE_TRANSFORMS.key -> "true") {
+      val df = sql(
+        "SELECT id, count(*) AS c FROM (" +
+          "SELECT b12.id FROM testcat.ns.bucket12 b12 " +
+          "JOIN testcat.ns.bucket8 b8 ON b12.id = b8.id " +
+          "UNION ALL SELECT id FROM testcat.ns.bucket12) GROUP BY id")
+      checkAnswer(df, (0 until 12).map(i => Row(i.toLong, 2L)))
+      val union = columnarUnion(df.queryExecution.executedPlan)
+      assert(
+        !union.outputPartitioning.isInstanceOf[KeyedPartitioning],
+        "the union must not claim a key-grouped partitioning it cannot describe")
+    }
+  }
+
+  testGluten(
+    "SPARK-59187: a union of a key that repeats across children under two namings joins right") {
+    withTable("t1", "t2", "s4") {
+      createTable("t1", Array(Column.create("k1", structA)), Array(identity("k1")))
+      sql("INSERT INTO testcat.ns.t1 VALUES (named_struct('a', 1)), (named_struct('a', 2))")
+      createTable("t2", Array(Column.create("k2", structB)), Array(identity("k2")))
+      sql("INSERT INTO testcat.ns.t2 VALUES (named_struct('b', 1))")
+      createTable(
+        "s4",
+        Array(Column.create("k4", structB), Column.create("w", StringType)),
+        Array.empty)
+      sql(
+        "INSERT INTO testcat.ns.s4 VALUES " +
+          "(named_struct('b', 1), 'x'), (named_struct('b', 2), 'y')")
+
+      withSQLConf(
+        SQLConf.V2_BUCKETING_SHUFFLE_ENABLED.key -> "true",
+        SQLConf.UNION_OUTPUT_PARTITIONING.key -> "true") {
+        val unionSql =
+          """SELECT k1 AS k FROM testcat.ns.t1
+            |UNION ALL
+            |SELECT k2 AS k FROM testcat.ns.t2
+            |""".stripMargin
+        val df = sql(s"SELECT u.k, s.w FROM ($unionSql) u JOIN testcat.ns.s4 s ON u.k = s.k4")
+        checkAnswer(df, Seq(Row(Row(1), "x"), Row(Row(1), "x"), Row(Row(2), "y")))
+
+        // The key `t1` and `t2` share is in the merged list twice, however each named it.
+        val kp = keyedPartitioning(columnarUnion(sql(unionSql).queryExecution.executedPlan))
+        assert(kp.numPartitions === 3, "two children's keys, concatenated")
+        assert(!kp.isGrouped)
+      }
+    }
+  }
+
+  testGluten(
+    "SPARK-57881: storage-partitioned join over union: compatible expressions, " +
+      "disjoint child partition keys") {
+    withTable("t1", "t2", "t3") {
+      createUnionJoinTables(Array(identity("id")), Seq(1, 2), Seq(3, 4), Seq(1, 2, 3, 4))
+      withSQLConf(SQLConf.UNION_OUTPUT_PARTITIONING.key -> "true") {
+        val df = sql(unionJoinSql)
+        val plan = df.queryExecution.executedPlan
+        val kp = keyedPartitioning(columnarUnion(plan))
+        assert(kp.numPartitions == 4, "one key per physical partition of the concatenation")
+        assert(kp.isGrouped, "disjoint child keys merge without duplicates")
+        assert(collectShuffles(plan).isEmpty, "no shuffle: merged grouped keys match t3")
+        assert(
+          collectGroupPartitions(plan).isEmpty,
+          "no GroupPartitionsExec: merged keys are already grouped and aligned")
+        checkAnswer(
+          df,
+          Seq(
+            Row(1, "a1", "c1"),
+            Row(2, "a2", "c2"),
+            Row(3, "b3", "c3"),
+            Row(4, "b4", "c4")))
+      }
+    }
+  }
+
+  testGluten(
+    "SPARK-57881: storage-partitioned join over union: compatible expressions, " +
+      "union keys are a strict subset of the other leg") {
+    withTable("t1", "t2", "t3") {
+      createUnionJoinTables(Array(identity("id")), Seq(1, 2), Seq(2, 3), Seq(1, 2, 3, 4, 5))
+      Seq(true, false).foreach {
+        pushPartValues =>
+          withSQLConf(
+            SQLConf.UNION_OUTPUT_PARTITIONING.key -> "true",
+            SQLConf.V2_BUCKETING_PUSH_PART_VALUES_ENABLED.key -> pushPartValues.toString) {
+            val df = sql(unionJoinSql)
+            val plan = df.queryExecution.executedPlan
+            // Key 2 is in both children, so the merged keys are not grouped.
+            assert(!keyedPartitioning(columnarUnion(plan)).isGrouped)
+            val shuffles = collectShuffles(plan)
+            val groupPartitions = collectGroupPartitions(plan)
+            if (pushPartValues) {
+              assert(shuffles.isEmpty, "no shuffle: superset of keys pushed to both legs")
+              assert(
+                groupPartitions.nonEmpty &&
+                  groupPartitions.forall(_.outputPartitioning.numPartitions === 5),
+                "both legs aligned to the 5-key superset")
+            } else {
+              assert(shuffles.length == 2, "both legs shuffled when the keys mismatch")
+              assert(groupPartitions.isEmpty)
+            }
+            checkAnswer(
+              df,
+              Seq(
+                Row(1, "a1", "c1"),
+                Row(2, "a2", "c2"),
+                Row(2, "b2", "c2"),
+                Row(3, "b3", "c3")))
+          }
+      }
+    }
+  }
+
+  testGluten("SPARK-57881: storage-partitioned join over union: bucket transform partitioning") {
+    withTable("t1", "t2", "t3") {
+      createUnionJoinTables(Array(bucket(4, "id")), Seq(1, 2), Seq(2, 3), Seq(1, 2, 3))
+      withSQLConf(SQLConf.UNION_OUTPUT_PARTITIONING.key -> "true") {
+        val df = sql(unionJoinSql)
+        val plan = df.queryExecution.executedPlan
+        val kp = keyedPartitioning(columnarUnion(plan))
+        assert(
+          kp.expressions.length == 1 && kp.expressions.head.isInstanceOf[TransformExpression],
+          "merged KeyedPartitioning carries the bucket transform expression")
+        assert(collectShuffles(plan).isEmpty, "no shuffle: SPJ over the bucket transform")
+        checkAnswer(
+          df,
+          Seq(
+            Row(1, "a1", "c1"),
+            Row(2, "a2", "c2"),
+            Row(2, "b2", "c2"),
+            Row(3, "b3", "c3")))
+      }
+    }
+  }
+
+  testGluten(
+    "SPARK-57881: storage-partitioned join over union: a union leg is entirely " +
+      "runtime-pruned") {
+    withSQLConf(
+      SQLConf.AUTO_BROADCASTJOIN_THRESHOLD.key -> "-1",
+      SQLConf.UNION_OUTPUT_PARTITIONING.key -> "true",
+      SQLConf.DYNAMIC_PARTITION_PRUNING_ENABLED.key -> "true",
+      SQLConf.DYNAMIC_PARTITION_PRUNING_REUSE_BROADCAST_ONLY.key -> "false",
+      SQLConf.DYNAMIC_PARTITION_PRUNING_FALLBACK_FILTER_RATIO.key -> "10"
+    ) {
+      withTable("t1", "t2", "t3") {
+        createUnionJoinTables(Array(identity("id")), Seq(1, 2), Seq(3, 4), Seq(1, 2, 3, 4))
+        val df = sql(unionJoinSql + "WHERE t3.data IN ('c3', 'c4')")
+        val plan = df.queryExecution.executedPlan
+        val union = columnarUnion(plan)
+        // The merged keys come from both legs' unfiltered partitions, whatever is pruned later.
+        assert(keyedPartitioning(union).numPartitions == 4)
+        assert(collectShuffles(plan).isEmpty, "no shuffle: merged grouped keys match t3")
+        checkAnswer(df, Seq(Row(3, "b3", "c3"), Row(4, "b4", "c4")))
+        val unionScans = collect(union) { case s: BatchScanExec => s }
+        assert(
+          unionScans.exists(_.filteredPartitions.forall(_.isEmpty)),
+          "one union leg must be entirely pruned to None while its keys remain in the union")
+      }
+    }
+  }
+
+  // Each key is a function of `b` other than `b` itself. A check on the leaves of the key would
+  // reject `b + 1` for its literal, but not `-b`, so both are tested.
+  Seq("p.b + 1" -> ((b: Long) => b + 1), "-p.b" -> ((b: Long) => -b)).foreach {
+    case (key, keyOf) =>
+      testGluten(
+        "SPARK-59887: a broadcast join's layout over a join key is not paired as it is " +
+          s"($key)") {
+        createTable("plain", Array(Column.create("b", LongType)), Array.empty)
+        sql("INSERT INTO testcat.ns.plain VALUES " + (0 until 8).map(b => s"($b)").mkString(", "))
+        createTable("keys", Array(Column.create("id", LongType)), Array(bucket(4, "id")))
+        sql(
+          "INSERT INTO testcat.ns.keys VALUES " +
+            (0 until 8).map(b => s"(${keyOf(b)})").mkString(", "))
+        createTable(
+          "bucket4",
+          Array(Column.create("id", LongType), Column.create("data", StringType)),
+          Array(bucket(4, "id")))
+        sql(
+          "INSERT INTO testcat.ns.bucket4 VALUES " +
+            (0 until 8).map(i => s"($i, 'v$i')").mkString(", "))
+
+        // The native broadcast join reports the streamed side's layout over the build side's join
+        // key too. The second join clusters `plain` on `b`, so pairing that layout with
+        // `bucket(4, id)` as it stands puts a row with `b = id` on a different partition on each
+        // side.
+        val df = sql(s"""SELECT /*+ BROADCAST(p) */ k.id, p.b, t.id FROM testcat.ns.keys k
+                        |JOIN testcat.ns.plain p ON k.id = $key
+                        |JOIN testcat.ns.bucket4 t ON p.b = t.id""".stripMargin)
+        checkAnswer(df, (0 until 8).map(b => Row(keyOf(b), b.toLong, b.toLong)))
+        assert(
+          collect(df.queryExecution.executedPlan) {
+            case j: BroadcastHashJoinExecTransformerBase => j
+          }.nonEmpty,
+          "the first join is a native broadcast join")
+      }
+  }
+
+  testGluten(
+    "SPARK-59187: a shuffled side keeps its own struct field names over shared empty keys") {
+    withTable("a1", "b1", "c1") {
+      createTable("a1", Array(Column.create("id", structA)), Array(identity("id")))
+      sql("INSERT INTO testcat.ns.a1 VALUES (named_struct('a', 1))")
+      createTable("b1", Array(Column.create("id", structA)), Array(identity("id")))
+      sql("INSERT INTO testcat.ns.b1 VALUES (named_struct('a', 2))")
+      createTable("c1", Array(Column.create("k", structB)), Array.empty)
+      sql("INSERT INTO testcat.ns.c1 VALUES (named_struct('b', 1))")
+
+      withSQLConf(
+        SQLConf.V2_BUCKETING_PUSH_PART_VALUES_ENABLED.key -> "true",
+        SQLConf.V2_BUCKETING_PARTITION_FILTER_ENABLED.key -> "true",
+        SQLConf.V2_BUCKETING_SHUFFLE_ENABLED.key -> "true"
+      ) {
+        // The GROUP BY is what asks the join for its `outputPartitioning`.
+        val joined = "SELECT a1.id AS id FROM testcat.ns.a1 JOIN testcat.ns.b1 ON a1.id = b1.id"
+        val df = sql(s"""SELECT id, count(*) FROM (
+                        |  SELECT j.id, c1.k FROM ($joined) j JOIN testcat.ns.c1 ON j.id = c1.k
+                        |) GROUP BY id
+                        |""".stripMargin)
+        val plan = df.queryExecution.executedPlan
+        val members =
+          keyedPartitioningsOf(collect(plan) { case j: SortMergeJoinExecTransformer => j })
+        assert(
+          members.map(_.expressions).distinct.size > 1,
+          "test setup: a join reports the two sides' expressions over one layout")
+        assert(
+          members.map(_.keyDataTypes).distinct.size === 1,
+          "and they answer for one key space, whatever each side calls its struct field")
+        checkAnswer(df, Nil)
       }
     }
   }
