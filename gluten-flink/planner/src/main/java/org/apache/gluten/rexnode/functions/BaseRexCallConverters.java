@@ -24,7 +24,6 @@ import org.apache.gluten.rexnode.ValidationResult;
 import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.CastTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
-import io.github.zhztheplayer.velox4j.type.BigIntType;
 import io.github.zhztheplayer.velox4j.type.DecimalType;
 import io.github.zhztheplayer.velox4j.type.Type;
 
@@ -71,14 +70,7 @@ class DefaultRexCallConverter extends BaseRexCallConverter {
 
   @Override
   public TypedExpr toTypedExpr(RexCall callNode, RexConversionContext context) {
-    List<TypedExpr> params = getParams(callNode, context);
-    Type resultType = getResultType(callNode);
-
-    if ("unix_timestamp".equals(functionName)) {
-      // TODO: this is a trick here for q12, refine it.
-      resultType = new BigIntType();
-    }
-    return new CallTypedExpr(resultType, params, functionName);
+    return new CallTypedExpr(getResultType(callNode), getParams(callNode, context), functionName);
   }
 }
 

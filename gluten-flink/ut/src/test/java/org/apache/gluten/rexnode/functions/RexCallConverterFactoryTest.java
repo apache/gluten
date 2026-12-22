@@ -403,6 +403,41 @@ public class RexCallConverterFactoryTest {
     assertThat(printedType.getPrecision()).isEqualTo(6);
   }
 
+  /** PROCTIME() is the current instant typed TIMESTAMP_LTZ(3), like Flink declares it. */
+  @Test
+  public void testProctimeKeepsTheLocalZonedTimestampType() {
+    RexCall call = (RexCall) rexBuilder.makeCall(FlinkSqlOperatorTable.PROCTIME);
+    TypedExpr expr = RexCallConverterFactory.getConverter(call, context).toTypedExpr(call, context);
+    assertThat(functionName(expr)).isEqualTo("now");
+    assertThat(expr.getInputs()).isEmpty();
+    TimestampType type = (TimestampType) expr.getReturnType();
+    assertThat(type.getPrecision()).isEqualTo(3);
+    assertThat(type.isLocalZoned()).isTrue();
+
+    // The planner wraps PROCTIME() in PROCTIME_MATERIALIZE.
+    RexCall materialized =
+        (RexCall) rexBuilder.makeCall(FlinkSqlOperatorTable.PROCTIME_MATERIALIZE, call);
+    TypedExpr materializedExpr =
+        RexCallConverterFactory.getConverter(materialized, context)
+            .toTypedExpr(materialized, context);
+    assertThat(functionName(materializedExpr)).isEqualTo("now");
+    assertThat(materializedExpr.getInputs()).isEmpty();
+    assertThat(((TimestampType) materializedExpr.getReturnType()).isLocalZoned()).isTrue();
+
+    // A proctime attribute is materialized to its own value.
+    RexNode attribute =
+        rexBuilder.makeInputRef(
+            typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3), 0);
+    RexCall materializedAttribute =
+        (RexCall) rexBuilder.makeCall(FlinkSqlOperatorTable.PROCTIME_MATERIALIZE, attribute);
+    RexConversionContext namedContext = new RexConversionContext(List.of("f0"));
+    TypedExpr attributeExpr =
+        RexCallConverterFactory.getConverter(materializedAttribute, namedContext)
+            .toTypedExpr(materializedAttribute, namedContext);
+    assertThat(attributeExpr).isInstanceOf(FieldAccessTypedExpr.class);
+    assertThat(((TimestampType) attributeExpr.getReturnType()).getPrecision()).isEqualTo(3);
+  }
+
   @Test
   public void testTimestampComparisonAlignsPrecisions() {
     RexNode ts = ts(false, 6);
