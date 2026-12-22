@@ -48,7 +48,7 @@ class VeloxLiteralSuite extends VeloxWholeStageTransformerSuite {
   }
 
   def validateFallbackResult(sql: String): Unit = {
-    runQueryAndCompare(sql) {
+    runQueryAndCompare(sql, noFallBack = false) {
       df =>
         val plan = df.queryExecution.executedPlan
         assert(plan.find(_.isInstanceOf[ProjectExecTransformer]).isEmpty, sql)
@@ -132,6 +132,27 @@ class VeloxLiteralSuite extends VeloxWholeStageTransformerSuite {
     validateOffloadResult("SELECT array(null, array(null, 1, 2))")
     validateOffloadResult("SELECT array(null, array(1, 2, null), null)")
     validateOffloadResult("SELECT array(null, array(null, array(1, 2), null, array(1)))")
+  }
+
+  test("Arrays with null map literals") {
+    validateOffloadResult("SELECT array(map(1, 2), CAST(NULL AS MAP<INT, INT>))")
+    validateOffloadResult("SELECT array(CAST(NULL AS MAP<INT, INT>), map(1, 2))")
+  }
+
+  test("Struct literals with typed empty collections") {
+    validateOffloadResult(
+      "SELECT struct(CAST(array() AS ARRAY<INT>), CAST(map() AS MAP<INT, INT>))")
+  }
+
+  test("Arrays with empty struct literals fall back") {
+    // VeloxValidatorApi.validateNested rejects the empty struct in the output schema.
+    validateFallbackResult("SELECT array(struct())")
+  }
+
+  test("Empty struct literals offload inside a scalar projection") {
+    // A row-dependent slice length prevents Spark from folding away the projection.
+    validateOffloadResult(
+      "SELECT size(slice(array(struct(), struct()), 1, CAST(id AS INT) + 2)) FROM range(1)")
   }
 
   test("Scalar Type Literal") {

@@ -524,6 +524,8 @@ object GlutenConfig extends ConfigRegistry {
     "spark.sql.legacy.parquet.returnNullStructIfAllFieldsMissing"
   val SPARK_LEGACY_PARQUET_RETURN_NULL_STRUCT_IF_ALL_FIELDS_MISSING_DEFAULT: Boolean =
     !SparkVersionUtil.gteSpark41
+  // Added in Spark 4.0 with default false (SPARK-47563). Earlier versions never normalize map keys.
+  val SPARK_LEGACY_DISABLE_MAP_KEY_NORMALIZATION = "spark.sql.legacy.disableMapKeyNormalization"
 
   def get: GlutenConfig = {
     new GlutenConfig(GlutenCoreConfig.activeSQLConf)
@@ -654,6 +656,17 @@ object GlutenConfig extends ConfigRegistry {
       SQLConf.MAP_KEY_DEDUP_POLICY.key,
       SQLConf.MAP_KEY_DEDUP_POLICY.valueConverter(rawMapKeyDedupPolicy).toString)
 
+    // Spark 3.x has no such conf and keeps -0.0 and 0.0 or NaNs as distinct map keys, so ignore a
+    // value set in the session there.
+    nativeConfMap.put(
+      SPARK_LEGACY_DISABLE_MAP_KEY_NORMALIZATION,
+      if (SparkVersionUtil.gteSpark40) {
+        conf.getOrElse(SPARK_LEGACY_DISABLE_MAP_KEY_NORMALIZATION, "false")
+      } else {
+        "true"
+      }
+    )
+
     // Spark lowercases the codec name before using it, so give native code the same value.
     conf
       .get(SPARK_IO_COMPRESSION_CODEC)
@@ -750,6 +763,11 @@ object GlutenConfig extends ConfigRegistry {
     nativeConfMap ++= conf.filter {
       case (k, _) => keys.contains(k) || settings.extraNativeBackendConfKeys().contains(k)
     }
+
+    // Native code parses the block size as a plain byte count, so convert values like "16MB".
+    val reservationBlockSizeKey = GlutenCoreConfig.COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE.key
+    GlutenConfigUtil.mapByteConfValue(conf.toMap, reservationBlockSizeKey, ByteUnit.BYTE)(
+      v => nativeConfMap.put(reservationBlockSizeKey, v.toString))
 
     val confPrefix = prefixOf(backendName)
     val s3Prefix = HADOOP_PREFIX + S3A_PREFIX
@@ -1615,7 +1633,7 @@ object GlutenConfig extends ConfigRegistry {
       .createWithDefault(true)
 
   val ENABLE_COLUMNAR_PARTIAL_PROJECT =
-    buildConf("spark.gluten.sql.columnar.partial.project")
+    buildConf("spark.gluten.sql.columnar.partialProject")
       .doc(
         "Break up one project node into 2 phases when some of the expressions are non " +
           "offload-able. Phase one is a regular offloaded project transformer that " +
@@ -1627,7 +1645,7 @@ object GlutenConfig extends ConfigRegistry {
       .createWithDefault(true)
 
   val ENABLE_COLUMNAR_PARTIAL_GENERATE =
-    buildConf("spark.gluten.sql.columnar.partial.generate")
+    buildConf("spark.gluten.sql.columnar.partialGenerate")
       .doc("Evaluates the non-offload-able HiveUDTF using vanilla Spark generator")
       .booleanConf
       .createWithDefault(true)

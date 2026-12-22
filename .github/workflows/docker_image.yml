@@ -31,6 +31,7 @@ on:
 
 env:
   DOCKERHUB_REPO: apache/gluten
+  ARM_BUILD_TARGET: generic
 
 jobs:
   build-ubuntu22-runtime:

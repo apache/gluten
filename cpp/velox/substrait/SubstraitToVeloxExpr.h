@@ -69,6 +69,9 @@ class SubstraitVeloxExprConverter {
   /// Used to convert Substrait Literal into Velox Expression.
   std::shared_ptr<const core::ConstantTypedExpr> toVeloxExpr(const ::substrait::Expression::Literal& substraitLit);
 
+  /// Returns the type of a scalar literal or typed null, or nullptr if unsupported.
+  static TypePtr getScalarType(const ::substrait::Expression::Literal& literal);
+
   /// Convert Substrait Expression into Velox Expression.
   core::TypedExprPtr toVeloxExpr(const ::substrait::Expression& substraitExpr, const RowTypePtr& inputType);
 
