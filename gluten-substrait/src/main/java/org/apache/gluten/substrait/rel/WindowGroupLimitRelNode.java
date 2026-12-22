@@ -35,29 +35,23 @@ public class WindowGroupLimitRelNode implements RelNode, Serializable {
   private final List<SortField> sorts = new ArrayList<>();
   private final AdvancedExtensionNode extensionNode;
   private final Integer limit;
-
-  public WindowGroupLimitRelNode(
-      RelNode input,
-      List<ExpressionNode> partitionExpressions,
-      List<SortField> sorts,
-      Integer limit) {
-    this.input = input;
-    this.partitionExpressions.addAll(partitionExpressions);
-    this.sorts.addAll(sorts);
-    this.limit = limit;
-    this.extensionNode = null;
-  }
+  private final boolean partial;
+  private final boolean generateRank;
 
   public WindowGroupLimitRelNode(
       RelNode input,
       List<ExpressionNode> partitionExpressions,
       List<SortField> sorts,
       Integer limit,
+      boolean partial,
+      boolean generateRank,
       AdvancedExtensionNode extensionNode) {
     this.input = input;
     this.partitionExpressions.addAll(partitionExpressions);
     this.sorts.addAll(sorts);
     this.limit = limit;
+    this.partial = partial;
+    this.generateRank = generateRank;
     this.extensionNode = extensionNode;
   }
 
@@ -81,6 +75,8 @@ public class WindowGroupLimitRelNode implements RelNode, Serializable {
     }
 
     windowBuilder.setLimit(limit);
+    windowBuilder.setPartial(partial);
+    windowBuilder.setGenerateRank(generateRank);
 
     if (extensionNode != null) {
       windowBuilder.setAdvancedExtension(extensionNode.toProtobuf());
