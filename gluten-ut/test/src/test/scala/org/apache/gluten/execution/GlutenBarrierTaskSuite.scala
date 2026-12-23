@@ -14,9 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.spark.task
+package org.apache.gluten.execution
 
-import org.apache.gluten.execution.WholeStageTransformerSuite
+import org.apache.spark.task.TaskResources
 
 /**
  * A barrier stage, as XGBoost and LightGBM use, runs each task under a `BarrierTaskContext`. Its
