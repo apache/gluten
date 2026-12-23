@@ -18,6 +18,7 @@ package org.apache.gluten.vectorized;
 
 import org.apache.gluten.exception.GlutenException;
 
+import com.google.common.annotations.VisibleForTesting;
 import io.netty.util.internal.PlatformDependent;
 import org.apache.spark.network.util.LimitedInputStream;
 
@@ -52,11 +53,19 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
   private final InputStream in;
   private final FileChannel channel;
 
+  private final int maxChunkSize;
+
   private long bytesRead = 0L;
   private long left;
 
   public LowCopyFileSegmentJniByteInputStream(InputStream in) {
+    this(in, Integer.MAX_VALUE);
+  }
+
+  @VisibleForTesting
+  LowCopyFileSegmentJniByteInputStream(InputStream in, int maxChunkSize) {
     this.in = in; // to prevent underlying netty buffer from being collected by GC
+    this.maxChunkSize = maxChunkSize;
     final InputStream unwrapped = JniByteInputStreams.unwrapSparkInputStream(in);
     final LimitedInputStream lin = (LimitedInputStream) unwrapped;
     try {
@@ -93,22 +102,27 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
   @Override
   public long read(long destAddress, long maxSize) {
     long bytesToRead = Math.min(left, maxSize);
-    int bytesToRead32 = Math.toIntExact(bytesToRead);
-    if (bytesToRead32 == 0) {
-      return 0;
-    }
-    ByteBuffer direct = PlatformDependent.directBuffer(destAddress, bytesToRead32);
+    long totalRead = 0L;
     try {
-      int bytes = channel.read(direct);
-      if (bytes == -1) {
-        return 0;
+      // A ByteBuffer cannot address more than 2 GiB, so larger reads are done in chunks.
+      while (totalRead < bytesToRead) {
+        int chunk = (int) Math.min(bytesToRead - totalRead, maxChunkSize);
+        ByteBuffer direct = PlatformDependent.directBuffer(destAddress + totalRead, chunk);
+        int bytes = channel.read(direct);
+        if (bytes == -1) {
+          break;
+        }
+        totalRead += bytes;
+        if (bytes < chunk) {
+          break;
+        }
       }
-      bytesRead += bytes;
-      left -= bytes;
-      return bytes;
     } catch (IOException e) {
       throw new GlutenException(e);
     }
+    bytesRead += totalRead;
+    left -= totalRead;
+    return totalRead;
   }
 
   @Override
