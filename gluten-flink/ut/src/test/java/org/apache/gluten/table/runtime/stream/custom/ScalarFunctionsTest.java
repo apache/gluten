@@ -507,27 +507,49 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
 
     // The session wall clock "1970-01-01 08:00:00" parsed into a Timestamp_LTZ column,
     // read back as the instant: 1970-01-01T00:00:00Z renders as 08:00:00 again in Shanghai.
+    // The second row is a wall clock that exists in Shanghai but sits in the Los Angeles
+    // DST gap (02:00-03:00 skipped on 2024-03-10): under Los Angeles it must land after
+    // the transition like Flink's atZone() — 03:30 PDT — rather than fail.
     rows =
         Arrays.asList(
-            Row.of(1, "1970-01-01 08:00:00"),
-            Row.of(2, "1970-01-01 00:00:00Z"), // explicit offset is kept
-            Row.of(3, null));
+            Row.of(1, "1970-01-01 08:00:00"), Row.of(2, "2024-03-10 02:30:00"), Row.of(3, null));
     createSimpleBoundedValuesTable("tblStrToLtz", "a int, s VARCHAR NULL", rows);
     String strToLtz = "select CAST(CAST(s AS TIMESTAMP_LTZ(3)) AS VARCHAR) from tblStrToLtz";
 
     tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
     runAndCheck(
         strToLtz,
-        Arrays.asList(
-            "+I[1970-01-01 08:00:00.000]",
-            "+I[1970-01-01 08:00:00.000]", // 00:00:00Z is 08:00:00 in Shanghai
-            "+I[null]"));
+        Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[2024-03-10 02:30:00.000]", "+I[null]"));
     tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
-    // The same strings denote other instants under this zone and render back in it:
-    // "08:00:00" is 16:00Z; "00:00:00Z" keeps its explicit offset.
+    // The same wall clocks denote other instants under this zone and render back in it;
+    // the gap row resolves forward to 03:30 PDT.
     runAndCheck(
         strToLtz,
-        Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[1969-12-31 16:00:00.000]", "+I[null]"));
+        Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[2024-03-10 03:30:00.000]", "+I[null]"));
+
+    // Flink's CAST grammar rejects a zone/offset suffix on this route (to_timestamp is the
+    // variant that accepts one): both "…Z" and "…+08:00" fail the row.
+    createSimpleBoundedValuesTable(
+        "tblStrToLtzZ", "a int, s VARCHAR", Arrays.asList(Row.of(1, "1970-01-01 00:00:00Z")));
+    assertThatThrownBy(
+            () ->
+                tEnv()
+                    .executeSql("select CAST(s AS TIMESTAMP_LTZ(3)) from tblStrToLtzZ")
+                    .collect()
+                    .next())
+        .hasStackTraceContaining("Cannot parse");
+    createSimpleBoundedValuesTable("tblStrToLtzOff", "a int", Arrays.asList(Row.of(1)));
+    createSimpleBoundedValuesTable(
+        "tblStrToLtzOff2",
+        "a int, s VARCHAR",
+        Arrays.asList(Row.of(1, "1970-01-01 08:00:00+08:00")));
+    assertThatThrownBy(
+            () ->
+                tEnv()
+                    .executeSql("select CAST(s AS TIMESTAMP_LTZ(3)) from tblStrToLtzOff2")
+                    .collect()
+                    .next())
+        .hasStackTraceContaining("Cannot parse");
 
     // Not asserted here: CAST(TIMESTAMP(3) AS VARCHAR) on a no-timezone column is still rendered in
     // the session zone on the Java side instead of the wall clock — that needs the LTZ type kept
