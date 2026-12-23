@@ -74,7 +74,7 @@ object ParquetMetadataUtils extends Logging {
     var needsDatetime = false
     var needsInt96 = false
 
-    def visit(dt: DataType, pt: ParquetType): Unit = {
+    def visit(dt: DataType, pt: ParquetType, currentUseColumnNames: Boolean): Unit = {
       if (needsDatetime && needsInt96) {
         return
       }
@@ -105,12 +105,12 @@ object ParquetMetadataUtils extends Logging {
           val group = pt.asGroupType()
           // Delta name column mapping always reads by physical column name regardless of
           // parquetUseColumnNames (see DeltaScanTransformer.getSplitInfosFromPartitions).
-          val effectiveUseColumnNames =
-            useColumnNames || fields.exists(_.metadata.contains("delta.columnMapping.physicalName"))
+          val effectiveUseColumnNames = currentUseColumnNames ||
+            fields.exists(_.metadata.contains("delta.columnMapping.physicalName"))
           if (!effectiveUseColumnNames) {
             var i = 0
             while (i < fields.length && i < group.getFieldCount) {
-              visit(fields(i).dataType, group.getType(i))
+              visit(fields(i).dataType, group.getType(i), effectiveUseColumnNames)
               i += 1
             }
           } else {
@@ -131,16 +131,20 @@ object ParquetMetadataUtils extends Logging {
               field =>
                 if (useFieldId && ParquetUtils.hasFieldId(field)) {
                   byId.get(ParquetUtils.getFieldId(field)) match {
-                    case Some(pf) => visit(field.dataType, pf)
+                    case Some(pf) => visit(field.dataType, pf, effectiveUseColumnNames)
                     case None if byId.isEmpty =>
                       val key =
                         if (caseSensitive) field.name else field.name.toLowerCase(Locale.ROOT)
-                      byName.get(key).foreach(_.foreach(visit(field.dataType, _)))
+                      byName
+                        .get(key)
+                        .foreach(_.foreach(visit(field.dataType, _, effectiveUseColumnNames)))
                     case None =>
                   }
                 } else {
                   val key = if (caseSensitive) field.name else field.name.toLowerCase(Locale.ROOT)
-                  byName.get(key).foreach(_.foreach(visit(field.dataType, _)))
+                  byName
+                    .get(key)
+                    .foreach(_.foreach(visit(field.dataType, _, effectiveUseColumnNames)))
                 }
             }
           }
@@ -150,27 +154,27 @@ object ParquetMetadataUtils extends Logging {
             !pt.getLogicalTypeAnnotation.isInstanceOf[ListLogicalTypeAnnotation]
           ) {
             // Bare repeated primitive or group field without a LIST wrapper.
-            visit(elementType, pt)
+            visit(elementType, pt, currentUseColumnNames)
           } else if (!pt.isPrimitive) {
             val group = pt.asGroupType()
             if (group.getFieldCount == 1) {
               val repeated = group.getType(0)
               if (repeated.isPrimitive) {
-                visit(elementType, repeated)
+                visit(elementType, repeated, currentUseColumnNames)
               } else {
                 val repeatedGroup = repeated.asGroupType()
                 if (repeatedGroup.getFieldCount > 1) {
                   // Legacy 2-level LIST of structs.
-                  visit(elementType, repeatedGroup)
+                  visit(elementType, repeatedGroup, currentUseColumnNames)
                 } else if (repeatedGroup.getFieldCount == 1) {
                   val inner = repeatedGroup.getType(0)
                   unwrapUdt(elementType) match {
                     case _: StructType
                         if inner.isPrimitive ||
                           isLegacyListElement(repeatedGroup.getName, group.getName) =>
-                      visit(elementType, repeatedGroup)
+                      visit(elementType, repeatedGroup, currentUseColumnNames)
                     case _ =>
-                      visit(elementType, inner)
+                      visit(elementType, inner, currentUseColumnNames)
                   }
                 }
               }
@@ -181,17 +185,17 @@ object ParquetMetadataUtils extends Logging {
           if (group.getFieldCount == 1 && !group.getType(0).isPrimitive) {
             val kvGroup = group.getType(0).asGroupType()
             if (kvGroup.getFieldCount >= 1) {
-              visit(keyType, kvGroup.getType(0))
+              visit(keyType, kvGroup.getType(0), currentUseColumnNames)
             }
             if (kvGroup.getFieldCount >= 2) {
-              visit(valueType, kvGroup.getType(1))
+              visit(valueType, kvGroup.getType(1), currentUseColumnNames)
             }
           }
         case _ =>
       }
     }
 
-    visit(dataSchema, fileSchema)
+    visit(dataSchema, fileSchema, useColumnNames)
     (needsDatetime, needsInt96)
   }
 

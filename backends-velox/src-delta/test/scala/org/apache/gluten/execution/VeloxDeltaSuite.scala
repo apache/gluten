@@ -169,9 +169,7 @@ class VeloxDeltaSuite extends DeltaSuite {
   test("delta: LEGACY datetime rebase fallback works with column mapping mode = name") {
     withTable("delta_cm_legacy_date", "delta_cm_legacy_nodate") {
       withSQLConf(
-        GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false",
-        SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> "LEGACY"
-      ) {
+        (vanillaSparkConfs() :+ (SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> "LEGACY")): _*) {
         spark.sql("""
                     |CREATE TABLE delta_cm_legacy_date (id INT, d DATE)
                     |USING delta
