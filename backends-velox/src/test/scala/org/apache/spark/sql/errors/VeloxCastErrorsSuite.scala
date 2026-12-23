@@ -24,8 +24,8 @@ import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
 
 class VeloxCastErrorsSuite extends SparkFunSuite {
-  private def castError(reason: String): GlutenNativeException =
-    new GlutenNativeException("cast", reason, "Native stack trace")
+  private def castError(reason: String, condition: String = ""): GlutenNativeException =
+    new GlutenNativeException("cast", reason, "Native stack trace", condition)
 
   private def decimalCastError(value: Any, to: DecimalType): SparkArithmeticException =
     intercept[SparkArithmeticException] {
@@ -33,18 +33,77 @@ class VeloxCastErrorsSuite extends SparkFunSuite {
     }
 
   private def checkError(reason: String, expected: RuntimeException): Unit = {
-    val original = castError(reason)
+    checkError(castError(reason), expected)
+    expected match {
+      case e: SparkThrowable if Set("CAST_OVERFLOW", "CAST_INVALID_INPUT")(e.getErrorClass) =>
+        checkError(castError(reason, e.getErrorClass), expected)
+      case _ => // Velox leaves decimal precision failures untagged.
+    }
+  }
+
+  private def checkError(original: GlutenNativeException, expected: RuntimeException): Unit = {
     val actual = VeloxNativeErrorTranslator.translate(original)
+    assert(actual != null, original.getReason)
     assert(actual.getClass == expected.getClass)
     (actual, expected) match {
       case (a: SparkThrowable, e: SparkThrowable) =>
         assert(a.getErrorClass == e.getErrorClass)
         assert(a.getMessageParameters == e.getMessageParameters)
         assert(a.getSqlState == e.getSqlState)
+        assert(a.getQueryContext.isEmpty)
       case _ => fail("Expected Spark exceptions")
     }
     assert(actual.getCause eq original)
     assert(actual.getCause.getMessage.contains("Native stack trace"))
+  }
+
+  test("an explicit cast condition needs unambiguous parameters but not the conversion wording") {
+    val overflow = "Cannot cast INTEGER '128' to TINYINT."
+    val invalid = "Cannot cast VARCHAR 'bad' to INTEGER. Invalid input"
+    checkError(
+      castError(overflow, "CAST_OVERFLOW"),
+      QueryExecutionErrors.castingCauseOverflowError(128, IntegerType, ByteType))
+    checkError(
+      new GlutenNativeException("", invalid, "Native stack trace", "CAST_INVALID_INPUT"),
+      QueryExecutionErrors.invalidInputInCastToNumberError(
+        IntegerType,
+        UTF8String.fromString("bad"),
+        null)
+    )
+    Seq(overflow, invalid).foreach {
+      reason =>
+        val native = castError(reason)
+        assert(VeloxNativeErrorTranslator.translate(native) eq native)
+    }
+  }
+
+  test("conflicting, unsupported and ambiguous cast conditions stay native") {
+    val overflow = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
+    val invalid = """Cannot cast VARCHAR 'bad' to INTEGER. Invalid leading character: """""
+    val decimal = "Cannot cast DECIMAL '12.3' to DECIMAL(3, 2)"
+    Seq(
+      castError(overflow, "CAST_INVALID_INPUT"),
+      castError(invalid, "CAST_OVERFLOW"),
+      castError(decimal, "CAST_OVERFLOW"),
+      castError(decimal, "CAST_INVALID_INPUT"),
+      castError("Cannot cast INTEGER '1' to TINYINT.", "CAST_OVERFLOW"),
+      castError("Cannot cast DOUBLE '1' to BIGINT.", "CAST_OVERFLOW"),
+      castError("Cannot cast DOUBLE '127.99' to TINYINT.", "CAST_OVERFLOW"),
+      castError("Cannot cast DOUBLE '1e309' to BIGINT.", "CAST_OVERFLOW"),
+      castError("Cannot cast VARCHAR '42' to INTEGER.", "CAST_INVALID_INPUT"),
+      castError("Cannot cast VARCHAR 'bad' to BOOLEAN.", "CAST_INVALID_INPUT"),
+      castError("Cannot cast VARCHAR 'bad' to DECIMAL(3, 2).", "CAST_INVALID_INPUT"),
+      castError("Cannot cast VARCHAR '1234' to DECIMAL(3, 0). Result overflows."),
+      castError("Cannot cast DOUBLE 'Infinity' to TIMESTAMP.", "CAST_INVALID_INPUT"),
+      castError("Cannot cast VARCHAR 'bad' to DATE. x' to INTEGER.", "CAST_INVALID_INPUT"),
+      castError("Cannot cast VARCHAR 'bad' to INTEGER. x' to DATE.", "CAST_INVALID_INPUT"),
+      castError(null, "CAST_OVERFLOW"),
+      new GlutenNativeException("try_cast", overflow, "Native stack trace", "CAST_OVERFLOW")
+    ).foreach {
+      native =>
+        val clue = s"${native.getErrorCondition}: ${native.getReason}"
+        assert(VeloxNativeErrorTranslator.translate(native) eq native, clue)
+    }
   }
 
   private val integralCases: Seq[(String, String, Any, DataType, String, DataType)] = Seq(

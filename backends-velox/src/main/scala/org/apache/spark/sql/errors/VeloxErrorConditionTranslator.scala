@@ -52,6 +52,7 @@ private[errors] object VeloxErrorConditionTranslator extends Logging {
   private val translators: PartialFunction[String, Translator] = {
     case SparkErrorCodes.ArithmeticOverflow => arithmeticOverflow
     case SparkErrorCodes.CannotParseTimestamp => cannotParseTimestamp
+    case condition if VeloxCastErrors.supports(condition) => VeloxCastErrors.translate
     case SparkErrorCodes.DatetimeFieldOutOfBoundsWithoutSuggestion => datetimeFieldOutOfBounds
     case SparkErrorCodes.IllegalDayOfWeek => illegalDayOfWeek
     case SparkErrorCodes.InvalidFractionOfSecond => invalidFractionOfSecond

@@ -151,6 +151,9 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
     assert(original.getFunctionName == "cast")
     val translated = causes.find(_.getCause eq original)
       .getOrElse(fail(s"No translated error for $expression", error))
+    if (SparkVersionUtil.gteSpark40) {
+      assert(error eq translated, expression)
+    }
     assert(translated.getClass == expectedError.getClass)
     (translated, expectedError) match {
       case (actual: SparkThrowable, expected: SparkThrowable) =>

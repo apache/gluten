@@ -16,6 +16,8 @@
  */
 package org.apache.spark.sql.errors
 
+import org.apache.gluten.exception.GlutenNativeException
+
 import org.apache.spark.{QueryContext, SparkArrayIndexOutOfBoundsException, SparkRuntimeException}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
@@ -27,8 +29,8 @@ import scala.collection.mutable
  * Translates Velox errors into the matching Spark exceptions that NativeErrorTranslator does not
  * translate.
  *
- * Try the Spark condition first, then the reason of an untagged native cast. Only other errors are
- * matched by their diagnostic message.
+ * Use the Spark condition when present. Only a cast without a condition needs to infer it from the
+ * reason. Never match a cast's diagnostic by message: it can contain arbitrary user input.
  */
 object VeloxNativeErrorTranslator extends Logging {
 
@@ -75,12 +77,15 @@ object VeloxNativeErrorTranslator extends Logging {
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
   /** Returns null if none of the translators recognizes the error. */
-  def translate(error: Throwable): RuntimeException =
-    VeloxErrorConditionTranslator
-      .translate(error)
-      .orElse(VeloxCastErrors.translate(causes(error)))
-      .orElse(translateByMessage(error))
-      .orNull
+  def translate(error: Throwable): RuntimeException = {
+    val cast = VeloxCastErrors.find(causes(error))
+    val translated = cast match {
+      case Some(native: GlutenNativeException) if native.getErrorCondition.isEmpty =>
+        VeloxCastErrors.translate(native)
+      case _ => VeloxErrorConditionTranslator.translate(cast.getOrElse(error))
+    }
+    translated.orElse(cast).orElse(translateByMessage(error)).orNull
+  }
 
   private def translateByMessage(error: Throwable): Option[RuntimeException] = {
     val translated = causes(error).map(_.getMessage).find(_ != null).flatMap {

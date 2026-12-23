@@ -34,29 +34,23 @@ private[errors] object VeloxCastErrors {
     "INTEGER" -> IntegerType,
     "BIGINT" -> LongType)
 
-  private val integralOverflow =
-    ("""Cannot cast (TINYINT|SMALLINT|INTEGER|BIGINT) '(-?[0-9]{1,19})' to """ +
-      """(TINYINT|SMALLINT|INTEGER|BIGINT)\. (?:Overflow|Negative overflow) """ +
-      """during arithmetic conversion: """).r
+  // makeErrorMessage appends an optional conversion detail after the target. Do not let that
+  // detail consume another quoted value or a second cast target.
+  private val integralType = "(TINYINT|SMALLINT|INTEGER|BIGINT)"
+  private val integralTarget = integralType + """\.(?: ([^'\r\n]+))?"""
+  private val integralToIntegral =
+    s"Cannot cast $integralType '(-?[0-9]{1,19})' to $integralTarget".r
   private val floatingMagnitude = """[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"""
-  private val floatingOverflow =
-    (s"Cannot cast (REAL|DOUBLE) '(-?(?:$floatingMagnitude|inf|Infinity)|NaN)' to " +
-      """(TINYINT|SMALLINT|INTEGER|BIGINT)\. """ +
-      """Cannot cast floating-point value to an integral value due to overflow\.""").r
-  private val nanToIntegral =
-    ("""Cannot cast (REAL|DOUBLE) 'NaN' to (TINYINT|SMALLINT|INTEGER|BIGINT)\. """ +
-      """Cannot cast NaN to an integral value\.""").r
+  private val floatingToIntegral =
+    s"Cannot cast (REAL|DOUBLE) '(-?(?:$floatingMagnitude|inf|Infinity)|NaN)' to $integralTarget".r
   private val decimalShape = """DECIMAL\(([0-9]{1,2}), ([0-9]{1,2})\)"""
   private val decimalValue = """(-?[0-9]{1,38}(?:\.[0-9]{1,38})?)"""
   private val decimalOverflow =
     s"Cannot cast (TINYINT|SMALLINT|INTEGER|BIGINT|DECIMAL) '$decimalValue' to $decimalShape".r
-  private val decimalToIntegralOverflow =
-    (s"Cannot cast $decimalShape '$decimalValue' to " +
-      """(TINYINT|SMALLINT|INTEGER|BIGINT)\. Out of bounds\.""").r
+  private val decimalToIntegral = s"Cannot cast $decimalShape '$decimalValue' to $integralTarget".r
   private val doubleToDecimal =
     (s"Cannot cast DOUBLE '(-?$floatingMagnitude)' to $decimalShape" + """\. (.+)""").r
-  private val stringToIntegral =
-    """(?s)Cannot cast VARCHAR '(.*)' to (TINYINT|SMALLINT|INTEGER|BIGINT)\. (.+)""".r
+  private val stringToIntegral = s"(?s)Cannot cast VARCHAR '(.*)' to $integralTarget".r
   // CastExpr handles empty strings directly. For other failures Velox passes "" to
   // folly::makeConversionError because the cast message already includes the input.
   private val stringToIntegralDetails = Set(
@@ -101,18 +95,30 @@ private[errors] object VeloxCastErrors {
   private def floatingOverflowError(
       from: String,
       value: String,
-      to: String): ArithmeticException = {
+      to: String): Option[ArithmeticException] = {
     val normalized = value match {
       case "inf" => "Infinity"
       case "-inf" => "-Infinity"
       case _ => value
     }
-    val (number, fromType): (Any, DataType) = if (from == "REAL") {
-      (normalized.toFloat, FloatType)
+    val (number, fromType): (Number, DataType) = if (from == "REAL") {
+      (java.lang.Float.valueOf(normalized), FloatType)
     } else {
-      (normalized.toDouble, DoubleType)
+      (java.lang.Double.valueOf(normalized), DoubleType)
     }
-    QueryExecutionErrors.castingCauseOverflowError(number, fromType, integralTypes(to))
+    val d = number.doubleValue()
+    val target = integralTypes(to)
+    // Spark truncates before checking the target range. toLong itself saturates outside BIGINT.
+    if (d.isInfinity && !normalized.endsWith("Infinity")) {
+      None
+    } else if (
+      d >= Long.MinValue.toDouble && d <= Long.MaxValue.toDouble &&
+      integralValue(BigInt(d.toLong), target).isDefined
+    ) {
+      None
+    } else {
+      Some(QueryExecutionErrors.castingCauseOverflowError(number, fromType, target))
+    }
   }
 
   private def stringToIntegralError(
@@ -133,52 +139,66 @@ private[errors] object VeloxCastErrors {
     }
   }
 
-  /** An unrecognized cast stays native: its diagnostic can contain arbitrary user input. */
+  def supports(condition: String): Boolean =
+    condition == SparkErrorCodes.CastInvalidInput || condition == SparkErrorCodes.CastOverflow
+
+  /** Unwrap only casts, including those already translated by a nested iterator. */
   @tailrec
-  def translate(causes: Iterator[Throwable]): Option[RuntimeException] = {
+  def find(causes: Iterator[Throwable]): Option[RuntimeException] = {
     if (!causes.hasNext) {
       return None
     }
     causes.next() match {
-      case native: GlutenNativeException if isUntaggedCast(native) =>
-        Some(translateReason(native))
-      case spark: RuntimeException with SparkThrowable if isUntaggedCast(spark.getCause) =>
-        Some(spark)
+      case native: GlutenNativeException => if (isCast(native)) Some(native) else None
+      case spark: RuntimeException with SparkThrowable if isCast(spark.getCause) => Some(spark)
       // Futures can copy a cast's diagnostic into the wrapper message.
-      case _: ExecutionException | _: CompletionException => translate(causes)
-      case wrapper if wrapper.getMessage == null => translate(causes)
+      case _: ExecutionException | _: CompletionException => find(causes)
+      case wrapper if wrapper.getMessage == null => find(causes)
       case _ => None
     }
   }
 
-  private def isUntaggedCast(error: Throwable): Boolean = error match {
-    case e: GlutenNativeException => e.getFunctionName == "cast" && e.getErrorCondition.isEmpty
+  private def isCast(error: Throwable): Boolean = error match {
+    case e: GlutenNativeException => e.getFunctionName == "cast" || supports(e.getErrorCondition)
     case _ => false
   }
 
-  private def translateReason(native: GlutenNativeException): RuntimeException = {
+  def translate(native: GlutenNativeException): Option[RuntimeException] = {
     val reason = native.getReason
-    if (reason == null) {
-      return native
+    val condition = native.getErrorCondition
+    val unknownFunction = native.getFunctionName == "" && supports(condition)
+    if (reason == null || (native.getFunctionName != "cast" && !unknownFunction)) {
+      return None
     }
 
+    // A tag identifies the condition, not the Spark exception class or its parameters. Only
+    // untagged failures depend on the exact wording of the conversion detail.
+    def matches(expected: String, untagged: => Boolean): Boolean =
+      if (condition.isEmpty) untagged else condition == expected
+
     val translated: Option[RuntimeException] = reason match {
-      case integralOverflow(from, value, to) =>
-        integralValue(BigInt(value), integralTypes(from)).map {
-          v =>
-            QueryExecutionErrors.castingCauseOverflowError(
-              v,
-              integralTypes(from),
-              integralTypes(to))
-        }
+      case integralToIntegral(from, value, to, detail)
+          if matches(
+            SparkErrorCodes.CastOverflow,
+            detail == "Overflow during arithmetic conversion: " ||
+              detail == "Negative overflow during arithmetic conversion: ") =>
+        val number = BigInt(value)
+        val source = integralTypes(from)
+        val target = integralTypes(to)
+        for {
+          v <- integralValue(number, source)
+          if integralValue(number, target).isEmpty
+        } yield QueryExecutionErrors.castingCauseOverflowError(v, source, target)
 
-      case floatingOverflow(from, value, to) =>
-        Some(floatingOverflowError(from, value, to))
+      case floatingToIntegral(from, value, to, detail)
+          if matches(
+            SparkErrorCodes.CastOverflow,
+            detail == "Cannot cast floating-point value to an integral value due to overflow." ||
+              (value == "NaN" && detail == "Cannot cast NaN to an integral value.")
+          ) =>
+        floatingOverflowError(from, value, to)
 
-      case nanToIntegral(from, to) =>
-        Some(floatingOverflowError(from, "NaN", to))
-
-      case decimalOverflow(from, value, precision, scale) =>
+      case decimalOverflow(from, value, precision, scale) if condition.isEmpty =>
         val decimal = new java.math.BigDecimal(value)
         val validSource = from == "DECIMAL" ||
           (!value.contains(".") && integralValue(BigInt(value), integralTypes(from)).isDefined)
@@ -188,7 +208,8 @@ private[errors] object VeloxCastErrors {
           error <- decimalPrecisionError(Decimal(decimal), to)
         } yield error
 
-      case decimalToIntegralOverflow(precision, scale, value, target) =>
+      case decimalToIntegral(precision, scale, value, target, detail)
+          if matches(SparkErrorCodes.CastOverflow, detail == "Out of bounds.") =>
         val decimal = new java.math.BigDecimal(value)
         val to = integralTypes(target)
         for {
@@ -201,8 +222,8 @@ private[errors] object VeloxCastErrors {
           to)
 
       case doubleToDecimal(value, precision, scale, detail)
-          if detail == "Result overflows." ||
-            detail == s"Result cannot fit in the given precision $precision." =>
+          if condition.isEmpty && (detail == "Result overflows." ||
+            detail == s"Result cannot fit in the given precision $precision.") =>
         val number = value.toDouble
         for {
           to <- decimalType(precision, scale)
@@ -212,13 +233,13 @@ private[errors] object VeloxCastErrors {
 
       // Velox doesn't escape the value, so a second target delimiter makes the cast ambiguous.
       case stringToIntegral(value, to, details)
-          if stringToIntegralDetails.contains(details) &&
+          if matches(SparkErrorCodes.CastInvalidInput, stringToIntegralDetails.contains(details)) &&
             castTargetDelimiter.findFirstIn(value).isEmpty =>
         stringToIntegralError(value, to)
 
       case _ => None
     }
     translated.foreach(_.initCause(native))
-    translated.getOrElse(native)
+    translated
   }
 }
