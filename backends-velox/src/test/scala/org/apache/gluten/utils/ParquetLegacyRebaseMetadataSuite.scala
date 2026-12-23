@@ -16,11 +16,11 @@
  */
 package org.apache.gluten.utils
 
-import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
+import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.catalyst.util.CaseInsensitiveMap
-import org.apache.spark.sql.execution.datasources.parquet.{ParquetOptions, ParquetUtils}
+import org.apache.spark.sql.execution.datasources.parquet.ParquetOptions
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.test.SharedSparkSession
 import org.apache.spark.sql.types._
@@ -85,43 +85,6 @@ class ParquetLegacyRebaseMetadataSuite extends SharedSparkSession {
         .primitive(PrimitiveType.PrimitiveTypeName.INT96, Type.Repetition.REQUIRED)
         .named("ts"))
     .named("Int96TimestampSchema")
-
-  private val mixedInt96AndNtzFileSchema: MessageType = Types
-    .buildMessage()
-    .addField(
-      Types
-        .primitive(PrimitiveType.PrimitiveTypeName.INT96, Type.Repetition.REQUIRED)
-        .named("ts_int96"))
-    .addField(
-      Types
-        .primitive(PrimitiveType.PrimitiveTypeName.INT64, Type.Repetition.REQUIRED)
-        .as(LogicalTypeAnnotation.timestampType(false, LogicalTypeAnnotation.TimeUnit.MICROS))
-        .named("ts_ntz"))
-    .named("MixedTimestampSchema")
-
-  private val fieldIdDateFileSchema: MessageType = Types
-    .buildMessage()
-    .addField(
-      Types
-        .primitive(PrimitiveType.PrimitiveTypeName.INT32, Type.Repetition.REQUIRED)
-        .as(LogicalTypeAnnotation.dateType())
-        .id(7)
-        .named("old_d"))
-    .named("FieldIdDateSchema")
-
-  private val legacyTwoLevelListDateFileSchema: MessageType = Types
-    .buildMessage()
-    .addField(
-      Types
-        .optionalGroup()
-        .as(LogicalTypeAnnotation.listType())
-        .addField(
-          Types
-            .primitive(PrimitiveType.PrimitiveTypeName.INT32, Type.Repetition.REPEATED)
-            .as(LogicalTypeAnnotation.dateType())
-            .named("array"))
-        .named("dates"))
-    .named("LegacyListDateSchema")
 
   private def writeRawParquet(
       path: String,
@@ -318,109 +281,6 @@ class ParquetLegacyRebaseMetadataSuite extends SharedSparkSession {
             "Unannotated INT32 read as TimestampNTZType must not trigger DATE widening check",
             validate(path, StructType(Seq(StructField("d", TimestampNTZType)))).isEmpty
           )
-          assertTrue(
-            "Missing DateType column must not cross-match an unrelated INT32 column",
-            validate(
-              path,
-              StructType(Seq(StructField("d", IntegerType), StructField("other_d", DateType))))
-              .isEmpty
-          )
-        }
-    }
-  }
-
-  test("mixed INT96 TimestampType and INT64 TimestampNTZType columns do not cross-pair") {
-    withTempDir {
-      dir =>
-        val path = s"${dir.getAbsolutePath}/mixed_int96_and_ntz.parquet"
-        writeRawParquet(
-          path,
-          mixedInt96AndNtzFileSchema,
-          group => {
-            group.add("ts_int96", Binary.fromConstantByteArray(new Array[Byte](12)))
-            group.add("ts_ntz", 1000L)
-          })
-
-        val mixedSchema = StructType(
-          Seq(StructField("ts_int96", TimestampType), StructField("ts_ntz", TimestampNTZType)))
-
-        withSQLConf(
-          SQLConf.PARQUET_REBASE_MODE_IN_READ.key -> "LEGACY",
-          SQLConf.PARQUET_INT96_REBASE_MODE_IN_READ.key -> "CORRECTED") {
-          assertTrue(
-            "INT96 TimestampType (CORRECTED) + INT64 TimestampNTZType must not fall back",
-            validate(path, mixedSchema).isEmpty)
-        }
-
-        withSQLConf(
-          SQLConf.PARQUET_REBASE_MODE_IN_READ.key -> "CORRECTED",
-          SQLConf.PARQUET_INT96_REBASE_MODE_IN_READ.key -> "LEGACY") {
-          assertTrue(
-            "INT96 TimestampType must fall back when INT96 read mode is LEGACY",
-            validate(path, mixedSchema).isDefined)
-        }
-    }
-  }
-
-  test(
-    "column matching supports case-insensitivity, field IDs, positional mode, and 2-level lists") {
-    withTempDir {
-      dir =>
-        val datePath = s"${dir.getAbsolutePath}/case_date.parquet"
-        writeRawDateParquet(datePath)
-
-        val fieldIdPath = s"${dir.getAbsolutePath}/field_id_date.parquet"
-        writeRawParquet(fieldIdPath, fieldIdDateFileSchema, _.add("old_d", 100))
-
-        val legacyListPath = s"${dir.getAbsolutePath}/legacy_list_date.parquet"
-        writeRawParquet(
-          legacyListPath,
-          legacyTwoLevelListDateFileSchema,
-          _.addGroup("dates").add("array", 100))
-
-        withSQLConf(
-          SQLConf.PARQUET_REBASE_MODE_IN_READ.key -> "LEGACY",
-          SQLConf.PARQUET_INT96_REBASE_MODE_IN_READ.key -> "CORRECTED") {
-          // Case-insensitive match
-          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "false") {
-            assertTrue(validate(datePath, StructType(Seq(StructField("D", DateType)))).isDefined)
-          }
-          withSQLConf(SQLConf.CASE_SENSITIVE.key -> "true") {
-            assertTrue(validate(datePath, StructType(Seq(StructField("D", DateType)))).isEmpty)
-          }
-
-          // Parquet field ID match
-          val fieldIdMeta = new MetadataBuilder()
-            .putLong(ParquetUtils.FIELD_ID_METADATA_KEY, 7L)
-            .build()
-          val renamedFieldIdSchema =
-            StructType(Seq(StructField("renamed_d", DateType, metadata = fieldIdMeta)))
-          withSQLConf(SQLConf.PARQUET_FIELD_ID_READ_ENABLED.key -> "true") {
-            assertTrue(validate(fieldIdPath, renamedFieldIdSchema).isDefined)
-          }
-          withSQLConf(SQLConf.PARQUET_FIELD_ID_READ_ENABLED.key -> "false") {
-            assertTrue(validate(fieldIdPath, renamedFieldIdSchema).isEmpty)
-          }
-
-          // Positional matching when parquetUseColumnNames=false
-          withSQLConf(VeloxConfig.PARQUET_USE_COLUMN_NAMES.key -> "false") {
-            assertTrue(
-              validate(datePath, StructType(Seq(StructField("renamed_d", DateType)))).isDefined)
-            // Delta name column mapping forces name-based matching even when
-            // parquetUseColumnNames=false.
-            val deltaPhysicalMeta = new MetadataBuilder()
-              .putString("delta.columnMapping.physicalName", "d")
-              .build()
-            val reorderedDeltaSchema = StructType(
-              Seq(
-                StructField("extra_col", IntegerType),
-                StructField("d", DateType, metadata = deltaPhysicalMeta)))
-            assertTrue(validate(datePath, reorderedDeltaSchema).isDefined)
-          }
-
-          // Legacy 2-level Parquet LIST of DATE
-          val listSchema = StructType(Seq(StructField("dates", ArrayType(DateType))))
-          assertTrue(validate(legacyListPath, listSchema).isDefined)
         }
     }
   }

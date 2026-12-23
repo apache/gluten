@@ -17,7 +17,6 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.delta.{DeletionVectorReadMetrics, DeltaDeletionVectorScanInfo}
-import org.apache.gluten.extension.DeltaPostTransformRules
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.rel.{DeltaLocalFilesBuilder, LocalFilesNode, SplitInfo}
 import org.apache.gluten.substrait.rel.LocalFilesNode.ColumnMappingMode
@@ -28,14 +27,13 @@ import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression, FileSourceConstantMetadataAttribute}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.connector.read.streaming.SparkDataStream
-import org.apache.spark.sql.delta.{DeltaColumnMapping, DeltaParquetFileFormat, IdMapping, NameMapping, NoMapping}
+import org.apache.spark.sql.delta.{DeltaParquetFileFormat, IdMapping, NameMapping, NoMapping}
 import org.apache.spark.sql.delta.files.{CdcAddFileIndex, TahoeFileIndex, TahoeRemoveFileIndex}
 import org.apache.spark.sql.delta.stats.PreparedDeltaFileIndex
 import org.apache.spark.sql.execution.FileSourceScanExec
 import org.apache.spark.sql.execution.datasources.{FilePartition, HadoopFsRelation}
-import org.apache.spark.sql.execution.datasources.parquet.ParquetUtils
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
-import org.apache.spark.sql.types.{ArrayType, DataType, MapType, MetadataBuilder, StructType}
+import org.apache.spark.sql.types.StructType
 import org.apache.spark.util.collection.BitSet
 
 import scala.collection.JavaConverters._
@@ -107,18 +105,6 @@ case class DeltaScanTransformer(
       return ValidationResult.failed(DeltaScanTransformer.DELETION_VECTOR_UNSUPPORTED)
     }
     super.doValidateInternal()
-  }
-
-  override protected def getValidationDataSchema: StructType = relation.fileFormat match {
-    case d: DeltaParquetFileFormat
-        if d.columnMappingMode == NameMapping &&
-          !DeltaPostTransformRules.isColumnMappingRuleApplied(this) =>
-      val physicalSchema = DeltaColumnMapping.createPhysicalSchema(
-        relation.dataSchema,
-        d.referenceSchema,
-        d.columnMappingMode)
-      DeltaScanTransformer.stripParquetFieldIds(physicalSchema).asInstanceOf[StructType]
-    case _ => getDataSchema
   }
 
   private def cdfFilesHaveDeletionVectors: Boolean = relation.location match {
@@ -324,28 +310,6 @@ object DeltaScanTransformer {
       case FileSourceConstantMetadataAttribute(_) => true
       case _ => false
     }
-
-  private def stripParquetFieldIds(dt: DataType): DataType = dt match {
-    case StructType(fields) =>
-      StructType(fields.map {
-        f =>
-          val metadata =
-            if (f.metadata.contains(ParquetUtils.FIELD_ID_METADATA_KEY)) {
-              new MetadataBuilder()
-                .withMetadata(f.metadata)
-                .remove(ParquetUtils.FIELD_ID_METADATA_KEY)
-                .build()
-            } else {
-              f.metadata
-            }
-          f.copy(dataType = stripParquetFieldIds(f.dataType), metadata = metadata)
-      })
-    case ArrayType(elementType, containsNull) =>
-      ArrayType(stripParquetFieldIds(elementType), containsNull)
-    case MapType(keyType, valueType, valueContainsNull) =>
-      MapType(stripParquetFieldIds(keyType), stripParquetFieldIds(valueType), valueContainsNull)
-    case other => other
-  }
 
   def apply(scanExec: FileSourceScanExec): DeltaScanTransformer = {
     new DeltaScanTransformer(

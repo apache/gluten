@@ -76,10 +76,6 @@ object DeltaPostTransformRules {
     plan.getTagValue(COLUMN_MAPPING_RULE_TAG).isEmpty
   }
 
-  private[gluten] def isColumnMappingRuleApplied(plan: SparkPlan): Boolean = {
-    !notAppliedColumnMappingRule(plan)
-  }
-
   private def tagColumnMappingRule(plan: SparkPlan): Unit = {
     plan.setTagValue(COLUMN_MAPPING_RULE_TAG, null)
   }
