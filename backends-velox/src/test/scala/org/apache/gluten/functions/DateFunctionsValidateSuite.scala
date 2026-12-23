@@ -586,6 +586,37 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("project timestamp_ntz comparisons and conditional expressions") {
+    withTempPath {
+      dir =>
+        val path = dir.getCanonicalPath
+        val before = "1969-12-31 23:59:59.999999"
+        val after = "1970-01-01 00:00:00.000001"
+        Seq(before, "1970-01-01 00:00:00", after, null)
+          .toDF("value")
+          .selectExpr(
+            "cast(value as timestamp_ntz) as ts",
+            s"cast('$before' as timestamp_ntz) as lo",
+            s"cast('$after' as timestamp_ntz) as hi")
+          .write
+          .parquet(path)
+
+        withTempView("ntz_comparisons") {
+          spark.read.parquet(path).createOrReplaceTempView("ntz_comparisons")
+          runQueryAndCompare("""
+                               |SELECT ts > lo, ts <= hi, ts = lo, ts <=> hi,
+                               |       IF(ts > lo AND ts < hi, 1, 0),
+                               |       CASE WHEN ts >= hi THEN 1 ELSE 0 END
+                               |FROM ntz_comparisons
+                               |""".stripMargin) {
+            df =>
+              checkGlutenPlan[ProjectExecTransformer](df)
+              assert(!getExecutedPlan(df).exists(_.isInstanceOf[ProjectExec]))
+          }
+        }
+    }
+  }
+
   test("read as timestamp_ntz") {
     val inputs: Seq[String] = Seq(
       "1970-01-01",
