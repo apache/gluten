@@ -456,7 +456,14 @@ TEST_F(SparkFunctionTest, nativeCastExceptionAttribution) {
       auto metadata = gluten::describeVeloxError(error);
       ASSERT_TRUE(metadata.has_value()) << error.what();
       EXPECT_EQ(metadata->functionName, "cast");
-      EXPECT_TRUE(metadata->errorCondition.empty());
+      if (error.errorCode() == error_code::kInvalidArgument) {
+        EXPECT_TRUE(metadata->errorCondition.empty());
+      } else {
+        // Velox can tag integral targets, but decimal precision errors remain INVALID_ARGUMENT.
+        EXPECT_TRUE(target->isIntegral());
+        EXPECT_EQ(metadata->errorCondition, values->type()->isVarchar() ? "CAST_INVALID_INPUT" : "CAST_OVERFLOW");
+        EXPECT_EQ(error.errorCode(), "SPARK:" + metadata->errorCondition);
+      }
       EXPECT_EQ(metadata->reason, reason);
     }
   }

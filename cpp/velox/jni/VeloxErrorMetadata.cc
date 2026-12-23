@@ -78,18 +78,19 @@ std::optional<JniExceptionMetadata> describeVeloxError(const std::exception& err
   }
   const auto* properties = dynamic_cast<const ExpressionExceptionProperties*>(veloxError->properties().get());
   const auto& code = veloxError->errorCode();
+  const bool hasCastReason = std::string_view(veloxError->message()).starts_with("Cannot cast ");
   if (code.starts_with(kSparkErrorCodePrefix) && code.size() > kSparkErrorCodePrefix.size()) {
     return JniExceptionMetadata{
         properties == nullptr ? "" : properties->functionName,
         veloxError->message(),
-        veloxError->what(),
+        hasCastReason ? castDiagnostic(*veloxError) : veloxError->what(),
         code.substr(kSparkErrorCodePrefix.size())};
   }
   // Untagged cast failures have a value and target in the reason. A lazy input error can inherit
   // the cast's expression context without being a cast failure.
-  if (code == error_code::kInvalidArgument && veloxError->errorSource() == error_source::kErrorSourceUser &&
-      properties && properties->owner.empty() && properties->functionName == expression::kCast &&
-      std::string_view(veloxError->message()).starts_with("Cannot cast ")) {
+  if (hasCastReason && code == error_code::kInvalidArgument &&
+      veloxError->errorSource() == error_source::kErrorSourceUser && properties && properties->owner.empty() &&
+      properties->functionName == expression::kCast) {
     return JniExceptionMetadata{properties->functionName, veloxError->message(), castDiagnostic(*veloxError), ""};
   }
   return std::nullopt;

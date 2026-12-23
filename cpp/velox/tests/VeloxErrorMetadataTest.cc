@@ -26,16 +26,9 @@ namespace {
 
 using namespace facebook::velox;
 
-VeloxUserError userError(std::string_view errorCode) {
+VeloxUserError userError(std::string_view errorCode, std::string_view reason = "division by zero") {
   return VeloxUserError(
-      __FILE__,
-      __LINE__,
-      __FUNCTION__,
-      "",
-      "division by zero",
-      error_source::kErrorSourceUser.c_str(),
-      errorCode,
-      false);
+      __FILE__, __LINE__, __FUNCTION__, "", reason, error_source::kErrorSourceUser.c_str(), errorCode, false);
 }
 
 TEST(VeloxErrorMetadataTest, sparkErrorCondition) {
@@ -46,6 +39,18 @@ TEST(VeloxErrorMetadataTest, sparkErrorCondition) {
   EXPECT_EQ(metadata->reason, "division by zero");
   EXPECT_EQ(metadata->diagnostic, error.what());
   EXPECT_EQ(metadata->functionName, "");
+}
+
+TEST(VeloxErrorMetadataTest, taggedCastPreservesEmbeddedNulWithoutExpressionContext) {
+  const std::string value("bad\0tail", 8);
+  const auto reason = "Cannot cast VARCHAR '" + value + "' to INTEGER. Invalid leading character: \"\"";
+  const auto metadata = describeVeloxError(userError("SPARK:CAST_INVALID_INPUT", reason));
+  ASSERT_TRUE(metadata.has_value());
+  EXPECT_EQ(metadata->functionName, "");
+  EXPECT_EQ(metadata->errorCondition, "CAST_INVALID_INPUT");
+  EXPECT_EQ(metadata->reason, reason);
+  EXPECT_NE(metadata->diagnostic.find("Reason: " + reason + "\n"), std::string::npos);
+  EXPECT_NE(metadata->diagnostic.find("Stack trace:\n"), std::string::npos);
 }
 
 TEST(VeloxErrorMetadataTest, functionNameFromExpressionContext) {

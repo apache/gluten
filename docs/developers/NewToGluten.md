@@ -163,7 +163,8 @@ For every backend, `NativeErrorTranslator` raises the Spark exception for the
 conditions `DIVIDE_BY_ZERO`, `REMAINDER_BY_ZERO` and
 `INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION`. For the Velox backend,
 `VeloxErrorConditionTranslator` raises it for the conditions `ARITHMETIC_OVERFLOW`,
-`CANNOT_PARSE_TIMESTAMP`, `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`,
+`CANNOT_PARSE_TIMESTAMP`, `CAST_INVALID_INPUT`, `CAST_OVERFLOW`,
+`DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`,
 `ILLEGAL_DAY_OF_WEEK`, `INVALID_FRACTION_OF_SECOND` and `INVALID_TIMEZONE`. Both use
 the condition and message parameters of the running Spark version:
 
@@ -175,6 +176,9 @@ the condition and message parameters of the running Spark version:
   or `SMALLINT` overflow, which is translated only on Spark 4.0+, and for a `ceil` or
   `floor` overflow of a `DOUBLE`, which is translated only on Spark 4.3+.
 - `REMAINDER_BY_ZERO` is raised as `DIVIDE_BY_ZERO` before Spark 4.1, as Spark does.
+- `CAST_OVERFLOW` and `CAST_INVALID_INPUT` are translated for numeric and string
+  casts to integral types, respectively. `VeloxCastErrors` reads the parameters
+  from the native reason. It infers the condition only for untagged casts.
 
 A native error that is not translated keeps the `GlutenException` fallback.
 

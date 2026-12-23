@@ -7,11 +7,14 @@ nav_order: 10
 
 ### Native cast errors
 
-If Gluten cannot identify a Velox cast failure, it keeps the native error rather
-than guessing a Spark error. For example, a string-to-integer failure stays native
-if the conversion detail is unfamiliar or the input makes the target type ambiguous.
-This also happens when Velox rejects a value that Spark would accept. Translating
-an error does not change how the cast is evaluated.
+When Velox reports `CAST_OVERFLOW` or `CAST_INVALID_INPUT`, Gluten uses that
+condition and reads the value and types from the cast reason. Without a condition,
+Gluten requires a known reason format, including for decimal precision failures.
+
+Gluten keeps the native error if the condition conflicts with the cast, the input
+makes the target type ambiguous, or Spark would accept the value. For example,
+`CAST_INVALID_INPUT` for a boolean is not a string-to-integer parsing error.
+Translating an error does not change how the cast is evaluated.
 
 Velox does not supply the original SQL fragment. If you enable
 `spark.gluten.velox.castFromVarcharAddTrimNode` (off by default), an invalid

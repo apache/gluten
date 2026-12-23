@@ -342,23 +342,25 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
     }
   }
 
-  test("a cast exception delivered by a future survives a second native iterator") {
-    val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. " +
-      "Invalid leading character: \"\""
-    val original = new GlutenNativeException("cast", reason, reason)
-    withNativeIterator(failingInput(original, failInHasNext = true)) {
-      inner =>
-        val cast = intercept[SparkNumberFormatException](inner.hasNext())
-        assert(cast.getCause eq original)
-        val result = new CompletableFuture[Boolean]()
-        result.completeExceptionally(cast)
-        val input = new JIterator[ColumnarBatch] {
-          override def hasNext: Boolean = result.get()
-          override def next(): ColumnarBatch = throw new NoSuchElementException
-        }
-        withNativeIterator(input) {
-          outer => assert(intercept[SparkNumberFormatException](outer.hasNext()) eq cast)
-        }
+  for (condition <- Seq("", "CAST_INVALID_INPUT")) {
+    test(s"a cast error survives a future and a second native iterator (condition='$condition')") {
+      val reason = "Cannot cast VARCHAR 'Not a valid type for specimen' to INTEGER. " +
+        "Invalid leading character: \"\""
+      val original = new GlutenNativeException("cast", reason, reason, condition)
+      withNativeIterator(failingInput(original, failInHasNext = true)) {
+        inner =>
+          val cast = intercept[SparkNumberFormatException](inner.hasNext())
+          assert(cast.getCause eq original)
+          val result = new CompletableFuture[Boolean]()
+          result.completeExceptionally(cast)
+          val input = new JIterator[ColumnarBatch] {
+            override def hasNext: Boolean = result.get()
+            override def next(): ColumnarBatch = throw new NoSuchElementException
+          }
+          withNativeIterator(input) {
+            outer => assert(intercept[SparkNumberFormatException](outer.hasNext()) eq cast)
+          }
+      }
     }
   }
 

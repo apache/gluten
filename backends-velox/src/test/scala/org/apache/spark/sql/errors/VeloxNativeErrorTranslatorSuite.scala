@@ -30,28 +30,38 @@ class VeloxNativeErrorTranslatorSuite extends AnyFunSuite {
 
   private val lengthMessage = "Reason: Exceeds allowed length limitation: 3"
 
-  test("only attributed untagged casts are translated by their reason") {
+  test("only cast failures are translated through future wrappers") {
     val reason = "Cannot cast INTEGER '128' to TINYINT. Overflow during arithmetic conversion: "
-    val native = new GlutenNativeException("cast", reason, "Reason: Duplicate map key was found: 1")
-    val wrapped = new ExecutionException(new CompletionException(native))
-    val translated = VeloxNativeErrorTranslator.translate(wrapped)
-    assert(translated.isInstanceOf[SparkArithmeticException])
-    assert(translated.getCause eq native)
-    assert(VeloxNativeErrorTranslator.translate(new CompletionException(translated)) eq translated)
-
+    val diagnostic = "Reason: Duplicate map key was found: 1"
+    Seq("", "CAST_OVERFLOW").foreach {
+      condition =>
+        val native = new GlutenNativeException("cast", reason, diagnostic, condition)
+        val wrapped = new ExecutionException(new CompletionException(native))
+        val translated = VeloxNativeErrorTranslator.translate(wrapped)
+        assert(translated.isInstanceOf[SparkArithmeticException])
+        assert(translated.getCause eq native)
+        val outer = new CompletionException(translated)
+        assert(VeloxNativeErrorTranslator.translate(outer) eq translated)
+    }
+    val native = new GlutenNativeException("cast", reason, diagnostic)
+    val other = new GlutenNativeException("cast", reason, diagnostic, "OTHER_CONDITION")
+    assert(VeloxNativeErrorTranslator.translate(other) eq other)
     Seq(
       new GlutenException(reason),
       new GlutenNativeException("other", reason, "native trace"),
-      new GlutenNativeException("cast", reason, "native trace", "OTHER_CONDITION"),
       new IllegalStateException("unrelated failure", native)
     ).foreach(e => assert(VeloxNativeErrorTranslator.translate(e) == null))
   }
 
   test("a wrapped cast diagnostic is not reinterpreted as a duplicate map key") {
     val diagnostic = "Exception: VeloxUserError\nReason: Duplicate map key was found: 1\n"
-    val native = new GlutenNativeException("cast", "unknown cast reason", diagnostic)
-    Seq(native, new ExecutionException(native), new RuntimeException(null, native)).foreach {
-      e => assert(VeloxNativeErrorTranslator.translate(e) eq native)
+    val reason = "Cannot cast VARCHAR 'bad' to BOOLEAN. Invalid input"
+    Seq("", "CAST_INVALID_INPUT", "CAST_OVERFLOW").foreach {
+      condition =>
+        val native = new GlutenNativeException("cast", reason, diagnostic, condition)
+        Seq(native, new ExecutionException(native), new RuntimeException(null, native)).foreach {
+          e => assert(VeloxNativeErrorTranslator.translate(e) eq native)
+        }
     }
 
     val genuine = new ExecutionException(new GlutenException(diagnostic))
