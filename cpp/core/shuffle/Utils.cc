@@ -23,6 +23,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -278,13 +279,14 @@ arrow::Result<std::unique_ptr<arrow::ResizableBuffer>> gluten::allocatePaddedBuf
 }
 
 arrow::Status gluten::resizeWithPadding(arrow::ResizableBuffer& buffer, int64_t size) {
-  // Grow capacity exponentially to avoid O(N^2) reallocations on repeated merges.
+  // Grow geometrically to amortize the cost of copying data across repeated merges.
   const int64_t requiredCapacity = size + kSimdPadding;
   if (requiredCapacity > buffer.capacity()) {
     const int64_t newCapacity = std::max(requiredCapacity, buffer.capacity() * 2);
     RETURN_NOT_OK(buffer.Reserve(newCapacity));
   }
   RETURN_NOT_OK(buffer.Resize(size, /*shrink_to_fit=*/false));
-  buffer.ZeroPadding();
+  // ZeroPadding() would clear all spare capacity on every append.
+  std::memset(buffer.mutable_data() + size, 0, kSimdPadding);
   return arrow::Status::OK();
 }
