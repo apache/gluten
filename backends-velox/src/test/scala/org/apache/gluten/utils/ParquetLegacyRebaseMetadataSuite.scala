@@ -395,12 +395,27 @@ class ParquetLegacyRebaseMetadataSuite extends SharedSparkSession {
             .build()
           val renamedFieldIdSchema =
             StructType(Seq(StructField("renamed_d", DateType, metadata = fieldIdMeta)))
-          assertTrue(validate(fieldIdPath, renamedFieldIdSchema).isDefined)
+          withSQLConf(SQLConf.PARQUET_FIELD_ID_READ_ENABLED.key -> "true") {
+            assertTrue(validate(fieldIdPath, renamedFieldIdSchema).isDefined)
+          }
+          withSQLConf(SQLConf.PARQUET_FIELD_ID_READ_ENABLED.key -> "false") {
+            assertTrue(validate(fieldIdPath, renamedFieldIdSchema).isEmpty)
+          }
 
           // Positional matching when parquetUseColumnNames=false
           withSQLConf(VeloxConfig.PARQUET_USE_COLUMN_NAMES.key -> "false") {
             assertTrue(
               validate(datePath, StructType(Seq(StructField("renamed_d", DateType)))).isDefined)
+            // Delta name column mapping forces name-based matching even when
+            // parquetUseColumnNames=false.
+            val deltaPhysicalMeta = new MetadataBuilder()
+              .putString("delta.columnMapping.physicalName", "d")
+              .build()
+            val reorderedDeltaSchema = StructType(
+              Seq(
+                StructField("extra_col", IntegerType),
+                StructField("d", DateType, metadata = deltaPhysicalMeta)))
+            assertTrue(validate(datePath, reorderedDeltaSchema).isDefined)
           }
 
           // Legacy 2-level Parquet LIST of DATE

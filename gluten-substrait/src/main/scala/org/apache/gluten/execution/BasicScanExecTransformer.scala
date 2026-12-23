@@ -193,6 +193,14 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
         getProperties)
   }
 
+  /**
+   * Returns the data schema passed to scan validation (such as Parquet metadata checks). Subclasses
+   * whose physical file schema differs from `getDataSchema` prior to post-transform rewriting (e.g.
+   * Delta name column mapping) can override this to provide the physical read schema without
+   * mutating the logical schema used for file-index pruning.
+   */
+  protected def getValidationDataSchema: StructType = getDataSchema
+
   override protected def doValidateInternal(): ValidationResult = {
     // A collision tag is placed by PushDownInputFileExpression.PreOffload when an injected
     // input-file attribute would share a normalized name with a user column in this scan.
@@ -230,7 +238,7 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
       .validateScanExec(
         fileFormat,
         schema.fields,
-        getDataSchema,
+        getValidationDataSchema,
         getRootFilePaths,
         getProperties,
         sparkContext.hadoopConfiguration,

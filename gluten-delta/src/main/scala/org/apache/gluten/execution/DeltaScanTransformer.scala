@@ -17,6 +17,7 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.delta.{DeletionVectorReadMetrics, DeltaDeletionVectorScanInfo}
+import org.apache.gluten.extension.DeltaPostTransformRules
 import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.rel.{DeltaLocalFilesBuilder, LocalFilesNode, SplitInfo}
 import org.apache.gluten.substrait.rel.LocalFilesNode.ColumnMappingMode
@@ -105,6 +106,14 @@ case class DeltaScanTransformer(
       return ValidationResult.failed(DeltaScanTransformer.DELETION_VECTOR_UNSUPPORTED)
     }
     super.doValidateInternal()
+  }
+
+  override protected def getValidationDataSchema: StructType = relation.fileFormat match {
+    case d: DeltaParquetFileFormat
+        if d.columnMappingMode == NameMapping &&
+          !DeltaPostTransformRules.isColumnMappingRuleApplied(this) =>
+      d.prepareSchemaForRead(relation.dataSchema)
+    case _ => getDataSchema
   }
 
   private def cdfFilesHaveDeletionVectors: Boolean = relation.location match {

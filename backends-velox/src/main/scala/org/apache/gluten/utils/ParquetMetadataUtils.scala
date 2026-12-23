@@ -103,7 +103,11 @@ object ParquetMetadataUtils extends Logging {
           }
         case StructType(fields) if !pt.isPrimitive =>
           val group = pt.asGroupType()
-          if (!useColumnNames) {
+          // Delta name column mapping always reads by physical column name regardless of
+          // parquetUseColumnNames (see DeltaScanTransformer.getSplitInfosFromPartitions).
+          val effectiveUseColumnNames =
+            useColumnNames || fields.exists(_.metadata.contains("delta.columnMapping.physicalName"))
+          if (!effectiveUseColumnNames) {
             var i = 0
             while (i < fields.length && i < group.getFieldCount) {
               visit(fields(i).dataType, group.getType(i))

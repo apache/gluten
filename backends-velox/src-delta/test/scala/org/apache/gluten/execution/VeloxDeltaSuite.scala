@@ -165,4 +165,39 @@ class VeloxDeltaSuite extends DeltaSuite {
         }
     }
   }
+
+  test("delta: LEGACY datetime rebase fallback works with column mapping mode = name") {
+    withTable("delta_cm_legacy_date", "delta_cm_legacy_nodate") {
+      withSQLConf(
+        GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false",
+        SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> "LEGACY"
+      ) {
+        spark.sql("""
+                    |CREATE TABLE delta_cm_legacy_date (id INT, d DATE)
+                    |USING delta
+                    |TBLPROPERTIES ('delta.columnMapping.mode' = 'name')
+                    |""".stripMargin)
+        spark.sql("INSERT INTO delta_cm_legacy_date VALUES (1, DATE '1001-01-01')")
+
+        spark.sql("""
+                    |CREATE TABLE delta_cm_legacy_nodate (id INT, name STRING)
+                    |USING delta
+                    |TBLPROPERTIES ('delta.columnMapping.mode' = 'name')
+                    |""".stripMargin)
+        spark.sql("INSERT INTO delta_cm_legacy_nodate VALUES (1, 'a')")
+      }
+
+      withSQLConf(GlutenConfig.PARQUET_UNEXPECTED_METADATA_FALLBACK_ENABLED.key -> "true") {
+        val dateDf = spark.sql("SELECT id, d FROM delta_cm_legacy_date")
+        checkAnswer(dateDf, Seq(Row(1, java.sql.Date.valueOf("1001-01-01"))))
+        val datePlan = getExecutedPlan(dateDf)
+        assert(datePlan.exists(_.isInstanceOf[FileSourceScanExec]))
+        assert(!datePlan.exists(_.isInstanceOf[DeltaScanTransformer]))
+
+        val noDateDf = spark.sql("SELECT id, name FROM delta_cm_legacy_nodate")
+        checkAnswer(noDateDf, Seq(Row(1, "a")))
+        assert(getExecutedPlan(noDateDf).exists(_.isInstanceOf[DeltaScanTransformer]))
+      }
+    }
+  }
 }
