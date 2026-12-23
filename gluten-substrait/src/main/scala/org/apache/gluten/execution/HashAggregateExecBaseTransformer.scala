@@ -43,6 +43,9 @@ abstract class HashAggregateExecBaseTransformer(
   extends BaseAggregateExec
   with UnaryTransformSupport {
 
+  // Only a sort introduced for SortAggregate can be removed after offload.
+  def isFromSortAggregate: Boolean = false
+
   override lazy val allAttributes: AttributeSeq =
     child.output ++ aggregateBufferAttributes ++ aggregateAttributes ++
       aggregateExpressions.flatMap(_.aggregateFunction.inputAggBufferAttributes)
@@ -216,7 +219,9 @@ object HashAggregateExecBaseTransformer {
  * allows sort elimination rules to distinguish aggregates that were originally sort-based (and thus
  * can safely eliminate their upstream sort) from regular hash aggregates (which must not).
  */
-trait SortAggregateExecTransformer extends HashAggregateExecBaseTransformer {}
+trait SortAggregateExecTransformer extends HashAggregateExecBaseTransformer {
+  override def isFromSortAggregate: Boolean = true
+}
 
 trait HashAggregateExecPullOutBaseHelper {
   // The direct outputs of Aggregation.

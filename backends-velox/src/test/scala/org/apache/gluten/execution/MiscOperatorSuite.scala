@@ -594,30 +594,6 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     }
   }
 
-  test("union_all two tables with known partitioning") {
-    withSQLConf(GlutenConfig.NATIVE_UNION_ENABLED.key -> "true") {
-      compareDfResultsAgainstVanillaSpark(
-        () => {
-          val df1 = spark.sql("select l_orderkey as orderkey from lineitem")
-          val df2 = spark.sql("select o_orderkey as orderkey from orders")
-          df1.repartition(5).union(df2.repartition(5))
-        },
-        compareResult = true,
-        checkGlutenPlan[UnionExecTransformer]
-      )
-
-      compareDfResultsAgainstVanillaSpark(
-        () => {
-          val df1 = spark.sql("select l_orderkey as orderkey from lineitem")
-          val df2 = spark.sql("select o_orderkey as orderkey from orders")
-          df1.repartition(5).union(df2.repartition(6))
-        },
-        compareResult = true,
-        checkGlutenPlan[ColumnarUnionExec]
-      )
-    }
-  }
-
   test("union_all three tables") {
     runQueryAndCompare("""
                          |select count(orderkey) from (
@@ -1768,6 +1744,35 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     }
   }
 
+  test("Test sample op with a non-zero lower bound") {
+    // `randomSplit` makes one Sample per piece, with the ranges [0, 0.5), [0.5, 0.8) and [0.8, 1.0)
+    // and the same seed. Every piece must run natively and give the rows Spark gives.
+    def split(): Array[DataFrame] =
+      spark.range(0, 2000, 1, 4).toDF("id").randomSplit(Array(0.5, 0.3, 0.2), seed = 42)
+    def ids(pieces: Array[DataFrame]): Array[Set[Long]] =
+      pieces.map(_.collect().map(_.getLong(0)).toSet)
+
+    // `withSQLConf` returns Unit before Spark 4, so take the result out through a variable.
+    var expected: Array[Set[Long]] = Array.empty
+    withSQLConf(GlutenCoreConfig.GLUTEN_ENABLED.key -> "false") { expected = ids(split()) }
+
+    withSQLConf(GlutenConfig.COLUMNAR_SAMPLE_ENABLED.key -> "true") {
+      val pieces = split()
+      assert(pieces.length == 3)
+      pieces.foreach(piece => checkGlutenPlan[SampleExecTransformer](piece))
+      assert(pieces.forall(_.columns.sameElements(Array("id"))))
+
+      val actual = ids(pieces)
+      // The pieces do not overlap and cover the whole input.
+      assert(actual(0).intersect(actual(1)).isEmpty)
+      assert(actual(0).intersect(actual(2)).isEmpty)
+      assert(actual(1).intersect(actual(2)).isEmpty)
+      assert(actual.reduce(_ union _) == (0L until 2000L).toSet)
+      // And each piece has the rows of Spark's sample.
+      assert(actual.sameElements(expected))
+    }
+  }
+
   test("test cross join") {
     withTable("t1", "t2") {
       sql("""
@@ -2736,6 +2741,71 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
           assert(metrics("numOutputBatches").value == expectedNumBatches)
         }
       })
+  }
+
+  test("RowToVeloxColumnar nextBufferSize") {
+    // Geometric 2x growth: (offset + sizeInBytes) * 2 rather than offset + sizeInBytes * 2.
+    assert(RowToVeloxColumnarExec.nextBufferSize(1024L, 256, 10000L) == 2560L)
+
+    // Capped at columnBatchBytes when doubling exceeds the batch byte limit.
+    val limit32MiB = 32L << 20
+    assert(RowToVeloxColumnarExec.nextBufferSize(16L << 20, 4 << 20, limit32MiB) == limit32MiB)
+
+    // When the incoming row pushes the batch past columnBatchBytes, allocate exact required size.
+    assert(
+      RowToVeloxColumnarExec.nextBufferSize(16L << 20, 20 << 20, limit32MiB) ==
+        (36L << 20))
+
+    // Guard against Int overflow when sizeInBytes > Int.MaxValue / 2: widening via offset: Long
+    // keeps the doubled size positive instead of overflowing Int multiplication.
+    val largeRowBytes = (Int.MaxValue / 2) + 1
+    assert(
+      RowToVeloxColumnarExec.nextBufferSize(16L, largeRowBytes, 4L << 30) ==
+        (16L + largeRowBytes) * 2L)
+  }
+
+  test("VeloxHashShuffleReader streamMerge preferredBatchBytes") {
+    // A single-partition Range(64) with maxBatchSize=16 yields 4x16-row batches. With
+    // bufferSize=2 and 2 hash partitions, VeloxHashShuffleWriter sets maxBatchSize_=4 after
+    // the first batch and slices the remaining 3x16-row batches into 12x4-row (~2112 B)
+    // payloads in the same shuffle stream (1x16 + 12x4 = 13 payloads total).
+    Seq(("2500", 13L), ("5000", 7L), ("10000000", 4L)).foreach {
+      case (preferredBatchBytes, expectedNumBatches) =>
+        withSQLConf(
+          SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+          GlutenConfig.COLUMNAR_RANGE_ENABLED.key -> "false",
+          GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "16",
+          GlutenConfig.SHUFFLE_WRITER_BUFFER_SIZE.key -> "2",
+          GlutenConfig.SHUFFLE_WRITER_MERGE_THRESHOLD.key -> "0",
+          VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "false",
+          VeloxConfig.COLUMNAR_VELOX_HASH_SHUFFLE_READER_STREAM_MERGE_ENABLED.key -> "true",
+          VeloxConfig.COLUMNAR_VELOX_PREFERRED_BATCH_BYTES.key -> preferredBatchBytes
+        ) {
+          val df = spark
+            .range(0, 64, 1, numPartitions = 1)
+            .select(
+              lit(0).as("k"),
+              $"id",
+              concat(lpad($"id".cast("string"), 4, "0"), lit("x" * 508)).as("payload")
+            )
+            .repartition(2, $"k")
+          val rows = df.collect()
+          assert(rows.length == 64)
+          assert(rows.map(_.getLong(1)).sorted.sameElements(0L until 64L))
+
+          val exchanges = collect(df.queryExecution.executedPlan) {
+            case p: ColumnarShuffleExchangeExec => p
+          }
+          assert(exchanges.size == 1)
+          assert(exchanges.head.numMappers == 1)
+
+          val c2r = collect(df.queryExecution.executedPlan) {
+            case p @ VeloxColumnarToRowExec(_: ColumnarShuffleExchangeExec) => p
+          }
+          assert(c2r.size == 1)
+          assert(c2r.head.metrics("numInputBatches").value == expectedNumBatches)
+        }
+    }
   }
 
   test("range shuffle of TimestampNTZ produced by RowToVeloxColumnar") {

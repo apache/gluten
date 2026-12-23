@@ -18,25 +18,47 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.GlutenNativeException
 
-import org.apache.spark.{QueryContext, SparkArithmeticException}
+import org.apache.spark.{QueryContext, SparkArithmeticException, SparkDateTimeException}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.util.SparkVersionUtil
 
 import scala.util.Try
+import scala.util.control.NonFatal
 
 /**
  * Translates native errors into the matching Spark exceptions by their Spark error conditions.
  *
  * The JNI boundary raises a GlutenNativeException for a native error that its backend describes.
- * Its error condition is the Spark error condition of the error, for example "DIVIDE_BY_ZERO". The
- * mapping does not depend on the backend. Errors without a supported condition are left to the
+ * Its error condition is the Spark error condition of the error, for example "DIVIDE_BY_ZERO". This
+ * translator supports the conditions whose Spark message parameters do not depend on the backend. A
+ * condition whose parameters are read from the backend's reason or function name is left to the
  * backend, see IteratorApi.translateNativeError.
  *
  * The native error can carry the tag of the failing expression. Gluten sets it to the 1-based ID of
  * the Spark query context that SubstraitContext registered for the expression, so the Spark
- * exception can report the SQL fragment that failed.
+ * exception can report the SQL fragment that failed. Without a query context, the exceptions are
+ * built with an empty context, as Spark's builders such as
+ * QueryExecutionErrors.divideByZeroError(null) would report a null context entry, which PySpark
+ * fails to read.
  */
 object NativeErrorTranslator extends Logging {
+
+  /** Builds the Spark exception for a native error, or returns None if it cannot. */
+  private[errors] type Translator = GlutenNativeException => Option[RuntimeException]
+
+  // Builds the Spark exception for a native error with the query context of its expression.
+  private type ContextualTranslator =
+    (GlutenNativeException, Option[NativeQueryContext]) => Option[RuntimeException]
+
+  private val translators: PartialFunction[String, ContextualTranslator] = {
+    case SparkErrorCodes.DivideByZero => divideByZero
+    case SparkErrorCodes.RemainderByZero => remainderByZero
+    case SparkErrorCodes.IntervalArithmeticOverflowWithoutSuggestion => intervalArithmeticOverflow
+  }
+
+  /** Whether this translator translates native errors with the given error condition. */
+  private[errors] def supports(condition: String): Boolean = translators.isDefinedAt(condition)
 
   /**
    * Returns the Spark exception for a native error with a supported error condition, with the
@@ -51,22 +73,15 @@ object NativeErrorTranslator extends Logging {
    */
   def translate(error: Throwable, queryContexts: Array[NativeQueryContext]): RuntimeException =
     error match {
-      case e: GlutenNativeException if !e.getErrorCondition.isEmpty =>
-        val condition = e.getErrorCondition
-        val queryContext = queryContextOf(e, queryContexts)
-        toSparkException(condition, queryContext) match {
-          case Some(sparkError) =>
-            sparkError.initCause(e)
-            logInfo(
-              s"Translated native error with error condition $condition to " +
-                s"${sparkError.getClass.getName}, expression tag '${e.getExpressionTag}', " +
-                s"query context found: ${queryContext.isDefined}.")
-            sparkError
-          case None =>
-            logWarning(
-              s"Native error has error condition $condition, which is not supported yet.")
-            null
-        }
+      case e: GlutenNativeException =>
+        translators
+          .lift(e.getErrorCondition)
+          .map {
+            toSparkException =>
+              val queryContext = queryContextOf(e, queryContexts)
+              translateWith(e)(toSparkException(_, queryContext))
+          }
+          .orNull
       case _ => null
     }
 
@@ -87,23 +102,104 @@ object NativeErrorTranslator extends Logging {
     }
   }
 
-  // Without a query context, the context is left empty rather than null:
-  // QueryExecutionErrors.divideByZeroError(null) reports a null context entry, which PySpark fails
-  // to read.
-  private def toSparkException(
-      condition: String,
-      queryContext: Option[NativeQueryContext]): Option[RuntimeException] = {
-    val context = queryContext.map(c => Array(c.context)).getOrElse(Array.empty[QueryContext])
-    val summary = queryContext.map(_.summary).getOrElse("")
-    condition match {
-      case SparkErrorCodes.DivideByZero =>
-        Some(
-          new SparkArithmeticException(
-            SparkErrorCodes.DivideByZero,
-            Map("config" -> QueryExecutionErrors.toSQLConf(SQLConf.ANSI_ENABLED.key)),
-            context,
-            summary))
-      case _ => None
+  /**
+   * Builds the Spark exception for a native error with `toSparkException`. Returns null if
+   * `toSparkException` returns None, as the Spark version has no matching exception or the
+   * parameters of the condition cannot be read from the native error, or if it fails.
+   */
+  private[errors] def translateWith(e: GlutenNativeException)(
+      toSparkException: Translator): RuntimeException = {
+    val condition = e.getErrorCondition
+    val function = e.getFunctionName
+    try {
+      toSparkException(e) match {
+        case Some(sparkError) =>
+          logInfo(
+            s"Translated native error with error condition $condition from function " +
+              s"'$function' to ${sparkError.getClass.getName}.")
+          sparkError
+        case None =>
+          logWarning(
+            s"Native error with error condition $condition from function '$function' is not " +
+              "translated, as this Spark version has no matching exception or its parameters " +
+              "cannot be read from the error.")
+          null
+      }
+    } catch {
+      case NonFatal(t) =>
+        logWarning(
+          s"Failed to translate native error with error condition $condition from function " +
+            s"'$function'.",
+          t)
+        null
     }
   }
+
+  private[errors] def ansiConfig: String = QueryExecutionErrors.toSQLConf(SQLConf.ANSI_ENABLED.key)
+
+  private[errors] def arithmeticError(
+      e: GlutenNativeException,
+      condition: String,
+      parameters: Map[String, String],
+      queryContext: Option[NativeQueryContext]): RuntimeException = {
+    val context = queryContext.map(c => Array(c.context)).getOrElse(Array.empty[QueryContext])
+    val summary = queryContext.map(_.summary).getOrElse("")
+    val sparkError = new SparkArithmeticException(condition, parameters, context, summary)
+    sparkError.initCause(e)
+    sparkError
+  }
+
+  /**
+   * Builds a SparkDateTimeException with the native error as its cause. Only for Spark 4.0+, whose
+   * SparkDateTimeException takes its cause through a constructor that Spark 3.x does not have.
+   */
+  private[errors] def dateTimeError(
+      e: GlutenNativeException,
+      condition: String,
+      parameters: Map[String, String]): RuntimeException =
+    dateTimeExceptionWithCause.newInstance(
+      condition,
+      parameters,
+      Array.empty[QueryContext],
+      "",
+      Some(e))
+
+  private lazy val dateTimeExceptionWithCause =
+    classOf[SparkDateTimeException].getConstructor(
+      classOf[String],
+      classOf[Map[_, _]],
+      classOf[Array[QueryContext]],
+      classOf[String],
+      classOf[Option[_]])
+
+  private def divideByZero(
+      e: GlutenNativeException,
+      queryContext: Option[NativeQueryContext]): Option[RuntimeException] =
+    Some(
+      arithmeticError(e, SparkErrorCodes.DivideByZero, Map("config" -> ansiConfig), queryContext))
+
+  // Spark 4.0 and earlier raise DIVIDE_BY_ZERO for a remainder by zero.
+  private def remainderByZero(
+      e: GlutenNativeException,
+      queryContext: Option[NativeQueryContext]): Option[RuntimeException] = {
+    val condition =
+      if (SparkVersionUtil.gteSpark41) SparkErrorCodes.RemainderByZero
+      else SparkErrorCodes.DivideByZero
+    Some(arithmeticError(e, condition, Map("config" -> ansiConfig), queryContext))
+  }
+
+  // Spark 3.x has no sub-conditions of INTERVAL_ARITHMETIC_OVERFLOW.
+  private def intervalArithmeticOverflow(
+      e: GlutenNativeException,
+      queryContext: Option[NativeQueryContext]): Option[RuntimeException] =
+    if (SparkVersionUtil.gteSpark40) {
+      Some(
+        arithmeticError(
+          e,
+          SparkErrorCodes.IntervalArithmeticOverflowWithoutSuggestion,
+          Map.empty,
+          queryContext))
+    } else {
+      None
+    }
 }

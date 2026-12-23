@@ -52,35 +52,19 @@ class VeloxTestSettings extends BackendTestSettings {
   import SuiteSettings._
   private val ansiNoFallback: Boolean =
     sys.props.get(GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key).contains("false")
-  // GLUTEN-13517 Spark 4.3 UT enablement: commons-compress 1.28.0 (Spark 4.3) calls commons-io
-  // APIs missing from the commons-io 2.14.0 pinned by gluten-ut (Spark 4.3 uses 2.22.0), e.g.
-  // BoundedInputStream.builder and FileTimes.toUnixTime. Tar/7z archive tests then hit
-  // NoSuchMethodError/NoClassDefFoundError, which aborts the whole ScalaTest run.
-  private val archiveCommonsIoReason: String =
-    "GLUTEN-13517 Spark 4.3 UT enablement: tar/7z archive I/O needs commons-io > 2.14.0"
   enableSuite[GlutenStringFunctionsSuite]
   enableSuite[GlutenDecimalRoundSuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuiteCGOff]
   enableSuite[GlutenDataSourceV2CatalystRuntimeFilterSuite]
-    .exclude(
-      "scalar subquery on partition column -> pushed as Catalyst expression"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "Catalyst runtime filtering fixture fully pushes only identity partition sources"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "non-deterministic predicate on fully pushed attributes -> evaluated after the scan"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "predicate on partly fully pushed filter attributes -> evaluated after the scan"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "sibling of a nested filter attribute remains evaluated after the scan"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "filter on column outside filterAttributes -> not pushed"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten to also find the scalar subquery in a FilterExecTransformer.
+    .exclude("scalar subquery on partition column -> pushed as Catalyst expression")
+    .exclude("predicate on fully pushed filter attributes -> not evaluated after the scan")
+    .exclude("Catalyst runtime filtering fixture fully pushes only identity partition sources")
+    .exclude("non-deterministic predicate on fully pushed attributes -> evaluated after the scan")
+    .exclude("predicate on partly fully pushed filter attributes -> evaluated after the scan")
+    .exclude("sibling of a nested filter attribute remains evaluated after the scan")
+    .exclude("filter on column outside filterAttributes -> not pushed")
   enableSuite[GlutenDataSourceV2DataFrameSessionCatalogSuite]
   enableSuite[GlutenDataSourceV2DataFrameSuite]
   enableSuite[GlutenDataSourceV2EnhancedDeleteFilterSuite]
@@ -106,17 +90,20 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("Fallback Parquet V2 to V1")
   enableSuite[GlutenGeneratedColumnWriteSuite]
   enableSuite[GlutenKeyGroupedPartitioningSuite]
+    // Rewritten to check ColumnarUnionExec.
+    .exclude("SPARK-59121: a union does not merge an already reduced partitioning")
+    .exclude(
+      "SPARK-59187: a union of a key that repeats across children under two namings joins right")
+    .exclude("SPARK-57881: storage-partitioned join over union: compatible expressions, disjoint child partition keys")
+    .exclude("SPARK-57881: storage-partitioned join over union: compatible expressions, union keys are a strict subset of the other leg")
+    .exclude("SPARK-57881: storage-partitioned join over union: bucket transform partitioning")
+    .exclude(
+      "SPARK-57881: storage-partitioned join over union: a union leg is entirely runtime-pruned")
     .exclude(
       "SPARK-60044: a planned k-way merge keeps its ordering after a later config change"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-60044: the debug() helper runs a planned k-way merge"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .excludeGlutenTest(
-      "SPARK-55715: preserve outputOrdering when coalescing partitions with sorted merge"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .excludeGlutenTest(
-      "SPARK-55715: preserve outputOrdering when coalescing transform-partitioned splits"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     // NEW SUITE: disable as they check vanilla spark plan
     .exclude("partitioned join: number of buckets mismatch should trigger shuffle")
@@ -147,61 +134,18 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-55715: preserve outputOrdering when coalescing transform-partitioned splits")
     .exclude("SPARK-56549: k-way merge enabled only when parent requires ordering")
     .exclude(
-      "SPARK-59045: compatible transforms reduce multiple times"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59045: reduced expression is retargeted per KeyedPartitioning"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-59688: an identity side and a compatible transform whose reported keys coincide"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten to check SortMergeJoinExecTransformer.
+    .exclude("SPARK-59187: a shuffled side keeps its own struct field names over shared empty keys")
+    // Rewritten to check BroadcastHashJoinExecTransformer.
     .exclude(
-      "SPARK-59121: two sides reduced together are not reduced a second time"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (p.b + 1)")
+    // Rewritten to check BroadcastHashJoinExecTransformer.
     .exclude(
-      "SPARK-59121: a union does not merge an already reduced partitioning"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side shuffled onto a transform of an expression is not paired as it is (p.b + 1)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side is not shuffled onto a transform of an expression (p.b + 1)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (p.b + 1)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side shuffled onto a transform of an expression is not paired as it is (-p.b)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a side is not shuffled onto a transform of an expression (-p.b)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (-p.b)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: a reduce keeps what each member's keys are computed from"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: two layouts over the same shape of a join key pair as two columns do"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59887: the same shape reduced together pairs only through the same pairing"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59176: a leg reduced onto no key at all still joins"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-55848: dropDuplicates after SPJ with partial clustering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (-p.b)")
     .exclude(
       "SPARK-55848: Window dedup after SPJ with partial clustering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59187: a union of a key that repeats across children under two namings joins right"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59187: a shuffled side keeps its own struct field names over shared empty keys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-59899: a scan's reported ordering keeps only partition key sort orders past a pruned column"
@@ -216,16 +160,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-58996: partially clustered subset-key join keeps its join key positions when EnsureRequirements re-runs"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
-      "SPARK-55535: Multi table join granular partition grouping"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-55535: Multi table join partial clustering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59905: ORDER BY a join-key expression a join reports as a partition expression"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("SPARK-56046: Reducers with same result types") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-56164: Reducers with different result types to original keys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -237,62 +171,20 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-59995: k-way merge over an ordering derived from a partition transform key"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59279: a planned k-way merge survives a later config change"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58968: a window over reduced partition keys coalesces partitions"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Gluten drops the planned k-way merge over an offloaded child, and the test checks vanilla
+    // SortMergeJoinExec.
+    .exclude("SPARK-59279: a planned k-way merge survives a later config change")
     .exclude(
       "SPARK-58968: no GroupPartitionsExec when a join collection member needs none"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58968: window top-k over union output partitioning coalesces partitions"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59022: keyed shuffle follows the declared partition key order over a union"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join leverages union output KeyedPartitioning to avoid shuffle"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: compatible expressions, disjoint child partition keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: compatible expressions, union keys are a strict subset of the other leg"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: compatible expressions, the other leg is a strict subset of the union keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: bucket transform partitioning"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: storage-partitioned join over union: a union leg is entirely runtime-pruned"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-58974: the collapse skew guard applies regardless of requireAllClusterKeys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
-      "SPARK-59120: a second join with a non-reducing side plans on the reduced keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-59057: several splits per partition key are grouped without allowKeysSubsetOfPartitionKeys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
-      "SPARK-59057: filtering partition keys out is not a key collapse"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-59057: a shuffle built from a template that collapsed nothing needs no opt-in"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: spurious marker of an inner join keeps the reduced SPJ"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: inner join clears the spurious marker on both member orders"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: marker clearing reaches a nested all-marked collection built by SQL"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-59050: SPJ: inner join drops out-of-set rows before the cleared marker is trusted"
@@ -579,34 +471,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // A nested native pipeline wraps NOT_NULL_ASSERT_VIOLATION in a GlutenException.
     // Rewritten in GlutenUpdateTableSuiteBase.
     .exclude("update with constraint violation and transactional checks")
-    .exclude("update with CTE and transactional checks") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "update with subquery on source table and transactional checks"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("update using view with transactional checks") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57681: update with dynamic options and a subquery on the same table"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58330: update keeps its own options when a subquery references the same table with different options"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57681: update with dynamic options and a CTE on the same table"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58330: update keeps its own options when a CTE references the same table with different options"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "update with subquery handles metadata columns correctly"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("update runtime group filtering") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("update runtime filter subquery reuse") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "update does not double plan table (group filter enabled)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "update does not double plan table (group filter disabled)"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenMergeIntoDataFrameSuite]
   enableSuite[GlutenProcedureSuite]
   enableSuite[GlutenPushablePredicateSuite]
@@ -624,10 +488,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "INCONSISTENT_BEHAVIOR_CROSS_VERSION: compatibility with Spark 2.4/3.2 in reading/writing dates")
     // Doesn't support unhex with failOnError=true.
     .exclude("CONVERSION_INVALID_INPUT: to_binary conversion function hex")
-    // bitmap_construct_agg offloaded to Velox throws GlutenException instead of
-    // SparkArrayIndexOutOfBoundsException.
-    .exclude("INVALID_BITMAP_POSITION: position out of bounds")
-    .exclude("INVALID_BITMAP_POSITION: negative position")
     // Different exceptions when reading Timestamp from ORC.
     .exclude("UNSUPPORTED_FEATURE - SPARK-36346: can't read Timestamp as TimestampNTZ")
     .exclude(
@@ -675,16 +535,16 @@ class VeloxTestSettings extends BackendTestSettings {
   // Generated suites for org.apache.spark.sql.execution.datasources
   enableSuite[GlutenBasicWriteJobStatsTrackerMetricSuite]
   enableSuite[GlutenBasicWriteTaskStatsTrackerSuite]
-  disableSuite[GlutenBinaryFileSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenBinaryFileTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenBinaryFileSevenZArchiveReadSuite]
+  enableSuite[GlutenBinaryFileTarArchiveReadSuite]
   enableSuite[GlutenBinaryFileZipArchiveReadSuite]
   enableSuite[GlutenCustomWriteTaskStatsTrackerSuite]
   enableSuite[GlutenDataSourceManagerSuite]
   enableSuite[GlutenDataSourceResolverSuite]
   enableSuite[GlutenFileResolverSuite]
   enableSuite[GlutenInMemoryTableMetricSuite]
-  disableSuite[GlutenJSONSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenJSONTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenJSONSevenZArchiveReadSuite]
+  enableSuite[GlutenJSONTarArchiveReadSuite]
   enableSuite[GlutenJSONZipArchiveReadSuite]
   enableSuite[GlutenPushVariantIntoScanSuite]
     .exclude(
@@ -694,7 +554,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenSaveIntoDataSourceCommandSuite]
   disableSuite[GlutenStructPredicatePushdownSuite](
     "GLUTEN-13517 Spark 4.3 UT enablement: reads DataFilters from vanilla FileSourceScanExec/BatchScanExec")
-  disableSuite[GlutenSupportsArchiveFormatSuite](archiveCommonsIoReason)
+  enableSuite[GlutenSupportsArchiveFormatSuite]
   // Generated suites for org.apache.spark.sql.execution.datasources.csv
   enableSuite[GlutenCSVParsingOptionsSuite]
   // Generated suites for org.apache.spark.sql.execution.datasources.json
@@ -1067,35 +927,30 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenFileTableSuite]
   enableSuite[GlutenV2PredicateSuite]
   enableSuite[GlutenBucketingUtilsSuite]
-  disableSuite[GlutenCSVHeaderSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenCSVHeaderTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenCSVHeaderSevenZArchiveReadSuite]
+  enableSuite[GlutenCSVHeaderTarArchiveReadSuite]
   enableSuite[GlutenCSVHeaderZipArchiveReadSuite]
-  disableSuite[GlutenCSVHeaderlessSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenCSVHeaderlessTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenCSVHeaderlessSevenZArchiveReadSuite]
+  enableSuite[GlutenCSVHeaderlessTarArchiveReadSuite]
   enableSuite[GlutenCSVHeaderlessZipArchiveReadSuite]
   enableSuite[GlutenDataSourceStrategySuite]
   enableSuite[GlutenDataSourceSuite]
   enableSuite[GlutenFileFormatWriterSuite]
   enableSuite[GlutenFileIndexSuite]
   enableSuite[GlutenFileMetadataStructSuite]
-    .exclude(
-      "SPARK-43450: Filter on full _metadata column struct"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenParquetV1AggregatePushDownSuite]
   enableSuite[GlutenParquetV2AggregatePushDownSuite]
     .exclude(
       "SPARK-57746: aggregate push-down fails when Parquet statistics are missing"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
-  disableSuite[GlutenParquetZipArchiveReadSuite](
-    "GLUTEN-13517 Spark 4.3 UT enablement: native scan reads the archive file as raw Parquet")
+  enableSuite[GlutenParquetZipArchiveReadSuite]
   enableSuite[GlutenPartitioningUtilsSuite]
   enableSuite[GlutenOrcV1AggregatePushDownSuite]
     .exclude("nested column: Count(nested sub-field) not push down")
   enableSuite[GlutenOrcV2AggregatePushDownSuite]
     .exclude("nested column: Max(top level column) not push down")
     .exclude("nested column: Count(nested sub-field) not push down")
-  disableSuite[GlutenOrcZipArchiveReadSuite](
-    "GLUTEN-13517 Spark 4.3 UT enablement: native scan reads the archive file as raw ORC")
+  enableSuite[GlutenOrcZipArchiveReadSuite]
   enableSuite[GlutenOrcCodecSuite]
   enableSuite[GlutenFileSourceStrategySuite]
     // Plan comparison.
@@ -1108,18 +963,19 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenHeaderCSVReadSchemaSuite]
   enableSuite[GlutenJsonReadSchemaSuite]
   enableSuite[GlutenMarkSingleTaskExecutionSuite]
-    .exclude("bucketed scan does not run in a single task") // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten to check FileSourceScanExecTransformer.
+    .exclude("bucketed scan does not run in a single task")
   enableSuite[GlutenOrcReadSchemaSuite]
-  disableSuite[GlutenOrcSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenOrcTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenOrcSevenZArchiveReadSuite]
+  enableSuite[GlutenOrcTarArchiveReadSuite]
   enableSuite[GlutenVectorizedOrcReadSchemaSuite]
   enableSuite[GlutenMergedOrcReadSchemaSuite]
   enableSuite[GlutenParquetReadSchemaSuite]
-  disableSuite[GlutenParquetSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenParquetTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenParquetSevenZArchiveReadSuite]
+  enableSuite[GlutenParquetTarArchiveReadSuite]
   enableSuite[GlutenVectorizedParquetReadSchemaSuite]
-  disableSuite[GlutenXMLSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenXMLTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenXMLSevenZArchiveReadSuite]
+  enableSuite[GlutenXMLTarArchiveReadSuite]
   enableSuite[GlutenXMLZipArchiveReadSuite]
   enableSuite[GlutenMergedParquetReadSchemaSuite]
   enableSuite[GlutenParquetCodecSuite]
@@ -1151,8 +1007,15 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenCoGroupedIteratorSuite]
   enableSuite[GlutenColumnarRulesSuite]
   enableSuite[GlutenColumnarToRowExecSuite]
-  disableSuite[GlutenCombineAdjacentAggregationSuite](
-    "GLUTEN-13517 Spark 4.3 UT enablement: asserts on vanilla HashAggregateExec/SortAggregateExec plan shape")
+  enableSuite[GlutenCombineAdjacentAggregationSuite]
+    // Rewritten to check the native sort aggregate.
+    .exclude("Combine adjacent sort aggregate")
+    // Apply the rule to hand-built vanilla aggregate plans that Gluten does not produce.
+    .exclude("Do not combine adjacent aggregates with mismatched grouping expressions")
+    .exclude("Combine adjacent partial merge and final hash aggregates")
+    // Rewritten to count the native aggregates.
+    .exclude("Do not combine when a shuffle sits between the partial and final aggregate")
+    .exclude("Combined aggregate retains its distribution requirement under AQE")
   enableSuite[GlutenDataSourceScanExecRedactionSuite]
     .exclude("explain is redacted using SQLConf")
     .exclude("SPARK-31793: FileSourceScanExec metadata should contain limited file paths")
@@ -1180,8 +1043,20 @@ class VeloxTestSettings extends BackendTestSettings {
   disableSuite[GlutenPlannerSuite]("Validates Spark planner implementation details")
   disableSuite[GlutenProjectedOrderingAndPartitioningSuite](
     "Validates Spark planner output ordering and partitioning metadata")
-  disableSuite[GlutenPushDownLocalSortSuite](
-    "GLUTEN-13517 Spark 4.3 UT enablement: counts vanilla SortExec nodes, Gluten plans SortExecTransformer")
+  enableSuite[GlutenPushDownLocalSortSuite]
+    // Rewritten to count SortExecTransformer.
+    .exclude(
+      "Push a wider local sort down across stacked windows with prefix-compatible order specs")
+    .exclude("No-op when the wider sort is already below the narrower one")
+    .exclude("Push-down still applies and stays correct with a filter on a window output")
+    .exclude("Push a wider sort down through a renaming project by rewriting the ordering")
+    .exclude("Negative: no push-down when the two orderings are disjoint")
+    .exclude("Negative: no push-down when a shuffle separates the two sorts")
+    .exclude("Negative: no push-down when the sort directions differ")
+    .exclude("Negative: no push-down when an intermediate project computes the ordering column")
+    // Rewritten to check the ordering of the one sort left after Gluten removes the sort below the
+    // offloaded sort aggregate.
+    .exclude("Push a wider sort down through a window to feed a sort aggregate above it")
   enableSuite[GlutenQueryPlanningTrackerEndToEndSuite]
   enableSuite[GlutenRemoveRedundantProjectsSuite]
     // Rewrite as result checks because Gluten transforms and may pull out additional projects.
@@ -1220,45 +1095,21 @@ class VeloxTestSettings extends BackendTestSettings {
   disableSuite[GlutenWholeStageCodegenSparkSubmitSuite](
     "The SparkSubmit test launches Spark's main class without the Gluten plugin")
   enableSuite[GlutenWholeStageCodegenSuite]
+    // Rewritten to check the native sort aggregate.
+    .exclude("SPARK-32750: SortAggregate code-gen with grouping keys")
+    .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - empty input")
+    .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - single partition")
+    .exclude("SPARK-32750: SortAggregate code-gen with decimal grouping keys")
+    .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - no aggregate functions")
+    .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - split aggregate functions")
+    .exclude("SPARK-32750: SortAggregate code-gen with grouping keys - config gate")
+    .exclude("SPARK-32750: SortAggregate code-gen with float/double grouping keys")
+    // Inspect the code that vanilla whole-stage code generation produces.
+    .exclude("SPARK-58437: SortExec generates assignable iterator type")
     .exclude(
-      "SPARK-32750: SortAggregate code-gen with grouping keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with grouping keys - empty input"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with grouping keys - single partition"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with float/double grouping keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with decimal grouping keys"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with grouping keys - no aggregate functions"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with grouping keys - split aggregate functions"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-32750: SortAggregate code-gen with grouping keys - config gate"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58437: SortExec generates assignable iterator type"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60398: Expand compiles with its switch case functions spilled to nested classes"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60403: full outer joins compile with their functions spilled to nested classes"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60403: MergeRows compiles with its function spilled to a nested class"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .excludeGlutenTest(
-      "SortAggregate should be included in WholeStageCodegen"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-60398: Expand compiles with its switch case functions spilled to nested classes")
+    .exclude("SPARK-60403: full outer joins compile with their functions spilled to nested classes")
+    .exclude("SPARK-60403: MergeRows compiles with its function spilled to a nested class")
     // Rewrite with Gluten-aware native whole-stage plan assertions.
     .exclude("range/filter should be combined")
     .exclude("HashAggregate should be included in WholeStageCodegen")
@@ -1299,20 +1150,14 @@ class VeloxTestSettings extends BackendTestSettings {
     .excludeByPrefix("determining the number of reducers")
   enableSuite[GlutenExchangeSuite]
   enableSuite[GlutenReplaceHashWithSortAggSuite]
-    // Rewrite to check plan and some adds order by for result sort order
+    // Rewritten to count the native aggregates.
     .exclude("replace partial hash aggregate with sort aggregate")
     .exclude("replace partial and final hash aggregate together with sort aggregate")
     .exclude("do not replace hash aggregate if child does not have sort order")
     .exclude("do not replace hash aggregate if there is no group-by column")
-    .exclude(
-      "SPARK-58210: bottom-up traversal replaces both partial and final hash aggregate"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "combine adjacent aggregate then replace it with sort aggregate"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-43317: Combined sort aggregate keeps the FILTER clause"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    .exclude("SPARK-58210: bottom-up traversal replaces both partial and final hash aggregate")
+    .exclude("combine adjacent aggregate then replace it with sort aggregate")
+    .exclude("SPARK-43317: Combined sort aggregate keeps the FILTER clause")
   enableSuite[GlutenRestrictedModeCommandSuite]
   enableSuite[GlutenReuseExchangeAndSubquerySuite]
   enableSuite[GlutenSameResultSuite]
@@ -1412,13 +1257,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenTPCDSQueryTestSuite]
   enableSuite[GlutenTPCDSQueryWithStatsSuite]
   enableSuite[GlutenTPCDSV1_4_PlanStabilitySuite]
-    .exclude("check simplified (tpcds-v1.4/q16)") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("check simplified (tpcds-v1.4/q94)") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("check simplified (tpcds-v1.4/q95)") // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenTPCDSV1_4_PlanStabilityWithStatsSuite]
-    .exclude("check simplified sf100 (tpcds-v1.4/q16)") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("check simplified sf100 (tpcds-v1.4/q94)") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("check simplified sf100 (tpcds-v1.4/q95)") // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude("check simplified sf100 (tpcds-v1.4/q23a)") // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude("check simplified sf100 (tpcds-v1.4/q23b)") // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenTPCDSV2_7_PlanStabilitySuite]
@@ -1500,8 +1339,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDataFrameFunctionsSuite]
     // Rewrite this test because Velox sorts rows by key for primitive data types, which disrupts the original row sequence.
     .exclude("map_zip_with function - map of primitive types")
-    // Overridden.
-    .exclude("map with arrays")
     // Overridden: asserts vanilla WholeStageCodegenExec, which Gluten replaces.
     .exclude("array_join with nullable nullReplacement under whole-stage codegen")
     .exclude(
@@ -1787,9 +1624,8 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-36794: Ignore duplicated key when building relation for semi/anti hash join")
     // TODO: fix on Spark-4.1 introduced by https://github.com/apache/spark/pull/47856
     .exclude("SPARK-49386: test SortMergeJoin (with spill by size threshold)")
-    .exclude(
-      "SPARK-36082: NAAJ hash join preserves floating-point equality"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten to check BroadcastHashJoinExecTransformer.
+    .exclude("SPARK-36082: NAAJ hash join preserves floating-point equality")
   enableSuite[GlutenMathFunctionsSuite]
   enableSuite[GlutenMapStatusEndToEndSuite]
   enableSuite[GlutenMetadataCacheSuite]
@@ -1865,10 +1701,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenHivePlanTest]
   enableSuite[GlutenHiveQuerySuite]
   enableSuite[GlutenHiveResolutionSuite]
-  // GLUTEN-13517 Spark 4.3 UT enablement: Spark 4.3 SparkSessionBinderBase.afterEach uses
-  // classicSpark, which GlutenHiveSQLQuerySuiteBase does not override (NPE, suite aborts).
-  disableSuite[GlutenHiveSQLQuerySuite](
-    "Spark 4.3 SparkSessionBinderBase.afterEach NPE on classicSpark")
+  enableSuite[GlutenHiveSQLQuerySuite]
   enableSuite[GlutenHiveSQLViewSuite]
   enableSuite[GlutenHiveScriptTransformationSuite]
   enableSuite[GlutenHiveSerDeReadWriteSuite]
@@ -1945,14 +1778,11 @@ class VeloxTestSettings extends BackendTestSettings {
     // Replaced by Gluten versions that handle wrapped exceptions
     .excludeByPrefix("merge cardinality check with")
   enableSuite[GlutenGroupBasedRowLevelOperationCatalystRuntimeFilterSuite]
-    .exclude(
-      "update runtime group filtering with SupportsRuntimeCatalystFiltering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenFileSourceCustomMetadataStructSuite]
   enableSuite[GlutenParquetFileMetadataStructRowIndexSuite]
   enableSuite[GlutenTableLocationSuite]
-  disableSuite[GlutenTextSevenZArchiveReadSuite](archiveCommonsIoReason)
-  disableSuite[GlutenTextTarArchiveReadSuite](archiveCommonsIoReason)
+  enableSuite[GlutenTextSevenZArchiveReadSuite]
+  enableSuite[GlutenTextTarArchiveReadSuite]
   enableSuite[GlutenRemoveRedundantWindowGroupLimitsSuite]
     // rewrite with Gluten test
     .exclude("remove redundant WindowGroupLimits")
