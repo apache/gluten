@@ -184,6 +184,11 @@ class VeloxTestSettings extends BackendTestSettings {
     .excludeGlutenTest("from_unixtime")
     // Replaced by a gluten test to pass timezone through config.
     .exclude("months_between")
+    // Velox drops the seconds of local mean time offsets, which time zones used before
+    // standard time, so values for such timestamps differ.
+    .exclude("SPARK-38284: difference between two timestamps in units")
+    // Velox does not raise DATETIME_OVERFLOW when timestampadd overflows.
+    .exclude("SPARK-38195: add a quantity of interval units to a timestamp")
   enableSuite[GlutenDecimalExpressionSuite]
   enableSuite[GlutenDecimalPrecisionSuite]
   enableSuite[GlutenGeneratorExpressionSuite]
