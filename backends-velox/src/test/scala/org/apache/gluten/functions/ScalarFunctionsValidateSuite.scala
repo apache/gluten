@@ -1354,18 +1354,14 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
             withSQLConf(
               SQLConf.LEGACY_ARRAY_EXISTS_FOLLOWS_THREE_VALUED_LOGIC.key ->
                 followThreeValuedLogic) {
-              runQueryAndCompare("select exists(value, x -> x % 2 == 1) as res from array_tbl;") {
-                checkGlutenPlan[ProjectExecTransformer]
-              }
-
-              // [1, null, 3] has no even element and one NULL predicate result, so the result is
-              // NULL under three-valued logic and false otherwise.
-              runQueryAndCompare("select exists(value, x -> x % 2 == 0) as res from array_tbl;") {
-                checkGlutenPlan[ProjectExecTransformer]
-              }
-
-              runQueryAndCompare("select exists(value, x -> x is not null) as res from array_tbl;") {
-                checkGlutenPlan[ProjectExecTransformer]
+              // For 'x % 2 == 0', [1, null, 3] has no even element and one NULL predicate
+              // result, so the result is NULL under three-valued logic and false otherwise.
+              Seq("x % 2 == 1", "x % 2 == 0", "x is not null").foreach {
+                predicate =>
+                  val query = s"select exists(value, x -> $predicate) as res from array_tbl;"
+                  runQueryAndCompare(query) {
+                    checkGlutenPlan[ProjectExecTransformer]
+                  }
               }
             }
         }
