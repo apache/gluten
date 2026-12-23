@@ -26,7 +26,7 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.analysis.PartitionSpec
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, MakeTimestamp, Minute, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
+import org.apache.spark.sql.catalyst.expressions.{Alias, And, Attribute, BinaryComparison, CaseWhen, Cast, ConvertTimezone, Expression, GetStructField, Hour, If, IsNotNull, IsNull, Literal, MakeTimestamp, Minute, Not, Or, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
 import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
@@ -305,6 +305,20 @@ object Validators {
         case field: GetStructField => containsNTZ(field.dataType)
         case _ => false
       }
+      // A comparison may be nested in IF or CASE WHEN. Check every branch so that one
+      // supported comparison cannot admit an unrelated NTZ operation in the same expression.
+      def usesNtzOnlyInComparisons(expr: Expression): Boolean = expr match {
+        case e if !containsNTZ(e.dataType) && !e.references.exists(a => containsNTZ(a.dataType)) =>
+          true
+        case _: Alias | _: And | _: Or | _: Not | _: If | _: CaseWhen =>
+          expr.children.forall(usesNtzOnlyInComparisons)
+        case c: BinaryComparison if isNTZ(c.left.dataType) && isNTZ(c.right.dataType) =>
+          c.children.forall {
+            case _: Attribute | _: Literal => true
+            case _ => false
+          }
+        case _ => false
+      }
       val hasNTZ = plan.output.exists(a => containsNTZ(a.dataType)) ||
         plan.children.exists(_.output.exists(a => containsNTZ(a.dataType)))
       if (!hasNTZ) {
@@ -335,8 +349,7 @@ object Validators {
           case p: ProjectExec =>
             p.projectList.forall {
               expr =>
-                (!containsNTZ(expr.dataType) &&
-                  !expr.references.exists(a => containsNTZ(a.dataType))) ||
+                usesNtzOnlyInComparisons(expr) ||
                 isDirectNtzProjection(expr) ||
                 expr.exists {
                   case Hour(child, _) => containsNTZ(child.dataType)
