@@ -215,8 +215,11 @@ select element_at(array(1, 2, 3), 0)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
-SQL array indices start at 1. Got 0.
+org.apache.spark.SparkRuntimeException
+{
+  "errorClass" : "INVALID_INDEX_OF_ZERO",
+  "sqlState" : "22003"
+}
 
 
 -- !query

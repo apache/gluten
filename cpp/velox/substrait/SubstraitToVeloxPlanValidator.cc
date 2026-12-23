@@ -21,6 +21,7 @@
 #include <limits>
 #include <string>
 #include "TypeUtils.h"
+#include "jni/VeloxJavaException.h"
 #include "udf/UdfLoader.h"
 #include "utils/Common.h"
 #include "velox/exec/Aggregate.h"
@@ -33,6 +34,12 @@ namespace {
 
 const char* extractFileName(const char* file) {
   return strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
+}
+
+void rethrowIfJavaException(const VeloxException& error) {
+  if (findJavaExceptionCause(error, unwrapVeloxException)) {
+    throw;
+  }
 }
 
 #define LOG_VALIDATION_MSG_FROM_EXCEPTION(err)                                                                                        \
@@ -84,6 +91,18 @@ bool isNonZeroIntegerLiteral(const ::substrait::Expression& expression) {
     default:
       return false;
   }
+}
+
+// Spark orders NULL elements/fields nested inside ARRAY and STRUCT values as the smallest value (and
+// the whole comparison is reversed for DESC); NULLS FIRST/LAST only applies to top-level NULLs.
+// Velox applies the sort key's nullsFirst flag recursively to nested values, so for
+// ASC NULLS LAST and DESC NULLS FIRST the nested NULL order differs from Spark.
+bool hasSparkIncompatibleNestedNullOrder(const TypePtr& type, ::substrait::SortField_SortDirection direction) {
+  if (!type->isArray() && !type->isRow() && !type->isMap()) {
+    return false;
+  }
+  return direction == ::substrait::SortField_SortDirection_SORT_DIRECTION_ASC_NULLS_LAST ||
+      direction == ::substrait::SortField_SortDirection_SORT_DIRECTION_DESC_NULLS_FIRST;
 }
 } // namespace
 
@@ -616,6 +635,12 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::TopNRel& topNRel
   }
 
   auto [sortingKeys, sortingOrders] = planConverter_->processSortField(topNRel.sorts(), rowType);
+  for (auto i = 0; i < sortingKeys.size(); ++i) {
+    if (hasSparkIncompatibleNestedNullOrder(sortingKeys[i]->type(), topNRel.sorts(i).direction())) {
+      LOG_VALIDATION_MSG("Nested null ordering of complex-type sort key is incompatible with Spark in TopNRel.");
+      return false;
+    }
+  }
   folly::F14FastSet<std::string> sortingKeyNames;
   for (const auto& sortingKey : sortingKeys) {
     auto result = sortingKeyNames.insert(sortingKey->name());
@@ -867,6 +892,10 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartit
         LOG_VALIDATION_MSG("in windowRel, the sorting key in Sort Operator only support field.");
         return false;
       }
+      if (hasSparkIncompatibleNestedNullOrder(exprField->type(), sort.direction())) {
+        LOG_VALIDATION_MSG("in windowRel, nested null ordering of complex-type sort key is incompatible with Spark.");
+        return false;
+      }
       exec::ExprSet exprSet1({std::move(expression)}, execCtx_.get());
     }
   }
@@ -935,6 +964,11 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::WindowGroupLimit
       auto exprField = dynamic_cast<const core::FieldAccessTypedExpr*>(expression.get());
       if (!exprField) {
         LOG_VALIDATION_MSG("in windowGroupLimitRel, the sorting key in Sort Operator only support field.");
+        return false;
+      }
+      if (hasSparkIncompatibleNestedNullOrder(exprField->type(), sort.direction())) {
+        LOG_VALIDATION_MSG(
+            "in windowGroupLimitRel, nested null ordering of complex-type sort key is incompatible with Spark.");
         return false;
       }
       exec::ExprSet exprSet1({std::move(expression)}, execCtx_.get());
@@ -1037,6 +1071,10 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::SortRel& sortRel
       auto exprField = dynamic_cast<const core::FieldAccessTypedExpr*>(expression.get());
       if (!exprField) {
         LOG_VALIDATION_MSG("in SortRel, the sorting key in Sort Operator only support field.");
+        return false;
+      }
+      if (hasSparkIncompatibleNestedNullOrder(exprField->type(), sort.direction())) {
+        LOG_VALIDATION_MSG("in SortRel, nested null ordering of complex-type sort key is incompatible with Spark.");
         return false;
       }
       exec::ExprSet exprSet({std::move(expression)}, execCtx_.get());
@@ -1297,6 +1335,7 @@ bool SubstraitToVeloxPlanValidator::validateAggRelFunctionType(const ::substrait
           resolveType = binder.tryResolveType(
               exec::isPartialOutput(funcStep) ? signature->intermediateType() : signature->returnType());
         } catch (const VeloxException& e) {
+          rethrowIfJavaException(e);
           if (!exec::isPartialOutput(funcStep) && funcName.find("merge_extract") != std::string::npos) {
             // For the merge_extract companion function, result
             // types may not always be inferable from the intermediate types. As a
@@ -1592,6 +1631,7 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::Plan& plan) {
 
     return false;
   } catch (const VeloxException& err) {
+    rethrowIfJavaException(err);
     LOG_VALIDATION_MSG_FROM_EXCEPTION(err);
     return false;
   }
@@ -1615,6 +1655,7 @@ bool SubstraitToVeloxPlanValidator::validate(
     exec::ExprSet exprSet(std::move(expressions), execCtx_.get());
     return true;
   } catch (const VeloxException& err) {
+    rethrowIfJavaException(err);
     return false;
   }
 }

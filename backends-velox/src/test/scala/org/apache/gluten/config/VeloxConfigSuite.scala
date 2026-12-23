@@ -84,6 +84,24 @@ class VeloxConfigSuite extends AnyFunSuite {
     }
   }
 
+  private val mapKeyNormalizationKey = "spark.sql.legacy.disableMapKeyNormalization"
+
+  test("native session conf disables map key normalization before Spark 4.0") {
+    // Spark 4.0 normalizes -0.0 and NaN map keys by default (SPARK-47563). Earlier versions don't.
+    val native = GlutenConfig.getNativeSessionConf("velox", Map.empty)
+    assert(native.get(mapKeyNormalizationKey).contains((!SparkVersionUtil.gteSpark40).toString))
+  }
+
+  test("disableMapKeyNormalization set in the session applies from Spark 4.0") {
+    Seq("true", "false").foreach {
+      value =>
+        val native =
+          GlutenConfig.getNativeSessionConf("velox", Map(mapKeyNormalizationKey -> value))
+        val expected = if (SparkVersionUtil.gteSpark40) value else "true"
+        assert(native.get(mapKeyNormalizationKey).contains(expected))
+    }
+  }
+
   test("memory manager capacity ratio is passed to the native backend") {
     val key = GlutenConfig.MEMORY_MANAGER_CAPACITY_RATIO.key
     val conf = GlutenConfig.getNativeBackendConf("velox", Map(key -> "0.5"))

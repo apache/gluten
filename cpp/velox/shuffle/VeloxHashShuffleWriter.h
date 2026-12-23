@@ -39,6 +39,7 @@
 
 #include "VeloxShuffleWriter.h"
 #include "memory/VeloxMemoryManager.h"
+#include "shuffle/ColumnarRowHasher.h"
 #include "shuffle/PartitionWriter.h"
 #include "shuffle/Partitioner.h"
 #include "shuffle/Utils.h"
@@ -523,8 +524,8 @@ class VeloxHashShuffleWriter : public VeloxShuffleWriter {
   // See inputEncodingSkippedBatches() above.
   int64_t inputEncodingSkippedBatches_{0};
 
-  // Holds a serialized row while its row-based checksum is computed.
-  std::vector<char> checksumBuffer_;
+  ColumnarRowHasher rowHasher_;
+  std::vector<uint64_t> rowHashes_;
 
   void computeRowBasedChecksums(const facebook::velox::RowVector& rv);
 }; // class VeloxHashBasedShuffleWriter

@@ -79,6 +79,11 @@ class VeloxParquetWriteForHiveSuite extends GlutenQueryTest with SQLTestUtils wi
     conf.set(
       StaticSQLConf.WAREHOUSE_PATH,
       conf.get(StaticSQLConf.WAREHOUSE_PATH) + "/" + getClass.getCanonicalName)
+    // The embedded Derby metastore is shared by the JVM and keeps the default database at the
+    // warehouse of the first suite that created it, so give each suite its own.
+    conf.set(
+      "javax.jdo.option.ConnectionURL",
+      s"jdbc:derby:;databaseName=metastore_db/${getClass.getCanonicalName};create=true")
   }
 
   protected def sparkConf: SparkConf = {
