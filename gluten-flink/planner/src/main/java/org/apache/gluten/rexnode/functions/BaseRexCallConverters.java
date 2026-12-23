@@ -20,6 +20,7 @@ import org.apache.gluten.rexnode.RexConversionContext;
 import org.apache.gluten.rexnode.RexNodeConverter;
 import org.apache.gluten.rexnode.TypeUtils;
 import org.apache.gluten.rexnode.ValidationResult;
+import org.apache.gluten.util.LogicalTypeConverter;
 
 import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.CastTypedExpr;
@@ -80,8 +81,13 @@ class DefaultRexCallConverter extends BaseRexCallConverter {
       TypedExpr sourceExpr = params.get(0);
       Type sourceType = sourceExpr.getReturnType();
 
-      if (sourceType instanceof TimestampType && resultType instanceof TimestampType) {
-        return sourceExpr;
+      if (sourceType instanceof TimestampType srcTs && resultType instanceof TimestampType dstTs) {
+        // Velox C++ has a single TypeKind::TIMESTAMP; Flink distinguishes TIMESTAMP(p) vs
+        // TIMESTAMP_LTZ(p) via localZoned. Do not drop casts that change LTZ semantics or
+        // precision.
+        if (LogicalTypeConverter.sameTimestampMetadata(srcTs, dstTs)) {
+          return sourceExpr;
+        }
       }
     } else if ("unix_timestamp".equals(functionName)) {
       // TODO: this is a trick here for q12, refine it.

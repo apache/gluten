@@ -67,10 +67,15 @@ public class LogicalTypeConverter {
               logicalType -> new io.github.zhztheplayer.velox4j.type.VarCharType()),
           Map.entry(
               CharType.class, logicalType -> new io.github.zhztheplayer.velox4j.type.VarCharType()),
-          // TODO: may need precision
           Map.entry(
               TimestampType.class,
-              logicalType -> new io.github.zhztheplayer.velox4j.type.TimestampType()),
+              logicalType -> {
+                TimestampType ts = (TimestampType) logicalType;
+                // Flink TIMESTAMP(p): wall-clock / row time; same (seconds, nanos) carrier in
+                // Velox, semantics enforced in planner casts and session-zone-aware functions.
+                return new io.github.zhztheplayer.velox4j.type.TimestampType(
+                    ts.getPrecision(), false);
+              }),
           Map.entry(
               DecimalType.class,
               logicalType -> {
@@ -112,13 +117,16 @@ public class LogicalTypeConverter {
                 Type valueType = toVLType(mapType.getValueType());
                 return io.github.zhztheplayer.velox4j.type.MapType.create(keyType, valueType);
               }),
-          // Map the flink's `TimestampLTZ` type to velox `Timestamp` type. And the timezone would
-          // be specified by using flink's table config `LOCAL_TIME_ZONE`, which would be passed to
-          // velox's `session_timezone` config.
-          // TODO: may need precision
+          // Flink TIMESTAMP_LTZ(p): instant interpreted in session zone (table.local-time-zone ->
+          // Velox session_timezone). Physical type is still Velox TIMESTAMP; localZoned=true
+          // preserves Flink metadata across the plan serde boundary.
           Map.entry(
               LocalZonedTimestampType.class,
-              logicalType -> new io.github.zhztheplayer.velox4j.type.TimestampType()),
+              logicalType -> {
+                LocalZonedTimestampType ltz = (LocalZonedTimestampType) logicalType;
+                return new io.github.zhztheplayer.velox4j.type.TimestampType(
+                    ltz.getPrecision(), true);
+              }),
           Map.entry(
               TinyIntType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.TinyIntType()),
@@ -136,5 +144,15 @@ public class LogicalTypeConverter {
       throw new RuntimeException("Unsupported logical type: " + logicalType);
     }
     return converter.build(logicalType);
+  }
+
+  /**
+   * True when two velox4j timestamp types carry the same Flink TIMESTAMP / TIMESTAMP_LTZ metadata.
+   */
+  public static boolean sameTimestampMetadata(
+      io.github.zhztheplayer.velox4j.type.TimestampType left,
+      io.github.zhztheplayer.velox4j.type.TimestampType right) {
+    return left.getPrecision() == right.getPrecision()
+        && left.isLocalZoned() == right.isLocalZoned();
   }
 }

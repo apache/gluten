@@ -55,4 +55,20 @@ public class VeloxQueryConfig {
     configMap.put(kStreamingAggregationMinOutputBatchRows, String.valueOf(1));
     return Config.create(configMap);
   }
+
+  /**
+   * Resolved IANA zone for Arrow LTZ metadata and Java-side bridges (matches {@link #getConfig}).
+   */
+  public static String sessionTimeZoneId(RuntimeContext context) {
+    if (!(context instanceof StreamingRuntimeContext)) {
+      return TimeZone.getDefault().getID();
+    }
+    Configuration config = ((StreamingRuntimeContext) context).getJobConfiguration();
+    String localTimeZone = config.get(TableConfigOptions.LOCAL_TIME_ZONE);
+    if (localTimeZone == null
+        || TableConfigOptions.LOCAL_TIME_ZONE.defaultValue().equals(localTimeZone)) {
+      return TimeZone.getDefault().getID();
+    }
+    return localTimeZone;
+  }
 }

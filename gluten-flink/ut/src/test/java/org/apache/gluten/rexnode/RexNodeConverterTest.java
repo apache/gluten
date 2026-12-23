@@ -480,7 +480,9 @@ public class RexNodeConverterTest {
         (CallTypedExpr)
             RexCallConverterFactory.getConverter(call, context).toTypedExpr(call, context);
     assertThat(expr.getFunctionName()).isEqualTo("to_timestamp_ltz");
-    assertThat(expr.getReturnType()).isInstanceOf(TimestampType.class);
+    TimestampType ltzResult = (TimestampType) expr.getReturnType();
+    assertThat(ltzResult.isLocalZoned()).isTrue();
+    assertThat(ltzResult.getPrecision()).isEqualTo(3);
     assertThat(expr.getInputs()).hasSize(2);
   }
 
@@ -505,9 +507,67 @@ public class RexNodeConverterTest {
     assertThat(expr).isInstanceOf(ConstantTypedExpr.class);
     ConstantTypedExpr constant = (ConstantTypedExpr) expr;
     assertThat(constant.getReturnType()).isInstanceOf(TimestampType.class);
+    assertThat(((TimestampType) constant.getReturnType()).isLocalZoned()).isTrue();
     assertThat(constant.getValue()).isInstanceOf(TimestampValue.class);
     assertThat(((TimestampValue) constant.getValue()).getSeconds()).isEqualTo(1789120800L);
     assertThat(((TimestampValue) constant.getValue()).getNanos()).isEqualTo(0L);
+  }
+
+  @Test
+  public void testCastBetweenRowTimeAndLtzIsKept() {
+    RelDataType rowTime = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3);
+    RelDataType ltz = typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3);
+    RexConversionContext context =
+        new RexConversionContext(java.util.Collections.singletonList("f0"));
+    assertCastKept(rowTime, ltz, context);
+    assertCastKept(ltz, rowTime, context);
+  }
+
+  @Test
+  public void testCastAcrossTimestampPrecisionIsKept() {
+    RelDataType ts3 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3);
+    RelDataType ts6 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6);
+    RexConversionContext context =
+        new RexConversionContext(java.util.Collections.singletonList("f0"));
+    TypedExpr expr =
+        RexNodeConverter.toTypedExpr(
+            (RexCall) rexBuilder.makeAbstractCast(ts6, rexBuilder.makeInputRef(ts3, 0)), context);
+    assertThat(expr).isInstanceOf(CallTypedExpr.class);
+    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("cast");
+    TimestampType returnType = (TimestampType) ((CallTypedExpr) expr).getReturnType();
+    assertThat(returnType.getPrecision()).isEqualTo(6);
+    assertThat(returnType.isLocalZoned()).isFalse();
+  }
+
+  @Test
+  public void testIdentityCastRemovedForSameRowTimestampMetadata() {
+    RexConversionContext context =
+        new RexConversionContext(java.util.Collections.singletonList("f0"));
+    assertIdentityCastRemoved(typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3), context);
+  }
+
+  @Test
+  public void testIdentityCastRemovedForSameLtzTimestampMetadata() {
+    RexConversionContext context =
+        new RexConversionContext(java.util.Collections.singletonList("f0"));
+    assertIdentityCastRemoved(
+        typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3), context);
+  }
+
+  @Test
+  public void testCastAcrossLtzAndRowPrecisionIsKept() {
+    RelDataType row3 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3);
+    RelDataType ltz6 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6);
+    RexConversionContext context =
+        new RexConversionContext(java.util.Collections.singletonList("f0"));
+    TypedExpr expr =
+        RexNodeConverter.toTypedExpr(
+            (RexCall) rexBuilder.makeAbstractCast(ltz6, rexBuilder.makeInputRef(row3, 0)), context);
+    assertThat(expr).isInstanceOf(CallTypedExpr.class);
+    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("cast");
+    TimestampType returnType = (TimestampType) ((CallTypedExpr) expr).getReturnType();
+    assertThat(returnType.getPrecision()).isEqualTo(6);
+    assertThat(returnType.isLocalZoned()).isTrue();
   }
 
   private void assertIdentityCastRemoved(RelDataType fromType, RexConversionContext context) {
@@ -534,11 +594,18 @@ public class RexNodeConverterTest {
   // with a Timestamp (TIMESTAMP_LTZ(3)) result.
   @Test
   public void testCurrentTimestampMapping() {
-    RexCall call = (RexCall) rexBuilder.makeCall(SqlStdOperatorTable.CURRENT_TIMESTAMP);
+    // Flink planner types CURRENT_TIMESTAMP as TIMESTAMP_LTZ(3), not Calcite's default TIMESTAMP.
+    RexCall call =
+        (RexCall)
+            rexBuilder.makeCall(
+                typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3),
+                SqlStdOperatorTable.CURRENT_TIMESTAMP,
+                java.util.Collections.emptyList());
     TypedExpr expr = RexNodeConverter.toTypedExpr(call, new RexConversionContext(List.of()));
     assertThat(expr).isInstanceOf(CallTypedExpr.class);
     assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("current_timestamp");
-    assertThat(expr.getReturnType()).isInstanceOf(TimestampType.class);
+    TimestampType tsType = (TimestampType) expr.getReturnType();
+    assertThat(tsType.isLocalZoned()).isTrue();
   }
 
   // R2: NOW has no named static field — it is registered at runtime via
@@ -556,7 +623,7 @@ public class RexNodeConverterTest {
     TypedExpr expr = RexNodeConverter.toTypedExpr(call, new RexConversionContext(List.of()));
     assertThat(expr).isInstanceOf(CallTypedExpr.class);
     assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("now");
-    assertThat(expr.getReturnType()).isInstanceOf(TimestampType.class);
+    assertThat(((TimestampType) expr.getReturnType()).isLocalZoned()).isTrue();
   }
 
   // R3: LOCALTIMESTAMP maps by name to the flinksql localtimestamp with a
@@ -567,7 +634,7 @@ public class RexNodeConverterTest {
     TypedExpr expr = RexNodeConverter.toTypedExpr(call, new RexConversionContext(List.of()));
     assertThat(expr).isInstanceOf(CallTypedExpr.class);
     assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("localtimestamp");
-    assertThat(expr.getReturnType()).isInstanceOf(TimestampType.class);
+    assertThat(((TimestampType) expr.getReturnType()).isLocalZoned()).isFalse();
   }
 
   // R4: LOCALTIME maps by name to the flinksql localtime with an INTEGER
