@@ -171,6 +171,7 @@ set(VELOX_SRCS
     jni/JniFileSystem.cc
     jni/JniUdf.cc
     jni/JniHashTable.cc
+    jni/VeloxAllocationListener.cc
     jni/VeloxErrorMetadata.cc
     jni/VeloxInputIterator.cc
     memory/BufferOutputStream.cc

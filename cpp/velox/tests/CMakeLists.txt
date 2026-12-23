@@ -162,6 +162,8 @@ add_velox_test(velox_expression_evaluator_test SOURCES
                VeloxExpressionEvaluatorTest.cc)
 add_velox_test(velox_java_exception_test SOURCES VeloxJavaExceptionTest.cc)
 add_velox_test(velox_error_metadata_test SOURCES VeloxErrorMetadataTest.cc)
+add_velox_test(velox_jni_allocation_listener_test SOURCES
+               VeloxJniAllocationListenerTest.cc)
 add_velox_test(velox_memory_test SOURCES MemoryManagerTest.cc)
 add_velox_test(buffer_outputstream_test SOURCES BufferOutputStreamTest.cc)
 add_velox_test(velox_whole_stage_dumper_test SOURCES
