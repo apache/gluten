@@ -57,6 +57,19 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
     checkGlutenPlan[T](df)
   }
 
+  test("the file scan's tree string names the scan once") {
+    withTempPath {
+      path =>
+        spark.range(10).write.parquet(path.getCanonicalPath)
+        val df = spark.read.parquet(path.getCanonicalPath)
+        val scans = collect(df.queryExecution.executedPlan) {
+          case s: FileSourceScanExecTransformerBase => s
+        }
+        assert(scans.size == 1)
+        assert(scans.head.simpleString(10).startsWith("FileSourceScanExecTransformer parquet"))
+    }
+  }
+
   test("tpch q22 subquery filter pushdown - v1") {
     createTPCHNotNullTables()
     runTPCHQuery(22, tpchQueries, queriesResults, compareResult = false, noFallBack = false) {
