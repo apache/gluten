@@ -224,9 +224,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-60118: cast string of zero with a large exponent to decimal"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
-      "SPARK-60119: cast string with a huge negative exponent to decimal"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-60119: cast string with a huge exponent to decimal with negative scale allowed"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -245,9 +242,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenTryCastSuite]
     .exclude(
       "SPARK-60118: cast string of zero with a large exponent to decimal"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60119: cast string with a huge negative exponent to decimal"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-60119: cast string with a huge exponent to decimal with negative scale allowed"
@@ -385,11 +379,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-58713: overlay position arithmetic is collation-independent"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude("overlay for byte array") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("translate") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("LPAD/RPAD") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58708: LPAD/RPAD length handling is collation-independent"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenTimeExpressionsSuite]
   enableSuite[GlutenTryEvalSuite]
   // Generated suites for org.apache.spark.sql.catalyst.expressions
