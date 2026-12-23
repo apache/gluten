@@ -265,12 +265,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .excludeGlutenTest("Shuffle")
     // Rewrite
     .exclude("MapFromEntries")
-    .exclude(
-      "SPARK-59602: array set operations normalize special floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59602: array set operations normalize nested floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenConditionalExpressionSuite]
   enableSuite[GlutenConstraintExpressionSuite]
   enableSuite[GlutenDateExpressionsSuite]
@@ -1351,9 +1345,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-54918: array_union normalizes -0.0 to +0.0 - literals"
     ) // GLUTEN-12569 Spark 4.2 UT enablement (CI-confirmed)
-    .exclude(
-      "SPARK-59602: array_distinct normalizes nested floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenDataFrameHintSuite]
   enableSuite[GlutenDataFrameImplicitsSuite]
   enableSuite[GlutenDataFrameJoinSuite]
