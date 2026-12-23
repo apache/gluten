@@ -22,6 +22,7 @@ import org.apache.gluten.exception.GlutenException;
 import org.apache.gluten.execution.RowToVeloxColumnarExec;
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
 import org.apache.gluten.memory.arrow.alloc.ManagedAllocationListener;
+import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryException;
 import org.apache.gluten.runtime.Runtimes;
 import org.apache.gluten.test.VeloxBackendTestBase;
 import org.apache.gluten.utils.ArrowUtil;
@@ -170,6 +171,11 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
               GlutenException.class,
               () -> JniUnsafeByteBuffer.allocate(overhead + 1, broadcast).close());
       Assert.assertTrue(error.getMessage().contains("MEM_ALLOC_ERROR"));
+      Assert.assertEquals(1, error.getSuppressed().length);
+      final Throwable storageFailure = error.getSuppressed()[0];
+      Assert.assertTrue(storageFailure instanceof OutOfMemoryException);
+      Assert.assertTrue(storageFailure.getMessage().contains("spark.memory.offHeap.size"));
+      Assert.assertTrue(storageFailure.getMessage().contains("Global off-heap target stats"));
       Assert.assertEquals(baseline, GlobalOffHeapMemory.currentBytes());
     } finally {
       GlobalOffHeapMemory.release(reservation);

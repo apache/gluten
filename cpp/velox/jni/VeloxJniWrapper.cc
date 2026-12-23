@@ -80,8 +80,16 @@ auto buildHashTableWithFallback(JNIEnv* env, F&& build) {
     if (!java || !java->exception.isInstanceOf(env, outOfMemoryClass)) {
       throw;
     }
+    try {
+      return build(broadcastOverheadLeafPool());
+    } catch (const std::exception& failure) {
+      handleJniException(env, failure);
+      java->exception.addSuppressedToPending(env);
+      // Carry the decorated throwable through unwinding with no pending JNI exception.
+      checkException(env);
+      throw;
+    }
   }
-  return build(broadcastOverheadLeafPool());
 }
 
 template <typename PartitionChannels>

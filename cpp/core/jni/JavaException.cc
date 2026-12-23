@@ -156,6 +156,30 @@ void JavaException::throwToJava(JNIEnv* env) const noexcept {
   }
 }
 
+void JavaException::addSuppressedToPending(JNIEnv* env) const noexcept {
+  const auto primary = env->ExceptionOccurred();
+  if (primary == nullptr) {
+    return;
+  }
+  env->ExceptionClear();
+  if (!env->IsSameObject(primary, state_->ref)) {
+    const auto type = env->GetObjectClass(primary);
+    if (type != nullptr) {
+      const auto addSuppressed = env->GetMethodID(type, "addSuppressed", "(Ljava/lang/Throwable;)V");
+      if (addSuppressed != nullptr) {
+        env->CallVoidMethod(primary, addSuppressed, state_->ref);
+      }
+      env->DeleteLocalRef(type);
+    }
+    // Keep the primary exception even if adding the diagnostic fails.
+    env->ExceptionClear();
+  }
+  if (env->Throw(primary) != JNI_OK) {
+    LOG(ERROR) << "Unable to restore primary Java exception";
+  }
+  env->DeleteLocalRef(primary);
+}
+
 namespace {
 std::optional<JavaExceptionCause> findCause(const std::exception_ptr& cause, ExceptionUnwrapper unwrap) noexcept {
   if (!cause) {

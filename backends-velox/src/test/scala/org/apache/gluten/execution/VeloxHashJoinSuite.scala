@@ -16,9 +16,12 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
+import org.apache.gluten.config.{GlutenConfig, GlutenCoreConfig, VeloxConfig}
 import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
+import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryException
 import org.apache.gluten.sql.shims.SparkShimLoader
+import org.apache.gluten.utils.Arm
 import org.apache.gluten.vectorized.HashJoinBuilder
 
 import org.apache.spark.{SparkConf, SparkEnv, SparkException}
@@ -556,6 +559,20 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
           GlobalOffHeapMemory.acquire(reservation)
           try {
             val baseline = GlobalOffHeapMemory.currentBytes()
+            if (driverSideBuild.toBoolean) {
+              val overhead = SparkEnv.get.conf.getSizeAsBytes(
+                GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key)
+              val ratio = GlutenConfig.get.getConf(GlutenConfig.MEMORY_MANAGER_CAPACITY_RATIO)
+              val allocator = ArrowBufferAllocators.broadcastInstance()
+              Arm.withResource(allocator.buffer((overhead * ratio).toLong)) {
+                _ =>
+                  val error = intercept[GlutenException] {
+                    TaskResources.runUnsafe(side.genBroadcastBuildSideIterator())
+                  }
+                  assert(error.getStackTrace.head.getMethodName == "deserializeHashTableDirect")
+                  assert(error.getSuppressed.exists(_.isInstanceOf[OutOfMemoryException]))
+              }
+            }
             TaskResources.runUnsafe {
               val cache = VeloxBroadcastBuildSideCache
               val key = cache.taskCacheKey(join.buildBroadcastTableId)

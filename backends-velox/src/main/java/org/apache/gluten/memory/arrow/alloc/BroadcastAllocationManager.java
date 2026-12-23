@@ -46,7 +46,14 @@ public final class BroadcastAllocationManager extends AllocationManager {
                 "Spark global off-heap storage could not satisfy a {}-byte broadcast buffer "
                     + "allocation. Retrying with the Velox broadcast overhead pool.",
                 size);
-            address = allocateFromBroadcastOverheadPool(size);
+            try {
+              address = allocateFromBroadcastOverheadPool(size);
+            } catch (Throwable failure) {
+              if (failure != exhausted) {
+                failure.addSuppressed(exhausted);
+              }
+              throw failure;
+            }
           }
           try {
             return new BroadcastAllocationManager(owner, size, address, globalBuffer);
