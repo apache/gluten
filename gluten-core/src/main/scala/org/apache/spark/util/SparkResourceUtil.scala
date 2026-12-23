@@ -18,13 +18,15 @@ package org.apache.spark.util
 
 import org.apache.spark.{SparkConf, SparkEnv, SparkMasterRegex, TaskContext}
 import org.apache.spark.internal.Logging
-import org.apache.spark.internal.config.{EXECUTOR_MEMORY, EXECUTOR_MEMORY_OVERHEAD, MEMORY_OFFHEAP_ENABLED, MEMORY_OFFHEAP_SIZE, MEMORY_STORAGE_FRACTION}
+import org.apache.spark.internal.config.{DRIVER_MEMORY, DRIVER_MEMORY_OVERHEAD, EXECUTOR_MEMORY, EXECUTOR_MEMORY_OVERHEAD, MEMORY_OFFHEAP_ENABLED, MEMORY_OFFHEAP_SIZE, MEMORY_STORAGE_FRACTION}
 import org.apache.spark.network.util.ByteUnit
 import org.apache.spark.sql.internal.SQLConf
 
 object SparkResourceUtil extends Logging {
   private val MEMORY_OVERHEAD_FACTOR = "spark.executor.memoryOverheadFactor"
   private val MIN_MEMORY_OVERHEAD = "spark.executor.minMemoryOverhead"
+  private val DRIVER_MEMORY_OVERHEAD_FACTOR = "spark.driver.memoryOverheadFactor"
+  private val DRIVER_MIN_MEMORY_OVERHEAD = "spark.driver.minMemoryOverhead"
 
   case class TaskOffHeapBudget(bytes: Long, conservativeBytes: Long)
 
@@ -143,6 +145,16 @@ object SparkResourceUtil extends Logging {
       // the max below compares against.
       val minMib = conf.getSizeAsMb(MIN_MEMORY_OVERHEAD, "384m")
       (executorMemMib * factor).toLong.max(minMib)
+    }
+    mibToBytes(overheadMib)
+  }
+
+  def getDriverMemoryOverheadSize(conf: SparkConf): Long = {
+    val overheadMib = conf.get(DRIVER_MEMORY_OVERHEAD).getOrElse {
+      val driverMemMib = conf.get(DRIVER_MEMORY)
+      val factor = conf.getDouble(DRIVER_MEMORY_OVERHEAD_FACTOR, 0.1d)
+      val minMib = conf.getSizeAsMb(DRIVER_MIN_MEMORY_OVERHEAD, "384m")
+      (driverMemMib * factor).toLong.max(minMib)
     }
     mibToBytes(overheadMib)
   }

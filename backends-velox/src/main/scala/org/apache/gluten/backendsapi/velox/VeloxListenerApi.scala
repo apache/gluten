@@ -343,6 +343,11 @@ object VeloxListenerApi {
 
     var parsed: Map[String, String] = GlutenConfigUtil.parseConfig(conf.getAll.toMap)
 
+    if (isDriver) {
+      val overhead = SparkResourceUtil.getDriverMemoryOverheadSize(conf)
+      parsed += (GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key -> overhead.toString)
+    }
+
     val broadcastBuildThreadsKey = COLUMNAR_VELOX_BROADCAST_HASH_TABLE_BUILD_THREADS.key
     if (!parsed.contains(broadcastBuildThreadsKey)) {
       val defaultThreads = if (isDriver) {

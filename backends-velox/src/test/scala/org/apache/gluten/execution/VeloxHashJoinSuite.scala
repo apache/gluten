@@ -16,6 +16,7 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.backendsapi.velox.VeloxListenerApi
 import org.apache.gluten.config.{GlutenConfig, GlutenCoreConfig, VeloxConfig}
 import org.apache.gluten.exception.GlutenException
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
@@ -560,9 +561,10 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
           try {
             val baseline = GlobalOffHeapMemory.currentBytes()
             if (driverSideBuild.toBoolean) {
-              val overhead = SparkEnv.get.conf.getSizeAsBytes(
-                GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key)
-              val ratio = GlutenConfig.get.getConf(GlutenConfig.MEMORY_MANAGER_CAPACITY_RATIO)
+              val nativeConf = VeloxListenerApi.parseConf(SparkEnv.get.conf, isDriver = true)
+              val overhead = nativeConf(GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key).toLong
+              val ratioConf = GlutenConfig.MEMORY_MANAGER_CAPACITY_RATIO
+              val ratio = nativeConf.getOrElse(ratioConf.key, ratioConf.defaultValueString).toDouble
               val allocator = ArrowBufferAllocators.broadcastInstance()
               Arm.withResource(allocator.buffer((overhead * ratio).toLong)) {
                 _ =>
