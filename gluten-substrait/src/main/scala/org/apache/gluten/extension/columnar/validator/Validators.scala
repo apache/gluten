@@ -185,6 +185,8 @@ object Validators {
         fail(p)
       case p: CartesianProductExec if !settings.supportCartesianProductExec() => fail(p)
       case p: TakeOrderedAndProjectExec if !settings.supportColumnarShuffleExec() => fail(p)
+      case p: CollectLimitExec if !settings.supportColumnarShuffleExec() => fail(p)
+      case p: CollectTailExec if !settings.supportColumnarShuffleExec() => fail(p)
       case p: AppendDataExec if !settings.supportAppendDataExec() => fail(p)
       case p: ReplaceDataExec if !settings.supportReplaceDataExec() => fail(p)
       case p: OverwriteByExpressionExec if !settings.supportOverwriteByExpression() => fail(p)
@@ -257,8 +259,12 @@ object Validators {
             .supportSampleExec()) =>
         fail(p)
       case p: RangeExec if !glutenConf.enableColumnarRange => fail(p)
-      case p: CollectLimitExec if !glutenConf.enableColumnarCollectLimit => fail(p)
-      case p: CollectTailExec if !glutenConf.enableColumnarCollectTail => fail(p)
+      case p: CollectLimitExec
+          if !(glutenConf.enableColumnarCollectLimit && glutenConf.enableColumnarShuffle) =>
+        fail(p)
+      case p: CollectTailExec
+          if !(glutenConf.enableColumnarCollectTail && glutenConf.enableColumnarShuffle) =>
+        fail(p)
       case _ => pass()
     }
   }
