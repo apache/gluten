@@ -833,9 +833,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-53535: vectorized reader: missing all struct fields, struct with complex fields")
     .exclude("SPARK-54220: vectorized reader: missing all struct fields, struct with NullType only")
-    .exclude(
-      "DATE -> TimestampNTZ widening end-to-end via vectorized read path"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenParquetV1PartitionDiscoverySuite]
   enableSuite[GlutenParquetV2PartitionDiscoverySuite]
   enableSuite[GlutenParquetProtobufCompatibilitySuite]
