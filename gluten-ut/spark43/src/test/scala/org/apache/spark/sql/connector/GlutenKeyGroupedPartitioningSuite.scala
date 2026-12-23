@@ -17,12 +17,12 @@
 package org.apache.spark.sql.connector
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{BroadcastHashJoinExecTransformerBase, ColumnarUnionExec, ShuffledHashJoinExecTransformerBase, SortExecTransformer, SortMergeJoinExecTransformer}
+import org.apache.gluten.execution.{BroadcastHashJoinExecTransformerBase, ColumnarUnionExec, GlutenPlan, ShuffledHashJoinExecTransformerBase, SortExecTransformer, SortMergeJoinExecTransformer, SortMergeJoinExecTransformerBase, WindowExecTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.rdd.SortedMergeCoalescedRDD
-import org.apache.spark.sql.{DataFrame, GlutenSQLTestsBaseTrait, Row}
-import org.apache.spark.sql.catalyst.expressions.TransformExpression
+import org.apache.spark.sql.{DataFrame, GlutenSQLTestsBaseTrait, QueryTest, Row}
+import org.apache.spark.sql.catalyst.expressions.{SortOrder => CatalystSortOrder, TransformExpression}
 import org.apache.spark.sql.catalyst.plans.physical.KeyedPartitioning
 import org.apache.spark.sql.connector.catalog.{Column, Identifier, InMemoryTableCatalog}
 import org.apache.spark.sql.connector.distributions.Distributions
@@ -31,11 +31,13 @@ import org.apache.spark.sql.connector.expressions.Expressions.{bucket, days, ide
 import org.apache.spark.sql.execution.{ColumnarShuffleExchangeExec, RDDScanExec, RDDScanTransformer, SortExec, SparkPlan}
 import org.apache.spark.sql.execution.datasources.v2.{BatchScanExec, GroupPartitionsExec}
 import org.apache.spark.sql.execution.exchange.{ShuffleExchangeExec, ShuffleExchangeLike}
-import org.apache.spark.sql.execution.joins.SortMergeJoinExec
+import org.apache.spark.sql.execution.joins.{ShuffledHashJoinExec, SortMergeJoinExec}
+import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.functions.{col, max}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
+import java.sql.Timestamp
 import java.util.Collections
 
 class GlutenKeyGroupedPartitioningSuite
@@ -2904,6 +2906,576 @@ class GlutenKeyGroupedPartitioningSuite
           members.map(_.keyDataTypes).distinct.size === 1,
           "and they answer for one key space, whatever each side calls its struct field")
         checkAnswer(df, Nil)
+      }
+    }
+  }
+
+  // Gluten variants of the k-way merge tests (SPARK-59279, SPARK-59995, SPARK-60044) and of the
+  // partially clustered join tests under an EnsureRequirements re-run (SPARK-58996). The queries
+  // and expected answers are the upstream ones. The SPARK-58996 variants turn AQE back on, which
+  // the upstream tests rely on. The k-way merge variants run with the GroupPartitionsExec subtree
+  // kept vanilla, where the merge runs as in Spark, and offloaded, where Gluten replaces the merge
+  // with a local sort.
+
+  private val idDataColumns: Array[Column] =
+    Array(Column.create("id", LongType), Column.create("data", StringType))
+
+  private def sortNodes(plan: SparkPlan): Seq[SparkPlan] =
+    collect(plan) {
+      case s: SortExec => s
+      case s: SortExecTransformer => s
+    }
+
+  private def sortMergeJoins(plan: SparkPlan): Seq[SparkPlan] =
+    collect(plan) {
+      case j: SortMergeJoinExec => j
+      case j: SortMergeJoinExecTransformerBase => j
+    }
+
+  private def isLocalSort(plan: SparkPlan): Boolean = plan match {
+    case s: SortExec => !s.global
+    case s: SortExecTransformer => !s.global
+    case _ => false
+  }
+
+  private def orderingConsumers(plan: SparkPlan): Seq[SparkPlan] =
+    collect(plan) {
+      case j: SortMergeJoinExec => j
+      case j: SortMergeJoinExecTransformerBase => j
+      case w: WindowExec => w
+      case w: WindowExecTransformer => w
+    }
+
+  private def coalescingGroupPartitions(plan: SparkPlan): Seq[GroupPartitionsExec] =
+    collectAllGroupPartitions(plan).filter(_.groupedPartitions.exists(_._2.size > 1))
+
+  private def scannedTables(plan: SparkPlan): Seq[String] =
+    collect(plan) { case s: BatchScanExec => s.table.name() }
+
+  private def readsTable(plan: SparkPlan, table: String): Boolean =
+    scannedTables(plan).exists(_.endsWith(s".$table"))
+
+  /**
+   * Asserts Gluten's plan without the merge on the join or window input that reads `table`: its
+   * coalescing `GroupPartitionsExec` concatenates over an offloaded child, no shuffle replaces the
+   * key-grouped layout, and a local sort above the grouping restores the ordering the join or
+   * window requires.
+   */
+  private def assertMergeReplacedBySort(plan: SparkPlan, table: String): Unit = {
+    val inputs = orderingConsumers(plan)
+      .flatMap(c => c.children.zip(c.requiredChildOrdering))
+      .filter { case (input, _) => readsTable(input, table) }
+    assert(inputs.size == 1, s"expected one join or window input reading $table:\n$plan")
+    val (input, required) = inputs.head
+    val coalescing = coalescingGroupPartitions(input)
+    assert(coalescing.size == 1, s"expected one coalescing grouping over $table:\n$plan")
+    val gp = coalescing.head
+    assert(!gp.enableSortedMerge, s"the k-way merge over $table must be dropped:\n$plan")
+    assert(
+      gp.child.exists(_.isInstanceOf[GlutenPlan]),
+      s"test setup: Gluten offloads below the grouping over $table:\n$plan")
+    assert(collectAllShuffles(input).isEmpty, s"no shuffle may replace the grouping:\n$plan")
+    val sorts = collect(input) { case s if isLocalSort(s) => s }
+      .filter(s => collectAllGroupPartitions(s).exists(_ eq gp))
+    assert(
+      sorts.exists(s => CatalystSortOrder.orderingSatisfies(s.outputOrdering, required)),
+      s"a local sort above the grouping over $table must restore $required:\n$plan"
+    )
+    assert(
+      CatalystSortOrder.orderingSatisfies(input.outputOrdering, required),
+      s"the input reading $table must deliver $required:\n$plan")
+  }
+
+  // The upstream tests run with AQE on (the Spark default), whose re-optimization converts the
+  // second branch's join to a shuffled hash join and re-runs EnsureRequirements over the plan. The
+  // Gluten suite turns AQE off, which leaves that branch a shuffled sort-merge join whose shuffles
+  // `collectShuffles` counts, so the variants turn AQE back on.
+  private def partiallyClusteredConfs(extra: (String, String)*): Seq[(String, String)] =
+    Seq(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "true",
+      SQLConf.AUTO_BROADCASTJOIN_THRESHOLD.key -> "-1",
+      SQLConf.V2_BUCKETING_PUSH_PART_VALUES_ENABLED.key -> "true",
+      SQLConf.V2_BUCKETING_PARTIALLY_CLUSTERED_DISTRIBUTION_ENABLED.key -> "true",
+      SQLConf.ADAPTIVE_MAX_SHUFFLE_HASH_JOIN_LOCAL_MAP_THRESHOLD.key -> "100m"
+    ) ++ extra
+
+  private def createUnpartitionedBranch(): Unit = {
+    createTable("np1", idDataColumns, Array.empty)
+    sql("INSERT INTO testcat.ns.np1 VALUES (7, 'x')")
+    createTable("np2", idDataColumns, Array.empty)
+    sql("INSERT INTO testcat.ns.np2 VALUES (7, 'y')")
+  }
+
+  private def unpartitionedJoins(plan: SparkPlan): Seq[SparkPlan] =
+    collect(plan) {
+      case j: SortMergeJoinExec => j
+      case j: SortMergeJoinExecTransformerBase => j
+      case j: ShuffledHashJoinExec => j
+      case j: ShuffledHashJoinExecTransformerBase => j
+    }.filter(readsTable(_, "np1"))
+
+  /** Runs df and checks that AQE re-planned the unpartitioned branch's join. */
+  private def checkAnswerWithAdaptiveReplan(df: DataFrame, expected: Seq[Row]): Unit = {
+    val initial = unpartitionedJoins(df.queryExecution.executedPlan)
+    assert(
+      initial.nonEmpty && initial.forall(_.isInstanceOf[SortMergeJoinExec]),
+      s"test setup: the unpartitioned branch starts as a sort-merge join:\n" +
+        df.queryExecution.executedPlan
+    )
+    checkAnswer(df, expected)
+    val plan = df.queryExecution.executedPlan
+    val replanned = unpartitionedJoins(plan)
+    assert(
+      replanned.nonEmpty && replanned.forall {
+        case _: ShuffledHashJoinExec | _: ShuffledHashJoinExecTransformerBase => true
+        case _ => false
+      },
+      s"AQE must re-plan the unpartitioned branch as a shuffled hash join:\n$plan"
+    )
+  }
+
+  /**
+   * Asserts the upstream checks plus the layout the tests exist for: after the AQE re-plan the
+   * storage-partitioned join stayed partially clustered, one side distributing its splits and the
+   * other replicated. Returns the distributing and replicated groupings.
+   */
+  private def assertPartiallyClusteredSpj(
+      df: DataFrame,
+      checkNoStackedGroupings: Boolean): (GroupPartitionsExec, GroupPartitionsExec) = {
+    val plan = df.queryExecution.executedPlan
+    assert(
+      collectShuffles(plan).isEmpty,
+      s"the storage-partitioned join must stay shuffle-free:\n$plan")
+    val groupPartitions = collectGroupPartitions(plan)
+    assert(
+      groupPartitions.size == 2,
+      s"the storage-partitioned join must keep one grouping per side:\n$plan")
+    groupPartitions.foreach {
+      g =>
+        assert(g.expectedPartitionKeys.isDefined, s"expected an aligned grouping:\n$plan")
+        assert(
+          g.outputPartitioning.numPartitions > g.expectedPartitionKeys.get.size,
+          s"a partially clustered key must span several partitions:\n$plan")
+        if (checkNoStackedGroupings) {
+          assert(
+            collectAllGroupPartitions(g.child).isEmpty,
+            s"a GroupPartitionsExec must not be stacked over another:\n${g.treeString}")
+        }
+    }
+    val (distributing, replicated) = groupPartitions.partition(_.distributePartitions)
+    assert(
+      distributing.size == 1 && replicated.size == 1,
+      s"one side must distribute and the other replicate:\n$plan")
+    (distributing.head, replicated.head)
+  }
+
+  private def scannedTable(g: GroupPartitionsExec): String =
+    scannedTables(g).head
+
+  testGluten(
+    "SPARK-58996: partially clustered join keeps its row count when EnsureRequirements " +
+      "re-runs") {
+    createTable("sp1", idDataColumns, Array(identity("id")))
+    sql("INSERT INTO testcat.ns.sp1 VALUES (1, 'aa'), (1, 'ab'), (2, 'bb')")
+    createTable("sp2", idDataColumns, Array(identity("id")))
+    sql("INSERT INTO testcat.ns.sp2 VALUES (1, 'p'), (2, 'q')")
+    createUnpartitionedBranch()
+
+    withSQLConf(partiallyClusteredConfs(): _*) {
+      val df = sql("""
+                     |SELECT /*+ MERGE(a, b) */ a.id AS k
+                     |FROM testcat.ns.sp1 a JOIN testcat.ns.sp2 b ON a.id = b.id
+                     |UNION ALL
+                     |SELECT c.id AS k
+                     |FROM testcat.ns.np1 c JOIN testcat.ns.np2 d ON c.id = d.id
+                     |""".stripMargin)
+      checkAnswerWithAdaptiveReplan(df, Seq(Row(1L), Row(1L), Row(2L), Row(7L)))
+      assertPartiallyClusteredSpj(df, checkNoStackedGroupings = true)
+    }
+  }
+
+  testGluten(
+    "SPARK-58996: partially clustered join keeps its replicate-side choice when " +
+      "EnsureRequirements re-runs") {
+    createTable("sp_small", idDataColumns, Array(identity("id")))
+    sql(
+      "INSERT INTO testcat.ns.sp_small VALUES " +
+        "(1, 'a1'), (1, 'a2'), (1, 'a3'), (1, 'a4'), (1, 'a5'), (2, 'b')")
+    createTable("sp_large", idDataColumns, Array(identity("id")))
+    sql(
+      "INSERT INTO testcat.ns.sp_large VALUES " +
+        "(1, 'p'), (2, 'q1'), (2, 'q2'), (2, 'q3'), (2, 'q4'), (2, 'q5'), (3, 'r')")
+    createUnpartitionedBranch()
+
+    withSQLConf(partiallyClusteredConfs(): _*) {
+      val df = sql("""
+                     |SELECT /*+ MERGE(a, b) */ a.id AS k
+                     |FROM testcat.ns.sp_small a JOIN testcat.ns.sp_large b ON a.id = b.id
+                     |UNION ALL
+                     |SELECT c.id AS k
+                     |FROM testcat.ns.np1 c JOIN testcat.ns.np2 d ON c.id = d.id
+                     |""".stripMargin)
+      checkAnswerWithAdaptiveReplan(df, Seq.fill(5)(Row(1L)) ++ Seq.fill(5)(Row(2L)) :+ Row(7L))
+      val (distributing, replicated) =
+        assertPartiallyClusteredSpj(df, checkNoStackedGroupings = false)
+      // The smaller side is replicated, as chosen from plan statistics on the first pass.
+      assert(scannedTable(replicated).endsWith("sp_small"), replicated.treeString)
+      assert(scannedTable(distributing).endsWith("sp_large"), distributing.treeString)
+    }
+  }
+
+  testGluten(
+    "SPARK-58996: partially clustered subset-key join keeps its join key positions when " +
+      "EnsureRequirements re-runs") {
+    createTable(
+      "multi_part",
+      Array(
+        Column.create("id", LongType),
+        Column.create("extra", LongType),
+        Column.create("data", StringType)),
+      Array(identity("extra"), identity("id"))
+    )
+    sql("INSERT INTO testcat.ns.multi_part VALUES (1, 10, 'x'), (1, 11, 'x2'), (2, 20, 'y')")
+    createTable("single_part", idDataColumns, Array(identity("id")))
+    sql("INSERT INTO testcat.ns.single_part VALUES (1, 'p'), (2, 'q')")
+    createUnpartitionedBranch()
+
+    withSQLConf(
+      partiallyClusteredConfs(
+        SQLConf.V2_BUCKETING_ALLOW_KEYS_SUBSET_OF_PARTITION_KEYS.key -> "true",
+        SQLConf.REQUIRE_ALL_CLUSTER_KEYS_FOR_CO_PARTITION.key -> "false"): _*) {
+      val df = sql("""
+                     |SELECT /*+ MERGE(a, b) */ a.id AS k, a.extra AS e
+                     |FROM testcat.ns.multi_part a JOIN testcat.ns.single_part b ON a.id = b.id
+                     |UNION ALL
+                     |SELECT c.id AS k, 0L AS e
+                     |FROM testcat.ns.np1 c JOIN testcat.ns.np2 d ON c.id = d.id
+                     |""".stripMargin)
+      checkAnswerWithAdaptiveReplan(
+        df,
+        Seq(Row(1L, 10L), Row(1L, 11L), Row(2L, 20L), Row(7L, 0L)))
+      assertPartiallyClusteredSpj(df, checkNoStackedGroupings = false)
+    }
+  }
+
+  private def checkKWayMergeBeforeTransform(
+      joinCondition: String,
+      expectedOrdering: Seq[String],
+      confs: Seq[(String, String)]): Unit = {
+    sql(
+      "INSERT INTO testcat.ns.items VALUES " +
+        "(1, 'aa', 10.0, cast('2021-01-01' as timestamp)), " +
+        "(1, 'ab', 11.0, cast('2022-01-01' as timestamp)), " +
+        "(2, 'bb', 20.0, cast('2021-01-01' as timestamp))")
+    Seq(false, true).foreach {
+      offload =>
+        withSQLConf(groupPartitionsChildConfs(offload) ++ confs: _*) {
+          withClue(s"filterProjectOffload=$offload: ") {
+            val df = sql(s"""
+                            |${selectWithMergeJoinHint("i", "p")}
+                            |i.id, i.name, i.arrive_time
+                            |FROM testcat.ns.items i JOIN testcat.ns.purchases p ON $joinCondition
+                            |""".stripMargin)
+            checkAnswer(
+              df,
+              Seq(
+                Row(1, "aa", Timestamp.valueOf("2021-01-01 00:00:00")),
+                Row(1, "ab", Timestamp.valueOf("2022-01-01 00:00:00")),
+                Row(2, "bb", Timestamp.valueOf("2021-01-01 00:00:00"))
+              )
+            )
+            val plan = df.queryExecution.executedPlan
+            if (offload) {
+              assertMergeReplacedBySort(plan, "items")
+            } else {
+              val merging = collectAllGroupPartitions(plan).filter(_.enableSortedMerge)
+              assert(merging.length == 1, s"expected one k-way merge:\n$plan")
+              assert(
+                merging.head.child.output.exists(_.name == "arrive_time"),
+                "test setup: arrive_time stays in the scan output")
+              assert(merging.head.outputOrdering.map(_.child.sql) == expectedOrdering)
+              assert(merging.head.execute().isInstanceOf[SortedMergeCoalescedRDD[_]])
+            }
+          }
+        }
+    }
+  }
+
+  testGluten("SPARK-59995: k-way merge over a reported ordering with a partition transform") {
+    val itemOrdering = Array(
+      sort(FieldReference("id"), SortDirection.ASCENDING),
+      sort(FieldReference("name"), SortDirection.ASCENDING),
+      sort(years("arrive_time"), SortDirection.ASCENDING)
+    )
+    createTable("items", itemsColumns, Array(identity("id")), itemOrdering)
+    createTable(
+      "purchases",
+      Array(Column.create("item_id", LongType), Column.create("name", StringType)),
+      Array(identity("item_id")))
+    sql("INSERT INTO testcat.ns.purchases VALUES (1, 'aa'), (1, 'ab'), (2, 'bb')")
+
+    checkKWayMergeBeforeTransform(
+      "p.item_id = i.id AND p.name = i.name",
+      Seq("id", "name"),
+      Seq(
+        SQLConf.REQUIRE_ALL_CLUSTER_KEYS_FOR_CO_PARTITION.key -> "false",
+        SQLConf.V2_BUCKETING_PRESERVE_ORDERING_ON_COALESCE_ENABLED.key -> "true")
+    )
+  }
+
+  testGluten("SPARK-59995: k-way merge over an ordering derived from a partition transform key") {
+    createTable("items", itemsColumns, Array(identity("id"), days("arrive_time")))
+    createTable("purchases", purchasesColumns, Array(identity("item_id")))
+    sql(
+      "INSERT INTO testcat.ns.purchases VALUES " +
+        "(1, 10.0, cast('2021-01-01' as timestamp)), " +
+        "(2, 20.0, cast('2021-01-01' as timestamp))")
+
+    checkKWayMergeBeforeTransform(
+      "p.item_id = i.id",
+      Seq("id"),
+      Seq(
+        SQLConf.REQUIRE_ALL_CLUSTER_KEYS_FOR_CO_PARTITION.key -> "false",
+        SQLConf.V2_BUCKETING_ALLOW_KEYS_SUBSET_OF_PARTITION_KEYS.key -> "true",
+        SQLConf.V2_BUCKETING_PARTITION_KEY_ORDERING_ENABLED.key -> "true",
+        SQLConf.V2_BUCKETING_PRESERVE_ORDERING_ON_COALESCE_ENABLED.key -> "true",
+        SQLConf.V2_BUCKETING_PRESERVE_KEY_ORDERING_ON_COALESCE_ENABLED.key -> "false"
+      )
+    )
+  }
+
+  private def createOrderedIdTables(): Unit = {
+    val itemOrdering = Array(
+      sort(FieldReference("id"), SortDirection.ASCENDING, NullOrdering.NULLS_FIRST),
+      sort(FieldReference("arrive_time"), SortDirection.ASCENDING, NullOrdering.NULLS_FIRST)
+    )
+    createTable("items", itemsColumns, Array(identity("id")), itemOrdering)
+    sql(
+      "INSERT INTO testcat.ns.items VALUES " +
+        "(2, 'cc', 30.0, cast('2023-06-15' as timestamp)), " +
+        "(1, 'bb', 20.0, cast('2022-03-10' as timestamp)), " +
+        "(3, 'dd', 40.0, cast('2024-01-01' as timestamp)), " +
+        "(1, 'aa', 10.0, cast('2021-05-20' as timestamp)), " +
+        "(2, 'ee', 50.0, cast('2025-09-01' as timestamp))")
+    val purchaseOrdering = Array(
+      sort(FieldReference("item_id"), SortDirection.ASCENDING, NullOrdering.NULLS_FIRST),
+      sort(FieldReference("time"), SortDirection.ASCENDING, NullOrdering.NULLS_FIRST)
+    )
+    createTable("purchases", purchasesColumns, Array(identity("item_id")), purchaseOrdering)
+    sql(
+      "INSERT INTO testcat.ns.purchases VALUES " +
+        "(2, 50.0, cast('2025-09-01' as timestamp)), " +
+        "(1, 10.0, cast('2021-05-20' as timestamp)), " +
+        "(3, 40.0, cast('2024-01-01' as timestamp)), " +
+        "(2, 30.0, cast('2023-06-15' as timestamp)), " +
+        "(1, 20.0, cast('2022-03-10' as timestamp))")
+  }
+
+  private val orderedIdJoinRows =
+    Seq(Row(1, "aa"), Row(1, "bb"), Row(2, "cc"), Row(2, "ee"), Row(3, "dd"))
+
+  testGluten("SPARK-59279: a planned k-way merge survives a later config change") {
+    createOrderedIdTables()
+
+    for (offload <- Seq(false, true); aqeEnabled <- Seq(true, false)) {
+      withSQLConf(
+        groupPartitionsChildConfs(offload) ++ Seq(
+          SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> aqeEnabled.toString,
+          SQLConf.REQUIRE_ALL_CLUSTER_KEYS_FOR_CO_PARTITION.key -> "false",
+          SQLConf.V2_BUCKETING_PRESERVE_ORDERING_ON_COALESCE_ENABLED.key -> "true"
+        ): _*) {
+        withClue(s"filterProjectOffload=$offload aqe=$aqeEnabled: ") {
+          val df = sql(s"""
+                          |${selectWithMergeJoinHint("i", "p")}
+                          |i.id, i.name
+                          |FROM testcat.ns.items i
+                          |JOIN testcat.ns.purchases p
+                          |ON p.item_id = i.id AND p.time = i.arrive_time
+                          |""".stripMargin)
+          val plan = df.queryExecution.executedPlan
+          assert(collectAllShuffles(plan).isEmpty, s"should not shuffle:\n$plan")
+          val coalescing = coalescingGroupPartitions(plan)
+          assert(coalescing.nonEmpty, s"expected coalescing GroupPartitionsExec:\n$plan")
+          assert(sortMergeJoins(plan).nonEmpty, s"expected a sort-merge join:\n$plan")
+          // Without AQE the plan is final, and offloading has already dropped the merge. With AQE
+          // the plan is the initial vanilla one until the query runs.
+          val mergePlanned = !offload || aqeEnabled
+          if (mergePlanned) {
+            coalescing.foreach(
+              gp => assert(gp.enableSortedMerge, s"expected a k-way merge:\n$plan"))
+            assert(
+              sortMergeJoins(plan).flatMap(_.children).forall(c => sortNodes(c).isEmpty),
+              s"the k-way merge satisfies the ordering, so no sort should be added:\n$plan"
+            )
+          } else {
+            Seq("items", "purchases").foreach(assertMergeReplacedBySort(plan, _))
+          }
+
+          withSQLConf(SQLConf.V2_BUCKETING_PRESERVE_ORDERING_ON_COALESCE_ENABLED.key -> "false") {
+            QueryTest.checkAnswer(df, orderedIdJoinRows, checkToRDD = false)
+            val executedPlan = df.queryExecution.executedPlan
+            val executed = coalescingGroupPartitions(executedPlan)
+            assert(
+              executed.size == coalescing.size,
+              s"every input keeps its coalescing GroupPartitionsExec:\n$executedPlan")
+            assert(collectAllShuffles(executedPlan).isEmpty, s"should not shuffle:\n$executedPlan")
+            if (offload) {
+              Seq("items", "purchases").foreach(assertMergeReplacedBySort(executedPlan, _))
+            } else {
+              assert(
+                sortMergeJoins(executedPlan).nonEmpty,
+                s"expected a sort-merge join:\n$executedPlan")
+              assert(
+                sortMergeJoins(executedPlan).flatMap(_.children).forall(c => sortNodes(c).isEmpty),
+                s"the k-way merge still satisfies the ordering, no sort:\n$executedPlan"
+              )
+              executed.foreach {
+                gp =>
+                  assert(
+                    gp.execute().isInstanceOf[SortedMergeCoalescedRDD[_]],
+                    s"the planned k-way merge must survive the config change:\n$executedPlan")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private def createKWayMergeWindowQuery(): String = {
+    createTable(
+      "items",
+      itemsColumns,
+      Array(identity("id"), days("arrive_time"), identity("name")))
+    sql(
+      "INSERT INTO testcat.ns.items VALUES " +
+        "(1, 'bb', 10.0, cast('2021-01-01' as timestamp)), " +
+        "(1, 'aa', 20.0, cast('2022-01-01' as timestamp)), " +
+        "(2, 'cc', 30.0, cast('2021-01-01' as timestamp))")
+    """SELECT id, name, arrive_time, ROW_NUMBER() OVER (PARTITION BY id ORDER BY name) AS rn
+      |FROM testcat.ns.items
+      |""".stripMargin
+  }
+
+  private val kWayMergeWindowConfs = Seq(
+    SQLConf.V2_BUCKETING_ALLOW_KEYS_SUBSET_OF_PARTITION_KEYS.key -> "true",
+    SQLConf.V2_BUCKETING_PARTITION_KEY_ORDERING_ENABLED.key -> "true",
+    SQLConf.V2_BUCKETING_PRESERVE_ORDERING_ON_COALESCE_ENABLED.key -> "true"
+  )
+
+  private val kWayMergeWindowRows = Seq(
+    Row(1, "aa", Timestamp.valueOf("2022-01-01 00:00:00"), 1),
+    Row(1, "bb", Timestamp.valueOf("2021-01-01 00:00:00"), 2),
+    Row(2, "cc", Timestamp.valueOf("2021-01-01 00:00:00"), 1)
+  )
+
+  private def fullOrdering(gp: GroupPartitionsExec): Seq[(String, String, String)] =
+    gp.outputOrdering.map(o => (o.child.sql, o.direction.toString, o.nullOrdering.toString))
+
+  testGluten(
+    "SPARK-60044: a planned k-way merge keeps its ordering after a later config change") {
+    val query = createKWayMergeWindowQuery()
+    for (offload <- Seq(false, true); aqeEnabled <- Seq(true, false)) {
+      withSQLConf(
+        (groupPartitionsChildConfs(offload) :+
+          (SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> aqeEnabled.toString)) ++
+          kWayMergeWindowConfs: _*) {
+        withClue(s"filterProjectOffload=$offload aqe=$aqeEnabled: ") {
+          val df = sql(query)
+          val plan = df.queryExecution.executedPlan
+          val mergePlanned = !offload || aqeEnabled
+          val merging = collectAllGroupPartitions(plan).filter(_.enableSortedMerge)
+          if (mergePlanned) {
+            assert(merging.length == 1, s"expected one k-way merge:\n$plan")
+            assert(merging.head.outputOrdering.map(_.child.sql) == Seq("id", "name"))
+            assert(
+              sortNodes(plan).isEmpty,
+              s"the k-way merge satisfies the window's ordering, so no sort is added:\n$plan")
+          } else {
+            assertMergeReplacedBySort(plan, "items")
+          }
+          val plannedOrdering = merging.map(fullOrdering)
+
+          withSQLConf(SQLConf.V2_BUCKETING_PARTITION_KEY_ORDERING_ENABLED.key -> "false") {
+            merging.foreach {
+              gp =>
+                assert(
+                  gp.child.outputOrdering.isEmpty,
+                  "test setup: the scan no longer derives an ordering from its keys")
+            }
+            QueryTest.checkAnswer(df, kWayMergeWindowRows, checkToRDD = false)
+            val executedPlan = df.queryExecution.executedPlan
+            if (offload) {
+              assertMergeReplacedBySort(executedPlan, "items")
+            } else {
+              val executed = collectAllGroupPartitions(executedPlan)
+              assert(
+                sortNodes(executedPlan).isEmpty,
+                s"the k-way merge still satisfies the window's ordering:\n$executedPlan")
+              executed.foreach {
+                gp =>
+                  assert(
+                    gp.execute().isInstanceOf[SortedMergeCoalescedRDD[_]],
+                    s"the planned k-way merge must run:\n$executedPlan")
+              }
+              assert(
+                executed.forall(_.enableSortedMerge),
+                s"the planned k-way merge must stay planned:\n$executedPlan")
+              assert(
+                executed.map(fullOrdering) == plannedOrdering,
+                s"the planned k-way merge must keep the ordering it was planned with:\n" +
+                  executedPlan)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  testGluten("SPARK-60044: the debug() helper runs a planned k-way merge") {
+    import org.apache.spark.sql.execution.debug._
+    val query = createKWayMergeWindowQuery()
+    // `debug()` wraps every node in a `DebugExec`, also the children of a `WholeStageTransformer`,
+    // which can only compile `TransformSupport` children, so it runs with the window kept vanilla.
+    // With the window offloaded, the merge runs under a `DebugExec` child on its own.
+    for (offloadWindow <- Seq(false, true)) {
+      withSQLConf(
+        (groupPartitionsChildConfs(offload = false) ++ Seq(
+          GlutenConfig.COLUMNAR_WINDOW_ENABLED.key -> offloadWindow.toString,
+          SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false")) ++
+          kWayMergeWindowConfs: _*) {
+        withClue(s"offloadWindow=$offloadWindow: ") {
+          val df = sql(query)
+          val plan = df.queryExecution.executedPlan
+          assert(
+            collectAllGroupPartitions(plan).exists(_.enableSortedMerge),
+            s"test setup: the plan has a k-way merge:\n$plan")
+          assert(
+            collect(plan) { case w: WindowExecTransformer => w }.nonEmpty == offloadWindow,
+            s"test setup: the window offload:\n$plan")
+          if (!offloadWindow) {
+            df.debug()
+          }
+
+          val planned = collectAllGroupPartitions(plan).filter(_.enableSortedMerge).head
+          val wrapped = planned.withNewChildren(Seq(DebugExec(planned.child)))
+          assert(wrapped.execute().isInstanceOf[SortedMergeCoalescedRDD[_]])
+          val idIndex = wrapped.output.indexWhere(_.name == "id")
+          val nameIndex = wrapped.output.indexWhere(_.name == "name")
+          val partitions = wrapped
+            .execute()
+            .map(r => (r.getLong(idIndex), r.getUTF8String(nameIndex).toString))
+            .glom()
+            .collect()
+            .filter(_.nonEmpty)
+            .map(_.toSeq)
+            .toSeq
+            .sortBy(_.head._1)
+          assert(
+            partitions == Seq(Seq((1L, "aa"), (1L, "bb")), Seq((2L, "cc"))),
+            "the merge orders each coalesced partition by name")
+          QueryTest.checkAnswer(df, kWayMergeWindowRows, checkToRDD = false)
+        }
       }
     }
   }

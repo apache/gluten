@@ -99,12 +99,10 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-57881: storage-partitioned join over union: bucket transform partitioning")
     .exclude(
       "SPARK-57881: storage-partitioned join over union: a union leg is entirely runtime-pruned")
-    .exclude(
-      "SPARK-60044: a planned k-way merge keeps its ordering after a later config change"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60044: the debug() helper runs a planned k-way merge"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten: Gluten drops the planned k-way merge over an offloaded child and sorts locally,
+    // and debug() can't wrap a WholeStageTransformer's children.
+    .exclude("SPARK-60044: a planned k-way merge keeps its ordering after a later config change")
+    .exclude("SPARK-60044: the debug() helper runs a planned k-way merge")
     // NEW SUITE: disable as they check vanilla spark plan
     .exclude("partitioned join: number of buckets mismatch should trigger shuffle")
     .exclude("partitioned join: only one side reports partitioning")
@@ -147,29 +145,24 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-59899: a scan's reported ordering keeps only partition key sort orders past a pruned column"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten to run with AQE on, which the tests rely on.
     .exclude(
-      "SPARK-58996: partially clustered join keeps its row count when EnsureRequirements re-runs"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-58996: partially clustered join keeps its row count when EnsureRequirements re-runs")
     .exclude(
-      "SPARK-58996: partially clustered join keeps its replicate-side choice when EnsureRequirements re-runs"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-58996: partially clustered join keeps its replicate-side choice when EnsureRequirements re-runs")
     .exclude(
-      "SPARK-58996: partially clustered subset-key join keeps its join key positions when EnsureRequirements re-runs"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+      "SPARK-58996: partially clustered subset-key join keeps its join key positions when EnsureRequirements re-runs")
     .exclude(
       "SPARK-56164: Reducers with different result types to original keys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-59995: a scan's output ordering drops sort orders that hold a partition transform"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59995: k-way merge over a reported ordering with a partition transform"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59995: k-way merge over an ordering derived from a partition transform key"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    // Gluten drops the planned k-way merge over an offloaded child, and the test checks vanilla
-    // SortMergeJoinExec.
+    // Rewritten: Gluten drops the planned k-way merge over an offloaded child and sorts locally.
+    .exclude("SPARK-59995: k-way merge over a reported ordering with a partition transform")
+    .exclude("SPARK-59995: k-way merge over an ordering derived from a partition transform key")
+    // Rewritten: Gluten drops the planned k-way merge over an offloaded child, and the test checks
+    // vanilla SortMergeJoinExec.
     .exclude("SPARK-59279: a planned k-way merge survives a later config change")
     .exclude(
       "SPARK-58974: the collapse skew guard applies regardless of requireAllClusterKeys"
