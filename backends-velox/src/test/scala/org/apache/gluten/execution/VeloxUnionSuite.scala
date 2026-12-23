@@ -19,7 +19,8 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.functions.col
 
 /**
  * Native union tests that don't need the functions MiscOperatorSuite registers, so they also run on
@@ -65,6 +66,27 @@ class VeloxUnionSuite extends VeloxWholeStageTransformerSuite {
           val df2 = spark.sql("select o_orderkey as orderkey from orders")
           df1.repartition(5).union(df2.repartition(6))
         },
+        compareResult = true,
+        checkGlutenPlan[ColumnarUnionExec]
+      )
+    }
+  }
+
+  test("union_all two range repartitions") {
+    // A range shuffle creates fewer partitions than requested when there are fewer distinct keys.
+    def rangeRepartition(end: Long): DataFrame =
+      spark.range(0, end, 1, 2).toDF().repartitionByRange(50, col("id"))
+    withSQLConf(GlutenConfig.NATIVE_UNION_ENABLED.key -> "true") {
+      compareDfResultsAgainstVanillaSpark(
+        () => rangeRepartition(6).union(rangeRepartition(7)),
+        compareResult = true,
+        checkGlutenPlan[ColumnarUnionExec]
+      )
+      // Aliases turn the output partitioning into a collection of range partitionings.
+      val aliases = Seq(col("id").as("a"), col("id").as("b"))
+      compareDfResultsAgainstVanillaSpark(
+        () =>
+          rangeRepartition(6).select(aliases: _*).union(rangeRepartition(7).select(aliases: _*)),
         compareResult = true,
         checkGlutenPlan[ColumnarUnionExec]
       )
