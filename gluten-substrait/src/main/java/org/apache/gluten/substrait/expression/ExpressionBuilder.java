@@ -259,6 +259,11 @@ public class ExpressionBuilder {
     return new SingularOrListNode(value, expressionNodes);
   }
 
+  public static DeferredSingularOrListNode makeDeferredSingularOrListNode(
+      ExpressionNode value, List<?> rawValues, DataType dataType) {
+    return new DeferredSingularOrListNode(value, rawValues, dataType);
+  }
+
   public static WindowFunctionNode makeWindowFunction(
       Integer functionId,
       List<ExpressionNode> expressionNodes,
