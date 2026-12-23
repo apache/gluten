@@ -18,7 +18,9 @@ package org.apache.gluten.functions
 
 import org.apache.gluten.execution.{BatchScanExecTransformer, FilterExecTransformer, ProjectExecTransformer}
 
+import org.apache.spark.sql.Row
 import org.apache.spark.sql.execution.ProjectExec
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.Decimal
 
 import java.sql.Timestamp
@@ -27,6 +29,26 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
   disableFallbackCheck
 
   import testImplicits._
+
+  test("a time-zone-aware expression falls back when its time zone differs from the session's") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-01-01 08:30:00 UTC' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        // Analyzing the query sets the session time zone on hour().
+        val df = withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          spark.read.parquet(path.getCanonicalPath).selectExpr("hour(ts)")
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(0))
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.isEmpty)
+        }
+    }
+  }
 
   test("date_add") {
     withTempPath {

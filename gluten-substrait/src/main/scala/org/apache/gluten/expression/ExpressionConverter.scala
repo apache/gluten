@@ -333,6 +333,7 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       s"replaceWithExpressionTransformer expr: $expr class: ${expr.getClass} " +
         s"name: ${expr.prettyName}")
 
+    checkTimeZone(expr)
     tryTransformWithoutExpressionMapping(expr, attributeSeq, expressionsMap).getOrElse {
       val substraitExprName: String = getAndCheckSubstraitName(expr, expressionsMap)
       val backendConverted = BackendsApiManager.getSparkPlanExecApiInstance
@@ -1056,6 +1057,27 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       BackendsApiManager.getSparkPlanExecApiInstance.rewriteRegexPattern(patternChild),
       attributeSeq,
       expressionsMap)
+  }
+
+  /**
+   * The backend evaluates time-zone-aware expressions in the session time zone, while an expression
+   * keeps the time zone the analyzer set on it. The two differ when the session time zone changes
+   * after a DataFrame is analyzed, so such an expression falls back. Cast has its own check, and
+   * StructsToJson passes its time zone to the backend.
+   */
+  private def checkTimeZone(expr: Expression): Unit = expr match {
+    case _: Cast | _: StructsToJson =>
+    case e: TimeZoneAwareExpression =>
+      e.timeZoneId.foreach {
+        tz =>
+          val sessionTz = SQLConf.get.sessionLocalTimeZone
+          if (tz != sessionTz) {
+            throw new GlutenNotSupportException(
+              s"${e.prettyName} with time zone '$tz' different from session time zone " +
+                s"'$sessionTz' is not supported")
+          }
+      }
+    case _ =>
   }
 
   /**
