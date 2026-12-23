@@ -99,12 +99,19 @@ public class VeloxExpressionEvaluatorTest extends VeloxBackendTestBase {
           try (ColumnarBatch input = stringInput("ascii", "again");
               VeloxExpressionEvaluator evaluator =
                   VeloxExpressionEvaluator.create(runtime("ascii"), upperExpression())) {
-            try (ColumnarBatch first = evaluator.evaluate(input)) {
-              assertStrings(first, "ASCII", "AGAIN");
-            }
-            evaluator.invalidateStringEncodingForBenchmark(input);
-            try (ColumnarBatch second = evaluator.evaluate(input)) {
-              assertStrings(second, "ASCII", "AGAIN");
+            try (VeloxExpressionEvaluator.PreparedInput prepared = evaluator.prepare(input)) {
+              if (!simplified) {
+                Assert.assertFalse(evaluator.invalidateStringEncodingForBenchmark(prepared));
+              }
+              try (ColumnarBatch first = evaluator.evaluate(prepared)) {
+                assertStrings(first, "ASCII", "AGAIN");
+              }
+              Assert.assertEquals(
+                  !simplified, evaluator.invalidateStringEncodingForBenchmark(prepared));
+              Assert.assertFalse(evaluator.invalidateStringEncodingForBenchmark(prepared));
+              try (ColumnarBatch second = evaluator.evaluate(prepared)) {
+                assertStrings(second, "ASCII", "AGAIN");
+              }
             }
           }
           return null;

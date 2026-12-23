@@ -35,10 +35,10 @@ import java.util.function.LongUnaryOperator;
  * <p>Not thread-safe. Use only within the runtime's task-resource scope. Close the evaluator,
  * prepared inputs and all returned batches before that scope ends; the runtime also reclaims
  * unclosed native handles. Inputs are borrowed and are never closed or converted by this class.
- * Prepared inputs and returned batches may reference input buffers, including when input batches
- * come from a different runtime. Close those handles before the source runtime releases its memory
- * pools. Returned batches are independently closeable and remain valid after later evaluations or
- * evaluator closure while their runtime and input memory pools remain alive.
+ * Velox may retain input buffers during evaluation. If an input batch comes from another runtime,
+ * close this evaluator, prepared inputs and returned batches before the source runtime releases its
+ * memory pools. Returned batches are independently closeable and remain valid after later
+ * evaluations or evaluator closure while their runtime and input memory pools remain alive.
  */
 public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAware {
   private static final long CLOSED = -1L;
@@ -132,17 +132,19 @@ public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAwa
   }
 
   /**
-   * Clears cached string-encoding metadata on flat, top-level string columns in an input batch.
+   * Clears cached string-encoding metadata on a prepared input used by repeatable benchmarks.
    *
-   * <p>Intended for repeatable benchmarks that reuse prepared input vectors. This does not modify
-   * input values and makes string expressions recompute encoding metadata on the next evaluation.
+   * <p>This does not modify input values and makes string expressions recompute encoding metadata
+   * on the next evaluation. Returns true only if every row of every top-level string column had
+   * cached metadata before invalidation.
    */
-  public void invalidateStringEncodingForBenchmark(ColumnarBatch input) {
+  public boolean invalidateStringEncodingForBenchmark(PreparedInput input) {
     checkOpen();
-    withInput(input, batch -> {
-      nativeInvalidateStringEncoding(batch);
-      return 0L;
-    });
+    Objects.requireNonNull(input, "Prepared input must not be null");
+    input.checkOpen();
+    Preconditions.checkArgument(
+        rtHandle() == input.owner.rtHandle(), "Prepared input belongs to a different runtime");
+    return nativeInvalidatePreparedStringEncoding(handle, input.handle);
   }
 
   /** Evaluates compatible input from the same runtime without repeating preparation. */
@@ -193,7 +195,8 @@ public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAwa
 
   private native long nativeEvaluatePrepared(long evaluatorHandle, long preparedHandle);
 
-  private native void nativeInvalidateStringEncoding(long batchHandle);
+  private native boolean nativeInvalidatePreparedStringEncoding(
+      long evaluatorHandle, long preparedHandle);
 
   private native void nativeClose(long evaluatorHandle);
 }

@@ -76,8 +76,11 @@ java "${GLUTEN_TEST_JVM_ARGS[@]}" -XX:+UnlockExperimentalVMOptions \
 
 Each invocation measures exactly one case. Run cases in separate JVMs so other generated
 `SpecificPredicate` classes cannot change the HotSpot profile at the shared `jvm.eval` call site.
+Each JVM gets a unique results-file suffix, so repeated cases and runs do not overwrite earlier
+results.
 The benchmark invalidates cached ASCII metadata on native string inputs before each timed
-evaluation, matching fresh production batches rather than allowing warmup to skip the scan.
+evaluation, matching fresh production batches rather than allowing warmup to skip the scan. The
+reset runs in per-iteration setup outside the measured interval; the string scan remains timed.
 
 For a short timed smoke run, select one case, reduce the input, and keep the warmup and measurement
 windows short:

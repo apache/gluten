@@ -589,26 +589,18 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluat
   JNI_METHOD_END(kInvalidObjectHandle)
 }
 
-JNIEXPORT void JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativeInvalidateStringEncoding( // NOLINT
+JNIEXPORT jboolean JNICALL
+Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativeInvalidatePreparedStringEncoding( // NOLINT
     JNIEnv* env,
     jobject wrapper,
-    jlong batchHandle) {
+    jlong evaluatorHandle,
+    jlong preparedHandle) {
   JNI_METHOD_START
   getRuntime(env, wrapper);
-  auto batch = std::dynamic_pointer_cast<VeloxColumnarBatch>(
-      ObjectStore::retrieve<ColumnarBatch>(batchHandle));
-  GLUTEN_CHECK(batch != nullptr, "Expression input must be a native Velox batch");
-  auto row = batch->getRowVector();
-  GLUTEN_CHECK(row != nullptr, "Input columnar batch contains no row vector");
-  for (const auto& child : row->children()) {
-    if (child->typeKind() == velox::TypeKind::VARCHAR) {
-      GLUTEN_CHECK(
-          child->encoding() == velox::VectorEncoding::Simple::FLAT,
-          "String encoding invalidation requires flat top-level string columns");
-      child->as<velox::SimpleVector<velox::StringView>>()->invalidateIsAscii();
-    }
-  }
-  JNI_METHOD_END()
+  auto evaluator = ObjectStore::retrieve<VeloxExpressionEvaluator>(evaluatorHandle);
+  auto input = ObjectStore::retrieve<VeloxExpressionEvaluator::PreparedInput>(preparedHandle);
+  return evaluator->invalidateStringEncodingForBenchmark(*input) ? JNI_TRUE : JNI_FALSE;
+  JNI_METHOD_END(JNI_FALSE)
 }
 
 JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_VeloxExpressionEvaluator_nativePrepare( // NOLINT

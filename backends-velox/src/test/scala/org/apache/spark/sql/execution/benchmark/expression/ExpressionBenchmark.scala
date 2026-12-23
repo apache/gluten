@@ -26,6 +26,7 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.task.TaskResources
 
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 import scala.concurrent.duration._
 
@@ -42,6 +43,8 @@ import scala.concurrent.duration._
  */
 object ExpressionBenchmark extends BenchmarkBase {
   private val OffHeapBudgetBytes = 4L * 1024 * 1024 * 1024
+
+  override def suffix: String = s"-${UUID.randomUUID()}"
 
   final case class Options(
       list: Boolean = false,
@@ -203,13 +206,24 @@ object ExpressionBenchmark extends BenchmarkBase {
                 i += 1
               }
           }
-          benchmark.addCase("Gluten Velox") {
-            _ =>
+          benchmark.addTimerCase("Gluten Velox") {
+            timer =>
               var i = 0
-              while (i < nativeInputs.length) {
-                native.invalidateStringEncodingForBenchmark(inputs.batches(i))
-                Arm.withResource(native.evaluate(nativeInputs(i)))(_ => ())
-                i += 1
+              if (scenario.inputs.exists(_.generator == "string")) {
+                while (i < nativeInputs.length) {
+                  native.invalidateStringEncodingForBenchmark(nativeInputs(i))
+                  i += 1
+                }
+              }
+              timer.startTiming()
+              try {
+                i = 0
+                while (i < nativeInputs.length) {
+                  Arm.withResource(native.evaluate(nativeInputs(i)))(_ => ())
+                  i += 1
+                }
+              } finally {
+                timer.stopTiming()
               }
           }
           runBenchmark(s"${scenario.id}: ${scenario.sql}")(benchmark.run())
