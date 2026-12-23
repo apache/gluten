@@ -136,12 +136,14 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
 
     val visited = newSetFromMap[AnyRef](new util.IdentityHashMap())
 
-    def fallbackReason(p: SparkPlan): String =
+    def fallbackReason(
+        p: SparkPlan,
+        defaultReason: => String = "Gluten does not touch it or does not support it"): String =
       FallbackTags
         .getOption(p)
         .orElse(p.logicalLink.flatMap(FallbackTags.getOption))
         .map(_.reason())
-        .getOrElse("Gluten does not touch it or does not support it")
+        .getOrElse(defaultReason)
 
     def visit(tmp: QueryPlan[_]): Unit = {
       tmp.foreachUp {
@@ -161,7 +163,13 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
                 if (PlanUtil.isGlutenTableCache(i)) {
                   onGluten(i)
                 } else {
-                  onFallback(i, "Columnar table cache is disabled")
+                  val reason = if (!i.supportsColumnar) {
+                    "InMemoryTableScan does not support columnar output"
+                  } else {
+                    s"Cache serializer ${i.relation.cacheBuilder.serializer.getClass.getName} " +
+                      "does not provide Gluten columnar batches"
+                  }
+                  onFallback(i, fallbackReason(i, reason))
                 }
               case p: SparkPlan if shouldIgnoreInFallbackStats(p) => // Ignore
               case p: GlutenPlan =>
