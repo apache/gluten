@@ -316,7 +316,7 @@ Aggregate Attributes: []
 Results [3]: [brand_id#25, class_id#26, category_id#27]
 
 (41) ProjectExecTransformer
-Output [4]: [hash(brand_id#25, class_id#26, category_id#27, 42) AS hash_partition_key#28, brand_id#25, class_id#26, category_id#27]
+Output [4]: [pmod(collation_aware_hash(brand_id#25, class_id#26, category_id#27, 42), 1) AS hash_partition_key#28, brand_id#25, class_id#26, category_id#27]
 Input [3]: [brand_id#25, class_id#26, category_id#27]
 
 (42) WholeStageCodegenTransformer (20)
@@ -534,7 +534,7 @@ Aggregate Attributes [3]: [sum#43, isEmpty#44, count#45]
 Results [6]: [i_brand_id#38, i_class_id#39, i_category_id#40, sum#46, isEmpty#47, count#48]
 
 (94) ProjectExecTransformer
-Output [7]: [hash(i_brand_id#38, i_class_id#39, i_category_id#40, 42) AS hash_partition_key#49, i_brand_id#38, i_class_id#39, i_category_id#40, sum#46, isEmpty#47, count#48]
+Output [7]: [pmod(collation_aware_hash(i_brand_id#38, i_class_id#39, i_category_id#40, 42), 1) AS hash_partition_key#49, i_brand_id#38, i_class_id#39, i_category_id#40, sum#46, isEmpty#47, count#48]
 Input [6]: [i_brand_id#38, i_class_id#39, i_category_id#40, sum#46, isEmpty#47, count#48]
 
 (95) WholeStageCodegenTransformer (43)
@@ -646,7 +646,7 @@ Aggregate Attributes [3]: [sum#70, isEmpty#71, count#72]
 Results [6]: [i_brand_id#65, i_class_id#66, i_category_id#67, sum#73, isEmpty#74, count#75]
 
 (121) ProjectExecTransformer
-Output [7]: [hash(i_brand_id#65, i_class_id#66, i_category_id#67, 42) AS hash_partition_key#76, i_brand_id#65, i_class_id#66, i_category_id#67, sum#73, isEmpty#74, count#75]
+Output [7]: [pmod(collation_aware_hash(i_brand_id#65, i_class_id#66, i_category_id#67, 42), 1) AS hash_partition_key#76, i_brand_id#65, i_class_id#66, i_category_id#67, sum#73, isEmpty#74, count#75]
 Input [6]: [i_brand_id#65, i_class_id#66, i_category_id#67, sum#73, isEmpty#74, count#75]
 
 (122) WholeStageCodegenTransformer (87)
@@ -758,7 +758,7 @@ Aggregate Attributes [3]: [sum#93, isEmpty#94, count#95]
 Results [6]: [i_brand_id#88, i_class_id#89, i_category_id#90, sum#96, isEmpty#97, count#98]
 
 (148) ProjectExecTransformer
-Output [7]: [hash(i_brand_id#88, i_class_id#89, i_category_id#90, 42) AS hash_partition_key#99, i_brand_id#88, i_class_id#89, i_category_id#90, sum#96, isEmpty#97, count#98]
+Output [7]: [pmod(collation_aware_hash(i_brand_id#88, i_class_id#89, i_category_id#90, 42), 1) AS hash_partition_key#99, i_brand_id#88, i_class_id#89, i_category_id#90, sum#96, isEmpty#97, count#98]
 Input [6]: [i_brand_id#88, i_class_id#89, i_category_id#90, sum#96, isEmpty#97, count#98]
 
 (149) WholeStageCodegenTransformer (131)
@@ -818,7 +818,7 @@ Aggregate Attributes [3]: [sum#110, isEmpty#111, sum#112]
 Results [8]: [channel#105, i_brand_id#106, i_class_id#107, i_category_id#108, spark_grouping_id#109, sum#113, isEmpty#114, sum#115]
 
 (163) ProjectExecTransformer
-Output [9]: [hash(channel#105, i_brand_id#106, i_class_id#107, i_category_id#108, spark_grouping_id#109, 42) AS hash_partition_key#116, channel#105, i_brand_id#106, i_class_id#107, i_category_id#108, spark_grouping_id#109, sum#113, isEmpty#114, sum#115]
+Output [9]: [pmod(collation_aware_hash(channel#105, i_brand_id#106, i_class_id#107, i_category_id#108, spark_grouping_id#109, 42), 1) AS hash_partition_key#116, channel#105, i_brand_id#106, i_class_id#107, i_category_id#108, spark_grouping_id#109, sum#113, isEmpty#114, sum#115]
 Input [8]: [channel#105, i_brand_id#106, i_class_id#107, i_category_id#108, spark_grouping_id#109, sum#113, isEmpty#114, sum#115]
 
 (164) WholeStageCodegenTransformer (133)

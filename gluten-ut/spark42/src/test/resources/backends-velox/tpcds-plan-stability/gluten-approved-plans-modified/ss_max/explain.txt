@@ -26,7 +26,7 @@ Aggregate Attributes [11]: [count(1)#10, count(ss_sold_date_sk#9)#11, max(ss_sol
 Results [12]: [ss_sold_date_sk#9, count#21, count#22, max#23, max#24, max#25, max#26, max#27, max#28, max#29, max#30, max#31]
 
 (3) ProjectExecTransformer
-Output [13]: [hash(ss_sold_date_sk#9, 42) AS hash_partition_key#32, ss_sold_date_sk#9, count#21, count#22, max#23, max#24, max#25, max#26, max#27, max#28, max#29, max#30, max#31]
+Output [13]: [pmod(collation_aware_hash(ss_sold_date_sk#9, 42), 1) AS hash_partition_key#32, ss_sold_date_sk#9, count#21, count#22, max#23, max#24, max#25, max#26, max#27, max#28, max#29, max#30, max#31]
 Input [12]: [ss_sold_date_sk#9, count#21, count#22, max#23, max#24, max#25, max#26, max#27, max#28, max#29, max#30, max#31]
 
 (4) WholeStageCodegenTransformer (1)

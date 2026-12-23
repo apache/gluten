@@ -124,7 +124,7 @@ Aggregate Attributes [7]: [sum#19, sum#20, sum#21, sum#22, sum#23, sum#24, sum#2
 Results [9]: [s_store_name#10, s_store_id#9, sum#26, sum#27, sum#28, sum#29, sum#30, sum#31, sum#32]
 
 (22) ProjectExecTransformer
-Output [10]: [hash(s_store_name#10, s_store_id#9, 42) AS hash_partition_key#33, s_store_name#10, s_store_id#9, sum#26, sum#27, sum#28, sum#29, sum#30, sum#31, sum#32]
+Output [10]: [pmod(collation_aware_hash(s_store_name#10, s_store_id#9, 42), 1) AS hash_partition_key#33, s_store_name#10, s_store_id#9, sum#26, sum#27, sum#28, sum#29, sum#30, sum#31, sum#32]
 Input [9]: [s_store_name#10, s_store_id#9, sum#26, sum#27, sum#28, sum#29, sum#30, sum#31, sum#32]
 
 (23) WholeStageCodegenTransformer (4)

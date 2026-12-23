@@ -100,7 +100,7 @@ Input [7]: [ss_item_sk#1, ss_customer_sk#2, ss_ticket_number#3, ss_quantity#4, s
 Arguments: (isnotnull(ss_item_sk#1) AND isnotnull(ss_customer_sk#2))
 
 (3) ProjectExecTransformer
-Output [8]: [hash(ss_ticket_number#3, ss_item_sk#1, 42) AS hash_partition_key#9, ss_item_sk#1, ss_customer_sk#2, ss_ticket_number#3, ss_quantity#4, ss_wholesale_cost#5, ss_sales_price#6, ss_sold_date_sk#7]
+Output [8]: [pmod(collation_aware_hash(ss_ticket_number#3, ss_item_sk#1, 42), 1) AS hash_partition_key#9, ss_item_sk#1, ss_customer_sk#2, ss_ticket_number#3, ss_quantity#4, ss_wholesale_cost#5, ss_sales_price#6, ss_sold_date_sk#7]
 Input [7]: [ss_item_sk#1, ss_customer_sk#2, ss_ticket_number#3, ss_quantity#4, ss_wholesale_cost#5, ss_sales_price#6, ss_sold_date_sk#7]
 
 (4) WholeStageCodegenTransformer (2)
@@ -132,7 +132,7 @@ Input [3]: [sr_item_sk#10, sr_ticket_number#11, sr_returned_date_sk#12]
 Arguments: (isnotnull(sr_ticket_number#11) AND isnotnull(sr_item_sk#10))
 
 (11) ProjectExecTransformer
-Output [3]: [hash(sr_ticket_number#11, sr_item_sk#10, 42) AS hash_partition_key#13, sr_item_sk#10, sr_ticket_number#11]
+Output [3]: [pmod(collation_aware_hash(sr_ticket_number#11, sr_item_sk#10, 42), 1) AS hash_partition_key#13, sr_item_sk#10, sr_ticket_number#11]
 Input [3]: [sr_item_sk#10, sr_ticket_number#11, sr_returned_date_sk#12]
 
 (12) WholeStageCodegenTransformer (3)
@@ -193,7 +193,7 @@ Aggregate Attributes [3]: [sum#18, sum#19, sum#20]
 Results [6]: [d_year#15, ss_item_sk#1, ss_customer_sk#2, sum#21, sum#22, sum#23]
 
 (26) ProjectExecTransformer
-Output [7]: [hash(d_year#15, ss_item_sk#1, ss_customer_sk#2, 42) AS hash_partition_key#24, d_year#15, ss_item_sk#1, ss_customer_sk#2, sum#21, sum#22, sum#23]
+Output [7]: [pmod(collation_aware_hash(d_year#15, ss_item_sk#1, ss_customer_sk#2, 42), 1) AS hash_partition_key#24, d_year#15, ss_item_sk#1, ss_customer_sk#2, sum#21, sum#22, sum#23]
 Input [6]: [d_year#15, ss_item_sk#1, ss_customer_sk#2, sum#21, sum#22, sum#23]
 
 (27) WholeStageCodegenTransformer (5)
@@ -237,7 +237,7 @@ Input [7]: [ws_item_sk#32, ws_bill_customer_sk#33, ws_order_number#34, ws_quanti
 Arguments: (isnotnull(ws_item_sk#32) AND isnotnull(ws_bill_customer_sk#33))
 
 (36) ProjectExecTransformer
-Output [8]: [hash(ws_order_number#34, ws_item_sk#32, 42) AS hash_partition_key#39, ws_item_sk#32, ws_bill_customer_sk#33, ws_order_number#34, ws_quantity#35, ws_wholesale_cost#36, ws_sales_price#37, ws_sold_date_sk#38]
+Output [8]: [pmod(collation_aware_hash(ws_order_number#34, ws_item_sk#32, 42), 1) AS hash_partition_key#39, ws_item_sk#32, ws_bill_customer_sk#33, ws_order_number#34, ws_quantity#35, ws_wholesale_cost#36, ws_sales_price#37, ws_sold_date_sk#38]
 Input [7]: [ws_item_sk#32, ws_bill_customer_sk#33, ws_order_number#34, ws_quantity#35, ws_wholesale_cost#36, ws_sales_price#37, ws_sold_date_sk#38]
 
 (37) WholeStageCodegenTransformer (7)
@@ -269,7 +269,7 @@ Input [3]: [wr_item_sk#40, wr_order_number#41, wr_returned_date_sk#42]
 Arguments: (isnotnull(wr_order_number#41) AND isnotnull(wr_item_sk#40))
 
 (44) ProjectExecTransformer
-Output [3]: [hash(wr_order_number#41, wr_item_sk#40, 42) AS hash_partition_key#43, wr_item_sk#40, wr_order_number#41]
+Output [3]: [pmod(collation_aware_hash(wr_order_number#41, wr_item_sk#40, 42), 1) AS hash_partition_key#43, wr_item_sk#40, wr_order_number#41]
 Input [3]: [wr_item_sk#40, wr_order_number#41, wr_returned_date_sk#42]
 
 (45) WholeStageCodegenTransformer (8)
@@ -330,7 +330,7 @@ Aggregate Attributes [3]: [sum#48, sum#49, sum#50]
 Results [6]: [d_year#45, ws_item_sk#32, ws_bill_customer_sk#33, sum#51, sum#52, sum#53]
 
 (59) ProjectExecTransformer
-Output [7]: [hash(d_year#45, ws_item_sk#32, ws_bill_customer_sk#33, 42) AS hash_partition_key#54, d_year#45, ws_item_sk#32, ws_bill_customer_sk#33, sum#51, sum#52, sum#53]
+Output [7]: [pmod(collation_aware_hash(d_year#45, ws_item_sk#32, ws_bill_customer_sk#33, 42), 1) AS hash_partition_key#54, d_year#45, ws_item_sk#32, ws_bill_customer_sk#33, sum#51, sum#52, sum#53]
 Input [6]: [d_year#45, ws_item_sk#32, ws_bill_customer_sk#33, sum#51, sum#52, sum#53]
 
 (60) WholeStageCodegenTransformer (10)
@@ -388,7 +388,7 @@ Input [7]: [cs_bill_customer_sk#63, cs_item_sk#64, cs_order_number#65, cs_quanti
 Arguments: (isnotnull(cs_item_sk#64) AND isnotnull(cs_bill_customer_sk#63))
 
 (72) ProjectExecTransformer
-Output [8]: [hash(cs_order_number#65, cs_item_sk#64, 42) AS hash_partition_key#70, cs_bill_customer_sk#63, cs_item_sk#64, cs_order_number#65, cs_quantity#66, cs_wholesale_cost#67, cs_sales_price#68, cs_sold_date_sk#69]
+Output [8]: [pmod(collation_aware_hash(cs_order_number#65, cs_item_sk#64, 42), 1) AS hash_partition_key#70, cs_bill_customer_sk#63, cs_item_sk#64, cs_order_number#65, cs_quantity#66, cs_wholesale_cost#67, cs_sales_price#68, cs_sold_date_sk#69]
 Input [7]: [cs_bill_customer_sk#63, cs_item_sk#64, cs_order_number#65, cs_quantity#66, cs_wholesale_cost#67, cs_sales_price#68, cs_sold_date_sk#69]
 
 (73) WholeStageCodegenTransformer (12)
@@ -420,7 +420,7 @@ Input [3]: [cr_item_sk#71, cr_order_number#72, cr_returned_date_sk#73]
 Arguments: (isnotnull(cr_order_number#72) AND isnotnull(cr_item_sk#71))
 
 (80) ProjectExecTransformer
-Output [3]: [hash(cr_order_number#72, cr_item_sk#71, 42) AS hash_partition_key#74, cr_item_sk#71, cr_order_number#72]
+Output [3]: [pmod(collation_aware_hash(cr_order_number#72, cr_item_sk#71, 42), 1) AS hash_partition_key#74, cr_item_sk#71, cr_order_number#72]
 Input [3]: [cr_item_sk#71, cr_order_number#72, cr_returned_date_sk#73]
 
 (81) WholeStageCodegenTransformer (13)
@@ -481,7 +481,7 @@ Aggregate Attributes [3]: [sum#79, sum#80, sum#81]
 Results [6]: [d_year#76, cs_item_sk#64, cs_bill_customer_sk#63, sum#82, sum#83, sum#84]
 
 (95) ProjectExecTransformer
-Output [7]: [hash(d_year#76, cs_item_sk#64, cs_bill_customer_sk#63, 42) AS hash_partition_key#85, d_year#76, cs_item_sk#64, cs_bill_customer_sk#63, sum#82, sum#83, sum#84]
+Output [7]: [pmod(collation_aware_hash(d_year#76, cs_item_sk#64, cs_bill_customer_sk#63, 42), 1) AS hash_partition_key#85, d_year#76, cs_item_sk#64, cs_bill_customer_sk#63, sum#82, sum#83, sum#84]
 Input [6]: [d_year#76, cs_item_sk#64, cs_bill_customer_sk#63, sum#82, sum#83, sum#84]
 
 (96) WholeStageCodegenTransformer (15)

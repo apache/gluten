@@ -113,7 +113,7 @@ Aggregate Attributes [1]: [sum#13]
 Results [4]: [i_category#9, i_class#10, spark_grouping_id#11, sum#14]
 
 (19) ProjectExecTransformer
-Output [5]: [hash(i_category#9, i_class#10, spark_grouping_id#11, 42) AS hash_partition_key#15, i_category#9, i_class#10, spark_grouping_id#11, sum#14]
+Output [5]: [pmod(collation_aware_hash(i_category#9, i_class#10, spark_grouping_id#11, 42), 1) AS hash_partition_key#15, i_category#9, i_class#10, spark_grouping_id#11, sum#14]
 Input [4]: [i_category#9, i_class#10, spark_grouping_id#11, sum#14]
 
 (20) WholeStageCodegenTransformer (4)
@@ -145,7 +145,7 @@ Output [7]: [MakeDecimal(sum(UnscaledValue(ws_net_paid#2))#16,17,2) AS total_sum
 Input [4]: [i_category#9, i_class#10, spark_grouping_id#11, sum(UnscaledValue(ws_net_paid#2))#16]
 
 (27) ProjectExecTransformer
-Output [8]: [hash(_w1#20, _w2#21, 42) AS hash_partition_key#22, total_sum#17, i_category#9, i_class#10, lochierarchy#18, _w0#19, _w1#20, _w2#21]
+Output [8]: [pmod(collation_aware_hash(_w1#20, _w2#21, 42), 1) AS hash_partition_key#22, total_sum#17, i_category#9, i_class#10, lochierarchy#18, _w0#19, _w1#20, _w2#21]
 Input [7]: [total_sum#17, i_category#9, i_class#10, lochierarchy#18, _w0#19, _w1#20, _w2#21]
 
 (28) WholeStageCodegenTransformer (5)

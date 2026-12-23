@@ -312,7 +312,7 @@ Aggregate Attributes [2]: [sum#X, isEmpty#X]
 Results [3]: [n_name#X, sum#X, isEmpty#X]
 
 (51) ProjectExecTransformer
-Output [4]: [hash(n_name#X, 42) AS hash_partition_key#X, n_name#X, sum#X, isEmpty#X]
+Output [4]: [pmod(hash(n_name#X, 42), 1) AS hash_partition_key#X, n_name#X, sum#X, isEmpty#X]
 Input [3]: [n_name#X, sum#X, isEmpty#X]
 
 (52) WholeStageCodegenTransformer (X)

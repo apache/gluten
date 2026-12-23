@@ -61,7 +61,7 @@ Input [2]: [o_orderkey#X, o_orderpriority#X]
 Arguments: isnotnull(o_orderkey#X)
 
 (3) ProjectExecTransformer
-Output [3]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_orderpriority#X]
+Output [3]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_orderpriority#X]
 Input [2]: [o_orderkey#X, o_orderpriority#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -97,7 +97,7 @@ Input [5]: [l_orderkey#X, l_shipdate#X, l_commitdate#X, l_receiptdate#X, l_shipm
 Arguments: ((((((((isnotnull(l_commitdate#X) AND isnotnull(l_receiptdate#X)) AND isnotnull(l_shipdate#X)) AND l_shipmode#X IN (MAIL,SHIP)) AND (l_commitdate#X < l_receiptdate#X)) AND (l_shipdate#X < l_commitdate#X)) AND (l_receiptdate#X >= 1994-01-01)) AND (l_receiptdate#X < 1995-01-01)) AND isnotnull(l_orderkey#X))
 
 (12) ProjectExecTransformer
-Output [3]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X, l_shipmode#X]
+Output [3]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X, l_shipmode#X]
 Input [5]: [l_orderkey#X, l_shipdate#X, l_commitdate#X, l_receiptdate#X, l_shipmode#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -139,7 +139,7 @@ Aggregate Attributes [2]: [sum#X, sum#X]
 Results [3]: [l_shipmode#X, sum#X, sum#X]
 
 (22) ProjectExecTransformer
-Output [4]: [hash(l_shipmode#X, 42) AS hash_partition_key#X, l_shipmode#X, sum#X, sum#X]
+Output [4]: [pmod(hash(l_shipmode#X, 42), 1) AS hash_partition_key#X, l_shipmode#X, sum#X, sum#X]
 Input [3]: [l_shipmode#X, sum#X, sum#X]
 
 (23) WholeStageCodegenTransformer (X)

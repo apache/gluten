@@ -129,7 +129,7 @@ Aggregate Attributes [2]: [sum#12, count#13]
 Results [3]: [ws_item_sk#7, sum#14, count#15]
 
 (20) ProjectExecTransformer
-Output [4]: [hash(ws_item_sk#7, 42) AS hash_partition_key#16, ws_item_sk#7, sum#14, count#15]
+Output [4]: [pmod(collation_aware_hash(ws_item_sk#7, 42), 1) AS hash_partition_key#16, ws_item_sk#7, sum#14, count#15]
 Input [3]: [ws_item_sk#7, sum#14, count#15]
 
 (21) WholeStageCodegenTransformer (5)

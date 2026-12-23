@@ -167,7 +167,7 @@ Aggregate Attributes [1]: [sum#17]
 Results [9]: [c_customer_id#2, c_first_name#3, c_last_name#4, d_year#15, c_preferred_cust_flag#5, c_birth_country#6, c_login#7, c_email_address#8, sum#18]
 
 (17) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#2, c_first_name#3, c_last_name#4, d_year#15, c_preferred_cust_flag#5, c_birth_country#6, c_login#7, c_email_address#8, 42) AS hash_partition_key#19, c_customer_id#2, c_first_name#3, c_last_name#4, d_year#15, c_preferred_cust_flag#5, c_birth_country#6, c_login#7, c_email_address#8, sum#18]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#2, c_first_name#3, c_last_name#4, d_year#15, c_preferred_cust_flag#5, c_birth_country#6, c_login#7, c_email_address#8, 42), 1) AS hash_partition_key#19, c_customer_id#2, c_first_name#3, c_last_name#4, d_year#15, c_preferred_cust_flag#5, c_birth_country#6, c_login#7, c_email_address#8, sum#18]
 Input [9]: [c_customer_id#2, c_first_name#3, c_last_name#4, d_year#15, c_preferred_cust_flag#5, c_birth_country#6, c_login#7, c_email_address#8, sum#18]
 
 (18) WholeStageCodegenTransformer (4)
@@ -276,7 +276,7 @@ Aggregate Attributes [1]: [sum#39]
 Results [9]: [c_customer_id#24, c_first_name#25, c_last_name#26, d_year#37, c_preferred_cust_flag#27, c_birth_country#28, c_login#29, c_email_address#30, sum#40]
 
 (42) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#24, c_first_name#25, c_last_name#26, d_year#37, c_preferred_cust_flag#27, c_birth_country#28, c_login#29, c_email_address#30, 42) AS hash_partition_key#41, c_customer_id#24, c_first_name#25, c_last_name#26, d_year#37, c_preferred_cust_flag#27, c_birth_country#28, c_login#29, c_email_address#30, sum#40]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#24, c_first_name#25, c_last_name#26, d_year#37, c_preferred_cust_flag#27, c_birth_country#28, c_login#29, c_email_address#30, 42), 1) AS hash_partition_key#41, c_customer_id#24, c_first_name#25, c_last_name#26, d_year#37, c_preferred_cust_flag#27, c_birth_country#28, c_login#29, c_email_address#30, sum#40]
 Input [9]: [c_customer_id#24, c_first_name#25, c_last_name#26, d_year#37, c_preferred_cust_flag#27, c_birth_country#28, c_login#29, c_email_address#30, sum#40]
 
 (43) WholeStageCodegenTransformer (8)
@@ -405,7 +405,7 @@ Aggregate Attributes [1]: [sum#60]
 Results [9]: [c_customer_id#46, c_first_name#47, c_last_name#48, c_preferred_cust_flag#49, c_birth_country#50, c_login#51, c_email_address#52, d_year#58, sum#61]
 
 (72) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#46, c_first_name#47, c_last_name#48, c_preferred_cust_flag#49, c_birth_country#50, c_login#51, c_email_address#52, d_year#58, 42) AS hash_partition_key#62, c_customer_id#46, c_first_name#47, c_last_name#48, c_preferred_cust_flag#49, c_birth_country#50, c_login#51, c_email_address#52, d_year#58, sum#61]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#46, c_first_name#47, c_last_name#48, c_preferred_cust_flag#49, c_birth_country#50, c_login#51, c_email_address#52, d_year#58, 42), 1) AS hash_partition_key#62, c_customer_id#46, c_first_name#47, c_last_name#48, c_preferred_cust_flag#49, c_birth_country#50, c_login#51, c_email_address#52, d_year#58, sum#61]
 Input [9]: [c_customer_id#46, c_first_name#47, c_last_name#48, c_preferred_cust_flag#49, c_birth_country#50, c_login#51, c_email_address#52, d_year#58, sum#61]
 
 (73) WholeStageCodegenTransformer (13)
@@ -538,7 +538,7 @@ Aggregate Attributes [1]: [sum#81]
 Results [9]: [c_customer_id#67, c_first_name#68, c_last_name#69, c_preferred_cust_flag#70, c_birth_country#71, c_login#72, c_email_address#73, d_year#79, sum#82]
 
 (103) ProjectExecTransformer
-Output [10]: [hash(c_customer_id#67, c_first_name#68, c_last_name#69, c_preferred_cust_flag#70, c_birth_country#71, c_login#72, c_email_address#73, d_year#79, 42) AS hash_partition_key#83, c_customer_id#67, c_first_name#68, c_last_name#69, c_preferred_cust_flag#70, c_birth_country#71, c_login#72, c_email_address#73, d_year#79, sum#82]
+Output [10]: [pmod(collation_aware_hash(c_customer_id#67, c_first_name#68, c_last_name#69, c_preferred_cust_flag#70, c_birth_country#71, c_login#72, c_email_address#73, d_year#79, 42), 1) AS hash_partition_key#83, c_customer_id#67, c_first_name#68, c_last_name#69, c_preferred_cust_flag#70, c_birth_country#71, c_login#72, c_email_address#73, d_year#79, sum#82]
 Input [9]: [c_customer_id#67, c_first_name#68, c_last_name#69, c_preferred_cust_flag#70, c_birth_country#71, c_login#72, c_email_address#73, d_year#79, sum#82]
 
 (104) WholeStageCodegenTransformer (18)

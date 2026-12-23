@@ -193,7 +193,7 @@ Aggregate Attributes [8]: [sum#25, count#26, sum#27, count#28, sum#29, count#30,
 Results [11]: [i_item_id#19, s_state#20, spark_grouping_id#21, sum#33, count#34, sum#35, count#36, sum#37, count#38, sum#39, count#40]
 
 (36) ProjectExecTransformer
-Output [12]: [hash(i_item_id#19, s_state#20, spark_grouping_id#21, 42) AS hash_partition_key#41, i_item_id#19, s_state#20, spark_grouping_id#21, sum#33, count#34, sum#35, count#36, sum#37, count#38, sum#39, count#40]
+Output [12]: [pmod(collation_aware_hash(i_item_id#19, s_state#20, spark_grouping_id#21, 42), 1) AS hash_partition_key#41, i_item_id#19, s_state#20, spark_grouping_id#21, sum#33, count#34, sum#35, count#36, sum#37, count#38, sum#39, count#40]
 Input [11]: [i_item_id#19, s_state#20, spark_grouping_id#21, sum#33, count#34, sum#35, count#36, sum#37, count#38, sum#39, count#40]
 
 (37) WholeStageCodegenTransformer (6)

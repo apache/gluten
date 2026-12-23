@@ -164,7 +164,7 @@ Aggregate Attributes [2]: [sum#18, isEmpty#19]
 Results [9]: [c_custkey#1, c_name#2, c_acctbal#6, c_phone#5, n_name#16, c_address#3, c_comment#7, sum#20, isEmpty#21]
 
 (30) ProjectExecTransformer
-Output [10]: [hash(c_custkey#1, c_name#2, c_acctbal#6, c_phone#5, n_name#16, c_address#3, c_comment#7, 42) AS hash_partition_key#22, c_custkey#1, c_name#2, c_acctbal#6, c_phone#5, n_name#16, c_address#3, c_comment#7, sum#20, isEmpty#21]
+Output [10]: [pmod(collation_aware_hash(c_custkey#1, c_name#2, c_acctbal#6, c_phone#5, n_name#16, c_address#3, c_comment#7, 42), 1) AS hash_partition_key#22, c_custkey#1, c_name#2, c_acctbal#6, c_phone#5, n_name#16, c_address#3, c_comment#7, sum#20, isEmpty#21]
 Input [9]: [c_custkey#1, c_name#2, c_acctbal#6, c_phone#5, n_name#16, c_address#3, c_comment#7, sum#20, isEmpty#21]
 
 (31) WholeStageCodegenTransformer (4)

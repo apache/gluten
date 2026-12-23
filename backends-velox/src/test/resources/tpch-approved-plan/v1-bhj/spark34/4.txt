@@ -108,7 +108,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [o_orderpriority#X, count#X]
 
 (15) ProjectExecTransformer
-Output [3]: [hash(o_orderpriority#X, 42) AS hash_partition_key#X, o_orderpriority#X, count#X]
+Output [3]: [pmod(hash(o_orderpriority#X, 42), 1) AS hash_partition_key#X, o_orderpriority#X, count#X]
 Input [2]: [o_orderpriority#X, count#X]
 
 (16) WholeStageCodegenTransformer (X)

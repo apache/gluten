@@ -107,7 +107,7 @@ Join type: Inner
 Join condition: None
 
 (7) ProjectExecTransformer
-Output [3]: [hash(ss_customer_sk#1, 42) AS hash_partition_key#6, ss_customer_sk#1, d_date#5]
+Output [3]: [pmod(collation_aware_hash(ss_customer_sk#1, 42), 1) AS hash_partition_key#6, ss_customer_sk#1, d_date#5]
 Input [4]: [ss_customer_sk#1, ss_sold_date_sk#2, d_date_sk#4, d_date#5]
 
 (8) WholeStageCodegenTransformer (3)
@@ -139,7 +139,7 @@ Input [3]: [c_customer_sk#7, c_first_name#8, c_last_name#9]
 Arguments: isnotnull(c_customer_sk#7)
 
 (15) ProjectExecTransformer
-Output [4]: [hash(c_customer_sk#7, 42) AS hash_partition_key#10, c_customer_sk#7, c_first_name#8, c_last_name#9]
+Output [4]: [pmod(collation_aware_hash(c_customer_sk#7, 42), 1) AS hash_partition_key#10, c_customer_sk#7, c_first_name#8, c_last_name#9]
 Input [3]: [c_customer_sk#7, c_first_name#8, c_last_name#9]
 
 (16) WholeStageCodegenTransformer (4)
@@ -177,7 +177,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#9, c_first_name#8, d_date#5]
 
 (24) ProjectExecTransformer
-Output [4]: [hash(c_last_name#9, c_first_name#8, d_date#5, 42) AS hash_partition_key#11, c_last_name#9, c_first_name#8, d_date#5]
+Output [4]: [pmod(collation_aware_hash(c_last_name#9, c_first_name#8, d_date#5, 42), 1) AS hash_partition_key#11, c_last_name#9, c_first_name#8, d_date#5]
 Input [3]: [c_last_name#9, c_first_name#8, d_date#5]
 
 (25) WholeStageCodegenTransformer (5)
@@ -205,7 +205,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#9, c_first_name#8, d_date#5]
 
 (31) ProjectExecTransformer
-Output [4]: [hash(coalesce(c_last_name#9, ), isnull(c_last_name#9), coalesce(c_first_name#8, ), isnull(c_first_name#8), coalesce(d_date#5, 1970-01-01), isnull(d_date#5), 42) AS hash_partition_key#12, c_last_name#9, c_first_name#8, d_date#5]
+Output [4]: [pmod(collation_aware_hash(coalesce(c_last_name#9, ), isnull(c_last_name#9), coalesce(c_first_name#8, ), isnull(c_first_name#8), coalesce(d_date#5, 1970-01-01), isnull(d_date#5), 42), 1) AS hash_partition_key#12, c_last_name#9, c_first_name#8, d_date#5]
 Input [3]: [c_last_name#9, c_first_name#8, d_date#5]
 
 (32) WholeStageCodegenTransformer (6)
@@ -253,7 +253,7 @@ Join type: Inner
 Join condition: None
 
 (43) ProjectExecTransformer
-Output [3]: [hash(cs_bill_customer_sk#13, 42) AS hash_partition_key#17, cs_bill_customer_sk#13, d_date#16]
+Output [3]: [pmod(collation_aware_hash(cs_bill_customer_sk#13, 42), 1) AS hash_partition_key#17, cs_bill_customer_sk#13, d_date#16]
 Input [4]: [cs_bill_customer_sk#13, cs_sold_date_sk#14, d_date_sk#15, d_date#16]
 
 (44) WholeStageCodegenTransformer (9)
@@ -300,7 +300,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#20, c_first_name#19, d_date#16]
 
 (55) ProjectExecTransformer
-Output [4]: [hash(c_last_name#20, c_first_name#19, d_date#16, 42) AS hash_partition_key#21, c_last_name#20, c_first_name#19, d_date#16]
+Output [4]: [pmod(collation_aware_hash(c_last_name#20, c_first_name#19, d_date#16, 42), 1) AS hash_partition_key#21, c_last_name#20, c_first_name#19, d_date#16]
 Input [3]: [c_last_name#20, c_first_name#19, d_date#16]
 
 (56) WholeStageCodegenTransformer (11)
@@ -328,7 +328,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#20, c_first_name#19, d_date#16]
 
 (62) ProjectExecTransformer
-Output [4]: [hash(coalesce(c_last_name#20, ), isnull(c_last_name#20), coalesce(c_first_name#19, ), isnull(c_first_name#19), coalesce(d_date#16, 1970-01-01), isnull(d_date#16), 42) AS hash_partition_key#22, c_last_name#20, c_first_name#19, d_date#16]
+Output [4]: [pmod(collation_aware_hash(coalesce(c_last_name#20, ), isnull(c_last_name#20), coalesce(c_first_name#19, ), isnull(c_first_name#19), coalesce(d_date#16, 1970-01-01), isnull(d_date#16), 42), 1) AS hash_partition_key#22, c_last_name#20, c_first_name#19, d_date#16]
 Input [3]: [c_last_name#20, c_first_name#19, d_date#16]
 
 (63) WholeStageCodegenTransformer (12)
@@ -382,7 +382,7 @@ Join type: Inner
 Join condition: None
 
 (75) ProjectExecTransformer
-Output [3]: [hash(ws_bill_customer_sk#23, 42) AS hash_partition_key#27, ws_bill_customer_sk#23, d_date#26]
+Output [3]: [pmod(collation_aware_hash(ws_bill_customer_sk#23, 42), 1) AS hash_partition_key#27, ws_bill_customer_sk#23, d_date#26]
 Input [4]: [ws_bill_customer_sk#23, ws_sold_date_sk#24, d_date_sk#25, d_date#26]
 
 (76) WholeStageCodegenTransformer (15)
@@ -429,7 +429,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#30, c_first_name#29, d_date#26]
 
 (87) ProjectExecTransformer
-Output [4]: [hash(c_last_name#30, c_first_name#29, d_date#26, 42) AS hash_partition_key#31, c_last_name#30, c_first_name#29, d_date#26]
+Output [4]: [pmod(collation_aware_hash(c_last_name#30, c_first_name#29, d_date#26, 42), 1) AS hash_partition_key#31, c_last_name#30, c_first_name#29, d_date#26]
 Input [3]: [c_last_name#30, c_first_name#29, d_date#26]
 
 (88) WholeStageCodegenTransformer (17)
@@ -457,7 +457,7 @@ Aggregate Attributes: []
 Results [3]: [c_last_name#30, c_first_name#29, d_date#26]
 
 (94) ProjectExecTransformer
-Output [4]: [hash(coalesce(c_last_name#30, ), isnull(c_last_name#30), coalesce(c_first_name#29, ), isnull(c_first_name#29), coalesce(d_date#26, 1970-01-01), isnull(d_date#26), 42) AS hash_partition_key#32, c_last_name#30, c_first_name#29, d_date#26]
+Output [4]: [pmod(collation_aware_hash(coalesce(c_last_name#30, ), isnull(c_last_name#30), coalesce(c_first_name#29, ), isnull(c_first_name#29), coalesce(d_date#26, 1970-01-01), isnull(d_date#26), 42), 1) AS hash_partition_key#32, c_last_name#30, c_first_name#29, d_date#26]
 Input [3]: [c_last_name#30, c_first_name#29, d_date#26]
 
 (95) WholeStageCodegenTransformer (18)

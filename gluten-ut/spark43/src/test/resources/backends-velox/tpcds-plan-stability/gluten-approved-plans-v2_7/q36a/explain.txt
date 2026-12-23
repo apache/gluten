@@ -175,7 +175,7 @@ Aggregate Attributes [2]: [sum#15, sum#16]
 Results [4]: [i_category#10, i_class#9, sum#17, sum#18]
 
 (26) ProjectExecTransformer
-Output [5]: [hash(i_category#10, i_class#9, 42) AS hash_partition_key#19, i_category#10, i_class#9, sum#17, sum#18]
+Output [5]: [pmod(collation_aware_hash(i_category#10, i_class#9, 42), 1) AS hash_partition_key#19, i_category#10, i_class#9, sum#17, sum#18]
 Input [4]: [i_category#10, i_class#9, sum#17, sum#18]
 
 (27) WholeStageCodegenTransformer (5)
@@ -238,7 +238,7 @@ Aggregate Attributes [4]: [sum#36, isEmpty#37, sum#38, isEmpty#39]
 Results [5]: [i_category#26, sum#40, isEmpty#41, sum#42, isEmpty#43]
 
 (41) ProjectExecTransformer
-Output [6]: [hash(i_category#26, 42) AS hash_partition_key#44, i_category#26, sum#40, isEmpty#41, sum#42, isEmpty#43]
+Output [6]: [pmod(collation_aware_hash(i_category#26, 42), 1) AS hash_partition_key#44, i_category#26, sum#40, isEmpty#41, sum#42, isEmpty#43]
 Input [5]: [i_category#26, sum#40, isEmpty#41, sum#42, isEmpty#43]
 
 (42) WholeStageCodegenTransformer (12)
@@ -325,7 +325,7 @@ Aggregate Attributes: []
 Results [6]: [gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25]
 
 (62) ProjectExecTransformer
-Output [7]: [hash(gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25, 42) AS hash_partition_key#68, gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25]
+Output [7]: [pmod(collation_aware_hash(gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25, 42), 1) AS hash_partition_key#68, gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25]
 Input [6]: [gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25]
 
 (63) WholeStageCodegenTransformer (20)
@@ -357,7 +357,7 @@ Output [5]: [gross_margin#22, i_category#10, i_class#9, lochierarchy#25, CASE WH
 Input [6]: [gross_margin#22, i_category#10, i_class#9, t_category#23, t_class#24, lochierarchy#25]
 
 (70) ProjectExecTransformer
-Output [6]: [hash(lochierarchy#25, _w0#69, 42) AS hash_partition_key#70, gross_margin#22, i_category#10, i_class#9, lochierarchy#25, _w0#69]
+Output [6]: [pmod(collation_aware_hash(lochierarchy#25, _w0#69, 42), 1) AS hash_partition_key#70, gross_margin#22, i_category#10, i_class#9, lochierarchy#25, _w0#69]
 Input [5]: [gross_margin#22, i_category#10, i_class#9, lochierarchy#25, _w0#69]
 
 (71) WholeStageCodegenTransformer (21)

@@ -142,7 +142,7 @@ Aggregate Attributes [2]: [sum#18, count#19]
 Results [7]: [i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
 
 (26) ProjectExecTransformer
-Output [8]: [hash(i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, 42) AS hash_partition_key#22, i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
+Output [8]: [pmod(collation_aware_hash(i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, 42), 1) AS hash_partition_key#22, i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
 Input [7]: [i_product_name#13, i_brand#14, i_class#15, i_category#16, spark_grouping_id#17, sum#20, count#21]
 
 (27) WholeStageCodegenTransformer (5)

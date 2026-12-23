@@ -56,7 +56,7 @@ Aggregate Attributes [2]: [sum#10, isEmpty#11]
 Results [3]: [l_suppkey#5, sum#12, isEmpty#13]
 
 (7) ProjectExecTransformer
-Output [4]: [hash(l_suppkey#5, 42) AS hash_partition_key#14, l_suppkey#5, sum#12, isEmpty#13]
+Output [4]: [pmod(collation_aware_hash(l_suppkey#5, 42), 1) AS hash_partition_key#14, l_suppkey#5, sum#12, isEmpty#13]
 Input [3]: [l_suppkey#5, sum#12, isEmpty#13]
 
 (8) WholeStageCodegenTransformer (3)
@@ -179,7 +179,7 @@ Aggregate Attributes [2]: [sum#24, isEmpty#25]
 Results [3]: [l_suppkey#19, sum#26, isEmpty#27]
 
 (33) ProjectExecTransformer
-Output [4]: [hash(l_suppkey#19, 42) AS hash_partition_key#28, l_suppkey#19, sum#26, isEmpty#27]
+Output [4]: [pmod(collation_aware_hash(l_suppkey#19, 42), 1) AS hash_partition_key#28, l_suppkey#19, sum#26, isEmpty#27]
 Input [3]: [l_suppkey#19, sum#26, isEmpty#27]
 
 (34) WholeStageCodegenTransformer (1)

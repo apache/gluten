@@ -62,7 +62,7 @@ Input [3]: [o_orderkey#X, o_orderdate#X, o_orderpriority#X]
 Arguments: ((isnotnull(o_orderdate#X) AND (o_orderdate#X >= 1993-07-01)) AND (o_orderdate#X < 1993-10-01))
 
 (3) ProjectExecTransformer
-Output [3]: [hash(o_orderkey#X, 42) AS hash_partition_key#X, o_orderkey#X, o_orderpriority#X]
+Output [3]: [pmod(hash(o_orderkey#X, 42), 1) AS hash_partition_key#X, o_orderkey#X, o_orderpriority#X]
 Input [3]: [o_orderkey#X, o_orderdate#X, o_orderpriority#X]
 
 (4) WholeStageCodegenTransformer (X)
@@ -98,7 +98,7 @@ Input [3]: [l_orderkey#X, l_commitdate#X, l_receiptdate#X]
 Arguments: ((isnotnull(l_commitdate#X) AND isnotnull(l_receiptdate#X)) AND (l_commitdate#X < l_receiptdate#X))
 
 (12) ProjectExecTransformer
-Output [2]: [hash(l_orderkey#X, 42) AS hash_partition_key#X, l_orderkey#X]
+Output [2]: [pmod(hash(l_orderkey#X, 42), 1) AS hash_partition_key#X, l_orderkey#X]
 Input [3]: [l_orderkey#X, l_commitdate#X, l_receiptdate#X]
 
 (13) WholeStageCodegenTransformer (X)
@@ -140,7 +140,7 @@ Aggregate Attributes [1]: [count#X]
 Results [2]: [o_orderpriority#X, count#X]
 
 (22) ProjectExecTransformer
-Output [3]: [hash(o_orderpriority#X, 42) AS hash_partition_key#X, o_orderpriority#X, count#X]
+Output [3]: [pmod(hash(o_orderpriority#X, 42), 1) AS hash_partition_key#X, o_orderpriority#X, count#X]
 Input [2]: [o_orderpriority#X, count#X]
 
 (23) WholeStageCodegenTransformer (X)

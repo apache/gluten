@@ -184,7 +184,7 @@ Aggregate Attributes [2]: [sum#16, count#17]
 Results [3]: [i_category#14, sum#18, count#19]
 
 (30) ProjectExecTransformer
-Output [4]: [hash(i_category#14, 42) AS hash_partition_key#20, i_category#14, sum#18, count#19]
+Output [4]: [pmod(collation_aware_hash(i_category#14, 42), 1) AS hash_partition_key#20, i_category#14, sum#18, count#19]
 Input [3]: [i_category#14, sum#18, count#19]
 
 (31) WholeStageCodegenTransformer (13)
@@ -275,7 +275,7 @@ Aggregate Attributes [1]: [count#23]
 Results [2]: [ca_state#2, count#24]
 
 (52) ProjectExecTransformer
-Output [3]: [hash(ca_state#2, 42) AS hash_partition_key#25, ca_state#2, count#24]
+Output [3]: [pmod(collation_aware_hash(ca_state#2, 42), 1) AS hash_partition_key#25, ca_state#2, count#24]
 Input [2]: [ca_state#2, count#24]
 
 (53) WholeStageCodegenTransformer (16)
@@ -387,7 +387,7 @@ Aggregate Attributes: []
 Results [1]: [d_month_seq#31]
 
 (72) ProjectExecTransformer
-Output [2]: [hash(d_month_seq#31, 42) AS hash_partition_key#34, d_month_seq#31]
+Output [2]: [pmod(collation_aware_hash(d_month_seq#31, 42), 1) AS hash_partition_key#34, d_month_seq#31]
 Input [1]: [d_month_seq#31]
 
 (73) WholeStageCodegenTransformer (4)

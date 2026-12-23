@@ -66,7 +66,7 @@ Join type: Inner
 Join condition: None
 
 (7) ProjectExecTransformer
-Output [5]: [hash(sr_ticket_number#3, sr_item_sk#1, sr_customer_sk#2, 42) AS hash_partition_key#7, sr_item_sk#1, sr_customer_sk#2, sr_ticket_number#3, sr_returned_date_sk#4]
+Output [5]: [pmod(collation_aware_hash(sr_ticket_number#3, sr_item_sk#1, sr_customer_sk#2, 42), 1) AS hash_partition_key#7, sr_item_sk#1, sr_customer_sk#2, sr_ticket_number#3, sr_returned_date_sk#4]
 Input [5]: [sr_item_sk#1, sr_customer_sk#2, sr_ticket_number#3, sr_returned_date_sk#4, d_date_sk#6]
 
 (8) WholeStageCodegenTransformer (3)
@@ -99,7 +99,7 @@ Input [5]: [ss_item_sk#8, ss_customer_sk#9, ss_store_sk#10, ss_ticket_number#11,
 Arguments: (((isnotnull(ss_ticket_number#11) AND isnotnull(ss_item_sk#8)) AND isnotnull(ss_customer_sk#9)) AND isnotnull(ss_store_sk#10))
 
 (15) ProjectExecTransformer
-Output [6]: [hash(ss_ticket_number#11, ss_item_sk#8, ss_customer_sk#9, 42) AS hash_partition_key#13, ss_item_sk#8, ss_customer_sk#9, ss_store_sk#10, ss_ticket_number#11, ss_sold_date_sk#12]
+Output [6]: [pmod(collation_aware_hash(ss_ticket_number#11, ss_item_sk#8, ss_customer_sk#9, 42), 1) AS hash_partition_key#13, ss_item_sk#8, ss_customer_sk#9, ss_store_sk#10, ss_ticket_number#11, ss_sold_date_sk#12]
 Input [5]: [ss_item_sk#8, ss_customer_sk#9, ss_store_sk#10, ss_ticket_number#11, ss_sold_date_sk#12]
 
 (16) WholeStageCodegenTransformer (4)
@@ -207,7 +207,7 @@ Aggregate Attributes [5]: [sum#31, sum#32, sum#33, sum#34, sum#35]
 Results [15]: [s_store_name#16, s_company_id#17, s_street_number#18, s_street_name#19, s_street_type#20, s_suite_number#21, s_city#22, s_county#23, s_state#24, s_zip#25, sum#36, sum#37, sum#38, sum#39, sum#40]
 
 (40) ProjectExecTransformer
-Output [16]: [hash(s_store_name#16, s_company_id#17, s_street_number#18, s_street_name#19, s_street_type#20, s_suite_number#21, s_city#22, s_county#23, s_state#24, s_zip#25, 42) AS hash_partition_key#41, s_store_name#16, s_company_id#17, s_street_number#18, s_street_name#19, s_street_type#20, s_suite_number#21, s_city#22, s_county#23, s_state#24, s_zip#25, sum#36, sum#37, sum#38, sum#39, sum#40]
+Output [16]: [pmod(collation_aware_hash(s_store_name#16, s_company_id#17, s_street_number#18, s_street_name#19, s_street_type#20, s_suite_number#21, s_city#22, s_county#23, s_state#24, s_zip#25, 42), 1) AS hash_partition_key#41, s_store_name#16, s_company_id#17, s_street_number#18, s_street_name#19, s_street_type#20, s_suite_number#21, s_city#22, s_county#23, s_state#24, s_zip#25, sum#36, sum#37, sum#38, sum#39, sum#40]
 Input [15]: [s_store_name#16, s_company_id#17, s_street_number#18, s_street_name#19, s_street_type#20, s_suite_number#21, s_city#22, s_county#23, s_state#24, s_zip#25, sum#36, sum#37, sum#38, sum#39, sum#40]
 
 (41) WholeStageCodegenTransformer (7)

@@ -142,7 +142,7 @@ Aggregate Attributes [2]: [sum#15, sum#16]
 Results [4]: [w_warehouse_name#7, i_item_id#9, sum#17, sum#18]
 
 (26) ProjectExecTransformer
-Output [5]: [hash(w_warehouse_name#7, i_item_id#9, 42) AS hash_partition_key#19, w_warehouse_name#7, i_item_id#9, sum#17, sum#18]
+Output [5]: [pmod(collation_aware_hash(w_warehouse_name#7, i_item_id#9, 42), 1) AS hash_partition_key#19, w_warehouse_name#7, i_item_id#9, sum#17, sum#18]
 Input [4]: [w_warehouse_name#7, i_item_id#9, sum#17, sum#18]
 
 (27) WholeStageCodegenTransformer (5)

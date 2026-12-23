@@ -137,7 +137,7 @@ Aggregate Attributes [1]: [sum#8]
 Results [3]: [ws_item_sk#1, d_date#6, sum#9]
 
 (9) ProjectExecTransformer
-Output [4]: [hash(ws_item_sk#1, d_date#6, 42) AS hash_partition_key#10, ws_item_sk#1, d_date#6, sum#9]
+Output [4]: [pmod(collation_aware_hash(ws_item_sk#1, d_date#6, 42), 1) AS hash_partition_key#10, ws_item_sk#1, d_date#6, sum#9]
 Input [3]: [ws_item_sk#1, d_date#6, sum#9]
 
 (10) WholeStageCodegenTransformer (3)
@@ -165,7 +165,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ws_sales_price#2))#11]
 Results [3]: [ws_item_sk#1, d_date#6, sum(UnscaledValue(ws_sales_price#2))#11]
 
 (16) ProjectExecTransformer
-Output [5]: [hash(ws_item_sk#1, 42) AS hash_partition_key#12, ws_item_sk#1 AS item_sk#13, d_date#6, MakeDecimal(sum(UnscaledValue(ws_sales_price#2))#11,17,2) AS sumws#14, ws_item_sk#1]
+Output [5]: [pmod(collation_aware_hash(ws_item_sk#1, 42), 1) AS hash_partition_key#12, ws_item_sk#1 AS item_sk#13, d_date#6, MakeDecimal(sum(UnscaledValue(ws_sales_price#2))#11,17,2) AS sumws#14, ws_item_sk#1]
 Input [3]: [ws_item_sk#1, d_date#6, sum(UnscaledValue(ws_sales_price#2))#11]
 
 (17) WholeStageCodegenTransformer (4)
@@ -250,7 +250,7 @@ Aggregate Attributes [2]: [sum#21, isEmpty#22]
 Results [5]: [item_sk#13, d_date#6, sumws#14, sum#23, isEmpty#24]
 
 (38) ProjectExecTransformer
-Output [6]: [hash(item_sk#13, d_date#6, sumws#14, 42) AS hash_partition_key#25, item_sk#13, d_date#6, sumws#14, sum#23, isEmpty#24]
+Output [6]: [pmod(collation_aware_hash(item_sk#13, d_date#6, sumws#14, 42), 1) AS hash_partition_key#25, item_sk#13, d_date#6, sumws#14, sum#23, isEmpty#24]
 Input [5]: [item_sk#13, d_date#6, sumws#14, sum#23, isEmpty#24]
 
 (39) WholeStageCodegenTransformer (10)
@@ -278,7 +278,7 @@ Aggregate Attributes [1]: [sum(sumws#18)#26]
 Results [4]: [item_sk#13, d_date#6, sumws#14, sum(sumws#18)#26]
 
 (45) ProjectExecTransformer
-Output [4]: [hash(item_sk#13, d_date#6, 42) AS hash_partition_key#27, item_sk#13, d_date#6, sum(sumws#18)#26 AS cume_sales#28]
+Output [4]: [pmod(collation_aware_hash(item_sk#13, d_date#6, 42), 1) AS hash_partition_key#27, item_sk#13, d_date#6, sum(sumws#18)#26 AS cume_sales#28]
 Input [4]: [item_sk#13, d_date#6, sumws#14, sum(sumws#18)#26]
 
 (46) WholeStageCodegenTransformer (11)
@@ -337,7 +337,7 @@ Aggregate Attributes [1]: [sum#35]
 Results [3]: [ss_item_sk#29, d_date#33, sum#36]
 
 (59) ProjectExecTransformer
-Output [4]: [hash(ss_item_sk#29, d_date#33, 42) AS hash_partition_key#37, ss_item_sk#29, d_date#33, sum#36]
+Output [4]: [pmod(collation_aware_hash(ss_item_sk#29, d_date#33, 42), 1) AS hash_partition_key#37, ss_item_sk#29, d_date#33, sum#36]
 Input [3]: [ss_item_sk#29, d_date#33, sum#36]
 
 (60) WholeStageCodegenTransformer (14)
@@ -365,7 +365,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_sales_price#30))#38]
 Results [3]: [ss_item_sk#29, d_date#33, sum(UnscaledValue(ss_sales_price#30))#38]
 
 (66) ProjectExecTransformer
-Output [5]: [hash(ss_item_sk#29, 42) AS hash_partition_key#39, ss_item_sk#29 AS item_sk#40, d_date#33, MakeDecimal(sum(UnscaledValue(ss_sales_price#30))#38,17,2) AS sumss#41, ss_item_sk#29]
+Output [5]: [pmod(collation_aware_hash(ss_item_sk#29, 42), 1) AS hash_partition_key#39, ss_item_sk#29 AS item_sk#40, d_date#33, MakeDecimal(sum(UnscaledValue(ss_sales_price#30))#38,17,2) AS sumss#41, ss_item_sk#29]
 Input [3]: [ss_item_sk#29, d_date#33, sum(UnscaledValue(ss_sales_price#30))#38]
 
 (67) WholeStageCodegenTransformer (15)
@@ -450,7 +450,7 @@ Aggregate Attributes [2]: [sum#48, isEmpty#49]
 Results [5]: [item_sk#40, d_date#33, sumss#41, sum#50, isEmpty#51]
 
 (88) ProjectExecTransformer
-Output [6]: [hash(item_sk#40, d_date#33, sumss#41, 42) AS hash_partition_key#52, item_sk#40, d_date#33, sumss#41, sum#50, isEmpty#51]
+Output [6]: [pmod(collation_aware_hash(item_sk#40, d_date#33, sumss#41, 42), 1) AS hash_partition_key#52, item_sk#40, d_date#33, sumss#41, sum#50, isEmpty#51]
 Input [5]: [item_sk#40, d_date#33, sumss#41, sum#50, isEmpty#51]
 
 (89) WholeStageCodegenTransformer (21)
@@ -478,7 +478,7 @@ Aggregate Attributes [1]: [sum(sumss#45)#53]
 Results [4]: [item_sk#40, d_date#33, sumss#41, sum(sumss#45)#53]
 
 (95) ProjectExecTransformer
-Output [4]: [hash(item_sk#40, d_date#33, 42) AS hash_partition_key#54, item_sk#40, d_date#33, sum(sumss#45)#53 AS cume_sales#55]
+Output [4]: [pmod(collation_aware_hash(item_sk#40, d_date#33, 42), 1) AS hash_partition_key#54, item_sk#40, d_date#33, sum(sumss#45)#53 AS cume_sales#55]
 Input [4]: [item_sk#40, d_date#33, sumss#41, sum(sumss#45)#53]
 
 (96) WholeStageCodegenTransformer (22)
@@ -509,7 +509,7 @@ Input [6]: [item_sk#13, d_date#6, cume_sales#28, item_sk#40, d_date#33, cume_sal
 Arguments: isnotnull(CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#40 END)
 
 (103) ProjectExecTransformer
-Output [5]: [hash(CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#40 END, 42) AS hash_partition_key#56, CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#40 END AS item_sk#57, CASE WHEN isnotnull(d_date#6) THEN d_date#6 ELSE d_date#33 END AS d_date#58, cume_sales#28 AS web_sales#59, cume_sales#55 AS store_sales#60]
+Output [5]: [pmod(collation_aware_hash(CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#40 END, 42), 1) AS hash_partition_key#56, CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#40 END AS item_sk#57, CASE WHEN isnotnull(d_date#6) THEN d_date#6 ELSE d_date#33 END AS d_date#58, cume_sales#28 AS web_sales#59, cume_sales#55 AS store_sales#60]
 Input [6]: [item_sk#13, d_date#6, cume_sales#28, item_sk#40, d_date#33, cume_sales#55]
 
 (104) WholeStageCodegenTransformer (23)

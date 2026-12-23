@@ -267,7 +267,7 @@ Aggregate Attributes [18]: [count#29, sum#30, count#31, n#32, avg#33, m2#34, cou
 Results [21]: [i_item_id#24, i_item_desc#25, s_state#22, count#47, sum#48, count#49, n#50, avg#51, m2#52, count#53, sum#54, count#55, n#56, avg#57, m2#58, count#59, sum#60, count#61, n#62, avg#63, m2#64]
 
 (51) ProjectExecTransformer
-Output [22]: [hash(i_item_id#24, i_item_desc#25, s_state#22, 42) AS hash_partition_key#65, i_item_id#24, i_item_desc#25, s_state#22, count#47, sum#48, count#49, n#50, avg#51, m2#52, count#53, sum#54, count#55, n#56, avg#57, m2#58, count#59, sum#60, count#61, n#62, avg#63, m2#64]
+Output [22]: [pmod(collation_aware_hash(i_item_id#24, i_item_desc#25, s_state#22, 42), 1) AS hash_partition_key#65, i_item_id#24, i_item_desc#25, s_state#22, count#47, sum#48, count#49, n#50, avg#51, m2#52, count#53, sum#54, count#55, n#56, avg#57, m2#58, count#59, sum#60, count#61, n#62, avg#63, m2#64]
 Input [21]: [i_item_id#24, i_item_desc#25, s_state#22, count#47, sum#48, count#49, n#50, avg#51, m2#52, count#53, sum#54, count#55, n#56, avg#57, m2#58, count#59, sum#60, count#61, n#62, avg#63, m2#64]
 
 (52) WholeStageCodegenTransformer (11)

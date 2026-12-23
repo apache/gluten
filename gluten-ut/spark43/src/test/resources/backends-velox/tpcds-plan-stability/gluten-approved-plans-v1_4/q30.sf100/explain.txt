@@ -165,7 +165,7 @@ Join type: Inner
 Join condition: None
 
 (22) ProjectExecTransformer
-Output [4]: [hash(wr_returning_addr_sk#18, 42) AS hash_partition_key#23, wr_returning_customer_sk#17, wr_returning_addr_sk#18, wr_return_amt#19]
+Output [4]: [pmod(collation_aware_hash(wr_returning_addr_sk#18, 42), 1) AS hash_partition_key#23, wr_returning_customer_sk#17, wr_returning_addr_sk#18, wr_return_amt#19]
 Input [5]: [wr_returning_customer_sk#17, wr_returning_addr_sk#18, wr_return_amt#19, wr_returned_date_sk#20, d_date_sk#22]
 
 (23) WholeStageCodegenTransformer (5)
@@ -197,7 +197,7 @@ Input [2]: [ca_address_sk#24, ca_state#25]
 Arguments: (isnotnull(ca_address_sk#24) AND isnotnull(ca_state#25))
 
 (30) ProjectExecTransformer
-Output [3]: [hash(ca_address_sk#24, 42) AS hash_partition_key#26, ca_address_sk#24, ca_state#25]
+Output [3]: [pmod(collation_aware_hash(ca_address_sk#24, 42), 1) AS hash_partition_key#26, ca_address_sk#24, ca_state#25]
 Input [2]: [ca_address_sk#24, ca_state#25]
 
 (31) WholeStageCodegenTransformer (6)
@@ -235,7 +235,7 @@ Aggregate Attributes [1]: [sum#28]
 Results [3]: [wr_returning_customer_sk#17, ca_state#25, sum#29]
 
 (39) ProjectExecTransformer
-Output [4]: [hash(wr_returning_customer_sk#17, ca_state#25, 42) AS hash_partition_key#30, wr_returning_customer_sk#17, ca_state#25, sum#29]
+Output [4]: [pmod(collation_aware_hash(wr_returning_customer_sk#17, ca_state#25, 42), 1) AS hash_partition_key#30, wr_returning_customer_sk#17, ca_state#25, sum#29]
 Input [3]: [wr_returning_customer_sk#17, ca_state#25, sum#29]
 
 (40) WholeStageCodegenTransformer (7)
@@ -308,7 +308,7 @@ Join type: Inner
 Join condition: None
 
 (56) ProjectExecTransformer
-Output [4]: [hash(wr_returning_addr_sk#36, 42) AS hash_partition_key#40, wr_returning_customer_sk#35, wr_returning_addr_sk#36, wr_return_amt#37]
+Output [4]: [pmod(collation_aware_hash(wr_returning_addr_sk#36, 42), 1) AS hash_partition_key#40, wr_returning_customer_sk#35, wr_returning_addr_sk#36, wr_return_amt#37]
 Input [5]: [wr_returning_customer_sk#35, wr_returning_addr_sk#36, wr_return_amt#37, wr_returned_date_sk#38, d_date_sk#39]
 
 (57) WholeStageCodegenTransformer (10)
@@ -355,7 +355,7 @@ Aggregate Attributes [1]: [sum#44]
 Results [3]: [wr_returning_customer_sk#35, ca_state#42, sum#45]
 
 (68) ProjectExecTransformer
-Output [4]: [hash(wr_returning_customer_sk#35, ca_state#42, 42) AS hash_partition_key#46, wr_returning_customer_sk#35, ca_state#42, sum#45]
+Output [4]: [pmod(collation_aware_hash(wr_returning_customer_sk#35, ca_state#42, 42), 1) AS hash_partition_key#46, wr_returning_customer_sk#35, ca_state#42, sum#45]
 Input [3]: [wr_returning_customer_sk#35, ca_state#42, sum#45]
 
 (69) WholeStageCodegenTransformer (12)
@@ -394,7 +394,7 @@ Aggregate Attributes [2]: [sum#49, count#50]
 Results [3]: [ctr_state#47, sum#51, count#52]
 
 (77) ProjectExecTransformer
-Output [4]: [hash(ctr_state#47, 42) AS hash_partition_key#53, ctr_state#47, sum#51, count#52]
+Output [4]: [pmod(collation_aware_hash(ctr_state#47, 42), 1) AS hash_partition_key#53, ctr_state#47, sum#51, count#52]
 Input [3]: [ctr_state#47, sum#51, count#52]
 
 (78) WholeStageCodegenTransformer (13)
