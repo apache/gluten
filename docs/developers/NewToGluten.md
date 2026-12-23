@@ -194,9 +194,11 @@ pending. Velox plan and expression validation propagate Java reservation failure
 instead of treating the plan or expression as unsupported. For a repayment,
 the listener clears the pending throwable for `unreserve` and
 restores it for Java. If rollback also fails, the original reservation error
-takes precedence when it was captured or is still pending. On a native worker
-without a JNI return boundary, a failed capture leaves no pending throwable,
-so a subsequent rollback failure can be the error reported.
+takes precedence when it was captured or is still pending. If capturing the
+rollback error leaves a Java exception pending, Gluten restores the captured
+reservation error before `maybeReserve` can discard its C++ carrier.
+On a native worker without a JNI return boundary, a failed capture leaves
+no pending throwable, so a subsequent rollback failure can surface instead.
 A preallocated system-error wrapper retains an already-captured throwable if
 allocating its usual wrapper fails. Shared memory accounting is unchanged.
 

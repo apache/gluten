@@ -124,7 +124,9 @@ void rollbackVeloxReservation(AllocationListener& listener, int64_t reclaimedByt
       RAW_LOG(WARNING, "Unreserve threw a non-standard exception after a Java reservation error");
     }
     if (!pending && env && env->ExceptionCheck()) {
-      env->ExceptionClear(); // The primary is in the reservation's C++ carrier.
+      // maybeReserve can swallow the C++ rethrow. Leave the original reservation error pending instead.
+      env->ExceptionClear();
+      handleJniException(env, error);
     }
   });
 }
