@@ -32,6 +32,16 @@ class KeyGroupedShuffleInfoSuite extends SparkFunSuite {
     assert(SparkShimLoader.getSparkShims.getKeyGroupedShuffleInfo(partitioning).isEmpty)
   }
 
+  if (SparkShimVersionUtil.sparkMajorMinorVersion() == (4, 3)) {
+    test("Spark 4.3 keeps vanilla shuffle for a valid keyed layout") {
+      val partitioning =
+        KeyGroupedPartitioningTestShim.create(expressions, Seq(InternalRow(1), InternalRow(2)))
+      val shims = SparkShimLoader.getSparkShims
+      assert(shims.isKeyGroupedPartitioning(partitioning))
+      assert(shims.getKeyGroupedShuffleInfo(partitioning).isEmpty)
+    }
+  }
+
   if (SparkShimVersionUtil.sparkMajorMinorVersion() == (4, 2)) {
     test("keyed shuffle preserves an already sorted grouped layout") {
       val partitionValues = Seq(InternalRow(1), InternalRow(2))

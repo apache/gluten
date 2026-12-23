@@ -94,6 +94,7 @@ private class CelebornColumnarBatchSerializerInstance(
     val compressionCodecBackend =
       GlutenConfig.get.columnarShuffleCodecBackend.orNull
     val batchSize = GlutenConfig.get.maxBatchSize
+    val preferredBatchBytes = VeloxConfig.get.veloxPreferredBatchBytes
     val readerBufferSize = GlutenConfig.get.columnarShuffleReaderBufferSize
     val deserializerBufferSize = GlutenConfig.get.columnarSortShuffleDeserializerBufferSize
     val enableHashShuffleReaderStreamMerge = VeloxConfig.get.enableHashShuffleReaderStreamMerge
@@ -104,6 +105,7 @@ private class CelebornColumnarBatchSerializerInstance(
         compressionCodec,
         compressionCodecBackend,
         batchSize,
+        preferredBatchBytes,
         readerBufferSize,
         deserializerBufferSize,
         enableHashShuffleReaderStreamMerge

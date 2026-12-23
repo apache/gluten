@@ -26,6 +26,7 @@ import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.SortMergeJoinExec
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.util.SparkShimVersionUtil
 
 class VeloxKeyGroupedShuffleSuite extends VeloxWholeStageTransformerSuite {
   override protected val resourcePath: String = "placeholder"
@@ -78,9 +79,13 @@ class VeloxKeyGroupedShuffleSuite extends VeloxWholeStageTransformerSuite {
             })
 
         assert(shuffles.size == 1, "only the unpartitioned side should shuffle")
-        assert(
-          shuffles.head.isInstanceOf[ColumnarShuffleExchangeExec],
-          "Binary key grouped partitioning should use columnar shuffle")
+        val supportsNative = Set((4, 0), (4, 1), (4, 2))
+          .contains(SparkShimVersionUtil.sparkMajorMinorVersion())
+        if (supportsNative) {
+          assert(shuffles.head.isInstanceOf[ColumnarShuffleExchangeExec])
+        } else {
+          assert(shuffles.head.isInstanceOf[ShuffleExchangeExec])
+        }
         assert(
           SparkShimLoader.getSparkShims.isKeyGroupedPartitioning(
             shuffles.head.outputPartitioning))

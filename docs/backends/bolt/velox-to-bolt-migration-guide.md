@@ -30,7 +30,7 @@ Prior to adjusting Spark and Gluten configurations, you must ensure the Bolt bac
 
 ### Prerequisites
 
-- For detailed environment requirements, see: [Bolt Backend README](../../../README.md#bolt-backend)
+- For detailed environment requirements, see: [Bolt.md](get-started/Bolt.md)
 
 ### Build and Package
 

@@ -114,9 +114,8 @@ class VeloxShuffleWriter : public ShuffleWriter {
   }
 
   // Combines the XOR and the SUM of a partition's row hashes into its row-based checksum (SPARK-51756).
-  static int64_t combineRowBasedChecksum(int64_t xorValue, int64_t sumValue) {
-    auto rotated = (static_cast<uint64_t>(sumValue) << 27) | (static_cast<uint64_t>(sumValue) >> 37);
-    return xorValue ^ static_cast<int64_t>(rotated);
+  static int64_t combineRowBasedChecksum(uint64_t xorValue, uint64_t sumValue) {
+    return static_cast<int64_t>(xorValue ^ ((sumValue << 27) | (sumValue >> 37)));
   }
 
  protected:
@@ -155,10 +154,11 @@ class VeloxShuffleWriter : public ShuffleWriter {
   facebook::velox::RowTypePtr rowType_{nullptr};
 
   // Row-based checksum state (SPARK-51756): the XOR and the SUM of the row hashes of each partition. Both are
-  // independent of the row order, so the checksum is too.
+  // independent of the row order, so the checksum is too. Both are unsigned, so the SUM wraps as Java's long
+  // addition does instead of overflowing.
   bool rowBasedChecksumEnabled_{false};
-  std::vector<int64_t> checksumXor_;
-  std::vector<int64_t> checksumSum_;
+  std::vector<uint64_t> checksumXor_;
+  std::vector<uint64_t> checksumSum_;
 
   void initRowBasedChecksums() {
     if (rowBasedChecksumEnabled_) {
@@ -167,7 +167,7 @@ class VeloxShuffleWriter : public ShuffleWriter {
     }
   }
 
-  void updateRowBasedChecksum(uint32_t partitionId, int64_t rowHash) {
+  void updateRowBasedChecksum(uint32_t partitionId, uint64_t rowHash) {
     checksumXor_[partitionId] ^= rowHash;
     checksumSum_[partitionId] += rowHash;
   }

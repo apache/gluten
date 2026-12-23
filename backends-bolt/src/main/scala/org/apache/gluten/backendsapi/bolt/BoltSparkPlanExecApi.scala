@@ -69,6 +69,10 @@ import scala.collection.JavaConverters._
 
 class BoltSparkPlanExecApi extends SparkPlanExecApi {
 
+  /** Velox/Bolt evaluate regexes with RE2, so Java patterns must be translated first. */
+  override def rewriteRegexPattern(pattern: Expression): Expression =
+    Re2PatternUtils.rewriteRegexPattern(pattern)
+
   /** Transform GetArrayItem to Substrait. */
   override def genGetArrayItemTransformer(
       substraitExprName: String,
@@ -370,14 +374,16 @@ class BoltSparkPlanExecApi extends SparkPlanExecApi {
       initialInputBufferOffset: Int,
       resultExpressions: Seq[NamedExpression],
       child: SparkPlan): HashAggregateExecBaseTransformer =
-    SortHashAggregateExecTransformer(
+    RegularHashAggregateExecTransformer(
       requiredChildDistributionExpressions,
       groupingExpressions,
       aggregateExpressions,
       aggregateAttributes,
       initialInputBufferOffset,
       resultExpressions,
-      child)
+      child,
+      isFromSortAggregate = true
+    )
 
   /** Generate HashAggregateExecPullOutHelper */
   override def genHashAggregateExecPullOutHelper(
@@ -1045,6 +1051,7 @@ class BoltSparkPlanExecApi extends SparkPlanExecApi {
       Sig[BoltBloomFilterMightContain](ExpressionNames.MIGHT_CONTAIN),
       Sig[BoltBloomFilterAggregate](ExpressionNames.BLOOM_FILTER_AGG),
       Sig[MapFilter](ExpressionNames.MAP_FILTER),
+      Sig[HiveHash]("hive_hash"),
       // For test purpose.
       Sig[BoltDummyExpression](BoltDummyExpression.BOLT_DUMMY_EXPRESSION)
     )

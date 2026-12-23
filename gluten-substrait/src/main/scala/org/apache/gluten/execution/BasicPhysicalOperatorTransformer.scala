@@ -284,12 +284,13 @@ case class ColumnarUnionExec(children: Seq[SparkPlan], partitioning: Partitionin
     } else {
       // This union has a known partitioning, i.e., its children have the same partitioning
       // in semantics so this union can choose not to change the partitioning by using a
-      // custom partitioning aware union RDD.
+      // custom partitioning aware union RDD. For a Spark 4.3 KeyedPartitioning, the shim
+      // concatenates the children's partitions instead, as Spark's UnionExec does.
       val nonEmptyRdds = children.map(_.executeColumnar()).filter(!_.partitions.isEmpty)
       SparkContextUtils.createPartitioningAwareUnionRDD(
         sparkContext,
         nonEmptyRdds,
-        outputPartitioning.numPartitions)
+        outputPartitioning)
     }
   }
 }

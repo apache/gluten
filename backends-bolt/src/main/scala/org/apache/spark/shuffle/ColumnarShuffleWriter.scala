@@ -182,7 +182,8 @@ class ColumnarShuffleWriter[K, V](
     builder.setBufferSize(nativeBufferSize)
     builder.setMergeBufferSize(nativeMergeBufferSize)
     builder.setMergeThreshold(nativeMergeThreshold)
-    builder.setCompressionCodec(compressionCodec.orNull)
+    builder.setCompressionCodec(
+      compressionCodec.getOrElse(BoltShuffleWriterJniWrapper.UNCOMPRESSED_CODEC))
     builder.setCompressionBackend(Option(compressionCodecBackend).getOrElse("none"))
     builder.setCompressionLevel(compressionLevel)
     builder.setCompressionThreshold(bufferCompressThreshold)
