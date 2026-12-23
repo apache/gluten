@@ -129,6 +129,11 @@ object TaskResources extends TaskListener with Logging {
   private val RESOURCE_REGISTRIES =
     new java.util.IdentityHashMap[TaskContext, TaskResourceRegistry]()
 
+  // Visible for testing.
+  private[task] def numRegistries(): Int = RESOURCE_REGISTRIES.synchronized {
+    RESOURCE_REGISTRIES.size()
+  }
+
   def getLocalTaskContext(): TaskContext = {
     TaskContext.get()
   }

@@ -14,7 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.gluten.execution
+package org.apache.spark.task
+
+import org.apache.gluten.execution.WholeStageTransformerSuite
 
 /**
  * A barrier stage, as XGBoost and LightGBM use, runs each task under a `BarrierTaskContext`. Its
@@ -25,19 +27,11 @@ class GlutenBarrierTaskSuite extends WholeStageTransformerSuite {
   override protected val resourcePath: String = "N/A"
   override protected val fileFormat: String = "N/A"
 
-  test("barrier tasks over a Gluten scan complete") {
-    withTempPath {
-      dir =>
-        spark.range(100).repartition(2).write.parquet(dir.getCanonicalPath)
-        val df = spark.read.parquet(dir.getCanonicalPath)
-        assume(
-          collect(df.queryExecution.executedPlan) {
-            case s: FileSourceScanExecTransformerBase => s
-          }.nonEmpty,
-          "the scan runs in Gluten, so the barrier tasks register task resources"
-        )
-        val counts = df.rdd.barrier().mapPartitions(rows => Iterator(rows.size)).collect()
-        assert(counts.sum == 100)
-    }
+  test("barrier tasks release their task resources") {
+    val registries = TaskResources.numRegistries()
+    val counts =
+      spark.range(0, 100, 1, 2).rdd.barrier().mapPartitions(rows => Iterator(rows.size)).collect()
+    assert(counts.sum == 100)
+    assert(TaskResources.numRegistries() == registries, "barrier tasks left task resources behind")
   }
 }
