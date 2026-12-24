@@ -23,7 +23,7 @@ import org.apache.gluten.metrics.{GlutenTimeMetric, IMetrics}
 
 import org.apache.spark.{Partition, SparkConf, SparkContext, TaskContext}
 import org.apache.spark.rdd.RDD
-import org.apache.spark.sql.errors.NativeQueryContext
+import org.apache.spark.sql.errors.NativeQueryContexts
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
@@ -68,7 +68,7 @@ class WholeStageZippedPartitionsRDD(
             resCtx.supportsValueStreamDynamicFilter,
             Option(resCtx.substraitContext)
               .map(_.registeredQueryContexts)
-              .getOrElse(Array.empty[NativeQueryContext])
+              .getOrElse(new NativeQueryContexts())
           )
     }
   }

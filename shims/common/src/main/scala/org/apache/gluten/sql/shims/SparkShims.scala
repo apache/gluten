@@ -229,7 +229,8 @@ trait SparkShims {
 
   /**
    * The summary of a query context, which Spark appends to an error message, such as "== SQL (line
-   * 1, position 8) ==" and the failing SQL fragment. Empty if the context has no summary.
+   * 1, position 8) ==" and the failing SQL fragment. Empty if the context has no summary. Like
+   * Spark, Gluten renders it only when it translates a native error into a Spark exception.
    */
   def getQueryContextSummary(context: QueryContext): String
 

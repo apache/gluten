@@ -35,7 +35,7 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.softaffinity.SoftAffinity
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.util.{DateFormatter, TimestampFormatter}
-import org.apache.spark.sql.errors.{NativeQueryContext, VeloxNativeErrorTranslator}
+import org.apache.spark.sql.errors.{NativeQueryContexts, VeloxNativeErrorTranslator}
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.internal.SQLConf
@@ -264,7 +264,7 @@ class VeloxIteratorApi extends IteratorApi with Logging {
         Option(wsContext)
           .flatMap(ctx => Option(ctx.substraitContext))
           .map(_.registeredQueryContexts)
-          .getOrElse(Array.empty[NativeQueryContext])
+          .getOrElse(new NativeQueryContexts())
       )
     resIter.noMoreSplits()
     val itrMetrics = IteratorMetricsJniWrapper.create()
@@ -297,7 +297,7 @@ class VeloxIteratorApi extends IteratorApi with Logging {
       materializeInput: Boolean,
       enableCudf: Boolean = false,
       supportsValueStreamDynamicFilter: Boolean = true,
-      queryContexts: Array[NativeQueryContext] = Array.empty): Iterator[ColumnarBatch] = {
+      queryContexts: NativeQueryContexts = new NativeQueryContexts()): Iterator[ColumnarBatch] = {
     val extraConfMap = mutable.Map(GlutenConfig.COLUMNAR_CUDF_ENABLED.key -> enableCudf.toString)
     if (!supportsValueStreamDynamicFilter) {
       extraConfMap(VeloxConfig.VALUE_STREAM_DYNAMIC_FILTER_ENABLED.key) = "false"

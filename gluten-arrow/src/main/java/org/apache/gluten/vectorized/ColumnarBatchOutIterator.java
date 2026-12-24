@@ -22,10 +22,11 @@ import org.apache.gluten.exception.GlutenException;
 import org.apache.gluten.iterator.ClosableIterator;
 import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.RuntimeAware;
+import org.apache.gluten.sql.shims.SparkShimLoader;
 
 import org.apache.spark.SparkThrowable;
 import org.apache.spark.sql.errors.NativeErrorTranslator;
-import org.apache.spark.sql.errors.NativeQueryContext;
+import org.apache.spark.sql.errors.NativeQueryContexts;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 
 import java.io.IOException;
@@ -34,18 +35,18 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
     implements RuntimeAware {
   private final Runtime runtime;
   private final long iterHandle;
-  private final NativeQueryContext[] queryContexts;
+  private final NativeQueryContexts queryContexts;
 
   public ColumnarBatchOutIterator(Runtime runtime, long iterHandle) {
-    this(runtime, iterHandle, new NativeQueryContext[0]);
+    this(runtime, iterHandle, null);
   }
 
   public ColumnarBatchOutIterator(
-      Runtime runtime, long iterHandle, NativeQueryContext[] queryContexts) {
+      Runtime runtime, long iterHandle, NativeQueryContexts queryContexts) {
     super();
     this.runtime = runtime;
     this.iterHandle = iterHandle;
-    this.queryContexts = queryContexts == null ? new NativeQueryContext[0] : queryContexts;
+    this.queryContexts = queryContexts;
   }
 
   @Override
@@ -152,7 +153,10 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
         && e.getCause() instanceof GlutenException) {
       return (RuntimeException) e;
     }
-    RuntimeException translated = NativeErrorTranslator.translate(e, queryContexts);
+    // The summary of the query context is rendered only here, when an error is translated.
+    RuntimeException translated =
+        NativeErrorTranslator.translate(
+            e, queryContexts, SparkShimLoader.getSparkShims()::getQueryContextSummary);
     if (translated == null) {
       translated = BackendsApiManager.getIteratorApiInstance().translateNativeError(e);
     }

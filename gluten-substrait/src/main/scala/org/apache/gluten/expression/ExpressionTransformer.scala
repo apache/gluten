@@ -16,13 +16,11 @@
  */
 package org.apache.gluten.expression
 
-import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression.{CastNode, ExpressionBuilder, ExpressionNode, ScalarFunctionNode}
 
 import org.apache.spark.QueryContext
 import org.apache.spark.sql.catalyst.expressions.{Expression, Literal}
-import org.apache.spark.sql.errors.NativeQueryContext
 import org.apache.spark.sql.types.DataType
 
 import scala.collection.JavaConverters._
@@ -108,8 +106,7 @@ case class QueryContextTransformer(child: ExpressionTransformer, queryContext: Q
   override def doTransform(context: SubstraitContext): ExpressionNode = {
     child.doTransform(context) match {
       case node @ (_: ScalarFunctionNode | _: CastNode) =>
-        val summary = SparkShimLoader.getSparkShims.getQueryContextSummary(queryContext)
-        val id = context.registerQueryContext(NativeQueryContext(queryContext, summary))
+        val id = context.registerQueryContext(queryContext)
         ExpressionBuilder.makeQueryContextNode(node, id)
       case node => node
     }

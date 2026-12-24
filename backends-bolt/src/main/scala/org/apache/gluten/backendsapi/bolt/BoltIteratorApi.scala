@@ -35,7 +35,7 @@ import org.apache.spark.shuffle.ShuffleReaderIteratorWrapper
 import org.apache.spark.softaffinity.SoftAffinity
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.util.{DateFormatter, TimestampFormatter}
-import org.apache.spark.sql.errors.NativeQueryContext
+import org.apache.spark.sql.errors.NativeQueryContexts
 import org.apache.spark.sql.execution.ShuffleReaderWithMetricsIterator
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -300,7 +300,7 @@ class BoltIteratorApi extends IteratorApi with Logging {
       materializeInput: Boolean,
       enableCudf: Boolean = false,
       supportsValueStreamDynamicFilter: Boolean = true,
-      queryContexts: Array[NativeQueryContext] = Array.empty): Iterator[ColumnarBatch] = {
+      queryContexts: NativeQueryContexts = new NativeQueryContexts()): Iterator[ColumnarBatch] = {
 
     val transKernel = NativePlanEvaluator.create(BackendsApiManager.getBackendName)
     val spillDirPath = SparkDirectoryUtil
