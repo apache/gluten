@@ -82,6 +82,27 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("hour of a timestamp_ntz runs natively after a session time zone change") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP_NTZ '2024-01-01 08:30:00' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        // A timestamp_ntz is evaluated in UTC, whatever the time zone of the expression.
+        var df: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("hour(ts)")
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(8))
+        }
+    }
+  }
+
   test("filter on a time-zone-aware expression after a session time zone change") {
     withTempPath {
       path =>

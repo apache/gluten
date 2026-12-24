@@ -909,6 +909,10 @@ class BoltSparkPlanExecApi extends SparkPlanExecApi {
     ToJsonTransformer(substraitExprName, child, expr)
   }
 
+  // ToJsonTransformer passes the expression's time zone to the backend.
+  override def usesExpressionTimeZone(expr: TimeZoneAwareExpression): Boolean =
+    expr.isInstanceOf[StructsToJson]
+
   override def genUnbase64Transformer(
       substraitExprName: String,
       child: ExpressionTransformer,

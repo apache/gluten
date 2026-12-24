@@ -1064,11 +1064,10 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
    * keeps the time zone the analyzer set on it. The two differ when the session time zone changes
    * after a DataFrame is analyzed, so such an expression falls back. The check also runs when a
    * validated plan is converted for execution: if the session time zone has changed since, the
-   * query fails rather than return results in another time zone. Cast has its own check, and
-   * StructsToJson passes its time zone to the backend.
+   * query fails rather than return results in another time zone. Cast has its own check.
    */
   private def checkTimeZone(expr: Expression): Unit = expr match {
-    case _: Cast | _: StructsToJson =>
+    case _: Cast =>
     case e: TimeZoneAwareExpression if !dependsOnTimeZone(e) =>
     case e: TimeZoneAwareExpression =>
       e.timeZoneId.foreach {
@@ -1089,6 +1088,12 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
     case e: ToTimestamp
         if e.left.dataType == TimestampType || e.left.dataType == TimestampNTZType =>
       false
+    // These evaluate a timestamp_ntz input in UTC rather than in their time zone.
+    case e: GetTimeField if e.child.dataType == TimestampNTZType => false
+    case e: TimestampAdd if e.timestamp.dataType == TimestampNTZType => false
+    case e: TimestampDiff if e.endTimestamp.dataType == TimestampNTZType => false
+    case e: SubtractTimestamps if e.left.dataType == TimestampNTZType => false
+    case e: TimestampAddYMInterval if e.left.dataType == TimestampNTZType => false
     // The time zone is only used to parse timestamps.
     case e: JsonToStructs if !involvesAnyTimestampType(e.dataType) => false
     case e => !BackendsApiManager.getSparkPlanExecApiInstance.usesExpressionTimeZone(e)
