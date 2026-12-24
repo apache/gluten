@@ -24,7 +24,10 @@ import org.apache.spark.sql.execution.{CollectLimitExec, SparkPlan}
 
 case class CollectLimitTransformerRule() extends Rule[SparkPlan] {
   override def apply(plan: SparkPlan): SparkPlan = {
-    if (!GlutenConfig.get.enableColumnarCollectLimit) {
+    if (
+      !GlutenConfig.get.enableColumnarCollectLimit ||
+      !BackendsApiManager.getSettings.supportColumnarShuffleExec()
+    ) {
       return plan
     }
 
