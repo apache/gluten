@@ -17,11 +17,14 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.config.{BoltConfig, GlutenConfig}
+import org.apache.gluten.extension.columnar.EliminateLocalSort
 import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
 import org.apache.spark.SparkConf
+import org.apache.spark.sql.catalyst.expressions.{Ascending, SortOrder}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial}
-import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
+import org.apache.spark.sql.execution.SortExec
+import org.apache.spark.sql.execution.aggregate.{BaseAggregateExec, HashAggregateExec}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
@@ -1210,6 +1213,20 @@ class BoltAggregateFunctionsDefaultSuite extends BoltAggregateFunctionsSuite {
       .set(BoltConfig.BOLT_FLUSHABLE_PARTIAL_AGGREGATION_ENABLED.key, "false")
   }
 
+  test("only aggregates offloaded from SortAggregate drop their local sort") {
+    val plan = spark.range(10).groupBy("id").count().queryExecution.sparkPlan
+    val agg = plan.collectFirst { case a: HashAggregateExec => a }.get
+    val sort = SortExecTransformer(
+      Seq(SortOrder(agg.child.output.head, Ascending)),
+      global = false,
+      child = agg.child)
+    val sorted = agg.copy(child = sort)
+    val fromHash = HashAggregateExecBaseTransformer.from(sorted)
+    val fromSort = HashAggregateExecBaseTransformer.fromSortAggregate(sorted)
+    assert(EliminateLocalSort(fromHash).children.head == sort)
+    assert(EliminateLocalSort(fromSort).children.head == agg.child)
+  }
+
   test("flushable aggregate rule") {
     withSQLConf(SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false") {
       runQueryAndCompare(BoltAggregateFunctionsSuite.GROUP_SETS_TEST_SQL) {
@@ -1267,6 +1284,44 @@ class BoltAggregateFunctionsFlushSuite extends BoltAggregateFunctionsSuite {
             executedPlan.exists(plan => plan.isInstanceOf[RegularHashAggregateExecTransformer]))
           assert(
             executedPlan.exists(plan => plan.isInstanceOf[FlushableHashAggregateExecTransformer]))
+      }
+    }
+  }
+
+  for {
+    adaptive <- Seq(false, true)
+    enabled <- Seq(false, true)
+  } {
+    test(
+      s"flushable aggregate rule - sort aggregate before shuffle (AQE=$adaptive, flush=$enabled)") {
+      withSQLConf(
+        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> adaptive.toString,
+        SQLConf.USE_OBJECT_HASH_AGG.key -> "false",
+        SQLConf.FILES_MAX_PARTITION_BYTES.key -> "1m",
+        BoltConfig.BOLT_FLUSHABLE_PARTIAL_AGGREGATION_ENABLED.key -> enabled.toString
+      ) {
+        runQueryAndCompare(
+          """
+            |SELECT l_orderkey, max(l_comment), array_sort(collect_set(l_partkey)),
+            |       array_sort(collect_list(l_linenumber))
+            |FROM lineitem GROUP BY l_orderkey
+            |""".stripMargin) {
+          df =>
+            val plan = getExecutedPlan(df)
+            val aggs = plan.collect { case agg: HashAggregateExecTransformer => agg }
+            assert(aggs.size == 2)
+            assert(aggs.head.aggregateExpressions.forall(_.mode == Partial))
+            if (enabled) {
+              assert(aggs.head.isInstanceOf[FlushableHashAggregateExecTransformer])
+            } else {
+              assert(aggs.head.isInstanceOf[RegularHashAggregateExecTransformer])
+            }
+            assert(aggs.last.aggregateExpressions.forall(_.mode == Final))
+            assert(aggs.last.isInstanceOf[RegularHashAggregateExecTransformer])
+            assert(aggs.last.isFromSortAggregate)
+            assert(!plan.exists(
+              p => p.isInstanceOf[SortExecTransformer] || p.isInstanceOf[SortExec]))
+        }
       }
     }
   }

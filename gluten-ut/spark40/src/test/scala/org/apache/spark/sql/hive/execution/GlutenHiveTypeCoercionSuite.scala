@@ -20,7 +20,5 @@ import org.apache.spark.sql.GlutenTestSetWithSystemPropertyTrait
 import org.apache.spark.tags.SlowHiveTest
 
 @SlowHiveTest
-class GlutenHiveTypeCoercionSuite
-  extends HiveTypeCoercionSuite
+class GlutenHiveTypeCoercionSuite extends HiveTypeCoercionSuite
   with GlutenTestSetWithSystemPropertyTrait
-  with GlutenHiveComparisonTestSupport {}

@@ -35,6 +35,7 @@
 #include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
 #include "jni/JniHashTable.h"
+#include "jni/VeloxAllocationListener.h"
 #include "memory/AllocationListener.h"
 #include "memory/VeloxColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
@@ -45,8 +46,10 @@
 #include "utils/VeloxBatchResizer.h"
 #include "velox/common/base/BloomFilter.h"
 #include "velox/common/file/FileSystems.h"
+#include "velox/common/hyperloglog/HllUtils.h"
 #include "velox/exec/HashTable.h"
 #include "velox/exec/HashTableCache.h"
+#include "velox/functions/lib/HllAccumulator.h"
 
 #ifdef GLUTEN_ENABLE_GPU
 #include "cudf/CudfPlanValidator.h"
@@ -57,6 +60,37 @@ using namespace gluten;
 using namespace facebook;
 
 namespace {
+using VeloxHll = velox::common::hll::HllAccumulator<int64_t, false, velox::memory::MemoryPool>;
+
+void checkHllBytes(velox::StringView data) {
+  using namespace velox::common::hll;
+  GLUTEN_CHECK(data.size() >= 4, "Truncated HLL buffer");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data.data());
+  const int indexBits = bytes[1];
+  GLUTEN_CHECK(indexBits >= 4 && indexBits <= 16, "Invalid HLL bucket count");
+  if (bytes[0] == kPrestoSparseV2) {
+    const int entries = bytes[2] | (bytes[3] << 8);
+    GLUTEN_CHECK(entries <= INT16_MAX && data.size() == 4 + 4 * entries, "Invalid sparse HLL size");
+  } else {
+    GLUTEN_CHECK(bytes[0] == kPrestoDenseV2, "Unexpected type of HLL");
+    const int overflowOffset = 3 + (1 << (indexBits - 1));
+    GLUTEN_CHECK(data.size() >= overflowOffset + 2, "Truncated dense HLL buffer");
+    const int overflows = bytes[overflowOffset] | (bytes[overflowOffset + 1] << 8);
+    GLUTEN_CHECK(overflows <= INT16_MAX && data.size() == overflowOffset + 2 + 3 * overflows, "Invalid dense HLL size");
+  }
+}
+
+std::string readHllBytes(JNIEnv* env, jbyteArray input) {
+  const auto size = env->GetArrayLength(input);
+  std::string bytes(size, '\0');
+  if (size != 0) {
+    env->GetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+    checkException(env);
+  }
+  checkHllBytes(velox::StringView(bytes));
+  return bytes;
+}
+
 jclass infoCls;
 jmethodID infoClsInitMethod;
 
@@ -152,7 +186,7 @@ JNIEXPORT void JNICALL Java_org_apache_gluten_init_NativeBackendInitializer_init
   auto safeArray = getByteArrayElementsSafe(env, conf);
   // Create a global allocation listener that reserves global off-heap memory from Java-side GlobalOffHeapMemory utility
   // class.
-  std::unique_ptr<AllocationListener> listener = std::make_unique<SparkAllocationListener>(vm, jListener);
+  auto listener = createVeloxJniAllocationListener(vm, jListener);
   auto sparkConf = parseConfMap(env, safeArray.elems(), safeArray.length());
   VeloxBackend::create(std::move(listener), sparkConf);
   JNI_METHOD_END()
@@ -457,6 +491,62 @@ JNIEXPORT jbyteArray JNICALL Java_org_apache_gluten_utils_VeloxBloomFilterJniWra
   env->SetByteArrayRegion(out, 0, size, reinterpret_cast<jbyte*>(buffer.data()));
   return out;
   JNI_METHOD_END(nullptr)
+}
+
+JNIEXPORT jbyteArray JNICALL Java_org_apache_gluten_utils_VeloxHllJniWrapper_merge( // NOLINT
+    JNIEnv* env,
+    jclass,
+    jdouble relativeSD,
+    jbyteArray left,
+    jbyteArray right,
+    jlongArray hashes,
+    jint numHashes) {
+  JNI_METHOD_START
+  auto* pool = &velox::memory::deprecatedSharedLeafPool();
+  velox::common::hll::checkMaxStandardError(relativeSD);
+  std::unique_ptr<VeloxHll> accumulator;
+  if (left != nullptr) {
+    const auto data = readHllBytes(env, left);
+    accumulator = VeloxHll::deserialize(data.data(), pool);
+  } else {
+    accumulator = std::make_unique<VeloxHll>(velox::common::hll::toIndexBitLength(relativeSD), pool);
+  }
+  if (right != nullptr) {
+    const auto data = readHllBytes(env, right);
+    accumulator->mergeWith(velox::StringView(data), pool);
+  }
+  if (numHashes > 0) {
+    GLUTEN_CHECK(hashes != nullptr && numHashes <= env->GetArrayLength(hashes), "Invalid HLL input size");
+    std::vector<jlong> pending(numHashes);
+    env->GetLongArrayRegion(hashes, 0, numHashes, pending.data());
+    checkException(env);
+    for (const auto hash : pending) {
+      accumulator->insertHash(hash);
+    }
+  }
+  std::string bytes(accumulator->serializedSize(), '\0');
+  accumulator->serialize(bytes.data());
+  auto result = env->NewByteArray(bytes.size());
+  if (result == nullptr) {
+    return nullptr;
+  }
+  env->SetByteArrayRegion(result, 0, bytes.size(), reinterpret_cast<const jbyte*>(bytes.data()));
+  return result;
+  JNI_METHOD_END(nullptr)
+}
+
+JNIEXPORT jlong JNICALL Java_org_apache_gluten_utils_VeloxHllJniWrapper_cardinality( // NOLINT
+    JNIEnv* env,
+    jclass,
+    jbyteArray state) {
+  JNI_METHOD_START
+  GLUTEN_CHECK(state != nullptr, "Missing HLL buffer");
+  const auto bytes = readHllBytes(env, state);
+  if (velox::common::hll::SparseHlls::canDeserialize(bytes.data())) {
+    return velox::common::hll::SparseHlls::cardinality(bytes.data());
+  }
+  return velox::common::hll::DenseHlls::cardinality(bytes.data());
+  JNI_METHOD_END(0)
 }
 
 JNIEXPORT jlong JNICALL Java_org_apache_gluten_utils_VeloxBatchResizerJniWrapper_create( // NOLINT

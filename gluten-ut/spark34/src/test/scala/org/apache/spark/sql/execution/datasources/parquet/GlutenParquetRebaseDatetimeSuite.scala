@@ -29,10 +29,6 @@ class GlutenParquetRebaseDatetimeV1Suite
 
   import testImplicits._
 
-  override protected def getResourceParquetFilePath(name: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + name
-  }
-
   private def inReadConfToOptions(
       conf: String,
       mode: LegacyBehaviorPolicy.Value): Map[String, String] = conf match {
@@ -97,9 +93,4 @@ class GlutenParquetRebaseDatetimeV1Suite
 
 class GlutenParquetRebaseDatetimeV2Suite
   extends ParquetRebaseDatetimeV2Suite
-  with GlutenSQLTestsBaseTrait {
-
-  override protected def getResourceParquetFilePath(name: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + name
-  }
-}
+  with GlutenSQLTestsBaseTrait

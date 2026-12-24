@@ -44,31 +44,6 @@ class GlutenFileBasedDataSourceSuite extends FileBasedDataSourceSuite with Glute
       .set(SQLConf.SHUFFLE_PARTITIONS.key, "5")
   }
 
-  // test data path is jar path, so failed, test code is same with spark
-  testGluten("Option recursiveFileLookup: disable partition inferring") {
-    val dataPath = getWorkspaceFilePath(
-      "sql",
-      "core",
-      "src",
-      "test",
-      "resources").toString + "/" + "test-data/text-partitioned"
-
-    val df = spark.read
-      .format("binaryFile")
-      .option("recursiveFileLookup", true)
-      .load(dataPath)
-
-    assert(!df.columns.contains("year"), "Expect partition inferring disabled")
-    val fileList = df.select("path").collect().map(_.getString(0))
-
-    val expectedFileList = Array(
-      dataPath + "/year=2014/data.txt",
-      dataPath + "/year=2015/data.txt"
-    ).map(path => "file:" + new Path(path).toString)
-
-    assert(fileList.toSet === expectedFileList.toSet)
-  }
-
   testGluten("Spark native readers should respect spark.sql.caseSensitive - parquet") {
     withTempDir {
       dir =>

@@ -19,17 +19,19 @@ package org.apache.gluten.execution
 import org.apache.gluten.backendsapi.velox.VeloxBackendSettings
 import org.apache.gluten.benchmarks.RandomParquetDataGenerator
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
-import org.apache.gluten.utils.VeloxFileSystemValidationJniWrapper
+import org.apache.gluten.utils.{Arm, VeloxFileSystemValidationJniWrapper}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
-import org.apache.spark.sql.catalyst.expressions.GreaterThan
+import org.apache.spark.sql.catalyst.expressions.{Expression, GreaterThan}
 import org.apache.spark.sql.execution.ScalarSubquery
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import org.apache.spark.util.SparkVersionUtil
 
 import org.apache.hadoop.fs.{FileSystem, Path}
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.util.HadoopInputFile
 
 import scala.reflect.ClassTag
 
@@ -53,6 +55,19 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
     val df = sql(query)
     checkAnswer(df, expectedResults)
     checkGlutenPlan[T](df)
+  }
+
+  test("the file scan's tree string names the scan once") {
+    withTempPath {
+      path =>
+        spark.range(10).write.parquet(path.getCanonicalPath)
+        val df = spark.read.parquet(path.getCanonicalPath)
+        val scans = collect(df.queryExecution.executedPlan) {
+          case s: FileSourceScanExecTransformerBase => s
+        }
+        assert(scans.size == 1)
+        assert(scans.head.simpleString(10).startsWith("FileSourceScanExecTransformer parquet"))
+    }
   }
 
   test("tpch q22 subquery filter pushdown - v1") {
@@ -86,6 +101,61 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
               }
           }
           assert(exist)
+      }
+    }
+  }
+
+  test("Parquet data filter pushdown follows the Spark setting for V1 and V2 scans") {
+    withTempPath {
+      path =>
+        spark
+          .range(0, 4, 1, 1)
+          .selectExpr("if(id = 3, double('NaN'), double(id + 1)) as c")
+          .write
+          .parquet(path.getCanonicalPath)
+        for {
+          v1Sources <- Seq("parquet", "")
+          pushdown <- Seq(true, false)
+        } {
+          withSQLConf(
+            SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+            SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> pushdown.toString) {
+            val df = spark.read.parquet(path.getCanonicalPath).where("c > 1.0")
+            checkAnswer(df, Seq(Row(2.0), Row(3.0), Row(Double.NaN)))
+            val scans = getExecutedPlan(df).collect { case s: BasicScanExecTransformer => s }
+            assert(scans.size == 1)
+            assert(scans.head.filterExprs().exists(_.isInstanceOf[GreaterThan]) == pushdown)
+          }
+        }
+    }
+  }
+
+  for ((version, v1Sources) <- Seq("V1" -> "parquet", "V2" -> "")) {
+    test(s"$version Parquet scan keeps NaN above a finite footer maximum with pushdown disabled") {
+      withSQLConf(
+        SQLConf.USE_V1_SOURCE_LIST.key -> v1Sources,
+        SQLConf.PARQUET_FILTER_PUSHDOWN_ENABLED.key -> "false",
+        // Avoid Gluten's whole-plan ANSI fallback so Spark 4 also exercises the native scan.
+        SQLConf.ANSI_ENABLED.key -> "false"
+      ) {
+        // PyArrow wrote [1.0, 2.0, 3.0, NaN] but excluded NaN from the row group's bounds.
+        val path =
+          new Path(getClass.getResource("/datasource/parquet/nan-excluded-max.parquet").toURI)
+        val input = HadoopInputFile.fromPath(path, spark.sessionState.newHadoopConf())
+        Arm.withResource(ParquetFileReader.open(input)) {
+          reader =>
+            val blocks = reader.getFooter.getBlocks
+            assert(blocks.size() == 1)
+            assert(blocks.get(0).getColumns.get(0).getStatistics.genericGetMax == Double.box(3.0))
+        }
+
+        val df = spark.read.parquet(path.toString).where("c >= 100.0")
+        if (v1Sources.nonEmpty) {
+          checkGlutenPlan[FileSourceScanExecTransformer](df)
+        } else {
+          checkGlutenPlan[BatchScanExecTransformer](df)
+        }
+        checkAnswer(df, Seq(Row(Double.NaN)))
       }
     }
   }
@@ -185,6 +255,108 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
             """select * from t where timestamp_field = current_timestamp()""".stripMargin
           )(checkGlutenPlan[FileSourceScanExecTransformer])
       }
+    }
+  }
+
+  test("filter on a timestamp _metadata field stays above the native scan") {
+    withTempPath {
+      path =>
+        spark.range(0, 4, 1, 1).write.parquet(path.getCanonicalPath)
+        // Mixing a data column into the predicate keeps Spark from pruning files with it, so only
+        // the Filter above the scan can drop the rows that don't match.
+        val df = spark.read
+          .parquet(path.getCanonicalPath)
+          .where("id = 0 OR _metadata.file_modification_time < timestamp'1970-01-01 00:00:00'")
+          .select("id")
+        checkAnswer(df, Row(0))
+        val scans = getExecutedPlan(df).collect { case s: FileSourceScanExecTransformer => s }
+        assert(scans.size == 1)
+        val timestampMetadataIds = scans.head
+          .getMetadataColumns()
+          .filter(_.dataType == TimestampType)
+          .map(_.exprId)
+          .toSet
+        val pushed =
+          scans.head.filterExprs().filter(_.references.exists(a => timestampMetadataIds(a.exprId)))
+        assert(pushed.isEmpty, pushed)
+    }
+  }
+
+  test("supported _metadata filters still reach the native scan") {
+    withTempPath {
+      path =>
+        spark.range(0, 4, 1, 1).write.parquet(path.getCanonicalPath)
+        val df = spark.read
+          .parquet(path.getCanonicalPath)
+          .where(
+            "_metadata.file_size > 0 AND " +
+              "_metadata.file_modification_time > timestamp'1970-01-01 00:00:00' AND id >= 2")
+          .select("id")
+        checkAnswer(df, Seq(Row(2), Row(3)))
+        val scans = getExecutedPlan(df).collect { case s: FileSourceScanExecTransformer => s }
+        assert(scans.size == 1)
+        val metadataColumns = scans.head.getMetadataColumns()
+        def readsMetadata(filter: Expression, dataType: DataType): Boolean =
+          filter.references.exists(
+            a => metadataColumns.exists(m => m.exprId == a.exprId && m.dataType == dataType))
+        val filters = scans.head.filterExprs()
+        assert(filters.exists(readsMetadata(_, LongType)), filters)
+        assert(!filters.exists(readsMetadata(_, TimestampType)), filters)
+    }
+  }
+
+  test("filters on _metadata.file_block_start and file_block_length stay above the native scan") {
+    withTempPath {
+      path =>
+        spark
+          .range(0, 20000, 1, 1)
+          .selectExpr("id", "cast(id * 7919 % 100003 as string) as s")
+          .write
+          .option("parquet.block.size", "4096")
+          .parquet(path.getCanonicalPath)
+        val fileSize = path.listFiles().filter(_.getName.endsWith(".parquet")).head.length()
+        // Read the file as three splits: two of 40% of the file and a shorter last one, so only
+        // some splits start at offset 0 or have the length of the last split.
+        withSQLConf(
+          SQLConf.FILES_MAX_PARTITION_BYTES.key -> (fileSize * 2 / 5).toString,
+          SQLConf.FILES_OPEN_COST_IN_BYTES.key -> "0") {
+          val all = spark.read
+            .parquet(path.getCanonicalPath)
+            .select("id", "_metadata.file_block_start", "_metadata.file_block_length")
+            .collect()
+
+          def check(predicate: String, field: String, expected: Seq[Row]): Unit = {
+            assert(expected.nonEmpty && expected.size < all.length)
+            val df = spark.read.parquet(path.getCanonicalPath).where(predicate).select("id")
+            checkAnswer(df, expected)
+            val scans = getExecutedPlan(df).collect { case s: FileSourceScanExecTransformer => s }
+            assert(scans.size == 1)
+            val fieldIds =
+              scans.head.getMetadataColumns().filter(_.name == field).map(_.exprId).toSet
+            def readsField(filter: Expression): Boolean =
+              filter.references.exists(a => fieldIds(a.exprId))
+            assert(scans.head.dataFilters.exists(readsField), scans.head.dataFilters)
+            val pushed = scans.head.filterExprs().filter(readsField)
+            assert(pushed.isEmpty, pushed)
+            // The same filters pushed down to the scan, as PushDownFilterToScan does with a
+            // Filter directly above it, stay out of the native scan too.
+            val pushedDown = scans.head
+              .withNewPushdownFilters(scans.head.dataFilters)
+              .filterExprs()
+              .filter(readsField)
+            assert(pushedDown.isEmpty, pushedDown)
+          }
+
+          check(
+            "_metadata.file_block_start = 0",
+            "file_block_start",
+            all.filter(_.getLong(1) == 0).map(r => Row(r.getLong(0))).toSeq)
+          val lastSplitLength = all.maxBy(_.getLong(1)).getLong(2)
+          check(
+            s"_metadata.file_block_length = $lastSplitLength",
+            "file_block_length",
+            all.filter(_.getLong(2) == lastSplitLength).map(r => Row(r.getLong(0))).toSeq)
+        }
     }
   }
 

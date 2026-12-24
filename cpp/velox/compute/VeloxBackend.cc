@@ -27,6 +27,10 @@
 #include "operators/plannodes/RowVectorStream.h"
 #include "utils/ConfigExtractor.h"
 
+#ifdef ENABLE_GLUTEN_VCPKG
+#include "utils/TlsTrustStore.h"
+#endif
+
 #ifdef ENABLE_KAFKA
 #include "operators/reader/KafkaConnector.h"
 #endif
@@ -52,6 +56,8 @@
 #endif
 #include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
+#include "jni/VeloxAllocationListener.h"
+#include "jni/VeloxErrorMetadata.h"
 #include "jni/VeloxInputIterator.h"
 #include "jni/VeloxJavaException.h"
 #include "memory/GlutenBufferedInputBuilder.h"
@@ -132,6 +138,7 @@ void veloxThreadManagerReleaser(ThreadManager* threadManager) {
 
 void registerVeloxExceptionUnwrapper() {
   static const JniExceptionUnwrapperRegistration registration(unwrapVeloxException);
+  static const JniExceptionMetadataRegistration metadataRegistration(describeVeloxError);
 }
 
 bool hasCudaDevice() {
@@ -165,6 +172,13 @@ void VeloxBackend::init(
   FLAGS_logtostderr = true;
   google::InitGoogleLogging("gluten");
 
+#ifdef ENABLE_GLUTEN_VCPKG
+  // Make sure the statically linked OpenSSL can find trusted certificates before any filesystem creates an HTTP client.
+  // This may call setenv(), which is not safe against concurrent getenv()/setenv() calls from other threads, so it is
+  // done here, once per process, before the memory manager, the filesystems and the other components are set up.
+  ensureTlsTrustStore();
+#endif
+
   globalMemoryManager_ = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, std::move(listener), *backendConf_);
 
   // Register backend factories and JNI hooks.
@@ -172,6 +186,7 @@ void VeloxBackend::init(
   ThreadManager::registerFactory(kVeloxBackendKind, veloxThreadManagerFactory, veloxThreadManagerReleaser);
   Runtime::registerFactory(kVeloxBackendKind, veloxRuntimeFactory, veloxRuntimeReleaser);
   registerJniInputIteratorFactory(kVeloxBackendKind, createVeloxJniInputIterator);
+  registerJniAllocationListenerFactory(kVeloxBackendKind, createVeloxJniAllocationListener);
   registerVeloxExceptionUnwrapper();
 
   if (backendConf_->get<bool>(kDebugModeEnabled, false)) {
