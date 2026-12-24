@@ -19,6 +19,7 @@ package org.apache.gluten.memory.arrow.alloc;
 import org.apache.gluten.config.GlutenConfig;
 import org.apache.gluten.memory.SimpleMemoryUsageRecorder;
 import org.apache.gluten.memory.memtarget.MemoryTarget;
+import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryException;
 
 import org.apache.arrow.memory.AllocationListener;
 import org.slf4j.Logger;
@@ -28,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ManagedAllocationListener implements AllocationListener, AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ManagedAllocationListener.class);
+  private static final long BORROW_RETRY_DELAY_MILLIS = 10L;
 
   public static long BLOCK_SIZE = GlutenConfig.get().memoryReservationBlockSize();
 
@@ -66,6 +68,7 @@ public class ManagedAllocationListener implements AllocationListener, AutoClosea
     // Keep grants private to this call until they cover the allocation. Borrowing can trigger
     // spilling or GC, so releases must be able to proceed while we wait for memory.
     long acquired = 0;
+    boolean retried = false;
     try {
       // For a fixed allocation size, the number of additional blocks can only be
       // floor(size / BLOCK_SIZE) or ceil(size / BLOCK_SIZE). Even with concurrent
@@ -85,15 +88,28 @@ public class ManagedAllocationListener implements AllocationListener, AutoClosea
           }
         }
 
-        // Recheck the block count after borrowing as concurrent allocations and releases
-        // may have changed how many blocks we need.
-        long granted = target.borrow(missing);
+        // Recheck the block count after borrowing, including when the borrow fails.
+        long granted;
+        try {
+          granted = target.borrow(missing);
+        } catch (OutOfMemoryException e) {
+          if (retried) {
+            throw e;
+          }
+          retried = true;
+          // Give concurrent allocations time to commit before recalculating the missing blocks.
+          Thread.sleep(BORROW_RETRY_DELAY_MILLIS);
+          continue;
+        }
         acquired += granted;
         sharedUsage.inc(granted);
         if (granted != missing) {
           throw new IllegalStateException("Expected a full reservation");
         }
       }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new RuntimeException("Interrupted while waiting for a memory reservation", e);
     } finally {
       // Return released blocks, surplus grants, or earlier grants if a later borrow failed.
       if (acquired > 0) {

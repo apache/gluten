@@ -23,6 +23,10 @@ import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryExce
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 public class ManagedAllocationListenerTest {
@@ -77,5 +81,40 @@ public class ManagedAllocationListenerTest {
     listener.onRelease(1);
     Assert.assertEquals(0, target.usedBytes());
     Assert.assertEquals(0, usage.current());
+  }
+
+  @Test
+  public void testConcurrentAllocationsShareOneReservationBlock() throws Exception {
+    long block = ManagedAllocationListener.BLOCK_SIZE;
+    NoopMemoryTarget target =
+        new NoopMemoryTarget() {
+          @Override
+          public synchronized long borrow(long size) {
+            if (size > block - usedBytes()) {
+              throw new OutOfMemoryException("storage full");
+            }
+            return super.borrow(size);
+          }
+        };
+    SimpleMemoryUsageRecorder usage = new SimpleMemoryUsageRecorder();
+    ManagedAllocationListener listener = new ManagedAllocationListener(target, usage);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> first = executor.submit(() -> listener.onPreAllocation(1));
+      Future<?> second = executor.submit(() -> listener.onPreAllocation(1));
+      first.get(10, TimeUnit.SECONDS);
+      second.get(10, TimeUnit.SECONDS);
+
+      Assert.assertEquals(block, target.usedBytes());
+      Assert.assertEquals(block, usage.current());
+      listener.onRelease(1);
+      Assert.assertEquals(block, target.usedBytes());
+      Assert.assertEquals(block, usage.current());
+      listener.onRelease(1);
+      Assert.assertEquals(0, target.usedBytes());
+      Assert.assertEquals(0, usage.current());
+    } finally {
+      executor.shutdownNow();
+    }
   }
 }
