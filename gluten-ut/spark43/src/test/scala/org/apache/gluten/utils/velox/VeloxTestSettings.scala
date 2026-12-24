@@ -99,9 +99,9 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-57881: storage-partitioned join over union: bucket transform partitioning")
     .exclude(
       "SPARK-57881: storage-partitioned join over union: a union leg is entirely runtime-pruned")
-    // Rewritten: Gluten drops the planned k-way merge over an offloaded child and sorts locally,
-    // and debug() can't wrap a WholeStageTransformer's children.
+    // Rewritten: Gluten drops the planned k-way merge over an offloaded child and sorts locally.
     .exclude("SPARK-60044: a planned k-way merge keeps its ordering after a later config change")
+    // debug() can't wrap the children of a WholeStageTransformer.
     .exclude("SPARK-60044: the debug() helper runs a planned k-way merge")
     // NEW SUITE: disable as they check vanilla spark plan
     .exclude("partitioned join: number of buckets mismatch should trigger shuffle")
