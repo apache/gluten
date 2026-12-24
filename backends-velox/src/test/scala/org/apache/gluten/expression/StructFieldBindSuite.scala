@@ -26,9 +26,6 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{ArrayType, IntegerType, LongType, MapType, StringType, StructField, StructType}
 
 class StructFieldBindSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = ""
-  override protected val fileFormat: String = "parquet"
-
   private def bind(expr: Expression, input: Seq[AttributeReference]) =
     ExpressionConverter
       .replaceWithExpressionTransformer(expr, input)

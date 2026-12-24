@@ -28,9 +28,6 @@ import org.apache.spark.sql.functions.{array, col, lit, map, struct, sum, udf, w
 import scala.util.{Failure, Success, Try}
 
 class RowBasedChecksumSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

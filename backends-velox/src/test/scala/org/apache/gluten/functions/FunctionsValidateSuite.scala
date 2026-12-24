@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.execution.WholeStageTransformerSuite
+import org.apache.gluten.execution.{TPCHTableSupport, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
@@ -27,9 +27,7 @@ import java.nio.file.Files
 
 import scala.collection.JavaConverters._
 
-class FunctionsValidateSuite extends WholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
+class FunctionsValidateSuite extends WholeStageTransformerSuite with TPCHTableSupport {
   private var parquetPath: String = _
 
   override protected def sparkConf: SparkConf = {
@@ -75,6 +73,6 @@ class FunctionsValidateSuite extends WholeStageTransformerSuite {
       .mode("overwrite")
       .parquet(parquetPath)
 
-    spark.catalog.createTable("datatab", parquetPath, fileFormat)
+    spark.catalog.createTable("datatab", parquetPath, "parquet")
   }
 }

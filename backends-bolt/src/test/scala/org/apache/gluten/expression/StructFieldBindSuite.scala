@@ -25,9 +25,6 @@ import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.types.{IntegerType, LongType, StringType, StructField, StructType}
 
 class StructFieldBindSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = ""
-  override protected val fileFormat: String = "parquet"
-
   private def bind(expr: Expression, input: Seq[AttributeReference]) =
     ExpressionConverter
       .replaceWithExpressionTransformer(expr, input)

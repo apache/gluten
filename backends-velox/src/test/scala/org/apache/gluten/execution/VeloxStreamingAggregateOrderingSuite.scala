@@ -29,9 +29,6 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.LongType
 
 class VeloxStreamingAggregateOrderingSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override def beforeAll(): Unit = {
     super.beforeAll()
     spark

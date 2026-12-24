@@ -24,8 +24,6 @@ import org.apache.spark.util.SparkVersionUtil
 
 class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   import testImplicits._
 

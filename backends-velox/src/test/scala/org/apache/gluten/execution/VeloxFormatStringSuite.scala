@@ -22,9 +22,6 @@ import org.apache.spark.sql.{DataFrame, Row}
 
 class VeloxFormatStringSuite extends VeloxWholeStageTransformerSuite {
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   private def withFormatValues(f: => Unit): Unit = {
     withTempView("format_values") {
       withTempPath {

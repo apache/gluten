@@ -78,7 +78,4 @@ class BoltCastSuite extends BoltWholeStageTransformerSuite with ExpressionEvalHe
       TimeZone.setDefault(originalDefaultTz)
     }
   }
-
-  override protected val resourcePath: String = "N/A"
-  override protected val fileFormat: String = "N/A"
 }

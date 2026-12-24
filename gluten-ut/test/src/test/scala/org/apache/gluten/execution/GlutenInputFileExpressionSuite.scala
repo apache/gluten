@@ -25,9 +25,6 @@ import org.apache.spark.sql.Row
  */
 class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
 
-  override protected val resourcePath: String = "N/A"
-  override protected val fileFormat: String = "N/A"
-
   private def withParquetTable(query: String => Unit): Unit = {
     withTempPath {
       dir =>

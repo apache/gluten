@@ -37,7 +37,6 @@ class GlutenParquetColumnIndexSuite
   with GlutenSQLTestUtils
   with Logging {
 
-  override protected val fileFormat: String = "parquet"
   private val testPath: String = s"${UTSystemParameters.testDataPath}/$fileFormat"
 
   // TODO: we need refactor compareResultsAgainstVanillaSpark to make customCheck accept

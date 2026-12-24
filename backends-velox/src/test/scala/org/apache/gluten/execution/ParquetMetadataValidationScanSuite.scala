@@ -42,9 +42,6 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * validation pays a storage round trip per root path for a check whose result is never used.
  */
 class ParquetMetadataValidationScanSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   private val dataSchema = new StructType().add("id", IntegerType).add("name", StringType)
 
   // Same argument shapes as BasicScanExecTransformer.doValidateInternal. The counting file system

@@ -29,54 +29,16 @@ import java.io.File
 
 import scala.io.Source
 
-case class Table(name: String, partitionColumns: Seq[String])
-
 abstract class WholeStageTransformerSuite
   extends GlutenQueryComparisonTest
   with SharedSparkSession
   with AdaptiveSparkPlanHelper {
 
-  protected val resourcePath: String
-  protected val fileFormat: String
   protected val logLevel: String = "WARN"
-
-  protected val TPCHTables: Seq[Table] = Seq(
-    Table("part", partitionColumns = "p_brand" :: Nil),
-    Table("supplier", partitionColumns = Nil),
-    Table("partsupp", partitionColumns = Nil),
-    Table("customer", partitionColumns = "c_mktsegment" :: Nil),
-    Table("orders", partitionColumns = "o_orderdate" :: Nil),
-    Table("lineitem", partitionColumns = "l_shipdate" :: Nil),
-    Table("nation", partitionColumns = Nil),
-    Table("region", partitionColumns = Nil)
-  )
-
-  protected var TPCHTableDataFrames: Map[String, DataFrame] = _
 
   override def beforeAll(): Unit = {
     super.beforeAll()
     sparkContext.setLogLevel(logLevel)
-  }
-
-  override protected def afterAll(): Unit = {
-    if (TPCHTableDataFrames != null) {
-      TPCHTableDataFrames.keys.foreach(v => spark.sessionState.catalog.dropTempView(v))
-    }
-    super.afterAll()
-  }
-
-  protected def createTPCHNotNullTables(): Unit = {
-    TPCHTableDataFrames = TPCHTables
-      .map(_.name)
-      .map {
-        table =>
-          val tableDir = getClass.getResource(resourcePath).getFile
-          val tablePath = new File(tableDir, table).getAbsolutePath
-          val tableDF = spark.read.format(fileFormat).load(tablePath)
-          tableDF.createOrReplaceTempView(table)
-          (table, tableDF)
-      }
-      .toMap
   }
 
   override protected def sparkConf: SparkConf = {

@@ -32,9 +32,9 @@ import scala.io.Source
 // Then set the `ignore` to `test`
 class VeloxTPCDSSuite extends VeloxWholeStageTransformerSuite {
 
-  override protected val resourcePath: String =
+  private val resourcePath: String =
     sys.env.getOrElse("SPARK_TPCDS_DATA", "/tmp/tpcds-generated")
-  override protected val fileFormat: String = "parquet"
+  private val fileFormat: String = "parquet"
 
   private val queryPath = System.getProperty("user.dir") +
     "/tools/gluten-it/common/src/main/resources/tpcds-queries"

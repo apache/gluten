@@ -26,9 +26,6 @@ import org.apache.spark.scheduler.{SparkListener, SparkListenerEvent}
 import scala.collection.mutable.ArrayBuffer
 
 class BoltExpandSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override def sparkConf: SparkConf = {
     super.sparkConf
       .set(GlutenConfig.GLUTEN_UI_ENABLED.key, "true")

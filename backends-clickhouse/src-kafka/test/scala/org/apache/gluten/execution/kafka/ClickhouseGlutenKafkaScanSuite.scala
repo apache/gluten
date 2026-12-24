@@ -33,8 +33,6 @@ class ClickhouseGlutenKafkaScanSuite
   extends GlutenClickHouseWholeStageTransformerSuite
   with GlutenKafkaScanSuite {
 
-  override protected val fileFormat: String = "parquet"
-
   protected val kafkaBootstrapServers: String = "localhost:9092"
 
   override protected def sparkConf: SparkConf = {

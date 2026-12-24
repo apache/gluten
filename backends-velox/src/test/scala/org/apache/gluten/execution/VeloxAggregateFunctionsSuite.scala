@@ -32,11 +32,11 @@ import org.apache.spark.util.SparkVersionUtil
 
 import java.sql.Timestamp
 
-abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSuite {
+abstract class VeloxAggregateFunctionsSuite
+  extends VeloxWholeStageTransformerSuite
+  with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   import testImplicits._
 

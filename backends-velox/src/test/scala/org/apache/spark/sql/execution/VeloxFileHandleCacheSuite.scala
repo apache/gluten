@@ -31,9 +31,6 @@ import java.nio.file.NoSuchFileException
  * file handles (descriptors) to avoid repeated open/close overhead.
  */
 class VeloxFileHandleCacheSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/parquet-for-read"
-  override protected val fileFormat: String = "parquet"
-
   // TTL for file handle cache eviction (used in sparkConf and sleep calculations).
   // Kept small to minimize CI time; the TTL test only asserts scan correctness after
   // the window elapses (it passes whether or not eviction has occurred), so a short

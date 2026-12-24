@@ -34,9 +34,6 @@ import java.util.concurrent.TimeUnit
  * localhost:9092). Run with the kafka Maven profile.
  */
 class VeloxGlutenKafkaScanSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   private val kafkaBootstrapServers =
     sys.env.getOrElse("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 

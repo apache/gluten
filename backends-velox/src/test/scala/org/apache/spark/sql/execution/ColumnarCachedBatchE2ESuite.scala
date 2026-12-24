@@ -37,9 +37,6 @@ import java.time.Instant
 class ColumnarCachedBatchE2ESuite
   extends VeloxWholeStageTransformerSuite
   with AdaptiveSparkPlanHelper {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override def beforeAll(): Unit = {
     super.beforeAll()
     SparkCacheUtil.clearCacheSerializer()

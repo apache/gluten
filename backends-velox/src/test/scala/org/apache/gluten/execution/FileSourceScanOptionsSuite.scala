@@ -28,9 +28,6 @@ import org.apache.hadoop.fs.Path
 import java.nio.file.Files
 
 class FileSourceScanOptionsSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = ""
-  override protected val fileFormat: String = "csv"
-
   private lazy val dir = Files.createTempDirectory("csv-options").toFile
 
   override def afterAll(): Unit = {

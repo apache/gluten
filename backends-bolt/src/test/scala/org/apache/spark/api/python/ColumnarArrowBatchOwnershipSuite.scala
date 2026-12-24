@@ -39,8 +39,6 @@ class ColumnarArrowBatchOwnershipSuite extends WholeStageTransformerSuite {
 
   import IntegratedUDFTestUtils.{pythonExec, pythonVer}
   import testImplicits._
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   test("iterator pandas UDF validation falls back without starting a Python worker") {
     val child = spark.range(1).queryExecution.sparkPlan

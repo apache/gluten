@@ -78,7 +78,4 @@ class VeloxCastSuite extends VeloxWholeStageTransformerSuite with ExpressionEval
       TimeZone.setDefault(originalDefaultTz)
     }
   }
-
-  override protected val resourcePath: String = "N/A"
-  override protected val fileFormat: String = "N/A"
 }
