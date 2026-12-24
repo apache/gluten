@@ -84,10 +84,7 @@ class VeloxLocalTableScanWriteSuite extends VeloxWholeStageTransformerSuite {
             case aqe: AdaptiveSparkPlanExec => assert(adaptive && aqe.isFinalPlan, aqe)
             case other => assert(!adaptive, s"Expected an executed adaptive writer, got:\n$other")
           }
-          val plan = writePlan match {
-            case aqe: AdaptiveSparkPlanExec => aqe.executedPlan
-            case other => other
-          }
+          val plan = stripAQEPlan(writePlan)
           assert(V1WritesUtils.getWriteFilesOpt(plan).isDefined == plannedWrite, plan)
           assert(
             plan.exists {
