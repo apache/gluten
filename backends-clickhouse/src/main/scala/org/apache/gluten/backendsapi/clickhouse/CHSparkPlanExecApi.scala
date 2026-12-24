@@ -1066,6 +1066,12 @@ class CHSparkPlanExecApi extends SparkPlanExecApi with Logging {
       original)
   }
 
+  override def usesExpressionTimeZone(expr: TimeZoneAwareExpression): Boolean = expr match {
+    // These transformers pass the expression's time zone to the backend.
+    case _: TruncTimestamp | _: TimestampAdd | _: MonthsBetween => true
+    case _ => false
+  }
+
   override def genMonthsBetweenTransformer(
       substraitExprName: String,
       date1: ExpressionTransformer,

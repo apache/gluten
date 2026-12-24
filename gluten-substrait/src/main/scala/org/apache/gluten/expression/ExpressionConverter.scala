@@ -1062,11 +1062,14 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
   /**
    * The backend evaluates time-zone-aware expressions in the session time zone, while an expression
    * keeps the time zone the analyzer set on it. The two differ when the session time zone changes
-   * after a DataFrame is analyzed, so such an expression falls back. Cast has its own check, and
+   * after a DataFrame is analyzed, so such an expression falls back. The check also runs when a
+   * validated plan is converted for execution: if the session time zone has changed since, the
+   * query fails rather than return results in another time zone. Cast has its own check, and
    * StructsToJson passes its time zone to the backend.
    */
   private def checkTimeZone(expr: Expression): Unit = expr match {
     case _: Cast | _: StructsToJson =>
+    case e: TimeZoneAwareExpression if !dependsOnTimeZone(e) =>
     case e: TimeZoneAwareExpression =>
       e.timeZoneId.foreach {
         tz =>
@@ -1078,6 +1081,25 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
           }
       }
     case _ =>
+  }
+
+  /** Whether the result of the expression can depend on its time zone in the backend. */
+  private def dependsOnTimeZone(expr: TimeZoneAwareExpression): Boolean = expr match {
+    // A timestamp input is converted to seconds without the time zone.
+    case e: ToTimestamp
+        if e.left.dataType == TimestampType || e.left.dataType == TimestampNTZType =>
+      false
+    // The time zone is only used to parse timestamps.
+    case e: JsonToStructs if !involvesAnyTimestampType(e.dataType) => false
+    case e => !BackendsApiManager.getSparkPlanExecApiInstance.usesExpressionTimeZone(e)
+  }
+
+  private def involvesAnyTimestampType(dataType: DataType): Boolean = dataType match {
+    case a: ArrayType => involvesAnyTimestampType(a.elementType)
+    case m: MapType => involvesAnyTimestampType(m.keyType) || involvesAnyTimestampType(m.valueType)
+    case s: StructType => s.exists(f => involvesAnyTimestampType(f.dataType))
+    case udt: UserDefinedType[_] => involvesAnyTimestampType(udt.sqlType)
+    case t => t.typeName.startsWith("timestamp")
   }
 
   /**

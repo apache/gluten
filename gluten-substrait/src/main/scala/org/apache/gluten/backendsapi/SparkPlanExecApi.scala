@@ -617,6 +617,13 @@ trait SparkPlanExecApi {
     None
 
   /**
+   * Whether the backend evaluates the expression in the expression's own time zone, rather than in
+   * the session time zone. If not, the expression falls back when its time zone differs from the
+   * session's.
+   */
+  def usesExpressionTimeZone(expr: TimeZoneAwareExpression): Boolean = false
+
+  /**
    * Define whether the join operator is fallback because of the join operator is not supported by
    * backend
    */
