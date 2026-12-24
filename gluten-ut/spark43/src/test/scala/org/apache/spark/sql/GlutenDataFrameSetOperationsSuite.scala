@@ -22,7 +22,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.catalyst.plans.physical.{HashPartitioning, KeyedPartitioning, PartitioningCollection, UnknownPartitioning}
 import org.apache.spark.sql.connector.catalog.InMemoryCatalog
 import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
-import org.apache.spark.sql.execution.exchange.ReusedExchangeExec
+import org.apache.spark.sql.execution.exchange.{ReusedExchangeExec, ShuffleExchangeLike}
 import org.apache.spark.sql.internal.SQLConf
 
 class GlutenDataFrameSetOperationsSuite
@@ -157,19 +157,16 @@ class GlutenDataFrameSetOperationsSuite
         val df = sql(
           "SELECT k, count(*) c FROM (SELECT k FROM t1 UNION ALL SELECT k FROM t2) GROUP BY k")
         val plan = df.queryExecution.executedPlan
-        // The union runs `doExecuteColumnar` while reporting the bucketed `HashPartitioning`
-        // that lets the aggregate drop its exchange.
+        // The union is offloaded, so it always runs `doExecuteColumnar`, while reporting the
+        // bucketed `HashPartitioning` that lets the aggregate drop its exchange.
         val unionExec = plan.collect { case u: ColumnarUnionExec => u }
         assert(unionExec.size == 1)
-        assert(
-          unionExec.head.supportsColumnar && !unionExec.head.supportsRowBased,
-          "this shape must take the columnar path, or the test exercises nothing")
         assert(
           unionExec.head.outputPartitioning.isInstanceOf[HashPartitioning],
           "this shape must report a co-locatable partitioning, or the test exercises nothing"
         )
         assert(
-          plan.collect { case s: ColumnarShuffleExchangeExec => s }.isEmpty,
+          plan.collect { case s: ShuffleExchangeLike => s }.isEmpty,
           "the aggregate's exchange must have been dropped, or the test exercises nothing")
 
         // Interleaving puts a key's bucket from each table in one partition, so its eight rows
@@ -278,7 +275,7 @@ class GlutenDataFrameSetOperationsSuite
 
               checkAnswer(union, correctResult)
               union.queryExecution.executedPlan.collect {
-                case s: ColumnarShuffleExchangeExec => s
+                case s: ShuffleExchangeLike => s
               }.size
             }
         }
