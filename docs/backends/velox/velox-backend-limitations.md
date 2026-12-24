@@ -56,13 +56,10 @@ Velox doesn't support [*] in path when get_json_object function is called and re
 
 #### Parquet read conf
 The native scan can't skip corrupt files. When Spark would skip them, file source and Hive table scans fall back to Spark: when `spark.sql.files.ignoreCorruptFiles` or the `ignoreCorruptFiles` read option is true, or, for Hive tables before Spark 4.0, `spark.files.ignoreCorruptFiles`. This applies to every such scan, also when no file is corrupt, so setting it session-wide moves these scans to Spark. `spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled=false` keeps them native, where a corrupt file fails the query.
-Gluten ignores `spark.sql.parquet.datetimeRebaseModeInRead`, it only returns what write in parquet file. It does not consider the difference between legacy
-hybrid (Julian Gregorian) calendar and Proleptic Gregorian calendar. The result may be different with vanilla spark.
+Velox's native Parquet reader does not perform Julian-Gregorian calendar rebasing, so by default (`spark.gluten.sql.fallbackUnexpectedMetadataParquet=false`) Gluten ignores `spark.sql.parquet.datetimeRebaseModeInRead` and `spark.sql.parquet.int96RebaseModeInRead` and returns the raw values stored in the Parquet file, which may differ from vanilla Spark for pre-1582 dates and pre-1900 timestamps. When `spark.gluten.sql.fallbackUnexpectedMetadataParquet=true`, Gluten resolves Spark's datetime and INT96 rebase modes from sampled file footers and those read configs, and falls back to vanilla Spark when the resolved mode is `LEGACY` and applicable types exist (`DATE` in the data schema, `TIMESTAMP_NTZ` with a Parquet `DATE` column, or `TIMESTAMP` with an `INT64` timestamp column for datetime rebase or an `INT96` column for INT96 rebase). `EXCEPTION` mode and unsampled files do not trigger fallback.
 
 #### Parquet write conf
-Spark has `spark.sql.parquet.datetimeRebaseModeInWrite` config to decide whether legacy hybrid (Julian + Gregorian) calendar 
-or Proleptic Gregorian calendar should be used during parquet writing for dates/timestamps. If the parquet to read is written
-by Spark with this config as true, Velox's TableScan will output different result when reading it back.
+Spark has `spark.sql.parquet.datetimeRebaseModeInWrite` and `spark.sql.parquet.int96RebaseModeInWrite` configs to decide whether legacy hybrid (Julian + Gregorian) calendar or Proleptic Gregorian calendar should be used during parquet writing for dates/timestamps. If a Parquet file with applicable date/timestamp columns is written by Spark with `LEGACY`, Velox's TableScan will output different results when reading it back unless `spark.gluten.sql.fallbackUnexpectedMetadataParquet=true` triggers fallback to vanilla Spark.
 
 #### Partition write
 

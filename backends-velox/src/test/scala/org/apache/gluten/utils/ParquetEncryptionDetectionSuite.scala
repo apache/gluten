@@ -23,6 +23,7 @@ import org.apache.spark.sql.catalyst.util.CaseInsensitiveMap
 import org.apache.spark.sql.execution.datasources.parquet.ParquetOptions
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.test.SharedSparkSession
+import org.apache.spark.sql.types.{IntegerType, StringType, StructField, StructType}
 
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
@@ -107,10 +108,13 @@ class ParquetEncryptionDetectionSuite extends SharedSparkSession {
     }
   }
 
+  private val testDataSchema: StructType =
+    StructType(Seq(StructField("id", IntegerType), StructField("name", StringType)))
+
   def isFileEncrypted(filePath: String): Boolean = {
     val parquetOptions = new ParquetOptions(CaseInsensitiveMap(Map()), SQLConf.get)
     ParquetMetadataUtils
-      .validateMetadata(Seq(filePath), new Configuration(), parquetOptions, 10)
+      .validateMetadata(Seq(filePath), new Configuration(), parquetOptions, 10, testDataSchema)
       .isDefined
   }
 
@@ -196,7 +200,7 @@ class ParquetEncryptionDetectionSuite extends SharedSparkSession {
           GlutenConfig.PARQUET_UNEXPECTED_METADATA_FALLBACK_SAMPLE_PERCENTAGE.key -> "1.0") {
           val parquetOptions = new ParquetOptions(CaseInsensitiveMap(Map()), SQLConf.get)
           val result = ParquetMetadataUtils
-            .validateMetadata(paths, new Configuration(), parquetOptions, 100)
+            .validateMetadata(paths, new Configuration(), parquetOptions, 100, testDataSchema)
           assertTrue(
             "Should detect encrypted file with 100% sampling",
             result.isDefined)
@@ -223,7 +227,7 @@ class ParquetEncryptionDetectionSuite extends SharedSparkSession {
           GlutenConfig.PARQUET_UNEXPECTED_METADATA_FALLBACK_SAMPLE_PERCENTAGE.key -> "0.3") {
           val parquetOptions = new ParquetOptions(CaseInsensitiveMap(Map()), SQLConf.get)
           val result = ParquetMetadataUtils
-            .validateMetadata(paths, new Configuration(), parquetOptions, 100)
+            .validateMetadata(paths, new Configuration(), parquetOptions, 100, testDataSchema)
           assertFalse(
             "Should pass validation when all files are plain",
             result.isDefined)
