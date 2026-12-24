@@ -425,4 +425,24 @@ class VeloxMetricsSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
       }
     }
   }
+
+  test("cartesian product output metrics") {
+    withSQLConf(SQLConf.AUTO_BROADCASTJOIN_THRESHOLD.key -> "-1") {
+      runQueryAndCompare(
+        "select t1.c1, t2.c2 from (select c1 from metrics_t1 where c1 < 2) t1 " +
+          "cross join (select c2 from metrics_t2 where c1 < 3) t2"
+      ) {
+        df =>
+          val join = find(df.queryExecution.executedPlan) {
+            case _: CartesianProductExecTransformer => true
+            case _ => false
+          }
+          assert(join.isDefined)
+          val metrics = join.get.metrics
+          assert(metrics("numOutputRows").value == 2 * 3)
+          assert(metrics("numOutputVectors").value > 0)
+          assert(metrics("numOutputBytes").value > 0)
+      }
+    }
+  }
 }
