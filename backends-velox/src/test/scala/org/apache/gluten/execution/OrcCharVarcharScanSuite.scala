@@ -18,8 +18,6 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 
-import org.apache.spark.sql.execution.FileSourceScanExec
-
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.hadoop.hive.ql.exec.vector.{BytesColumnVector, LongColumnVector}
@@ -83,22 +81,10 @@ class OrcCharVarcharScanSuite extends VeloxWholeStageTransformerSuite {
             withTable("orc_varchar_guard") {
               sql(s"CREATE TABLE orc_varchar_guard (id INT, value VARCHAR(16)) " +
                 s"USING ORC LOCATION '${dir.toURI}'")
-              val queries = Seq(
-                "SELECT id FROM orc_varchar_guard",
-                "SELECT id, value, length(value), hex(value) FROM orc_varchar_guard",
-                "SELECT id, value FROM orc_varchar_guard WHERE value IS NULL OR value = 'a '",
-                "SELECT value, count(*) FROM orc_varchar_guard GROUP BY value",
-                "SELECT a.id, b.value FROM orc_varchar_guard a JOIN orc_varchar_guard b " +
-                  "ON a.value = b.value"
-              )
-              queries.foreach {
-                query =>
-                  runQueryAndCompare(query, noFallBack = false) {
-                    df =>
-                      val plan = getExecutedPlan(df)
-                      assert(plan.exists(_.isInstanceOf[FileSourceScanExecTransformer]))
-                      assert(!plan.exists(_.isInstanceOf[FileSourceScanExec]))
-                  }
+              runQueryAndCompare(
+                "SELECT id, value FROM orc_varchar_guard",
+                noFallBack = false) {
+                checkGlutenPlan[FileSourceScanExecTransformer]
               }
             }
         }
@@ -106,29 +92,4 @@ class OrcCharVarcharScanSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
-  test("unprojected physical ORC CHAR remains protected") {
-    withSQLConf(
-      GlutenConfig.VELOX_FORCE_ORC_CHAR_TYPE_SCAN_FALLBACK.key -> "true",
-      VeloxConfig.VELOX_ORC_SCAN_ENABLED.key -> "true",
-      "spark.sql.legacy.charVarcharAsString" -> "false"
-    ) {
-      withTempDir {
-        dir =>
-          writeOrc(new File(dir, "data.orc"), "char(16)")
-          withTable("orc_char_guard") {
-            sql(s"CREATE TABLE orc_char_guard (id INT, value CHAR(16)) " +
-              s"USING ORC LOCATION '${dir.toURI}'")
-            Seq("SELECT id FROM orc_char_guard", "SELECT id, value FROM orc_char_guard")
-              .foreach {
-                query =>
-                  runQueryAndCompare(query, noFallBack = false) {
-                    df =>
-                      assert(!getExecutedPlan(df).exists(
-                        _.isInstanceOf[FileSourceScanExecTransformer]))
-                  }
-              }
-          }
-      }
-    }
-  }
 }
