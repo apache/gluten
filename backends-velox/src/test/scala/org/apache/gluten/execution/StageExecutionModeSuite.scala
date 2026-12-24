@@ -26,9 +26,6 @@ import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.internal.SQLConf
 
 class StageExecutionModeSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   import testImplicits._
 
   private val leftTable = "stage_mode_left"

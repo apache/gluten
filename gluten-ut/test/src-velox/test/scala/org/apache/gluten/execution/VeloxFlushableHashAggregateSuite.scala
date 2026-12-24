@@ -22,9 +22,6 @@ import org.apache.spark.sql.catalyst.expressions.aggregate.PartialMerge
 import org.apache.spark.sql.internal.SQLConf
 
 class VeloxFlushableHashAggregateSuite extends WholeStageTransformerSuite {
-  override protected val resourcePath: String = null
-  override protected val fileFormat: String = null
-
   Seq("" -> "native projection", "if" -> "partially offloaded projection").foreach {
     case (blacklist, projection) =>
       test(s"Multi-column count distinct with $projection") {

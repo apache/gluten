@@ -32,9 +32,6 @@ import java.util.Locale
 
 class GlutenFailOnFallbackSuite extends WholeStageTransformerSuite {
 
-  protected val resourcePath: String = null
-  protected val fileFormat: String = null
-
   override protected def sparkConf: SparkConf = {
     val conf = super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

@@ -36,9 +36,6 @@ import scala.collection.JavaConverters._
  * docs/backends/velox/get-started/VeloxLance.md for the supported platforms.
  */
 class VeloxLanceSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

@@ -37,9 +37,6 @@ class VeloxLocalTableScanSuite
   extends VeloxWholeStageTransformerSuite
   with AdaptiveSparkPlanHelper {
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.sql.ansi.enabled", "false")

@@ -36,9 +36,6 @@ import org.apache.spark.sql.internal.SQLConf
 @Experimental
 class HybridExecutionResourceProfileSuite extends VeloxWholeStageTransformerSuite {
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   import testImplicits._
 
   private val tbl = "hybrid_rp_tbl"

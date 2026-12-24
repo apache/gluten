@@ -27,9 +27,6 @@ import org.apache.spark.sql.execution.LeafExecNode
 import org.apache.spark.sql.types.{ArrayType, IntegerType, LongType, MetadataBuilder}
 
 class BoltGeneratorProjectRuleSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   private case class InputPlan(attrs: Seq[Attribute]) extends LeafExecNode {
     override def output: Seq[Attribute] = attrs
     override protected def doExecute(): RDD[InternalRow] =

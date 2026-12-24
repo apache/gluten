@@ -23,9 +23,6 @@ import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.internal.SQLConf
 
 class VeloxRangeShuffleSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "placeholder"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

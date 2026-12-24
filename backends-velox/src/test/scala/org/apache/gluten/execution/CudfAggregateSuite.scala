@@ -23,10 +23,7 @@ import org.apache.spark.sql.execution.adaptive.ColumnarAQEShuffleReadExec
 
 /** GPU regression coverage for Gluten-specific aggregate intermediate rows. */
 @CudfTest
-class CudfAggregateSuite extends VeloxWholeStageTransformerSuite {
-
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
+class CudfAggregateSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

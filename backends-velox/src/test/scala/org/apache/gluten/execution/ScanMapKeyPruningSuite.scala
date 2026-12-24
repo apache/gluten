@@ -33,9 +33,6 @@ import org.apache.spark.unsafe.types.UTF8String
  * supported; the cases here follow that list.
  */
 class ScanMapKeyPruningSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = super.sparkConf
     .set("spark.unsafe.exceptionOnMemoryLeak", "true")
 

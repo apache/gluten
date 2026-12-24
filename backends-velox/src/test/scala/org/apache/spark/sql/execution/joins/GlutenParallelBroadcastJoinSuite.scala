@@ -24,9 +24,6 @@ import org.apache.spark.sql.execution.ColumnarBroadcastExchangeExec
 
 class GlutenParallelBroadcastJoinSuite extends VeloxWholeStageTransformerSuite {
 
-  override protected val resourcePath: String = "placeholder"
-  override protected val fileFormat: String = "parquet"
-
   override def sparkConf: SparkConf = super.sparkConf
     .set("spark.sql.adaptive.enabled", "false")
     .set("spark.gluten.sql.columnar.backend.velox.IOThreads", "0")

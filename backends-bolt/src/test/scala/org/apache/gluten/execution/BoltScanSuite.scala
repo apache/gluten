@@ -30,10 +30,8 @@ import org.apache.spark.sql.types._
 
 import scala.reflect.ClassTag
 
-class BoltScanSuite extends BoltWholeStageTransformerSuite {
+class BoltScanSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   protected val tpchQueries: String =
     rootPath + "../../../../tools/gluten-it/common/src/main/resources/tpch-queries"

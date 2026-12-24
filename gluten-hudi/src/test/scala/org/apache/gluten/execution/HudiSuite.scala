@@ -22,8 +22,6 @@ import org.apache.spark.sql.Row
 abstract class HudiSuite extends WholeStageTransformerSuite {
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf
