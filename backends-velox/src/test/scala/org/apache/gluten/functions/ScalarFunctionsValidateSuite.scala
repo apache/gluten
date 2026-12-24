@@ -647,11 +647,14 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     // Spark's ConstantFolding keeps element_at(array(1L), 0) because it is in a conditional
     // branch. No row reaches that branch, so vanilla Spark returns a result. Spark's generated code
     // for this projection fails to compile, and Spark tests do not fall back to interpreted
-    // evaluation, so codegen is disabled to check only Gluten's behavior.
+    // evaluation, so codegen is disabled to check only Gluten's behavior. ConstantFolding, which
+    // this suite excludes by default, is enabled to run the optimizer as in production.
     withSQLConf(
+      SQLConf.OPTIMIZER_EXCLUDED_RULES.key -> NullPropagation.ruleName,
       SQLConf.ANSI_ENABLED.key -> "false",
       SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
-      SQLConf.CODEGEN_FACTORY_MODE.key -> "NO_CODEGEN") {
+      SQLConf.CODEGEN_FACTORY_MODE.key -> "NO_CODEGEN"
+    ) {
       runQueryAndCompare(
         "SELECT if(l_orderkey < 0, l_orderkey IN (5, element_at(array(1L), 0)), true)" +
           " FROM lineitem limit 10") {

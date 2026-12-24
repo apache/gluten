@@ -34,14 +34,14 @@ case class InTransformer(substraitExprName: String, child: ExpressionTransformer
     // element_at(array(1), 0), when Spark's ConstantFolding keeps it because it sits in a
     // conditional branch. Fall back to vanilla Spark, which evaluates it only for rows that reach
     // the branch.
-    val values: Set[Any] =
+    val values =
       try {
-        original.list.map(_.eval()).toSet
+        original.list.map(_.eval())
       } catch {
         case NonFatal(e) =>
           throw new GlutenNotSupportException(s"Failed to evaluate the IN list of $original", e)
       }
-    InExpressionTransformer.toTransformer(child.doTransform(context), values, child.dataType)
+    InExpressionTransformer.toTransformer(child.doTransform(context), values.toSet, child.dataType)
   }
 }
 
