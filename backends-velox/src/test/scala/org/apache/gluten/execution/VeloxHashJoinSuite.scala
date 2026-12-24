@@ -674,11 +674,11 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
   }
 
   test("Reuse broadcast exchange with different hash table") {
-    Seq("false", "true").foreach {
+    Seq(false, true).foreach {
       driverSideBuild =>
         withSQLConf(
           ("spark.sql.adaptive.enabled", "false"),
-          (VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key, driverSideBuild)
+          (VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key, driverSideBuild.toString)
         ) {
           withTable("t1", "t2") {
             spark
@@ -711,6 +711,16 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
                 assert(collect(plan) {
                   case r @ ReusedExchangeExec(_, _: ColumnarBroadcastExchangeExec) => r
                 }.size == 1)
+                if (driverSideBuild) {
+                  val joins = collect(plan) { case j: BroadcastHashJoinExecTransformer => j }
+                  assert(joins.size == 2, plan)
+                  val broadcastIds = joins.map(_.columnarInputRDDs.last).collect {
+                    case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted.id
+                  }
+                  assert(
+                    broadcastIds.distinct.size == 2,
+                    s"Expected two distinct broadcast IDs, got $broadcastIds")
+                }
             }
           }
         }
@@ -816,13 +826,15 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
     // With a bigint probe key, the build key is cast(build.k as bigint), which the broadcast
     // exchange adds to the build side as a column. The hash table is then built with the columns
     // named as in the broadcast relation, not as in the join that reuses the exchange.
-    Seq("false", "true").foreach {
+    Seq(false, true).foreach {
       driverSideBuild =>
         Seq("int", "bigint").foreach {
           probeKeyType =>
             withSQLConf(
               ("spark.sql.ansi.enabled", "false"),
-              (VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key, driverSideBuild)
+              (
+                VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key,
+                driverSideBuild.toString)
             ) {
               val probeKey: Int => Any = k => if (probeKeyType == "int") k else k.toLong
               withTempView("probe", "build") {
@@ -872,16 +884,23 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
                               val df = spark.sql(query)
                               checkAnswer(df, expected)
                               val plan = df.queryExecution.executedPlan
-                              assert(
-                                collect(plan) {
-                                  case j: BroadcastHashJoinExecTransformer => j
-                                }.size == 2,
-                                plan)
+                              val joins = collect(plan) {
+                                case j: BroadcastHashJoinExecTransformer => j
+                              }
+                              assert(joins.size == 2, plan)
                               assert(
                                 collectWithSubqueries(plan) {
                                   case r: ReusedExchangeExec => r
                                 }.nonEmpty,
                                 s"Expected the joins to share one broadcast: $query")
+                              if (driverSideBuild) {
+                                val broadcastIds = joins.map(_.columnarInputRDDs.last).collect {
+                                  case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted.id
+                                }
+                                assert(
+                                  broadcastIds.distinct.size == 2,
+                                  s"Expected two distinct broadcast IDs, got $broadcastIds")
+                              }
                           }
                     }
                 }
