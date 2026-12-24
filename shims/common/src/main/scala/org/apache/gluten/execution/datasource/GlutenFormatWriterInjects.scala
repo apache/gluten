@@ -47,6 +47,12 @@ trait GlutenFormatWriterInjects {
 }
 
 trait GlutenRowSplitter {
+
+  /**
+   * Velox omits partition columns unless `reservePartitionColumns` is true. When true, it keeps
+   * data columns in input order and appends partition columns in `partitionColIndice` order.
+   * ClickHouse controls retention separately and preserves the original column order.
+   */
   def splitBlockByPartitionAndBucket(
       batch: ColumnarBatch,
       partitionColIndice: Array[Int],
