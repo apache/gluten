@@ -23,6 +23,7 @@ import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row, SparkSession}
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.expressions.DynamicPruningExpression
 import org.apache.spark.sql.classic.ClassicTypes._
+import org.apache.spark.sql.execution.datasources.FilePartition
 import org.apache.spark.sql.hive.{HiveTableScanExecTransformer, HiveUtils}
 import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
 import org.apache.spark.sql.test.SQLTestUtils
@@ -126,21 +127,33 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
       Seq(1, 2, 3).foreach(p => spark.sql(s"INSERT INTO fact PARTITION (p = $p) VALUES ($p * 10)"))
       spark.sql("CREATE TABLE dim (k INT, name STRING) USING parquet")
       spark.sql("INSERT INTO dim VALUES (1, 'a'), (2, 'b'), (3, 'c')")
-      withSQLConf(
-        HiveUtils.CONVERT_METASTORE_ORC.key -> "false",
-        SQLConf.DYNAMIC_PARTITION_PRUNING_ENABLED.key -> "true") {
-        // A join on an array of the partition column infers no IS NOT NULL predicate on it, so
-        // the optimizer doesn't prune the partitions statically.
-        val df = spark.sql(
-          "SELECT f.v, f.p FROM fact f JOIN dim d ON array(f.p) = array(d.k) " +
-            "WHERE d.name = 'b'")
-        checkAnswer(df, Row(20, 2))
-        val scans = df.queryExecution.executedPlan.collect {
-          case s: HiveTableScanExecTransformer => s
-        }
-        assert(scans.size == 1)
-        assert(scans.head.relation.prunedPartitions.isEmpty)
-        assert(scans.head.partitionPruningPred.exists(_.isInstanceOf[DynamicPruningExpression]))
+      Seq(true, false).foreach {
+        metastorePruning =>
+          withSQLConf(
+            HiveUtils.CONVERT_METASTORE_ORC.key -> "false",
+            SQLConf.HIVE_METASTORE_PARTITION_PRUNING.key -> metastorePruning.toString,
+            SQLConf.DYNAMIC_PARTITION_PRUNING_ENABLED.key -> "true"
+          ) {
+            // A join on an array of the partition column infers no IS NOT NULL predicate on it,
+            // so the optimizer doesn't prune the partitions statically.
+            val df = spark.sql(
+              "SELECT f.v, f.p FROM fact f JOIN dim d ON array(f.p) = array(d.k) " +
+                "WHERE d.name = 'b'")
+            checkAnswer(df, Row(20, 2))
+            val scans = df.queryExecution.executedPlan.collect {
+              case s: HiveTableScanExecTransformer => s
+            }
+            assert(scans.size == 1)
+            assert(scans.head.relation.prunedPartitions.isEmpty)
+            assert(
+              scans.head.partitionPruningPred.exists(_.isInstanceOf[DynamicPruningExpression]))
+            // Dynamic partition pruning still applies to the scanned partitions.
+            val files = scans.head.getPartitions.flatMap {
+              case p: FilePartition => p.files.map(_.filePath.toString)
+              case p => fail(s"unexpected partition $p")
+            }
+            assert(files.nonEmpty && files.forall(_.contains("p=2")), files)
+          }
       }
     }
   }

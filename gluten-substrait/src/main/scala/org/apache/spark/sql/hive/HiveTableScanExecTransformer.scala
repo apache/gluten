@@ -119,22 +119,27 @@ case class HiveTableScanExecTransformer(
     }
   }
 
-  // When the optimizer has not pruned the partitions, basePrunedPartitions lists them with the
-  // partition pruning predicates, and the catalog evaluates the predicates on the listed
-  // partitions. A subquery in the predicates, e.g. of dynamic partition pruning, has not run while
-  // validating, so list every partition instead. The optimizer prunes the partitions by the
-  // predicates without subqueries, so this happens only when every predicate has one.
-  @transient private lazy val partitionsToValidate: Seq[HivePartition] =
-    if (
-      relation.prunedPartitions.isEmpty &&
+  // When the optimizer has not pruned the partitions and metastore partition pruning is on,
+  // basePrunedPartitions lists the partitions with the partition pruning predicates, and the
+  // catalog evaluates the predicates it can't push to the metastore on the listed partitions. A
+  // subquery in the predicates, e.g. of dynamic partition pruning, has not run while validating,
+  // so list every partition instead. The scan then prunes this listing once the subquery has run,
+  // rather than listing the partitions again with the predicates.
+  @transient private lazy val listsAllPartitions: Boolean =
+    relation.prunedPartitions.isEmpty &&
+      sparkSession.sessionState.conf.metastorePartitionPruning &&
       partitionPruningPred.exists(ExecSubqueryExpression.hasSubquery)
-    ) {
-      sparkSession.sessionState.catalog
-        .listPartitions(relation.tableMeta.identifier)
-        .map(HiveClientImpl.toHivePartition(_, hiveQlTable))
-    } else {
-      basePrunedPartitions
-    }
+
+  @transient private lazy val allPartitions: Seq[HivePartition] =
+    sparkSession.sessionState.catalog
+      .listPartitions(relation.tableMeta.identifier)
+      .map(HiveClientImpl.toHivePartition(_, hiveQlTable))
+
+  @transient private lazy val partitionsToValidate: Seq[HivePartition] =
+    if (listsAllPartitions) allPartitions else basePrunedPartitions
+
+  @transient private lazy val partitionsToScan: Seq[HivePartition] =
+    if (listsAllPartitions) prunePartitions(allPartitions) else prunedPartitions
 
   override def getPartitionSchema: StructType = relation.tableMeta.partitionSchema
 
@@ -164,7 +169,7 @@ case class HiveTableScanExecTransformer(
       val formatCache =
         collection.mutable.Map[(Class[_ <: InputFormat[_, _]], Option[String]), ReadFileFormat]()
 
-      val readFileFormats = prunedPartitions.map {
+      val readFileFormats = partitionsToScan.map {
         partition =>
           val cls = partition.getInputFormatClass
           if (cls == tableInputFormatClass) {
@@ -175,7 +180,7 @@ case class HiveTableScanExecTransformer(
       }
 
       hivePartitionConverter.createFilePartition(
-        prunedPartitions,
+        partitionsToScan,
         relation.partitionCols.map(_.dataType),
         readFileFormats)
     }
