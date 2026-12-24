@@ -22,7 +22,9 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.types.{ArrayType => SparkArray, DataType => SparkType, MapType => SparkMap, StructType}
 
-import org.apache.paimon.CoreOptions.{FIELDS_PREFIX, FIELDS_SEPARATOR, MergeEngine}
+import com.google.common.collect.MapMaker
+import org.apache.paimon.CoreOptions
+import org.apache.paimon.CoreOptions.{COUNT_LIMIT, FIELDS_PREFIX, FIELDS_SEPARATOR, MergeEngine, NESTED_KEY}
 import org.apache.paimon.format.OrcOptions.ORC_TIMESTAMP_LTZ_LEGACY_TYPE
 import org.apache.paimon.fs.Path
 import org.apache.paimon.io.DataFileMeta
@@ -31,7 +33,9 @@ import org.apache.paimon.mergetree.compact.aggregate.FieldAggregator
 import org.apache.paimon.spark.SparkTypeUtils
 import org.apache.paimon.table.{BucketMode, FileStoreTable}
 import org.apache.paimon.table.source.DataSplit
-import org.apache.paimon.types.{ArrayType, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, DecimalType, LocalZonedTimestampType, MapType, RowType, TimestampType, VarCharType}
+import org.apache.paimon.types.{ArrayType, DataField, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, DecimalType, LocalZonedTimestampType, MapType, RowType, TimestampType, VarCharType}
+
+import java.util.concurrent.ConcurrentHashMap
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable
@@ -49,7 +53,8 @@ final private[execution] class VeloxPaimonReaderCapabilities(
     format == ReadFileFormat.ParquetReadFormat || format == ReadFileFormat.OrcReadFormat
   private val isPk = !schema.primaryKeys().isEmpty
   private val schemaCompatible = mutable.HashMap.empty[Long, Boolean]
-  private val fileSchemas = mutable.HashMap(schema.id() -> rowType)
+  private lazy val fileSchemas = VeloxPaimonReaderCapabilities.historicalSchemas
+    .computeIfAbsent(table, _ => new ConcurrentHashMap[Long, RowType]())
   private lazy val legacyOrcLtz =
     options.toConfiguration.get(ORC_TIMESTAMP_LTZ_LEGACY_TYPE).booleanValue()
   private val readNames = projection.fieldNames.toSeq
@@ -86,14 +91,15 @@ final private[execution] class VeloxPaimonReaderCapabilities(
             .map(function => (function, rowType.getField(name)))
       }.collectFirst {
         case (function, field)
-            if !VeloxPaimonReaderCapabilities.supportsSdkAggregate(function, field.`type`()) =>
+            if !VeloxPaimonReaderCapabilities.supportsSdkAggregate(function, field, options) =>
           s"$function on ${field.name()} (${field.`type`()})"
       }
     case _ => None
   }
 
   private def fileType(id: Long): RowType =
-    fileSchemas.getOrElseUpdate(id, table.schemaManager().schema(id).logicalRowType())
+    if (id == schema.id()) rowType
+    else fileSchemas.computeIfAbsent(id, _ => table.schemaManager().schema(id).logicalRowType())
 
   // Some Paimon pushdowns rewrite a column, e.g. a map becomes a struct of selected keys.
   // Neither the raw file reader nor a plain SDK projection supplies those rewritten values.
@@ -105,9 +111,13 @@ final private[execution] class VeloxPaimonReaderCapabilities(
 
   // A Hive partition value is a typed constant, not a directory name. Directory formatting
   // folds empty and whitespace-only strings into the null marker and applies local time zones.
-  def rawReader(split: DataSplit, supportsDeletionVectors: Boolean): Option[PaimonReadPlan.Raw] = {
-    if (!canReadRaw(split, supportsDeletionVectors)) return None
-    if (partitionFields.isEmpty) return Some(PaimonReadPlan.Raw(java.util.Collections.emptyMap()))
+  def rawReader(
+      split: DataSplit,
+      supportsDeletionVectors: Boolean): Either[String, PaimonReadPlan.Raw] = {
+    if (!canReadRaw(split, supportsDeletionVectors)) {
+      return Left("Paimon split cannot be read directly as a Parquet or ORC file.")
+    }
+    if (partitionFields.isEmpty) return Right(PaimonReadPlan.Raw(java.util.Collections.emptyMap()))
     val constants = new java.util.HashMap[String, String]()
     val row = split.partition()
     val nullMarker = ExternalCatalogUtils.DEFAULT_PARTITION_NAME
@@ -119,7 +129,9 @@ final private[execution] class VeloxPaimonReaderCapabilities(
       else field.`type`().getTypeRoot match {
         case CHAR | VARCHAR =>
           val text = row.getString(index).toString
-          if (text == nullMarker) return None
+          if (text == nullMarker) {
+            return Left(s"Paimon partition column ${field.name()} contains the Hive null marker.")
+          }
           text
         case BOOLEAN => row.getBoolean(index).toString
         case TINYINT => row.getByte(index).toString
@@ -133,11 +145,13 @@ final private[execution] class VeloxPaimonReaderCapabilities(
         case FLOAT if java.lang.Float.isFinite(row.getFloat(index)) => row.getFloat(index).toString
         case DOUBLE if java.lang.Double.isFinite(row.getDouble(index)) =>
           row.getDouble(index).toString
-        case _ => return None
+        case _ =>
+          return Left(
+            s"Cannot read Paimon partition column ${field.name()} (${field.`type`()}) directly.")
       }
       constants.put(ConverterUtils.normalizeColName(field.name()), value)
     }
-    Some(PaimonReadPlan.Raw(java.util.Collections.unmodifiableMap(constants)))
+    Right(PaimonReadPlan.Raw(java.util.Collections.unmodifiableMap(constants)))
   }
 
   def canReadRaw(split: DataSplit, supportsDeletionVectors: Boolean = false): Boolean = {
@@ -219,7 +233,7 @@ final private[execution] class VeloxPaimonReaderCapabilities(
   private def supportsSdkMapping(from: DataType, to: DataType): Boolean = {
     import DataTypeRoot._
     from.equalsIgnoreNullable(to) || ((from.getTypeRoot, to.getTypeRoot) match {
-      case (VARCHAR, VARCHAR) => DataTypeChecks.getLength(from) <= DataTypeChecks.getLength(to)
+      case (VARCHAR, VARCHAR) => to.equalsIgnoreNullable(VarCharType.STRING_TYPE)
       case (DECIMAL, DECIMAL) =>
         val scaleIncrease = DataTypeChecks.getScale(to) - DataTypeChecks.getScale(from)
         scaleIncrease >= 0 && DataTypeChecks.getPrecision(to) - DataTypeChecks.getPrecision(
@@ -349,6 +363,11 @@ final private[execution] class VeloxPaimonReaderCapabilities(
 }
 
 private[execution] object VeloxPaimonReaderCapabilities {
+  // Weak identity keys share historical schemas across copies of a scan without
+  // conflating branches or a table recreated at the same location.
+  private val historicalSchemas =
+    new MapMaker().weakKeys().makeMap[FileStoreTable, ConcurrentHashMap[Long, RowType]]()
+
   // SDK 0.4 creates its field aggregators lazily and has no public capability query for them.
   private val sdkAggregates = Set(
     "primary-key",
@@ -360,10 +379,8 @@ private[execution] object VeloxPaimonReaderCapabilities {
     "max",
     "bool_or",
     "bool_and",
-    "listagg",
     "collect",
     "merge_map",
-    "nested_update",
     "hll_sketch",
     "theta_sketch"
   )
@@ -376,13 +393,25 @@ private[execution] object VeloxPaimonReaderCapabilities {
       case "2.0.0" => "product"
     }
 
-  private def supportsSdkAggregate(function: String, t: DataType): Boolean = function match {
-    case "sum" | "product" if t.is(DataTypeFamily.INTEGER_NUMERIC) =>
-      compatibleIntegralAggregate.contains(function)
-    case "product" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC) || t.is(DataTypeRoot.DECIMAL)
-    // Java returns null when a sum exceeds the decimal precision.
-    case "sum" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC)
-    case _ => sdkAggregates.contains(function)
+  def supportsSdkAggregate(function: String, field: DataField, options: CoreOptions): Boolean = {
+    val t = field.`type`()
+    function match {
+      case "sum" | "product" if t.is(DataTypeFamily.INTEGER_NUMERIC) =>
+        compatibleIntegralAggregate.contains(function)
+      case "product" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC) || t.is(DataTypeRoot.DECIMAL)
+      // Java returns null when a sum exceeds the decimal precision.
+      case "sum" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC)
+      // SDK 0.4 drops whitespace-only inputs that Java 1.4 preserves.
+      case "listagg" => false
+      case "nested_update" =>
+        val config = options.toMap
+        def has(key: String): Boolean = config.containsKey(s"$FIELDS_PREFIX.${field.name()}.$key")
+        // At the count limit Java 1.4 stops merging, while SDK 0.4 can still replace an
+        // existing key. Java 1.4 also ignores nested sequence and null-key options.
+        !(has(NESTED_KEY) && has(COUNT_LIMIT)) &&
+        !has("nested-sequence-field") && !has("nested-key-null-strategy")
+      case _ => sdkAggregates.contains(function)
+    }
   }
 
   // The SDK and Java ORC readers can apply different historical offsets for the writer's zone

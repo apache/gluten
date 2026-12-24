@@ -19,18 +19,18 @@ package org.apache.gluten.execution
 import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, EqualNullSafe, EqualTo, Literal, Not, Or}
-import org.apache.spark.sql.types.{BinaryType, IntegerType, StructType}
+import org.apache.spark.sql.types.{BinaryType, IntegerType, StringType, StructType}
 
 import io.substrait.proto.ReadRel.LocalFiles.PaimonScanSpec
 import org.apache.paimon.CoreOptions
 import org.apache.paimon.data.BinaryRow
 import org.apache.paimon.io.DataFileMeta
 import org.apache.paimon.predicate.PredicateBuilder
-import org.apache.paimon.schema.TableSchema
+import org.apache.paimon.schema.{SchemaManager, TableSchema}
 import org.apache.paimon.table.FileStoreTable
 import org.apache.paimon.table.source.{DataSplit, DeletionFile}
-import org.apache.paimon.types.{CharType, DataField, DataTypes, IntType, MapType}
-import org.mockito.Mockito.{mock, when}
+import org.apache.paimon.types.{CharType, DataField, DataType, DataTypes, IntType, MapType}
+import org.mockito.Mockito.{mock, verify, when}
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.util.Optional
@@ -143,6 +143,76 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
         if (split eq first) Right(PaimonReadPlan.Raw(java.util.Collections.emptyMap()))
         else Left("unsupported")
     } == Left("unsupported"))
+  }
+
+  test("nested_update checks the options of the field being merged") {
+    val row = DataTypes.ROW(DataTypes.FIELD(0, "k", DataTypes.INT()))
+    val field = new DataField(1, "items", DataTypes.ARRAY(row))
+    def supported(opts: (String, String)*): Boolean =
+      VeloxPaimonReaderCapabilities.supportsSdkAggregate(
+        "nested_update",
+        field,
+        new CoreOptions(opts.toMap.asJava))
+    val key = "fields.items.nested-key" -> "k"
+    val limit = "fields.items.count-limit" -> "2"
+    assert(supported(key))
+    assert(supported(limit))
+    assert(supported(key, "fields.other.count-limit" -> "2"))
+    assert(!supported(key, limit))
+    assert(!supported(key, "fields.items.nested-sequence-field" -> "k"))
+    assert(!supported(key, "fields.items.nested-key-null-strategy" -> "ignore"))
+  }
+
+  test("SDK affinity follows the physical file while the table path stays shared") {
+    def path(name: String, external: Option[String] = None): String = {
+      val file = mock(classOf[DataFileMeta])
+      when(file.fileName()).thenReturn(name)
+      when(file.externalPath()).thenReturn(Optional.ofNullable(external.orNull))
+      val split = DataSplit.builder().withBucket(0).withBucketPath("file:///table/bucket-0")
+        .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(file).asJava).build()
+      PaimonScanTransformer.affinityPath(split)
+    }
+    assert(path("one.parquet") == "file:///table/bucket-0/one.parquet")
+    assert(path("two.parquet") != path("one.parquet"))
+    assert(path("one.parquet", Some("ext://data/one.parquet")) == "ext://data/one.parquet")
+  }
+
+  test("historical schemas are reused per table and bounded VARCHAR growth stays on Java") {
+    val options = Map("file.format" -> "parquet").asJava
+    def schema(id: Long, t: DataType): TableSchema =
+      new TableSchema(
+        id,
+        Seq(new DataField(0, "v", t)).asJava,
+        0,
+        Seq.empty[String].asJava,
+        Seq.empty[String].asJava,
+        options,
+        null)
+    val file = mock(classOf[DataFileMeta])
+    when(file.fileFormat()).thenReturn("parquet")
+    when(file.schemaId()).thenReturn(1L)
+    val split = DataSplit.builder().withBucket(0).withBucketPath("/bucket-0")
+      .withPartition(BinaryRow.EMPTY_ROW).withDataFiles(Seq(
+        file).asJava).rawConvertible(true).build()
+    Seq(DataTypes.VARCHAR(8), DataTypes.STRING()).foreach {
+      target =>
+        val table = mock(classOf[FileStoreTable])
+        val manager = mock(classOf[SchemaManager])
+        when(table.schemaManager()).thenReturn(manager)
+        when(table.schema()).thenReturn(schema(2L, target))
+        when(table.coreOptions()).thenReturn(new CoreOptions(options))
+        when(manager.schema(1L)).thenReturn(schema(1L, DataTypes.VARCHAR(4)))
+        for (_ <- 1 to 2) {
+          val planner = new VeloxPaimonReaderCapabilities(
+            table,
+            new StructType().add("v", StringType),
+            ReadFileFormat.ParquetReadFormat)
+          val unbounded = target == DataTypes.STRING()
+          assert(planner.canReadRaw(split) == unbounded)
+          assert(planner.sdkFallbackReason(split, Set("parquet")).isEmpty == unbounded)
+        }
+        verify(manager).schema(1L)
+    }
   }
 
   test("scheme validation includes external data and deletion files") {

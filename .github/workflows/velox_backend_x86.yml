@@ -241,6 +241,9 @@ jobs:
           echo "shims43=$(match  '^(shims/(spark43|common)/|gluten-ut/spark43/)')"                           >> $GITHUB_OUTPUT
           echo "tools_it=$(match '^tools/gluten-it/')"                                                       >> $GITHUB_OUTPUT
           paimon_paths='^gluten-paimon/|^backends-velox/src-paimon/
+          ^backends-velox/src/main/scala/org/apache/gluten/(backendsapi/velox/VeloxBackend|config/VeloxConfig)\.scala$
+          ^gluten-substrait/src/main/scala/org/apache/gluten/(execution/(Basic|Batch)ScanExecTransformer|extension/columnar/PushDownInputFileExpression)\.scala$
+          ^gluten-substrait/src/main/java/org/apache/gluten/substrait/rel/LocalFilesNode\.java$
           ^(backends-velox/)?pom\.xml$
           ^cpp/(velox/)?CMakeLists\.txt$
           ^cpp/velox/compute/(paimon/|(VeloxBackend|VeloxConnectorIds|VeloxPlanConverter|VeloxRuntime|WholeStageResultIterator)\.(cc|h)$)
@@ -259,15 +262,25 @@ jobs:
     container: apache/gluten:vcpkg-almalinux-8-gcc13
     env:
       PAIMON_REVISION: 174c53e7a12b83bfa0bb476350399568c32c0132 # v0.4.0
+      # GCC 13 warns about optional<shared_ptr> in the SDK's CompactDeletionFile.
+      PAIMON_CMAKE_FLAGS: >-
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib
+        -DPAIMON_BUILD_STATIC=OFF -DPAIMON_BUILD_SHARED=ON
+        -DPAIMON_USE_CCACHE=OFF -DPAIMON_CXXFLAGS=-Wno-error=maybe-uninitialized
+        -DPAIMON_ENABLE_ORC=ON -DPAIMON_ENABLE_AVRO=ON
       SPARK_LOCAL_IP: 127.0.0.1
     steps:
       - name: Install build tools
         run: dnf install -y java-17-openjdk-devel openssl-devel libcurl-devel bison
+      - name: Hash SDK build options
+        id: sdk-options
+        shell: bash
+        run: echo "hash=$(printf '%s' "$PAIMON_CMAKE_FLAGS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: sdk
         with:
           path: ${{ runner.temp }}/paimon-sdk
-          key: paimon-sdk-almalinux8-gcc13-${{ env.PAIMON_REVISION }}
+          key: paimon-sdk-almalinux8-gcc13-${{ env.PAIMON_REVISION }}-${{ steps.sdk-options.outputs.hash }}
       - uses: actions/checkout@v7
         if: steps.sdk.outputs.cache-hit != 'true'
         with:
@@ -283,12 +296,9 @@ jobs:
         run: |
           source /opt/rh/gcc-toolset-13/enable
           export CMAKE_BUILD_PARALLEL_LEVEL=2
-          # GCC 13 warns about optional<shared_ptr> in the SDK's CompactDeletionFile.
+          read -r -a flags <<< "$PAIMON_CMAKE_FLAGS"
           cmake -S . -B "$RUNNER_TEMP/paimon-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/paimon-sdk" \
-            -DCMAKE_INSTALL_LIBDIR=lib -DPAIMON_BUILD_STATIC=OFF -DPAIMON_BUILD_SHARED=ON \
-            -DPAIMON_USE_CCACHE=OFF -DPAIMON_CXXFLAGS=-Wno-error=maybe-uninitialized \
-            -DPAIMON_ENABLE_ORC=ON -DPAIMON_ENABLE_AVRO=ON
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/paimon-sdk" "${flags[@]}"
           cmake --build "$RUNNER_TEMP/paimon-build"
           cmake --install "$RUNNER_TEMP/paimon-build"
           rm -rf "$RUNNER_TEMP/paimon-build"

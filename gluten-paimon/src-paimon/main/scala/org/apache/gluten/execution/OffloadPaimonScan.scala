@@ -16,6 +16,7 @@
  */
 package org.apache.gluten.execution
 
+import org.apache.gluten.extension.columnar.PushDownInputFileExpression
 import org.apache.gluten.extension.columnar.offload.OffloadSingleNode
 
 import org.apache.spark.sql.execution.SparkPlan
@@ -24,7 +25,11 @@ import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 case class OffloadPaimonScan(planner: Option[PaimonReadPlanner] = None)
   extends OffloadSingleNode {
   override def offload(plan: SparkPlan): SparkPlan = plan match {
-    case scan: BatchScanExec if PaimonScanTransformer.supportsBatchScan(scan.scan) =>
+    // A Paimon split can merge several files. Leave Spark's input-file functions
+    // with its reader, including on scans mixing raw and SDK splits.
+    case scan: BatchScanExec
+        if PaimonScanTransformer.supportsBatchScan(scan.scan) &&
+          !scan.getTagValue(PushDownInputFileExpression.REQUIRES_INPUT_FILE).contains(true) =>
       PaimonScanTransformer(scan, planner)
     case other => other
   }

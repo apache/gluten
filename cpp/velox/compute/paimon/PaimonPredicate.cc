@@ -217,13 +217,9 @@ PredicatePtr leaf(const ProjectedField& field, const std::string& function, std:
   if (function == "IS_NOT_NULL") {
     return PredicateBuilder::IsNotNull(index, name, type);
   }
+  // Paimon does not prune row groups for IS_NAN. An equality on NaN can
+  // discard matching rows in Arrow's statistics filter.
   if (function == "IS_NAN") {
-    if (type == FieldType::FLOAT) {
-      return PredicateBuilder::Equal(index, name, type, Literal(std::numeric_limits<float>::quiet_NaN()));
-    }
-    if (type == FieldType::DOUBLE) {
-      return PredicateBuilder::Equal(index, name, type, Literal(std::numeric_limits<double>::quiet_NaN()));
-    }
     return nullptr;
   }
   if (function == "FALSE") {
