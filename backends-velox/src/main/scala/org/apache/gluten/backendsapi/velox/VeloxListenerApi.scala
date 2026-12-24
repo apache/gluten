@@ -343,7 +343,8 @@ object VeloxListenerApi {
 
     var parsed: Map[String, String] = GlutenConfigUtil.parseConfig(conf.getAll.toMap)
 
-    if (isDriver) {
+    // In local mode the driver also runs tasks, so keep the executor overhead.
+    if (isDriver && !inLocalMode(conf)) {
       val overhead = SparkResourceUtil.getDriverMemoryOverheadSize(conf)
       parsed += (GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key -> overhead.toString)
     }

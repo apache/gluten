@@ -76,8 +76,7 @@ public class VeloxListenerApiTest {
         VeloxListenerApi.parseConf(clientConf, true).apply(overheadKey));
     final SparkConf localConf = clientConf.clone().setMaster("local[2]");
     assertEquals(
-        driverConf.apply(overheadKey),
-        VeloxListenerApi.parseConf(localConf, true).apply(overheadKey));
+        original.get(overheadKey), VeloxListenerApi.parseConf(localConf, true).apply(overheadKey));
     assertEquals(
         new HashSet<>(Arrays.asList(original.getAll())),
         new HashSet<>(Arrays.asList(conf.getAll())));
