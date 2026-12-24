@@ -113,56 +113,76 @@ After the above build process, the jar file will be generated under `package/tar
 
 Alternatively you may refer to [build in docker](../developers/velox-backend-build-in-docker.md) to build the gluten jar in docker.
 
-## Paimon batch reads with the C++ SDK
+## Paimon batch reads
 
-Build the JVM package with `-Ppaimon` and a Spark profile that already provides the Paimon
-connector. Install Apache Paimon C++ 0.4.0 with shared libraries and the Parquet, ORC and Avro
-plugins. The SDK uses Avro for manifest metadata even on Parquet and ORC tables.
-Build the Velox backend with
+Build the JVM package with `-Ppaimon` and a Spark profile that provides the Paimon connector.
+Spark's Paimon connector chooses the snapshot and plans the splits. Dynamic partition pruning
+filters those splits even if a new snapshot is committed during the query. If any split needs
+the Java reader, Spark uses it for the whole scan. Gluten's ANSI fallback still applies.
+
+### Default configuration
+
+With `spark.gluten.paimon.native.cpp.source.enabled=false` (the default), Velox can read
+raw-convertible Parquet and ORC splits of append tables directly. Primary-key tables and tables
+with deletion vectors use Java. Scans using `scan.fallback-branch`, `scan.primary-branch` or
+Spark's `input_file_name()`, `input_file_block_start()` or `input_file_block_length()` use Java
+with either setting.
+
+The direct reader matches projected fields by name and checks field IDs against each file's
+schema. Reading a renamed field, reusing a name with a different ID, or reading a missing
+field with a non-null default needs another reader. A change outside the projection is normally
+safe. The ORC reader parses the entire footer, so even an unprojected `CHAR` or `TIMESTAMP_LTZ`
+field rules out a direct ORC read. Direct reads of `TIME` are supported for ORC only.
+
+The direct reader accepts unchanged types, widening between integer types, `FLOAT` to `DOUBLE`,
+`VARCHAR` to unbounded `STRING`, and decimal precision increases at the same scale. For ORC,
+both decimal precisions must use the same 64-bit or 128-bit representation. Other type changes,
+including `CHAR` to `STRING` and widening to a bounded `VARCHAR`, use Java by default.
+
+### Enabling the C++ SDK
+
+Install Apache Paimon C++ 0.4.0 with shared libraries and the Parquet, ORC and Avro plugins.
+The SDK uses Avro for manifest metadata. Build the Velox backend with
 `--enable_paimon_cpp=ON --paimon_dir=/path/to/lib/cmake/Paimon`, pointing to the directory
-containing `PaimonConfig.cmake`. Make the SDK libraries available to the driver and executors.
+containing `PaimonConfig.cmake`. Deploy the SDK's `libpaimon*.so` libraries on the driver and
+all executors and include their directory in the dynamic loader's search path. Loading
+`libvelox.so` requires every linked plugin, including Blob and any optional plugins linked
+at build time, even when the Spark setting is off.
 
-Set `spark.gluten.paimon.native.cpp.source.enabled=true` to enable the SDK for batch reads.
-Spark's Paimon connector selects the snapshot and plans the splits. Dynamic partition pruning
-filters those splits even if a new snapshot is committed during the query. Gluten prefers the
-existing Parquet or ORC reader for raw-convertible splits, including supported positional deletion
-vectors. Both readers can read a column widened from bounded `VARCHAR` to `STRING`. With the
-SDK disabled, reading a widened column from older files uses Java if its target type is a bounded
-`CHAR` or `VARCHAR`. Both direct readers also support increasing decimal precision at the same
-scale. ORC requires both precisions to use the same 64-bit or 128-bit representation.
-Gluten checks both readers against the schemas of the files in the planned snapshot. The SDK
-handles primary-key merges and top-level field-ID mapping, including renames. Each SDK read
-materializes a whole top-level field before nested projection. A change to the nested structure
-of such a field requires Java, even when only an unchanged child is selected. The direct reader
-can still read an unaffected child by name. Floating-point columns evolved to strings use Java
-to preserve the formatting used by predicates and projections.
+Set `spark.gluten.paimon.native.cpp.source.enabled=true` to allow primary-key merges and
+positional deletes. Gluten still prefers direct reads wherever possible, including splits with
+supported positional deletion vectors. Disabling Velox ORC scanning also disables SDK ORC reads.
 
-Direct reads preserve empty and whitespace-only partition strings. A literal
-`__HIVE_DEFAULT_PARTITION__` cannot be encoded as a Hive constant and needs the SDK or Java.
-Queries reading timestamp partition values use Java to preserve the original instant.
-If any split requires Java, Spark uses its Paimon reader for the entire scan.
-Gluten's ANSI fallback still applies.
-Disabling Velox ORC scanning also disables SDK reads of ORC splits.
+The SDK maps top-level fields by ID, including renames. It materializes a complete top-level
+field before nested projection, so a nested schema change may require Java even if the direct
+reader could read an unaffected child. The SDK supports the same integer, floating-point and string
+widening as the direct reader. It also allows decimal precision and scale increases that preserve
+all integral digits, including changes across the ORC width boundary. Decimal scale decreases and conversions such as `INT` to `STRING` use Java.
+
+| Projected values | Direct reader | C++ SDK |
+| --- | --- | --- |
+| Partition columns | Boolean, integers, date, character strings, decimal and finite floating-point values | Boolean, integers, date, character strings and binary values |
+| `TIME` | ORC only | Parquet outside primary-key merges. SDK ORC reads and merges that require `TIME` use Java. |
+| Wall-clock timestamps (`TIMESTAMP_NTZ` in Spark) | Parquet through microsecond precision | Parquet through microsecond precision |
+| `TIMESTAMP_LTZ` | Parquet through microsecond precision | Parquet and non-legacy ORC through microsecond precision |
+
+Reading non-null timestamp or `TIME` partition values requires Java. Direct reads preserve
+empty and whitespace-only partition strings. A literal `__HIVE_DEFAULT_PARTITION__` requires
+the SDK or Java. ORC wall-clock timestamps use Java because historical time zone offsets can
+differ. Spark compares timestamps at microsecond precision. With Paimon Java 1.4.1, split
+pruning on sub-microsecond timestamps can omit matches before Gluten opens a reader.
+
+Scans that need inline BLOB contents and merges that need unsupported aggregates use Java.
+These include `listagg`, decimal `sum`, and `nested_update` with both `nested-key` and
+`count-limit`, or with `nested-sequence-field` or `nested-key-null-strategy`. For integral fields,
+SDK 0.4 preserves the overflow behavior of `sum` with Paimon Java 1.4.1 and `product` with 2.0.0.
+Other combinations of these integral aggregates and Java versions use Java.
 
 Gluten forwards representable predicates on projected scalar columns, including non-key columns.
-Paimon decides where they can prune safely, and the query filters still apply after merging.
-Complex-column null checks stay in the query filter because child statistics do not describe
-the validity of the parent.
-The SDK uses `spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the task thread
-unless the table or query sets `read.batch-size` or `parquet.read.executor.thread-count`.
-
-Gluten uses the Java reader for ORC `TIME`, primary-key merges that read `TIME`, and legacy ORC
-`TIMESTAMP_LTZ` footers that SDK 0.4 cannot decode. ORC wall-clock timestamps (Spark
-`TIMESTAMP_NTZ`) also use Java because the native reader can apply a different historical offset
-for the writer's time zone. Non-legacy ORC `TIMESTAMP_LTZ` through microsecond precision can use
-the SDK. Parquet INT96 and ORC timestamps with precision above six use Java to cover Spark's full
-date range.
-Queries that need the contents of inline BLOB descriptors and primary-key merges that require
-an unsupported field aggregate use Java. Decimal `sum` uses Java to enforce the field precision.
-For integral fields, SDK 0.4 preserves the overflow behavior of `sum` with Paimon Java 1.4.1
-and `product` with 2.0.0. Other combinations of these integral aggregates and Java versions use
-the Java reader. Spark compares timestamps at microsecond precision. With Paimon Java 1.4.1,
-split pruning on sub-microsecond timestamps can omit matches before Gluten opens a reader.
+Paimon decides where they can prune safely. Query filters still apply after merging.
+Complex-column null checks and `IS_NAN` stay in the query filter. The SDK uses
+`spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the task thread unless the table
+or query sets `read.batch-size` or `parquet.read.executor.thread-count`.
 
 ## Build Gluten with Velox Enhanced Features
 
@@ -465,23 +485,20 @@ mvn clean package -Pbackends-velox -Pspark-3.5 -Piceberg -DskipTests
 
 Once built successfully, iceberg features will be included in the gluten-velox-bundle-X jar. You can then query iceberg tables via Gluten/Velox without falling back on scan.
 
+## Paimon Support
+
+Use the `paimon` profile to include the Paimon connector in the Velox bundle.
+
+```bash
+./build/mvn clean package -Pbackends-velox -Pspark-3.5 -Ppaimon -DskipTests
+```
+
+See [Paimon batch reads](#paimon-batch-reads) for the default append-table reader,
+the optional C++ SDK for primary-key tables and the conditions that require Java.
+
 ## Hudi Support
 
 Gluten with velox backend supports [Hudi](https://hudi.apache.org/) table. Currently, only reading COW (Copy-On-Write) tables is supported.
-
-## Paimon Support
-
-Gluten with velox backend supports [Paimon](https://paimon.apache.org/) table. Currently, only non-pk table is supported.
-
-### How to use
-
-Compile gluten-paimon module by a `paimon` profile, as follows:
-
-```
-mvn clean package -Pbackends-velox -Pspark-3.5 -Ppaimon -DskipTests
-```
-
-Once built successfully, paimon features will be included in the gluten-velox-bundle-X jar. You can then query paimon non-pk tables via Gluten/Velox without falling back on scan.
 
 ### How to use
 

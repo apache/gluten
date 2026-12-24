@@ -85,6 +85,9 @@ class VeloxConfig(conf: SQLConf) extends GlutenConfig(conf) {
   def veloxBroadcastHashTableBuildTargetBytes: Long =
     getConf(COLUMNAR_VELOX_BROADCAST_HASH_TABLE_BUILD_TARGET_BYTES)
 
+  def paimonNativeCppSourceEnabled: Boolean =
+    getConf(PAIMON_NATIVE_CPP_SOURCE_ENABLED)
+
   def veloxOrcScanEnabled: Boolean =
     getConf(VELOX_ORC_SCAN_ENABLED)
 

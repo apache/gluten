@@ -69,10 +69,7 @@ TEST(PaimonReaderTest, failedReallocationRetainsOriginalBufferAndAccounting) {
   auto* buffer = static_cast<char*>(pool.Malloc(64, 64));
   buffer[0] = 42;
   ASSERT_THROW(
-      (void)pool.call([&] {
-        pool.Realloc(buffer, 64, kCapacity + 1, 64);
-        return ::paimon::Status::OK();
-      }),
+      (void)pool.call([&]() -> ::paimon::Result<void*> { return pool.Realloc(buffer, 64, kCapacity + 1, 64); }),
       VeloxRuntimeError);
   EXPECT_EQ(buffer[0], 42);
   EXPECT_EQ(pool.CurrentUsage(), 64);
@@ -85,8 +82,9 @@ TEST(PaimonReaderTest, failedReallocationRetainsOriginalBufferAndAccounting) {
 TEST(PaimonReaderTest, preservesSdkFailuresWithoutVeloxAllocationError) {
   memory::MemoryManager manager;
   PaimonMemoryPool pool(manager.addLeafPool("paimon-sdk-error"));
-  EXPECT_TRUE(pool.call([] { return ::paimon::Status::Invalid("unsupported predicate"); }).IsInvalid());
-  EXPECT_THROW((void)pool.call([]() -> ::paimon::Status { throw std::bad_alloc(); }), std::bad_alloc);
+  auto result = pool.call([]() -> ::paimon::Result<int> { return ::paimon::Status::Invalid("unsupported predicate"); });
+  EXPECT_TRUE(result.status().IsInvalid());
+  EXPECT_THROW((void)pool.call([]() -> ::paimon::Result<int> { throw std::bad_alloc(); }), std::bad_alloc);
 }
 
 PaimonScanSpec::ReadField* addField(PaimonScanSpec& spec, const std::string& name, const std::string& type) {
@@ -118,6 +116,28 @@ TEST(PaimonReaderTest, partiallyRepresentableConjunctionAndDisjunction) {
   ASSERT_EQ(predicates.size(), 1);
   const auto expected = Builder::Equal(0, "v", ::paimon::FieldType::BIGINT, ::paimon::Literal(int64_t{7}));
   EXPECT_TRUE(*predicates.front() == *expected);
+}
+
+TEST(PaimonReaderTest, isNanDoesNotPruneRowGroups) {
+  PaimonScanSpec spec;
+  addField(spec, "x", "DOUBLE");
+  auto* group = spec.add_predicates();
+  auto* isNan = group->add_children();
+  isNan->set_function("IS_NAN");
+  isNan->set_field_index(0);
+  auto* equal = group->add_children();
+  equal->set_function("EQUAL");
+  equal->set_field_index(0);
+  equal->add_literals()->set_fp64(1.0);
+  common::ScanSpec scan("");
+  group->set_function("OR");
+  EXPECT_TRUE(PaimonScan(spec).predicatesFor(scan).empty());
+  group->set_function("AND");
+  const auto predicates = PaimonScan(spec).predicatesFor(scan);
+  ASSERT_EQ(predicates.size(), 1);
+  EXPECT_TRUE(
+      *predicates[0] ==
+      *::paimon::PredicateBuilder::Equal(0, "x", ::paimon::FieldType::DOUBLE, ::paimon::Literal(1.0)));
 }
 
 TEST(PaimonReaderTest, splitFiltersDoNotLeakOrPruneOnComplexNulls) {

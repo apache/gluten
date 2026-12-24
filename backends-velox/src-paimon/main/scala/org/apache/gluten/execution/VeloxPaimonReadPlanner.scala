@@ -29,7 +29,7 @@ import io.substrait.proto.ReadRel.LocalFiles.PaimonScanSpec.ReadField
 import org.apache.paimon.CoreOptions
 import org.apache.paimon.catalog.Identifier.DEFAULT_MAIN_BRANCH
 import org.apache.paimon.spark.PaimonScan
-import org.apache.paimon.table.FileStoreTable
+import org.apache.paimon.table.{FallbackReadFileStoreTable, FileStoreTable}
 import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.types.{DataType, DecimalType, LocalZonedTimestampType, TimestampType}
 
@@ -52,6 +52,11 @@ final private[gluten] case class VeloxPaimonReadPlanner(enableSdk: Boolean, enab
       rawFormat: ReadFileFormat,
       filters: Seq[Expression]): Either[String, PaimonReadPlan] = {
     val table = scan.table.asInstanceOf[FileStoreTable]
+    // The other branch has its own schema IDs and merge options. SDK 0.4 also
+    // cannot unwrap splits produced by scan.primary-branch.
+    if (table.isInstanceOf[FallbackReadFileStoreTable]) {
+      return Left("Paimon cross-branch scans require the Paimon Java reader.")
+    }
     val options = table.coreOptions()
     val descriptors = options.blobDescriptorField().asScala.toSet
     if (
@@ -84,9 +89,9 @@ final private[gluten] case class VeloxPaimonReadPlanner(enableSdk: Boolean, enab
     PaimonReadPlan.build(splits) {
       split =>
         capabilities.rawReader(split, sdkEnabled) match {
-          case Some(raw) => Right(raw)
-          case None if !sdkEnabled => Left("Paimon split requires the paimon-cpp reader.")
-          case None => capabilities.sdkFallbackReason(split, formats) match {
+          case Right(raw) => Right(raw)
+          case Left(reason) if !sdkEnabled => Left(reason)
+          case Left(_) => capabilities.sdkFallbackReason(split, formats) match {
               case Some(reason) => Left(reason)
               case None => sdk
             }

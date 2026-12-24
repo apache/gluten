@@ -18,12 +18,14 @@
 #pragma once
 
 #include <folly/ScopeGuard.h>
+#include <glog/logging.h>
 #include <exception>
 #include <limits>
 #include <mutex>
 #include <utility>
 
 #include "paimon/memory/memory_pool.h"
+#include "paimon/result.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/common/memory/MemoryPool.h"
 
@@ -40,7 +42,7 @@ class PaimonMemoryPool final : public ::paimon::MemoryPool {
     try {
       auto result = operation();
       if (!result.ok()) {
-        rethrowAllocationError();
+        rethrowAllocationError(&result.status());
       }
       return result;
     } catch (const std::bad_alloc&) {
@@ -76,10 +78,19 @@ class PaimonMemoryPool final : public ::paimon::MemoryPool {
   }
 
  private:
-  void rethrowAllocationError() {
-    std::lock_guard lock(mutex_);
-    if (allocationError_) {
-      std::rethrow_exception(allocationError_);
+  void rethrowAllocationError(const ::paimon::Status* status = nullptr) {
+    std::exception_ptr error;
+    {
+      std::lock_guard lock(mutex_);
+      error = allocationError_;
+    }
+    if (error) {
+      // Prefetch failures may surface later or be recovered by a synchronous
+      // read. Keep the SDK diagnostic in case it describes an independent error.
+      if (status) {
+        LOG(WARNING) << "Paimon read failed after a Velox allocation failure: " << status->ToString();
+      }
+      std::rethrow_exception(error);
     }
   }
 
@@ -93,7 +104,7 @@ class PaimonMemoryPool final : public ::paimon::MemoryPool {
         VELOX_CHECK_LE(size, std::numeric_limits<int64_t>::max());
         pool_->reportExternalAllocation(growth);
       } catch (...) {
-        // Paimon's Arrow adapter only catches bad_alloc on Parquet workers.
+        // Paimon's Arrow adapter catches only bad_alloc, including on Parquet workers.
         std::lock_guard lock(mutex_);
         if (!allocationError_) {
           allocationError_ = std::current_exception();

@@ -65,6 +65,75 @@ class VeloxPaimonSuite extends PaimonSuite {
     assert(plan.collect { case s: PaimonScanTransformer => s }.isEmpty, plan.toString())
   }
 
+  test("cross-branch scans use Java even when schema IDs diverge") {
+    withSQLConf("spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_cross_branch") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("CREATE TABLE paimon_cross_branch (id INT) USING paimon")
+          sql("CALL sys.create_branch('default.paimon_cross_branch', 'test')")
+          sql("ALTER TABLE `paimon_cross_branch$branch_test` SET TBLPROPERTIES ('k1'='v1')")
+          sql("ALTER TABLE `paimon_cross_branch$branch_test` SET TBLPROPERTIES ('k2'='v2')")
+          sql("INSERT INTO `paimon_cross_branch$branch_test` VALUES (1)")
+          sql("ALTER TABLE paimon_cross_branch SET TBLPROPERTIES ('scan.fallback-branch'='test')")
+        }
+        Seq(false, true).foreach {
+          sdk =>
+            withSQLConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> sdk.toString) {
+              val df = runAndCompare("SELECT id FROM paimon_cross_branch")
+              checkAnswer(df, Row(1))
+              assertJavaScan(df)
+            }
+        }
+      }
+    }
+  }
+
+  test("primary-branch merge splits never reach the SDK") {
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_primary_branch") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_primary_branch (id INT, v INT) USING paimon
+                |TBLPROPERTIES ('primary-key'='id', 'bucket'='1', 'write-only'='true',
+                |'file.format'='parquet')""".stripMargin)
+          sql("CALL sys.create_branch('default.paimon_primary_branch', 'test')")
+          sql("ALTER TABLE paimon_primary_branch SET TBLPROPERTIES ('scan.primary-branch'='test')")
+          sql("INSERT INTO paimon_primary_branch VALUES (1, 1)")
+          sql("INSERT INTO paimon_primary_branch VALUES (1, 2)")
+        }
+        val df = runAndCompare("SELECT v FROM paimon_primary_branch")
+        checkAnswer(df, Row(2))
+        assertJavaScan(df)
+      }
+    }
+  }
+
+  test("input file functions stay with the Paimon Java scan before offload") {
+    withSQLConf("spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_input_file") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_input_file (id INT, input_file_name STRING)
+                |USING paimon TBLPROPERTIES ('file.format'='parquet')""".stripMargin)
+          sql("INSERT INTO paimon_input_file VALUES (1, 'data')")
+        }
+        Seq(false, true).foreach {
+          sdk =>
+            withSQLConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> sdk.toString) {
+              val df = runAndCompare(
+                """SELECT input_file_name(), input_file_block_start(), input_file_block_length(), id
+                  |FROM paimon_input_file""".stripMargin)
+              assertJavaScan(df)
+              assertJavaScan(runAndCompare(
+                "SELECT id FROM paimon_input_file WHERE input_file_block_start() >= -1"))
+              val ordinary = runAndCompare("SELECT input_file_name FROM paimon_input_file")
+              assert(files(ordinary).exists(_.hasParquet))
+            }
+        }
+      }
+    }
+  }
+
   test("paimon-cpp enabled preserves a raw append scan") {
     withSQLConf(
       VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
@@ -554,6 +623,33 @@ class VeloxPaimonSuite extends PaimonSuite {
         val absent = runAndCompare("SELECT id FROM paimon_struct_pages WHERE s IS NULL")
         checkAnswer(absent, Row(0L))
         assert(files(absent).exists(_.getPaimon.hasSplitReadSpec))
+      }
+    }
+  }
+
+  test("listagg and keyed nested_update follow the Java reader for the active Paimon version") {
+    assume(PaimonReadJniWrapper.registeredFormats().contains("parquet"), "requires the Parquet SDK")
+    withSQLConf(
+      VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED.key -> "true",
+      "spark.sql.adaptive.enabled" -> "false") {
+      withTable("paimon_merge_limits") {
+        withSQLConf("spark.gluten.enabled" -> "false") {
+          sql("""CREATE TABLE paimon_merge_limits (id INT, v STRING, items ARRAY<STRUCT<k:INT,s:STRING>>)
+                |USING paimon TBLPROPERTIES ('primary-key'='id', 'bucket'='1', 'write-only'='true',
+                |'file.format'='parquet', 'merge-engine'='aggregation',
+                |'fields.v.aggregate-function'='listagg', 'fields.items.aggregate-function'='nested_update',
+                |'fields.items.nested-key'='k', 'fields.items.count-limit'='2')""".stripMargin)
+          sql(
+            """INSERT INTO paimon_merge_limits SELECT 1, 'a',
+              |array(named_struct('k', 1, 's', 'a'), named_struct('k', 2, 's', 'b'))""".stripMargin)
+          sql("""INSERT INTO paimon_merge_limits SELECT 1, ' ',
+                |array(named_struct('k', 1, 's', 'c'))""".stripMargin)
+        }
+        // Paimon 1.4 keeps the blank token and stops at the count limit.
+        // Paimon 2.0 drops the blank and can still update an existing key.
+        assertJavaScan(runAndCompare("SELECT v FROM paimon_merge_limits"))
+        assertJavaScan(runAndCompare("SELECT items FROM paimon_merge_limits"))
+        assert(sdkScans(runAndCompare("SELECT id FROM paimon_merge_limits")).nonEmpty)
       }
     }
   }

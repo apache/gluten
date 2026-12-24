@@ -204,6 +204,7 @@ case class PaimonScanTransformer(
         val partitionColumns = mutable.ListBuffer.empty[JMap[String, String]]
 
         var scanSpec = Option.empty[PaimonScanSpec]
+        var firstSdkPath = Option.empty[String]
         val paimonFiles = mutable.ArrayBuffer.empty[(Int, PaimonReadOptions)]
         def addFile(path: String, start: Long, length: Long, values: JMap[String, String]): Unit = {
           paths += path
@@ -236,6 +237,11 @@ case class PaimonScanTransformer(
                       file => addFile(file.path(), file.offset(), file.length(), values))
                   case sdk: PaimonReadPlan.Sdk =>
                     if (scanSpec.isEmpty) scanSpec = Some(sdk.spec)
+                    // Soft affinity hashes the first file. Keep the table path in the
+                    // serialized split, but schedule by the first physical data file.
+                    if (paths.isEmpty) {
+                      firstSdkPath = Some(PaimonScanTransformer.affinityPath(dataSplit))
+                    }
                     val bytes = new DataOutputSerializer(1024)
                     dataSplit.serialize(bytes)
                     val splitSpec = PaimonSplitReadSpec.newBuilder()
@@ -258,7 +264,9 @@ case class PaimonScanTransformer(
           partitionColumns.asJava,
           rawFormat,
           SoftAffinity
-            .getFilePartitionLocations(paths.toArray, p.preferredLocations())
+            .getFilePartitionLocations(
+              firstSdkPath.orElse(paths.headOption).toArray,
+              p.preferredLocations())
             .toList
             .asJava,
           new JHashMap[String, String]()
@@ -292,6 +300,14 @@ case class PaimonScanTransformer(
 }
 
 object PaimonScanTransformer {
+  private[execution] def affinityPath(split: DataSplit): String = {
+    val bucket = split.bucketPath()
+    split.dataFiles().asScala.headOption match {
+      case Some(file) => file.externalPath().orElseGet(() => s"$bucket/${file.fileName()}")
+      case None => bucket
+    }
+  }
+
   def apply(batchScan: BatchScanExec): PaimonScanTransformer = apply(batchScan, None)
 
   def apply(batchScan: BatchScanExec, planner: Option[PaimonReadPlanner]): PaimonScanTransformer = {

@@ -40,7 +40,7 @@ class VeloxPaimonComponent extends Component {
       c =>
         val conf = new VeloxConfig(c.sqlConf)
         val planner = VeloxPaimonReadPlanner(
-          conf.getConf(VeloxConfig.PAIMON_NATIVE_CPP_SOURCE_ENABLED),
+          conf.paimonNativeCppSourceEnabled,
           conf.veloxOrcScanEnabled)
         val offload = Seq(OffloadPaimonScan(Some(planner)))
         HeuristicTransform.Simple(Validators.newValidator(conf, offload), offload)

@@ -265,12 +265,18 @@ endif()
 
 if(ENABLE_PAIMON_CPP)
   find_package(Paimon 0.4 CONFIG REQUIRED)
-  if(NOT TARGET Paimon::paimon_avro_file_format_shared)
-    message(
-      FATAL_ERROR
-        "Paimon batch reads require the Avro manifest plugin. Build paimon-cpp with PAIMON_ENABLE_AVRO=ON."
-    )
-  endif()
+  set(PAIMON_FILE_FORMATS
+      Paimon::paimon_avro_file_format_shared
+      Paimon::paimon_parquet_file_format_shared
+      Paimon::paimon_orc_file_format_shared)
+  foreach(required_target Paimon::paimon_shared ${PAIMON_FILE_FORMATS})
+    if(NOT TARGET ${required_target})
+      message(
+        FATAL_ERROR
+          "Missing ${required_target}. Build paimon-cpp with PAIMON_BUILD_SHARED=ON, "
+          "PAIMON_ENABLE_ORC=ON and PAIMON_ENABLE_AVRO=ON.")
+    endif()
+  endforeach()
   list(
     APPEND
     VELOX_SRCS
@@ -376,10 +382,6 @@ target_link_libraries(gluten_velox_impl PUBLIC gluten_core_impl)
 if(ENABLE_PAIMON_CPP)
   target_compile_definitions(gluten_velox_impl PUBLIC ENABLE_PAIMON_CPP)
   # Format plugins register with the SDK in their static initializers.
-  set(PAIMON_FILE_FORMATS
-      Paimon::paimon_avro_file_format_shared
-      Paimon::paimon_parquet_file_format_shared
-      Paimon::paimon_orc_file_format_shared)
   foreach(format blob lance mosaic vortex)
     if(TARGET Paimon::paimon_${format}_file_format_shared)
       list(APPEND PAIMON_FILE_FORMATS
