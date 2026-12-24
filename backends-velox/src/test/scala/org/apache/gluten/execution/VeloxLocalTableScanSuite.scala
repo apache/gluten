@@ -17,6 +17,7 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
+import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.extension.RemoveRedundantLocalTableScan
 import org.apache.gluten.sql.shims.SparkShimLoader
 
@@ -30,9 +31,11 @@ import org.apache.spark.sql.execution.{ExplainUtils, LocalTableScanExec, Project
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.functions.{count, sum}
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, ObjectInputStream, ObjectOutputStream}
+import java.math.{BigDecimal => JBigDecimal}
 import java.util.{Arrays => JArrays}
 
 class VeloxLocalTableScanSuite
@@ -298,6 +301,30 @@ class VeloxLocalTableScanSuite
     val df = createDF(rows, schema).coalesce(1)
     checkAnswer(df, rows)
     assertHasVeloxLocalTableScan(df)
+  }
+
+  test("LocalTableScan with coalesce falls back only for negative-scale decimals") {
+    withSQLConf(
+      SQLConf.LEGACY_ALLOW_NEGATIVE_SCALE_OF_DECIMAL_ENABLED.key -> "true",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      GlutenConfig.COLUMNAR_QUERY_FALLBACK_THRESHOLD.key -> "2"
+    ) {
+      for (scale <- Seq(-1, 0)) {
+        val schema = new StructType().add("d", DecimalType(4, scale))
+        val rows = Seq(Row(JBigDecimal.valueOf(120L).setScale(scale)))
+        val df = createDF(rows, schema).coalesce(1)
+        checkAnswer(df, rows)
+
+        val plan = df.queryExecution.executedPlan
+        if (scale < 0) {
+          assert(plan.exists(_.isInstanceOf[LocalTableScanExec]), plan)
+          assert(!plan.exists(_.isInstanceOf[VeloxLocalTableScanTransformer]), plan)
+        } else {
+          assert(plan.exists(_.isInstanceOf[ColumnarCoalesceExec]), plan)
+          assertHasVeloxLocalTableScan(df)
+        }
+      }
+    }
   }
 
   test("LocalTableScan with array type") {
