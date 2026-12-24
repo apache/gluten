@@ -16,6 +16,7 @@
  */
 package org.apache.gluten.memory.arrow.alloc;
 
+import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget;
 import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryException;
 
 import org.apache.arrow.memory.AllocationManager;
@@ -39,7 +40,9 @@ public final class BroadcastAllocationManager extends AllocationManager {
           ArrowBuf globalBuffer = null;
           long address;
           try {
-            globalBuffer = ArrowBufferAllocators.globalInstance().buffer(size);
+            globalBuffer =
+                ThrowOnOomMemoryTarget.withoutGcRetry(
+                    () -> ArrowBufferAllocators.globalInstance().buffer(size));
             address = globalBuffer.memoryAddress();
           } catch (OutOfMemoryException exhausted) {
             LOG.warn(

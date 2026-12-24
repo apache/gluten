@@ -16,27 +16,48 @@
  */
 package org.apache.gluten.memory.memtarget;
 
+import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryException;
+
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class ThrowOnOomMemoryTargetTest {
 
   @Test
   public void testInterruptedBorrowSurfacesInterruptionNotOom() {
+    final AtomicInteger attempts = new AtomicInteger();
     final MemoryTarget neverGrants =
         new NoopMemoryTarget() {
           @Override
           public long borrow(long size) {
+            attempts.incrementAndGet();
             return 0L;
           }
         };
     final ThrowOnOomMemoryTarget target = new ThrowOnOomMemoryTarget(neverGrants);
+    final ThrowOnOomMemoryTarget otherTarget = new ThrowOnOomMemoryTarget(neverGrants);
 
     // A pre-set interrupt flag makes the first Thread.sleep in the retry loop
     // throw InterruptedException immediately - the situation of a task killed
     // while waiting for memory.
     Thread.currentThread().interrupt();
     try {
+      Assert.assertThrows(
+          OutOfMemoryException.class,
+          () ->
+              ThrowOnOomMemoryTarget.withoutGcRetry(
+                  () -> {
+                    Assert.assertThrows(
+                        OutOfMemoryException.class,
+                        () -> ThrowOnOomMemoryTarget.withoutGcRetry(() -> target.borrow(1024L)));
+                    // The outer scope still skips retries on this thread for another target.
+                    return otherTarget.borrow(1024L);
+                  }));
+      Assert.assertEquals(2, attempts.get());
+
+      // Retrying is restored even though the outer scope threw.
       target.borrow(1024L);
       Assert.fail("Expected a RuntimeException carrying the interruption");
     } catch (RuntimeException e) {
