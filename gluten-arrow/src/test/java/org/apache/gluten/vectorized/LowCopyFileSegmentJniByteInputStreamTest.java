@@ -24,7 +24,10 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -67,5 +70,54 @@ public class LowCopyFileSegmentJniByteInputStreamTest {
   @Test
   public void testReadOver2GiBInMultipleChunks() throws Exception {
     checkReadOver2GiB(16);
+  }
+
+  @Test
+  public void testShortReadBeforeEndOfData() throws Exception {
+    byte[] data = new byte[100];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = (byte) i;
+    }
+    File file = tmp.newFile();
+    Files.write(file.toPath(), data);
+    FileInputStream fin = new FileInputStream(file);
+    FileChannel fileChannel = fin.getChannel();
+    // Returns at most 7 bytes per read, like a read that returns early before the data ends.
+    ReadableByteChannel shortReads =
+        new ReadableByteChannel() {
+          @Override
+          public int read(ByteBuffer dst) throws IOException {
+            int limit = dst.limit();
+            dst.limit(Math.min(limit, dst.position() + 7));
+            try {
+              return fileChannel.read(dst);
+            } finally {
+              dst.limit(limit);
+            }
+          }
+
+          @Override
+          public boolean isOpen() {
+            return fileChannel.isOpen();
+          }
+
+          @Override
+          public void close() throws IOException {
+            fileChannel.close();
+          }
+        };
+    LowCopyFileSegmentJniByteInputStream stream =
+        new LowCopyFileSegmentJniByteInputStream(fin, shortReads, data.length, Integer.MAX_VALUE);
+    try {
+      ByteBuffer dest = ByteBuffer.allocateDirect(data.length);
+      long destAddress = PlatformDependent.directBufferAddress(dest);
+      assertEquals(data.length, stream.read(destAddress, data.length));
+      assertEquals(data.length, stream.tell());
+      byte[] actual = new byte[data.length];
+      dest.get(actual);
+      assertArrayEquals(data, actual);
+    } finally {
+      stream.close();
+    }
   }
 }

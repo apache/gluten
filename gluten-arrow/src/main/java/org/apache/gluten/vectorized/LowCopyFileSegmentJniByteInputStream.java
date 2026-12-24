@@ -28,7 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
+import java.nio.channels.ReadableByteChannel;
 
 /**
  * This implementation is targeted to optimize against Spark's {@link
@@ -51,7 +51,7 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
   }
 
   private final InputStream in;
-  private final FileChannel channel;
+  private final ReadableByteChannel channel;
 
   private final int maxChunkSize;
 
@@ -82,6 +82,15 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
     channel = fin.getChannel();
   }
 
+  @VisibleForTesting
+  LowCopyFileSegmentJniByteInputStream(
+      InputStream in, ReadableByteChannel channel, long left, int maxChunkSize) {
+    this.in = in;
+    this.channel = channel;
+    this.left = left;
+    this.maxChunkSize = maxChunkSize;
+  }
+
   public static boolean isSupported(InputStream in) {
     if (!(in instanceof LimitedInputStream)) {
       return false;
@@ -108,14 +117,13 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
       while (totalRead < bytesToRead) {
         int chunk = (int) Math.min(bytesToRead - totalRead, maxChunkSize);
         ByteBuffer direct = PlatformDependent.directBuffer(destAddress + totalRead, chunk);
+        // A read can return fewer bytes than requested before the data ends, e.g. Linux reads at
+        // most 0x7ffff000 bytes at a time, so keep reading until the end of the data.
         int bytes = channel.read(direct);
-        if (bytes == -1) {
+        if (bytes <= 0) {
           break;
         }
         totalRead += bytes;
-        if (bytes < chunk) {
-          break;
-        }
       }
     } catch (IOException e) {
       throw new GlutenException(e);
