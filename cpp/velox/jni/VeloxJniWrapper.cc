@@ -35,7 +35,6 @@
 #include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
 #include "jni/JniHashTable.h"
-#include "jni/VeloxJavaException.h"
 #include "memory/AllocationListener.h"
 #include "memory/VeloxColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
@@ -68,29 +67,6 @@ jclass batchWriteMetricsClass;
 jmethodID batchWriteMetricsConstructor;
 
 jclass outOfMemoryClass;
-
-template <typename F>
-auto buildHashTableWithFallback(JNIEnv* env, F&& build) {
-  try {
-    return build(defaultLeafVeloxMemoryPool());
-  } catch (const std::exception& e) {
-    // Return unused capacity from the failed attempt before starting another build.
-    getDefaultMemoryManager()->shrink(0);
-    const auto java = findJavaExceptionCause(e, unwrapVeloxException);
-    if (!java || !java->exception.isInstanceOf(env, outOfMemoryClass)) {
-      throw;
-    }
-    try {
-      return build(broadcastOverheadLeafPool());
-    } catch (const std::exception& failure) {
-      handleJniException(env, failure);
-      java->exception.addSuppressedToPending(env);
-      // Carry the decorated throwable through unwinding with no pending JNI exception.
-      checkException(env);
-      throw;
-    }
-  }
-}
 
 template <typename PartitionChannels>
 auto makePartitionIdGenerator(
@@ -1098,7 +1074,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_HashJoinBuilder_native
   auto* executor = VeloxBackend::get()->broadcastHashTableBuildExecutor();
   // The build vectors and the table use global pools: the table outlives the
   // runtime when it is cached or serialized and broadcast.
-  auto hashTable = buildHashTableWithFallback(env, [&](const auto& pool) {
+  auto hashTable = buildHashTableWithFallback(env, outOfMemoryClass, [&](const auto& pool) {
     return nativeHashTableBuild(
         hashTableId,
         hashJoinKeys,
@@ -1164,7 +1140,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_HashJoinBuilder_deseri
     jboolean joinHasNullKeys) {
   JNI_METHOD_START
   auto cacheKeyStr = jStringToCString(env, cacheKey);
-  auto hashTable = buildHashTableWithFallback(env, [&](const auto& pool) {
+  auto hashTable = buildHashTableWithFallback(env, outOfMemoryClass, [&](const auto& pool) {
     return gluten::deserializeHashTable(
         reinterpret_cast<const uint8_t*>(address),
         static_cast<size_t>(size),

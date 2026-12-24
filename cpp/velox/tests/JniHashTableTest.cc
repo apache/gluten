@@ -16,10 +16,13 @@
  */
 
 #include "jni/JniHashTable.h"
+#include <folly/ScopeGuard.h>
 #include "compute/VeloxBackend.h"
 #include "config/GlutenConfig.h"
+#include "jni/JavaException.h"
 #include "operators/hashjoin/HashTableTaskBuilder.h"
 #include "tests/utils/TestAllocationListener.h"
+#include "tests/utils/TestJniEnvironment.h"
 #include "velox/exec/HashTableCache.h"
 
 #include <gtest/gtest.h>
@@ -52,15 +55,36 @@ TEST_F(JniHashTableTest, callJavaGetReportsUnreachableCacheWithoutJvm) {
   EXPECT_FALSE(JniHashTableContext::getInstance().callJavaGet("any-id").has_value());
 }
 
+class BroadcastHashTableAllocationListener final : public AllocationListener {
+ public:
+  void allocationChanged(int64_t diff) override {
+    if (diff > 0 && allocationError) {
+      std::rethrow_exception(allocationError);
+    }
+    delegate.allocationChanged(diff);
+  }
+
+  int64_t currentBytes() override {
+    return delegate.currentBytes();
+  }
+
+  TestAllocationListener delegate;
+  std::exception_ptr allocationError;
+};
+
 class BroadcastHashTableStorageTest : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
     VeloxBackend::create(
-        std::make_unique<TestAllocationListener>(), {{kSparkOverheadMemory, std::to_string(16 << 20)}});
+        std::make_unique<BroadcastHashTableAllocationListener>(), {{kSparkOverheadMemory, std::to_string(16 << 20)}});
   }
 
   static void TearDownTestSuite() {
     VeloxBackend::get()->tearDown();
+  }
+
+  static BroadcastHashTableAllocationListener& listener() {
+    return *static_cast<BroadcastHashTableAllocationListener*>(getDefaultMemoryManager()->getListener());
   }
 
   std::shared_ptr<BroadcastHashTable> buildTable(
@@ -81,17 +105,81 @@ class BroadcastHashTableStorageTest : public ::testing::Test {
 };
 
 TEST_F(BroadcastHashTableStorageTest, retryParallelBuildWithSameCacheKey) {
-  auto* listener = static_cast<TestAllocationListener*>(getDefaultMemoryManager()->getListener());
-  listener->updateLimit(0);
-  listener->setThrowIfOOM(true);
+  auto& allocationListener = listener().delegate;
+  allocationListener.updateLimit(0);
+  allocationListener.setThrowIfOOM(true);
   folly::CPUThreadPoolExecutor executor(2);
   const std::string key = "parallel-retry";
   EXPECT_THROW(buildTable(key, defaultLeafVeloxMemoryPool(), &executor), facebook::velox::VeloxException);
   auto retry = buildTable(key, broadcastOverheadLeafPool(), &executor);
   EXPECT_EQ(retry->hashTable()->numDistinct(), 1);
   EXPECT_TRUE(facebook::velox::exec::HashTableCache::instance()->exist(key));
-  EXPECT_EQ(listener->currentBytes(), 0);
-  listener->reset();
+  EXPECT_EQ(allocationListener.currentBytes(), 0);
+  allocationListener.reset();
+}
+
+TEST_F(BroadcastHashTableStorageTest, releasesSparkReservationBeforeOverheadRetry) {
+  TestJniEnvironment jni;
+  _jclass outOfMemoryClass;
+  jni.objectClasses.emplace(&jni.original, &outOfMemoryClass);
+  auto& allocationListener = listener();
+  getDefaultMemoryManager()->shrink(0);
+  const auto baseline = allocationListener.currentBytes();
+  int attempts = 0;
+
+  auto table = buildHashTableWithFallback(
+      jni.env(), &outOfMemoryClass, [&](const auto& pool) -> std::shared_ptr<BroadcastHashTable> {
+        if (++attempts == 1) {
+          EXPECT_EQ(pool, defaultLeafVeloxMemoryPool());
+          constexpr int64_t firstBytes = 64;
+          auto* buffer = pool->allocate(firstBytes);
+          auto releaseBuffer = folly::makeGuard([&] { pool->free(buffer, firstBytes); });
+          EXPECT_GT(allocationListener.currentBytes(), baseline);
+
+          allocationListener.allocationError = std::make_exception_ptr(JavaException(jni.env(), &jni.original));
+          auto clearError = folly::makeGuard([&] { allocationListener.allocationError = nullptr; });
+          // Keep the first allocation live so another allocation of the pool's capacity must grow it.
+          const int64_t nextBytes = pool->root()->capacity();
+          auto* unexpectedBuffer = pool->allocate(nextBytes);
+          pool->free(unexpectedBuffer, nextBytes);
+          ADD_FAILURE() << "Expected the listener to deny the second reservation";
+          return nullptr;
+        }
+
+        EXPECT_EQ(pool, broadcastOverheadLeafPool());
+        EXPECT_EQ(allocationListener.currentBytes(), baseline);
+        return buildTable("overhead-after-partial-reservation", pool);
+      });
+
+  EXPECT_EQ(attempts, 2);
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->hashTable()->numDistinct(), 1);
+}
+
+TEST_F(BroadcastHashTableStorageTest, propagatesNonOomFailureWithoutRetry) {
+  TestJniEnvironment jni;
+  _jclass outOfMemoryClass;
+  _jclass otherExceptionClass;
+  jni.objectClasses.emplace(&jni.original, &otherExceptionClass);
+  int attempts = 0;
+
+  try {
+    buildHashTableWithFallback(
+        jni.env(), &outOfMemoryClass, [&](const auto& pool) -> std::shared_ptr<BroadcastHashTable> {
+          if (++attempts == 1) {
+            EXPECT_EQ(pool, defaultLeafVeloxMemoryPool());
+            throw JavaException(jni.env(), &jni.original);
+          }
+          ADD_FAILURE() << "Unexpected retry after a non-OOM exception";
+          return nullptr;
+        });
+    ADD_FAILURE() << "Expected the original non-OOM exception";
+  } catch (const JavaException& error) {
+    error.throwToJava(jni.env());
+    EXPECT_EQ(jni.pending, &jni.original);
+    jni.env()->ExceptionClear();
+  }
+  EXPECT_EQ(attempts, 1);
 }
 
 TEST_F(BroadcastHashTableStorageTest, restoreSharesSpillCapacity) {
