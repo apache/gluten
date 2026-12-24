@@ -72,7 +72,7 @@ class VeloxUnionSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
-  test("union_all two range repartitions") {
+  test("union_all with range-repartitioned children") {
     // A range shuffle creates fewer partitions than requested when there are fewer distinct keys.
     def rangeRepartition(end: Long): DataFrame =
       spark.range(0, end, 1, 2).toDF().repartitionByRange(50, col("id"))
@@ -87,6 +87,19 @@ class VeloxUnionSuite extends VeloxWholeStageTransformerSuite {
       compareDfResultsAgainstVanillaSpark(
         () =>
           rangeRepartition(6).select(aliases: _*).union(rangeRepartition(7).select(aliases: _*)),
+        compareResult = true,
+        checkGlutenPlan[ColumnarUnionExec]
+      )
+      // Only one child is range partitioned, second or first.
+      compareDfResultsAgainstVanillaSpark(
+        () =>
+          spark.range(0, 100, 1, 2).toDF().repartition(50, col("id")).union(rangeRepartition(6)),
+        compareResult = true,
+        checkGlutenPlan[ColumnarUnionExec]
+      )
+      compareDfResultsAgainstVanillaSpark(
+        () =>
+          rangeRepartition(6).union(spark.range(0, 100, 1, 2).toDF().repartition(50, col("id"))),
         compareResult = true,
         checkGlutenPlan[ColumnarUnionExec]
       )
