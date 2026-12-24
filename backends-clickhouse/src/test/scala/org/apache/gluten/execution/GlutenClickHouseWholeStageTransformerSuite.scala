@@ -151,8 +151,7 @@ class GlutenClickHouseWholeStageTransformerSuite
   protected val hiveMetaStoreDB: String =
     s"$metaStorePathAbsolute/${getClass.getSimpleName}/metastore_db"
 
-  final override protected val resourcePath: String = "" // ch not need this
-  override protected val fileFormat: String = "parquet"
+  protected val fileFormat: String = "parquet"
 
   /**
    * These cases only ever passed on Spark 3.3, which is no longer supported. They are registered as

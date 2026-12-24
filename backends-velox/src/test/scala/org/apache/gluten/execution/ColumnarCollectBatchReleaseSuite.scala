@@ -59,9 +59,6 @@ object ColumnarCollectBatchReleaseSuite {
 }
 
 class ColumnarCollectBatchReleaseSuite extends WholeStageTransformerSuite {
-  override protected val resourcePath: String = "N/A"
-  override protected val fileFormat: String = "N/A"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

@@ -47,9 +47,6 @@ import scala.collection.mutable.ArrayBuffer
 
 /** Native Lance writes, and the writes that fall back to lance-spark's writer. */
 class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

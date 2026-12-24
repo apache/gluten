@@ -30,10 +30,7 @@ import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.functions.broadcast
 import org.apache.spark.sql.types.IntegerType
 
-class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
   import testImplicits._
 
   override def beforeAll(): Unit = {

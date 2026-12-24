@@ -33,9 +33,6 @@ import org.apache.spark.sql.functions.col
  * Validates: V3 format write, per-column lazy read, correct results, and V2/V3 read compatibility.
  */
 class ColumnarCachedBatchLazySerdeTest extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   private val N = 500L
   private val P = 4
 

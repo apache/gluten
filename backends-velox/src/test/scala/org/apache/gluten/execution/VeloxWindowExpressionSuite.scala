@@ -23,11 +23,9 @@ import org.apache.spark.sql.Row
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.types._
 
-class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
+class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
   import testImplicits._
 
   override def beforeAll(): Unit = {

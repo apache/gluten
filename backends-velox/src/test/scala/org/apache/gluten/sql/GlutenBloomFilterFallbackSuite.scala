@@ -49,9 +49,6 @@ import org.apache.spark.sql.internal.SQLConf
  *     it via `CallerInfo.isBloomFilterStatFunction`).
  */
 class GlutenBloomFilterFallbackSuite extends WholeStageTransformerSuite {
-  protected val resourcePath: String = null
-  protected val fileFormat: String = null
-
   import testImplicits._
 
   private val funcIdBloomFilterAgg = FunctionIdentifier("bloom_filter_agg")

@@ -26,9 +26,6 @@ import java.nio.file.Files
 import java.util.zip.{ZipEntry, ZipOutputStream}
 
 class VeloxArchiveScanSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   // Number of vanilla and native file scans in the plan.
   private def scans(df: DataFrame): (Int, Int) = {
     val plans = getExecutedPlan(df)

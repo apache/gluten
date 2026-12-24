@@ -37,8 +37,8 @@ case class MyStructWithNullValue(a: Option[Long], b: Array[Long])
 
 class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   disableFallbackCheck
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
+  private val resourcePath: String = "/tpch-data-parquet"
+  private val fileFormat: String = "parquet"
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf
