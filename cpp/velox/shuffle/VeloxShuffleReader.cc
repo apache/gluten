@@ -1030,7 +1030,7 @@ std::shared_ptr<ColumnarBatch> VeloxRssSortShuffleReaderDeserializer::next() {
       }
       rowVector->append(nextPage.get());
       if (enforceBytes) {
-        currentBytes = rowVector->estimateFlatSize();
+        currentBytes += nextBytes;
       }
     }
   }
