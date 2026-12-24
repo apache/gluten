@@ -21,13 +21,16 @@ import org.apache.gluten.execution.VeloxWholeStageTransformerSuite
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.util.Utils
+import org.apache.spark.sql.types.{StructField, StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.util.{SparkVersionUtil, Utils}
 
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.{ColumnChunkMetaData, CompressionCodecName}
 import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.schema.LogicalTypeAnnotation.{TimestampLogicalTypeAnnotation, TimeUnit}
 import org.apache.parquet.schema.PrimitiveType
 
 import java.io.File
@@ -134,6 +137,109 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
             }
           }
       }
+  }
+
+  private def firstParquetColumn(dir: File): PrimitiveType = {
+    val parquetFiles = dir.list((_, name) => name.endsWith(".parquet"))
+    assert(parquetFiles.nonEmpty)
+    val in = HadoopInputFile.fromPath(
+      new Path(dir.getCanonicalPath, parquetFiles.head),
+      spark.sessionState.newHadoopConf())
+    Utils.tryWithResource(ParquetFileReader.open(in)) {
+      reader => reader.getFooter.getFileMetaData.getSchema.getFields.get(0).asPrimitiveType
+    }
+  }
+
+  private def timestampUnit(column: PrimitiveType): Option[TimeUnit] =
+    Option(column.getLogicalTypeAnnotation).collect {
+      case t: TimestampLogicalTypeAnnotation => t.getUnit
+    }
+
+  // Writes the timestamps with the native and the vanilla writer, checks that both use the
+  // same Parquet type and read back the same values, and returns the native file's column.
+  private def checkTimestampWrite(options: String): PrimitiveType = {
+    val query =
+      "SELECT * FROM VALUES (TIMESTAMP'2024-01-02 03:04:05.123456'), " +
+        "(TIMESTAMP'1969-12-31 23:59:59.999999'), (CAST(NULL AS TIMESTAMP)) AS t(ts)"
+    var nativeColumn: PrimitiveType = null
+    withTempPath {
+      dir =>
+        val nativeDir = new File(dir, "native")
+        val vanillaDir = new File(dir, "vanilla")
+        checkNativeWrite(
+          s"INSERT OVERWRITE DIRECTORY '${nativeDir.getCanonicalPath}' USING PARQUET " +
+            s"$options $query")
+        withSQLConf(GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false") {
+          spark.sql(
+            s"INSERT OVERWRITE DIRECTORY '${vanillaDir.getCanonicalPath}' USING PARQUET " +
+              s"$options $query")
+        }
+        nativeColumn = firstParquetColumn(nativeDir)
+        assert(nativeColumn == firstParquetColumn(vanillaDir))
+        checkAnswer(
+          spark.read.parquet(nativeDir.getCanonicalPath),
+          spark.read.parquet(vanillaDir.getCanonicalPath).collect().toSeq)
+    }
+    nativeColumn
+  }
+
+  test("test write parquet timestamp with outputTimestampType") {
+    Seq(
+      ("INT96", PrimitiveType.PrimitiveTypeName.INT96, None),
+      ("TIMESTAMP_MICROS", PrimitiveType.PrimitiveTypeName.INT64, Some(TimeUnit.MICROS)),
+      ("TIMESTAMP_MILLIS", PrimitiveType.PrimitiveTypeName.INT64, Some(TimeUnit.MILLIS))
+    ).foreach {
+      case (outputTimestampType, expectedType, expectedUnit) =>
+        withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> outputTimestampType) {
+          val column = checkTimestampWrite("")
+          assert(column.getPrimitiveTypeName == expectedType)
+          assert(timestampUnit(column) == expectedUnit)
+        }
+    }
+  }
+
+  test("test write parquet with outputTimestampType write option") {
+    // Since Spark 4.2, the write option takes precedence over the session config; before, the
+    // write option is ignored.
+    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
+      val options = s"OPTIONS ('${SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key}' 'TIMESTAMP_MILLIS')"
+      val expectedUnit = if (SparkVersionUtil.gteSpark42) TimeUnit.MILLIS else TimeUnit.MICROS
+      assert(timestampUnit(checkTimestampWrite(options)).contains(expectedUnit))
+    }
+  }
+
+  test("withNativeOutputTimestampType throws for timestamp encodings Velox cannot write") {
+    val key = SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key
+    val ntz = StructField("ntz", TimestampNTZType)
+    val both = StructType(Seq(StructField("ts", TimestampType), ntz))
+    val e = intercept[IllegalStateException] {
+      VeloxParquetWriterInjects.withNativeOutputTimestampType(
+        new java.util.HashMap(),
+        "INT96",
+        both)
+    }
+    assert(e.getMessage.contains("should have fallen back"))
+    val ntzOnly = VeloxParquetWriterInjects
+      .withNativeOutputTimestampType(new java.util.HashMap(), "INT96", StructType(Seq(ntz)))
+    assert(ntzOnly.get(key) == "TIMESTAMP_MICROS")
+  }
+
+  test("test write parquet decimal with writeLegacyFormat write option") {
+    // Since Spark 4.2, the write option takes precedence over the session config; before, the
+    // write option is ignored.
+    withSQLConf(SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key -> "false") {
+      withTempPath {
+        f =>
+          checkNativeWrite(
+            s"INSERT OVERWRITE DIRECTORY '${f.getCanonicalPath}' USING PARQUET " +
+              s"OPTIONS ('${SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key}' 'true') " +
+              "SELECT CAST(123.456 AS DECIMAL(8, 3)) AS value")
+          val expectedType =
+            if (SparkVersionUtil.gteSpark42) PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY
+            else PrimitiveType.PrimitiveTypeName.INT32
+          assert(firstParquetColumn(f).getPrimitiveTypeName == expectedType)
+      }
+    }
   }
 
   test("test write parquet with compression codec") {

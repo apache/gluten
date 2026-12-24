@@ -19,6 +19,9 @@ package org.apache.spark.sql.execution.datasources.velox
 import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.internal.SQLConf.ParquetOutputTimestampType
+import org.apache.spark.sql.types.{StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.util.SparkVersionUtil
 
 import scala.collection.JavaConverters.mapAsJavaMapConverter
 import scala.collection.mutable
@@ -33,7 +36,14 @@ class VeloxParquetWriterInjects extends VeloxFormatWriterInjects {
     sparkOptions.put(SQLConf.PARQUET_COMPRESSION.key, compressionCodec)
     sparkOptions.put(
       SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key,
-      SQLConf.get.writeLegacyParquetFormat.toString)
+      VeloxParquetWriterInjects.writeConf(
+        options.get,
+        SQLConf.PARQUET_WRITE_LEGACY_FORMAT.key,
+        SQLConf.get.writeLegacyParquetFormat.toString)
+    )
+    sparkOptions.put(
+      SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
+      VeloxParquetWriterInjects.outputTimestampType(options.get))
     val blockSize = options.getOrElse(
       GlutenConfig.PARQUET_BLOCK_SIZE,
       GlutenConfig.get.columnarParquetWriteBlockSize.toString)
@@ -62,4 +72,69 @@ class VeloxParquetWriterInjects extends VeloxFormatWriterInjects {
   }
 
   override val formatName: String = "parquet"
+}
+
+object VeloxParquetWriterInjects {
+  private val timestampMicros = ParquetOutputTimestampType.TIMESTAMP_MICROS.toString
+
+  /** Hive SerDe writes ignore spark.sql.parquet.outputTimestampType and write INT96. */
+  val hiveSerDeOutputTimestampType: String = ParquetOutputTimestampType.INT96.toString
+
+  /**
+   * As in Spark's ParquetUtils.prepareWrite: since Spark 4.2 (SPARK-56414), a value in the write's
+   * options or Hadoop configuration takes precedence over the session config; before, the session
+   * config always wins.
+   */
+  def writeConf(lookup: String => Option[String], key: String, sessionValue: String): String =
+    if (SparkVersionUtil.gteSpark42) lookup(key).getOrElse(sessionValue) else sessionValue
+
+  /** The spark.sql.parquet.outputTimestampType of a Parquet data source write. */
+  def outputTimestampType(lookup: String => Option[String]): String =
+    writeConf(
+      lookup,
+      SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
+      SQLConf.get.parquetOutputTimestampType.toString)
+
+  /**
+   * The encoding the Velox writer uses for the timestamps of `dataSchema`, or why it cannot write
+   * them as Spark does. Spark writes TIMESTAMP columns as `outputTimestampType` and TIMESTAMP_NTZ
+   * columns always as INT64 microseconds. The Velox writer uses one encoding for all timestamp
+   * columns of a file, so it writes microseconds when there is no TIMESTAMP column, and cannot
+   * write both column types unless `outputTimestampType` is TIMESTAMP_MICROS.
+   */
+  def nativeOutputTimestampType(
+      outputTimestampType: String,
+      dataSchema: StructType): Either[String, String] = {
+    if (!dataSchema.existsRecursively(_ == TimestampType)) {
+      Right(timestampMicros)
+    } else if (
+      !outputTimestampType.equalsIgnoreCase(timestampMicros) &&
+      dataSchema.existsRecursively(_ == TimestampNTZType)
+    ) {
+      Left(
+        "The Velox Parquet writer writes TIMESTAMP and TIMESTAMP_NTZ columns with one encoding, " +
+          s"but Spark writes TIMESTAMP as $outputTimestampType and TIMESTAMP_NTZ as " +
+          timestampMicros)
+    } else {
+      Right(outputTimestampType)
+    }
+  }
+
+  /**
+   * Sets the timestamp encoding in the `nativeConf` of a write of `dataSchema`. Throws if the Velox
+   * writer cannot write the timestamps as Spark does; such writes must fall back before this.
+   */
+  def withNativeOutputTimestampType(
+      nativeConf: java.util.Map[String, String],
+      outputTimestampType: String,
+      dataSchema: StructType): java.util.Map[String, String] = {
+    val conf = new java.util.HashMap[String, String](nativeConf)
+    conf.put(
+      SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
+      nativeOutputTimestampType(outputTimestampType, dataSchema).fold(
+        reason => throw new IllegalStateException(s"$reason; the write should have fallen back"),
+        identity)
+    )
+    conf
+  }
 }
