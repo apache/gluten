@@ -196,13 +196,6 @@ still exclude partition columns, and readers continue to obtain partition values
 metadata. Enabling the feature does not rewrite older files. Column mapping and Iceberg compatibility
 still fall back as described above.
 
-Materialization does not bypass constraint checks, and rejected writes commit nothing.
-Java exceptions from native input iterators retain their original throwable across JNI.
-Errors originating in native code have separate translation requirements (see
-[Error types](#error-types)).
-On Spark 4.x, unsupported filesystems and connectors unavailable in the native build fall back to
-Delta's writer, including materialized writes and OPTIMIZE.
-
 ### Checking the plan
 
 A command that Gluten wraps for native write shows a `GlutenDelta` node, for example `Execute GlutenDelta UpdateCommand` or `GlutenDelta AtomicCreateTableAsSelect`. Without the prefix, Delta's writer wrote the files.
@@ -482,7 +475,7 @@ These need native write on, unless a row says otherwise. On Spark 4.x, many of t
 | Problem | Status | Versions | Issue |
 |---|---|---|---|
 | A write partitioned by a FLOAT or DOUBLE column fails with `Unsupported partition type`. | Exception | 3.5, from code. Spark 4.x falls back (from code). | [#13138](https://github.com/apache/gluten/issues/13138) |
-| A write to a path scheme the native library cannot write fails at task time. This covers custom Hadoop file systems, and S3, GCS, HDFS or ABFS in a build without that connector. | Exception | 3.5, from code. Spark 4.x falls back: seen on 4.1 for custom file systems, from code for a missing connector | [#4963](https://github.com/apache/gluten/issues/4963) |
+| A write to a path scheme the native library cannot write fails at task time. This covers custom Hadoop file systems, and S3, GCS, HDFS or ABFS in a build without that connector. | Exception | 3.5, from code. Spark 4.x falls back: seen on 4.1 for custom file systems, including materialized writes and `OPTIMIZE`; from code for a missing connector | [#4963](https://github.com/apache/gluten/issues/4963) |
 | Spark's reader fails on id-mode files written natively on Spark 3.5 before [#13383](https://github.com/apache/gluten/pull/13383), which have no Parquet field IDs, with `Spark read schema expects field Ids, but Parquet file schema doesn't contain any field Ids`. Id-mode scans now always fall back, so this error occurs with Gluten enabled too, including for files previously read natively by physical name. New writes fall back to Delta's writer, which does not repair these files. With `spark.sql.parquet.fieldId.read.ignoreMissing=true`, Spark skips this check and returns NULL for the data columns of these files (from code, not tested with these files). It does not restore the stored values and is not a correctness-preserving workaround. | Exception | Files written natively on Spark 3.5 before #13383, from code | [#13383](https://github.com/apache/gluten/pull/13383) |
 | Some writes of a TIMESTAMP_NTZ data column fail with `The file schema type should be equal with the input rowvector type`. Delta Lake's type widening tests fail this way when they write `CAST(value AS TIMESTAMP_NTZ)`. Delta Lake's data skipping tests also write that cast and pass. | Exception | Seen on 4.1, from code on 3.5. Spark 4.x now falls back | |
 | A partitioned write fails in Velox's `PartitionIdGenerator` when a TIMESTAMP or TIMESTAMP_NTZ partition value has sub-millisecond digits. | Exception | 3.5, from code. Spark 4.x falls back for both types of partition column. | |

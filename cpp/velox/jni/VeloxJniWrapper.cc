@@ -698,7 +698,8 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
     }
   }
   if (reservePartitionColumns) {
-    // Delta's file schema places partition columns after the data columns.
+    // Match GlutenDeltaFileFormatWriter's dataColumns ++ partitionColumns. Its statsColumnIndices
+    // refer to this order, not the input batch order.
     outputColIndicesVec.insert(outputColIndicesVec.end(), partitionColIndicesVec.begin(), partitionColIndicesVec.end());
   }
 
