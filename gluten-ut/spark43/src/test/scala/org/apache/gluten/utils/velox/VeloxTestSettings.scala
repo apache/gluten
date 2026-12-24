@@ -145,9 +145,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (-p.b)")
     .exclude(
-      "SPARK-55848: Window dedup after SPJ with partial clustering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-59899: a scan's reported ordering keeps only partition key sort orders past a pruned column"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -175,9 +172,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // SortMergeJoinExec.
     .exclude("SPARK-59279: a planned k-way merge survives a later config change")
     .exclude(
-      "SPARK-58968: no GroupPartitionsExec when a join collection member needs none"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-58974: the collapse skew guard applies regardless of requireAllClusterKeys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -185,15 +179,6 @@ class VeloxTestSettings extends BackendTestSettings {
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-59057: a shuffle built from a template that collapsed nothing needs no opt-in"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: inner join drops out-of-set rows before the cleared marker is trusted"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: regrouping a marked layout must not keep the unknown-keyed claim"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "Gluten - SPARK-55848: checkpointed partially-clustered join with dedup"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenLocalScanSuite]
   enableSuite[GlutenMetadataColumnSuite]
