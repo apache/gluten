@@ -39,6 +39,7 @@
 
 #include "VeloxShuffleWriter.h"
 #include "memory/VeloxMemoryManager.h"
+#include "shuffle/ColumnarRowHasher.h"
 #include "shuffle/PartitionWriter.h"
 #include "shuffle/Partitioner.h"
 #include "shuffle/Utils.h"
@@ -286,8 +287,7 @@ class VeloxHashShuffleWriter : public VeloxShuffleWriter {
       : VeloxShuffleWriter(numPartitions, partitionWriter, options, memoryManager),
         splitBufferSize_(options->splitBufferSize),
         splitBufferReallocThreshold_(options->splitBufferReallocThreshold),
-        partitionBufferEvictThreshold_(options->partitionBufferEvictThreshold),
-        rowBasedChecksumEnabled_(options->rowBasedChecksumEnabled) {
+        partitionBufferEvictThreshold_(options->partitionBufferEvictThreshold) {
     arenas_.resize(numPartitions);
   }
 
@@ -524,11 +524,8 @@ class VeloxHashShuffleWriter : public VeloxShuffleWriter {
   // See inputEncodingSkippedBatches() above.
   int64_t inputEncodingSkippedBatches_{0};
 
-  // Row-based checksum state (per-partition XOR + SUM aggregation).
-  bool rowBasedChecksumEnabled_{false};
-  std::vector<int64_t> checksumXor_;
-  std::vector<int64_t> checksumSum_;
-  std::vector<char> checksumBuffer_;
+  ColumnarRowHasher rowHasher_;
+  std::vector<uint64_t> rowHashes_;
 
   void computeRowBasedChecksums(const facebook::velox::RowVector& rv);
 }; // class VeloxHashBasedShuffleWriter

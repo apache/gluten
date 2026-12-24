@@ -30,6 +30,14 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import scala.collection.mutable
 
+/**
+ * Builds the OR of many filters as a balanced tree, so the depth the OR adds grows logarithmically
+ * with the number of filters.
+ */
+private object BalancedPredicate extends PredicateHelper {
+  def or(predicates: Seq[Expression]): Expression = buildBalancedPredicate(predicates, Or)
+}
+
 trait PullOutProjectHelper {
 
   private val generatedNameIndex = new AtomicInteger(0)
@@ -140,14 +148,64 @@ trait PullOutProjectHelper {
       throw new GlutenNotSupportException(s"Unsupported agg $agg")
   }
 
+  /**
+   * Spark evaluates the inputs of an aggregate with a FILTER clause only on the rows the filter
+   * keeps, but the pre-project evaluates them on every row. An input that fails on a row the filter
+   * drops (e.g. `1 / x` with x = 0 in ANSI mode) would fail the query.
+   *
+   * For every input that has to be pulled out, this returns the rows it is needed on:
+   *   - `None` when an aggregate without a FILTER reads it, so it is needed on every row.
+   *   - `Some(f1 OR f2 ...)` when only aggregates with a FILTER read it. The input is computed once
+   *     on the rows at least one of them keeps, and each aggregate still reads it through its own
+   *     filter mask, so the shared column is never read on a row where it was not computed.
+   *
+   * Keys are canonicalized inputs. Sharing an input is safe because Spark's analyzer rejects
+   * non-deterministic aggregate function arguments
+   * (AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION).
+   */
+  protected def collectAggregateInputGuards(
+      aggregateExpressions: Seq[AggregateExpression]): Map[Expression, Option[Expression]] = {
+    val filtersByInput =
+      mutable.LinkedHashMap[Expression, mutable.LinkedHashMap[Expression, Expression]]()
+    val neededOnAllRows = mutable.HashSet[Expression]()
+    for {
+      ae <- aggregateExpressions
+      if ae.mode == Partial || ae.mode == Complete
+      input <- ae.aggregateFunction.children
+      if isNotAttributeAndLiteral(input)
+    } {
+      val key = input.canonicalized
+      val filters = filtersByInput.getOrElseUpdate(
+        key,
+        mutable.LinkedHashMap.empty[Expression, Expression])
+      ae.filter match {
+        case Some(filter) => filters.put(filter.canonicalized, filter)
+        case None => neededOnAllRows.add(key)
+      }
+    }
+    filtersByInput.map {
+      case (key, filters) =>
+        val guard: Option[Expression] =
+          if (neededOnAllRows.contains(key)) {
+            None
+          } else {
+            Some(BalancedPredicate.or(filters.values.toSeq))
+          }
+        key -> guard
+    }.toMap
+  }
+
   protected def rewriteAggregateExpression(
       ae: AggregateExpression,
-      expressionMap: mutable.HashMap[Expression, NamedExpression]): AggregateExpression = {
+      expressionMap: mutable.HashMap[Expression, NamedExpression],
+      inputGuards: Option[Map[Expression, Option[Expression]]] = None): AggregateExpression = {
     ae.mode match {
       case Partial | Complete =>
         val newAggFuncChildren = ae.aggregateFunction.children.map {
           case literal: Literal => literal
-          case other => replaceExpressionWithAttribute(other, expressionMap)
+          case other =>
+            val input = inputGuards.map(guardInput(other, _)).getOrElse(other)
+            replaceExpressionWithAttribute(input, expressionMap)
         }
         val newAggFunc = ae.aggregateFunction
           .withNewChildren(newAggFuncChildren)
@@ -158,6 +216,34 @@ trait PullOutProjectHelper {
         newAe.copyTagsFrom(ae)
         newAe
       case _ => ae
+    }
+  }
+
+  /**
+   * Evaluate a pulled-out aggregate input only on the rows it is needed on (see
+   * [[collectAggregateInputGuards]]); the aggregate never reads the NULL of the other rows.
+   * Backends that do not opt in through `BackendSettingsApi.guardFilteredAggregateInputs` keep the
+   * input unguarded.
+   *
+   * `inputGuards` is collected from the same aggregate expressions, so it has an entry for every
+   * input that reaches the guard.
+   *
+   * Only the Aggregate path guards inputs. Spark already computes window-aggregate inputs on every
+   * row below the Window, so the window path passes no guards.
+   */
+  private def guardInput(
+      input: Expression,
+      inputGuards: Map[Expression, Option[Expression]]): Expression = {
+    if (!BackendsApiManager.getSettings.guardFilteredAggregateInputs() || !isNotAttribute(input)) {
+      input
+    } else {
+      val guard = inputGuards.getOrElse(
+        input.canonicalized,
+        throw new IllegalStateException(
+          s"No FILTER guard was collected for aggregate input $input"))
+      guard
+        .map(If(_, input, Literal.create(null, input.dataType)))
+        .getOrElse(input)
     }
   }
 

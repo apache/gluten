@@ -27,6 +27,10 @@
 #include "operators/plannodes/RowVectorStream.h"
 #include "utils/ConfigExtractor.h"
 
+#ifdef ENABLE_GLUTEN_VCPKG
+#include "utils/TlsTrustStore.h"
+#endif
+
 #ifdef ENABLE_KAFKA
 #include "operators/reader/KafkaConnector.h"
 #endif
@@ -50,7 +54,12 @@
 #ifdef ENABLE_S3
 #include "filesystem/GlutenS3FileSystem.h"
 #endif
+#include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
+#include "jni/VeloxAllocationListener.h"
+#include "jni/VeloxErrorMetadata.h"
+#include "jni/VeloxInputIterator.h"
+#include "jni/VeloxJavaException.h"
 #include "memory/GlutenBufferedInputBuilder.h"
 #include "operators/functions/SparkExprToSubfieldFilterParser.h"
 #include "operators/plannodes/RowVectorStream.h"
@@ -127,6 +136,11 @@ void veloxThreadManagerReleaser(ThreadManager* threadManager) {
   delete threadManager;
 }
 
+void registerVeloxExceptionUnwrapper() {
+  static const JniExceptionUnwrapperRegistration registration(unwrapVeloxException);
+  static const JniExceptionMetadataRegistration metadataRegistration(describeVeloxError);
+}
+
 bool hasCudaDevice() {
 #ifdef GLUTEN_ENABLE_GPU
   int count = 0;
@@ -158,12 +172,22 @@ void VeloxBackend::init(
   FLAGS_logtostderr = true;
   google::InitGoogleLogging("gluten");
 
+#ifdef ENABLE_GLUTEN_VCPKG
+  // Make sure the statically linked OpenSSL can find trusted certificates before any filesystem creates an HTTP client.
+  // This may call setenv(), which is not safe against concurrent getenv()/setenv() calls from other threads, so it is
+  // done here, once per process, before the memory manager, the filesystems and the other components are set up.
+  ensureTlsTrustStore();
+#endif
+
   globalMemoryManager_ = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, std::move(listener), *backendConf_);
 
-  // Register factories.
+  // Register backend factories and JNI hooks.
   MemoryManager::registerFactory(kVeloxBackendKind, veloxMemoryManagerFactory, veloxMemoryManagerReleaser);
   ThreadManager::registerFactory(kVeloxBackendKind, veloxThreadManagerFactory, veloxThreadManagerReleaser);
   Runtime::registerFactory(kVeloxBackendKind, veloxRuntimeFactory, veloxRuntimeReleaser);
+  registerJniInputIteratorFactory(kVeloxBackendKind, createVeloxJniInputIterator);
+  registerJniAllocationListenerFactory(kVeloxBackendKind, createVeloxJniAllocationListener);
+  registerVeloxExceptionUnwrapper();
 
   if (backendConf_->get<bool>(kDebugModeEnabled, false)) {
     LOG(INFO) << "VeloxBackend config:" << printConfig(backendConf_->rawConfigs());
@@ -279,12 +303,14 @@ void VeloxBackend::init(
   velox::parquet::registerParquetReaderFactory();
   velox::dwio::common::registerWriterFactory(std::make_shared<GlutenParquetWriterFactory>());
   velox::orc::registerOrcReaderFactory();
-  velox::exec::ExprToSubfieldFilterParser::registerParser(std::make_unique<SparkExprToSubfieldFilterParser>(
-      backendConf_->get<bool>(kScanBloomFilterPushdownEnabled, kScanBloomFilterPushdownEnabledDefault)));
   velox::connector::BufferedInputBuilder::registerBuilder(std::make_shared<GlutenBufferedInputBuilder>());
 
   // Register Velox functions
   registerAllFunctions();
+  // Must follow registerAllFunctions(): velox::functions::sparksql::registerFunctions() registers Velox's
+  // Spark parser, which would otherwise replace Gluten's.
+  velox::exec::ExprToSubfieldFilterParser::registerParser(std::make_unique<SparkExprToSubfieldFilterParser>(
+      backendConf_->get<bool>(kScanBloomFilterPushdownEnabled, kScanBloomFilterPushdownEnabledDefault)));
   if (!facebook::velox::isRegisteredVectorSerde()) {
     // serde, for spill
     facebook::velox::serializer::presto::PrestoVectorSerde::registerVectorSerde();
@@ -322,6 +348,7 @@ void VeloxBackend::init(
   LOG(INFO) << "Setting global Velox memory manager with capacity: " << memoryManagerCapacity;
   facebook::velox::memory::MemoryManager::Options options;
   options.allocatorCapacity = memoryManagerCapacity;
+  options.mallocContiguousEnabled = backendConf_->get<bool>(kMallocContiguousEnabled, kMallocContiguousEnabledDefault);
   facebook::velox::memory::initializeMemoryManager(options);
 
   // local cache persistent relies on the cache pool from root memory pool so we need to init this
@@ -512,10 +539,13 @@ void VeloxBackend::tearDown() {
   // dump cache stats on exit if enabled
   if (dynamic_cast<facebook::velox::cache::AsyncDataCache*>(asyncDataCache_.get())) {
     LOG(INFO) << asyncDataCache_->toString();
-    for (const auto& entry : std::filesystem::directory_iterator(cachePathPrefix_)) {
-      if (entry.path().filename().string().find(cacheFilePrefix_) != std::string::npos) {
-        LOG(INFO) << "Removing cache file " << entry.path().filename().string();
-        std::filesystem::remove(cachePathPrefix_ + "/" + entry.path().filename().string());
+    // cachePathPrefix_ is only set when the SSD cache is enabled.
+    if (!cachePathPrefix_.empty()) {
+      for (const auto& entry : std::filesystem::directory_iterator(cachePathPrefix_)) {
+        if (entry.path().filename().string().find(cacheFilePrefix_) != std::string::npos) {
+          LOG(INFO) << "Removing cache file " << entry.path().filename().string();
+          std::filesystem::remove(cachePathPrefix_ + "/" + entry.path().filename().string());
+        }
       }
     }
     asyncDataCache_->shutdown();

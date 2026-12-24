@@ -23,7 +23,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.utils.FileIndexUtil
 
 import org.apache.spark.Partition
-import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.catalyst.{FileSourceOptions, TableIdentifier}
 import org.apache.spark.sql.catalyst.csv.CSVExprUtils
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Expression, PlanExpression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
@@ -31,9 +31,9 @@ import org.apache.spark.sql.catalyst.util.truncatedString
 import org.apache.spark.sql.connector.read.streaming.SparkDataStream
 import org.apache.spark.sql.execution.FileSourceScanExecShim
 import org.apache.spark.sql.execution.adaptive.InputStats
-import org.apache.spark.sql.execution.datasources.HadoopFsRelation
+import org.apache.spark.sql.execution.datasources.{FileFormat, HadoopFsRelation}
 import org.apache.spark.sql.execution.metric.SQLMetric
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{IntegerType, LongType, StringType, StructType}
 import org.apache.spark.util.SparkVersionUtil
 import org.apache.spark.util.collection.BitSet
 
@@ -141,7 +141,33 @@ abstract class FileSourceScanExecTransformerBase(
   @transient override lazy val metrics: Map[String, SQLMetric] =
     nativeScanMetrics ++ driverMetricsAlias
 
-  override def scanFilters: Seq[Expression] = dataFilters
+  override def scanFilters: Seq[Expression] = dataFilters.filterNot(hasUnsupportedMetadataFilter)
+
+  // The Velox scan checks a filter on a metadata column against each split's value and fails if
+  // a split does not match, as Spark is expected to have skipped such files already. It only
+  // handles INTEGER, BIGINT and VARCHAR metadata columns, and Spark never skips files by
+  // file_block_start or file_block_length, which are only known after the files are split. So a
+  // filter on e.g. `_metadata.file_modification_time` or `_metadata.file_block_start` is left to
+  // the Filter above the scan. scanFilters drops such filters from the scan's data filters, and
+  // isSupportedScanFilter from the filters pushed down to any file scan. This is done for every
+  // backend, as the Filter above the scan evaluates these filters in any case.
+  private def hasUnsupportedMetadataFilter(filter: Expression): Boolean = {
+    val metadataExprIds = metadataColumns.map(_.exprId).toSet
+    filter.references.exists {
+      attr =>
+        metadataExprIds.contains(attr.exprId) && (attr.name match {
+          case FileFormat.FILE_BLOCK_START | FileFormat.FILE_BLOCK_LENGTH => true
+          case _ =>
+            attr.dataType match {
+              case IntegerType | LongType | _: StringType => false
+              case _ => true
+            }
+        })
+    }
+  }
+
+  override protected def isSupportedScanFilter(filter: Expression): Boolean =
+    !hasUnsupportedMetadataFilter(filter) && super.isSupportedScanFilter(filter)
 
   override def getMetadataColumns(): Seq[AttributeReference] = metadataColumns
 
@@ -183,6 +209,11 @@ abstract class FileSourceScanExecTransformerBase(
   }
 
   override protected def doValidateInternal(): ValidationResult = {
+    val defaultsValidation = validateExistenceDefaults(requiredSchema)
+    if (!defaultsValidation.ok()) {
+      return defaultsValidation
+    }
+
     if (
       !metadataColumns.isEmpty && !BackendsApiManager.getSettings.supportNativeMetadataColumns()
     ) {
@@ -205,6 +236,9 @@ abstract class FileSourceScanExecTransformerBase(
       return ValidationResult.failed(
         s"Unsupported matching schema column names " +
           s"by field ids in native scan.")
+    }
+    if (SparkShimLoader.getSparkShims.readsArchiveFiles(this)) {
+      return ValidationResult.failed("Unsupported archive file scan in native.")
     }
     if (fileFormat == ReadFileFormat.TextReadFormat) {
       csvFieldDelimiter match {
@@ -242,7 +276,14 @@ abstract class FileSourceScanExecTransformerBase(
     s"${getClass.getSimpleName} $relation ${tableIdentifier.map(_.unquotedString).getOrElse("")}"
   }
 
+  // The shims set nodeNamePrefix to "File" for Spark's "Scan" node name. This node name already
+  // starts with the class name, so the prefix would print FileFileSourceScanExecTransformer.
+  override val nodeNamePrefix: String = ""
+
   override def getReadOptions: Map[String, String] = relation.options
+
+  override protected def ignoreCorruptFiles: Boolean =
+    new FileSourceOptions(getReadOptions).ignoreCorruptFiles
 
   override def getProperties: Map[String, String] = {
     this.fileFormat match {

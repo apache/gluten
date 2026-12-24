@@ -42,16 +42,21 @@ fi
 # distribution must ship the LICENSE/NOTICE that cover it.
 LICENSE_BINARY="${GLUTEN_HOME}/LICENSE-binary"
 NOTICE_BINARY="${GLUTEN_HOME}/NOTICE-binary"
+LICENSES_BINARY="${GLUTEN_HOME}/licenses-binary"
 for f in "$LICENSE_BINARY" "$NOTICE_BINARY"; do
   if [[ ! -f "$f" ]]; then
     echo "Missing $f, required for the binary distribution."
     exit 1
   fi
 done
+if [[ ! -d "$LICENSES_BINARY" ]]; then
+  echo "Missing $LICENSES_BINARY, required for the binary distribution."
+  exit 1
+fi
 
 pushd $GLUTEN_HOME/release/
 
-SPARK_VERSIONS="3.4 3.5 4.0 4.1"
+SPARK_VERSIONS="3.4 3.5 4.0 4.1 4.2"
 
 for v in $SPARK_VERSIONS; do
   # Spark 4.x requires Scala 2.13; the spark-4.x Maven profiles enforce it.
@@ -77,16 +82,17 @@ for v in $SPARK_VERSIONS; do
   cp "$JAR" "${BIN_DIR}/"
   cp "$LICENSE_BINARY" "${BIN_DIR}/LICENSE"
   cp "$NOTICE_BINARY" "${BIN_DIR}/NOTICE"
+  cp -R "$LICENSES_BINARY" "${BIN_DIR}/licenses-binary"
   tar -czf "${BIN_DIR}.tar.gz" "${BIN_DIR}"
   rm -rf "${BIN_DIR}"
 done
 
-SRC_ZIP="${TAG}.zip"
+SRC_TARBALL="${TAG}.tar.gz"
 SRC_DIR="gluten-${RELEASE_VERSION}"
 
 echo "Packaging source code..."
-wget https://github.com/apache/gluten/archive/refs/tags/${SRC_ZIP}
-unzip -q ${SRC_ZIP}
+wget https://github.com/apache/gluten/archive/refs/tags/${SRC_TARBALL}
+tar -xzf ${SRC_TARBALL}
 
 # Rename folder to remove "rc*" for formal release.
 mv gluten-${TAG_VERSION} ${SRC_DIR}
@@ -103,7 +109,7 @@ rm -f "${SRC_DIR}/dev/vcpkg/.gitignore" \
       "${SRC_DIR}/tools/qualification-tool/.gitignore"
 
 tar -czf apache-gluten-${RELEASE_VERSION}-src.tar.gz ${SRC_DIR}
-rm -r ${SRC_ZIP} ${SRC_DIR}
+rm -r ${SRC_TARBALL} ${SRC_DIR}
 
 popd
 

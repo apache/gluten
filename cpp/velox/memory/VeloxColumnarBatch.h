@@ -26,8 +26,10 @@ namespace gluten {
 
 class VeloxColumnarBatch final : public ColumnarBatch {
  public:
-  VeloxColumnarBatch(facebook::velox::RowVectorPtr rowVector)
-      : ColumnarBatch(rowVector->childrenSize(), rowVector->size()), rowVector_(rowVector) {}
+  enum class FlattenMode { kInPlace, kPreserveSharedChildren };
+
+  VeloxColumnarBatch(facebook::velox::RowVectorPtr rowVector, FlattenMode flattenMode = FlattenMode::kInPlace)
+      : ColumnarBatch(rowVector->childrenSize(), rowVector->size()), rowVector_(rowVector), flattenMode_(flattenMode) {}
 
 #ifdef GLUTEN_ENABLE_GPU
   // The batch may be CudfVector, it's childrenSize is not correct, many tests failed if correcting the value
@@ -50,8 +52,8 @@ class VeloxColumnarBatch final : public ColumnarBatch {
 
   int64_t numBytes() override;
 
-  std::shared_ptr<ArrowSchema> exportArrowSchema() override;
-  std::shared_ptr<ArrowArray> exportArrowArray() override;
+  std::shared_ptr<ArrowSchema> exportArrowSchema(bool exportToLargeVarTypes = false) override;
+  std::shared_ptr<ArrowArray> exportArrowArray(bool exportToLargeVarTypes = false) override;
   std::vector<char> toUnsafeRow(int32_t rowId) const override;
   std::shared_ptr<VeloxColumnarBatch> select(
       facebook::velox::memory::MemoryPool* pool,
@@ -67,6 +69,7 @@ class VeloxColumnarBatch final : public ColumnarBatch {
   void ensureFlattened();
 
   facebook::velox::RowVectorPtr rowVector_ = nullptr;
+  const FlattenMode flattenMode_ = FlattenMode::kInPlace;
   bool flattened_ = false;
 
   inline static const std::string kType{"velox"};

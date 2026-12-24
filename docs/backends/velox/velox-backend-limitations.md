@@ -43,12 +43,19 @@ Gluten only support the partitioned table scan when the file path contain the pa
 In certain cases, Gluten result may be different from Vanilla spark.
 
 #### JSON functions
-Velox only supports double quotes surrounded strings, not single quotes, in JSON data. If single quotes are used, gluten will produce incorrect result.
+Spark parses JSON with Jackson, which accepts some input that is not standard JSON: strings in single quotes
+(`{'a':'b'}`) and unescaped control characters, such as a raw newline, inside strings. Velox parses JSON with
+simdjson, which accepts only standard JSON. To match Spark, Velox rewrites the input before parsing it:
+`get_json_object`, `json_tuple` and `from_json` convert single-quoted strings, and `get_json_object` and `json_tuple`
+also escape control characters and ignore text after the root JSON value.
+
+`json_array_length` and `json_object_keys` don't rewrite the input. For JSON that uses single quotes, they return
+NULL where Spark returns a result.
 
 Velox doesn't support [*] in path when get_json_object function is called and returns null instead.
 
 #### Parquet read conf
-Gluten supports `spark.files.ignoreCorruptFiles` with default false, if true, the behavior is same as config false.
+The native scan can't skip corrupt files. When Spark would skip them, file source and Hive table scans fall back to Spark: when `spark.sql.files.ignoreCorruptFiles` or the `ignoreCorruptFiles` read option is true, or, for Hive tables before Spark 4.0, `spark.files.ignoreCorruptFiles`. This applies to every such scan, also when no file is corrupt, so setting it session-wide moves these scans to Spark. `spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled=false` keeps them native, where a corrupt file fails the query.
 Gluten ignores `spark.sql.parquet.datetimeRebaseModeInRead`, it only returns what write in parquet file. It does not consider the difference between legacy
 hybrid (Julian Gregorian) calendar and Proleptic Gregorian calendar. The result may be different with vanilla spark.
 

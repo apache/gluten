@@ -2739,7 +2739,7 @@ These configurations are handled by Spark and do not affect Gluten’s behavior.
     <td><code>spark.sql.parquet.filterPushdown</code></td>
     <td>true</td>
     <td>1.2.0</td>
-    <td></td>
+    <td>✅ When disabled, V1 and V2 Parquet data predicates stay above the native scan. Spark partition pruning and Delta file skipping still apply.</td>
 </tr>
 
 <tr>

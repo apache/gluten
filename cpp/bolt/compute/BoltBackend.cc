@@ -23,6 +23,7 @@
 #include <folly/executors/IOThreadPoolExecutor.h>
 
 #include "bolt/dwio/orc/reader/RegisterOrcReader.h"
+#include "bolt/dwio/orc/writer/RegisterOrcWriter.h"
 #include "operators/functions/RegistrationAllFunctions.h"
 #include "operators/plannodes/RowVectorStream.h"
 #include "utils/ConfigExtractor.h"
@@ -214,6 +215,7 @@ void BoltBackend::init(
   bolt::parquet::registerParquetReaderFactory();
   bolt::parquet::registerParquetWriterFactory();
   bolt::orc::registerOrcReaderFactory();
+  bolt::orc::registerOrcWriterFactory();
   bolt::exec::ExprToSubfieldFilterParser::registerParser(std::make_unique<SparkExprToSubfieldFilterParser>());
 
   // Register Bolt functions
@@ -500,10 +502,13 @@ void BoltBackend::tearDown() {
   // dump cache stats on exit if enabled
   if (dynamic_cast<bytedance::bolt::cache::AsyncDataCache*>(asyncDataCache_.get())) {
     LOG(INFO) << asyncDataCache_->toString();
-    for (const auto& entry : std::filesystem::directory_iterator(cachePathPrefix_)) {
-      if (entry.path().filename().string().find(cacheFilePrefix_) != std::string::npos) {
-        LOG(INFO) << "Removing cache file " << entry.path().filename().string();
-        std::filesystem::remove(cachePathPrefix_ + "/" + entry.path().filename().string());
+    // cachePathPrefix_ is only set when the SSD cache is enabled.
+    if (!cachePathPrefix_.empty()) {
+      for (const auto& entry : std::filesystem::directory_iterator(cachePathPrefix_)) {
+        if (entry.path().filename().string().find(cacheFilePrefix_) != std::string::npos) {
+          LOG(INFO) << "Removing cache file " << entry.path().filename().string();
+          std::filesystem::remove(cachePathPrefix_ + "/" + entry.path().filename().string());
+        }
       }
     }
     asyncDataCache_->shutdown();

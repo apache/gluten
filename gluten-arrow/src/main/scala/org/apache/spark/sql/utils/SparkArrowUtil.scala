@@ -23,15 +23,32 @@ import org.apache.arrow.vector.complex.MapVector
 import org.apache.arrow.vector.types.{DateUnit, FloatingPointPrecision, IntervalUnit, TimeUnit}
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
 
-import java.util.Locale
+import java.util.{Collections, Locale}
 
 import scala.collection.JavaConverters._
 
 /** Originated from org.apache.spark.sql.util.ArrowUtils. */
 object SparkArrowUtil {
 
+  /**
+   * Field metadata key and value that make Velox import an Arrow timestamp as TIMESTAMP_UTC instead
+   * of TIMESTAMP. The Substrait plan maps Spark TimestampNTZType to TIMESTAMP_UTC, and the Arrow
+   * type alone can't tell the two apart, so NTZ fields carry this tag to match the plan.
+   */
+  val VeloxTimestampTypeMetadataKey: String = "velox.logical_timestamp"
+  val VeloxTimestampUtcMetadataValue: String = "utc"
+
+  private val timestampUtcMetadata: java.util.Map[String, String] =
+    Collections.singletonMap(VeloxTimestampTypeMetadataKey, VeloxTimestampUtcMetadataValue)
+
+  // TimestampNTZType is package-private before Spark 3.4, so match it by name.
+  private def isTimestampNTZ(dt: DataType): Boolean = dt.typeName == "timestamp_ntz"
+
   /** Maps data type from Spark to Arrow. NOTE: timeZoneId required for TimestampTypes */
-  def toArrowType(dt: DataType, timeZoneId: String): ArrowType = dt match {
+  private[utils] def toArrowType(
+      dt: DataType,
+      timeZoneId: String,
+      largeVarTypes: Boolean = false): ArrowType = dt match {
     case BooleanType => ArrowType.Bool.INSTANCE
     case ByteType => new ArrowType.Int(8, true)
     case ShortType => new ArrowType.Int(8 * 2, true)
@@ -39,8 +56,10 @@ object SparkArrowUtil {
     case LongType => new ArrowType.Int(8 * 8, true)
     case FloatType => new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)
     case DoubleType => new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)
-    case StringType => ArrowType.Utf8.INSTANCE
-    case BinaryType => ArrowType.Binary.INSTANCE
+    case StringType if !largeVarTypes => ArrowType.Utf8.INSTANCE
+    case BinaryType if !largeVarTypes => ArrowType.Binary.INSTANCE
+    case StringType if largeVarTypes => ArrowType.LargeUtf8.INSTANCE
+    case BinaryType if largeVarTypes => ArrowType.LargeBinary.INSTANCE
     case DecimalType.Fixed(precision, scale) => new ArrowType.Decimal(precision, scale, 128)
     case DateType => new ArrowType.Date(DateUnit.DAY)
     case TimestampType =>
@@ -50,7 +69,7 @@ object SparkArrowUtil {
       } else {
         new ArrowType.Timestamp(TimeUnit.MICROSECOND, "UTC")
       }
-    case dt if dt.typeName == "timestamp_ntz" =>
+    case dt if isTimestampNTZ(dt) =>
       new ArrowType.Timestamp(TimeUnit.MICROSECOND, null)
     case YearMonthIntervalType.DEFAULT =>
       new ArrowType.Interval(IntervalUnit.YEAR_MONTH)
@@ -72,6 +91,8 @@ object SparkArrowUtil {
       DoubleType
     case ArrowType.Utf8.INSTANCE => StringType
     case ArrowType.Binary.INSTANCE => BinaryType
+    case ArrowType.LargeUtf8.INSTANCE => StringType
+    case ArrowType.LargeBinary.INSTANCE => BinaryType
     case d: ArrowType.Decimal => DecimalType(d.getPrecision, d.getScale)
     case date: ArrowType.Date if date.getUnit == DateUnit.DAY => DateType
     case ts: ArrowType.Timestamp if ts.getUnit == TimeUnit.MICROSECOND && ts.getTimezone == null =>
@@ -93,14 +114,19 @@ object SparkArrowUtil {
   }
 
   /** Maps field from Spark to Arrow. NOTE: timeZoneId required for TimestampType */
-  def toArrowField(name: String, dt: DataType, nullable: Boolean, timeZoneId: String): Field = {
+  private[utils] def toArrowField(
+      name: String,
+      dt: DataType,
+      nullable: Boolean,
+      timeZoneId: String,
+      largeVarTypes: Boolean = false): Field = {
     dt match {
       case ArrayType(elementType, containsNull) =>
         val fieldType = new FieldType(nullable, ArrowType.List.INSTANCE, null)
         new Field(
           name,
           fieldType,
-          Seq(toArrowField("element", elementType, containsNull, timeZoneId)).asJava)
+          Seq(toArrowField("element", elementType, containsNull, timeZoneId, largeVarTypes)).asJava)
       case StructType(fields) =>
         val fieldType = new FieldType(nullable, ArrowType.Struct.INSTANCE, null)
         new Field(
@@ -113,7 +139,8 @@ object SparkArrowUtil {
                   normalizeColName(field.name),
                   field.dataType,
                   field.nullable,
-                  timeZoneId))
+                  timeZoneId,
+                  largeVarTypes))
             .toSeq
             .asJava
         )
@@ -130,11 +157,16 @@ object SparkArrowUtil {
                 .add(MapVector.KEY_NAME, keyType, nullable = false)
                 .add(MapVector.VALUE_NAME, valueType, nullable = valueContainsNull),
               nullable = false,
-              timeZoneId
+              timeZoneId,
+              largeVarTypes
             )).asJava
         )
+      case udt: UserDefinedType[_] =>
+        toArrowField(name, udt.sqlType, nullable, timeZoneId, largeVarTypes)
       case dataType =>
-        val fieldType = new FieldType(nullable, toArrowType(dataType, timeZoneId), null)
+        val metadata = if (isTimestampNTZ(dataType)) timestampUtcMetadata else null
+        val fieldType =
+          new FieldType(nullable, toArrowType(dataType, timeZoneId, largeVarTypes), null, metadata)
         new Field(name, fieldType, Seq.empty[Field].asJava)
     }
   }
@@ -162,9 +194,12 @@ object SparkArrowUtil {
   }
 
   /** Maps schema from Spark to Arrow. NOTE: timeZoneId required for TimestampType in StructType */
-  def toArrowSchema(schema: StructType, timeZoneId: String): Schema = {
+  def toArrowSchema(
+      schema: StructType,
+      timeZoneId: String,
+      largeVarTypes: Boolean = false): Schema = {
     new Schema(schema.map {
-      field => toArrowField(field.name, field.dataType, field.nullable, timeZoneId)
+      field => toArrowField(field.name, field.dataType, field.nullable, timeZoneId, largeVarTypes)
     }.asJava)
   }
 

@@ -18,8 +18,10 @@
 #include "SubstraitToVeloxPlanValidator.h"
 #include <google/protobuf/wrappers.pb.h>
 #include <re2/re2.h>
+#include <limits>
 #include <string>
 #include "TypeUtils.h"
+#include "jni/VeloxJavaException.h"
 #include "udf/UdfLoader.h"
 #include "utils/Common.h"
 #include "velox/exec/Aggregate.h"
@@ -32,6 +34,12 @@ namespace {
 
 const char* extractFileName(const char* file) {
   return strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
+}
+
+void rethrowIfJavaException(const VeloxException& error) {
+  if (findJavaExceptionCause(error, unwrapVeloxException)) {
+    throw;
+  }
 }
 
 #define LOG_VALIDATION_MSG_FROM_EXCEPTION(err)                                                                                        \
@@ -58,6 +66,8 @@ const std::unordered_set<std::string> kRegexFunctions =
 
 const std::unordered_set<std::string> kBlackList = {"split_part", "approx_percentile"};
 
+constexpr int32_t kMaxQualifiedIntegralRoundScale = 400;
+
 // DATE and the interval types share a TypeKind with the integer types, so compare exact types.
 bool isIntegerType(const TypePtr& type) {
   return TINYINT()->equivalent(*type) || SMALLINT()->equivalent(*type) || INTEGER()->equivalent(*type) ||
@@ -81,6 +91,18 @@ bool isNonZeroIntegerLiteral(const ::substrait::Expression& expression) {
     default:
       return false;
   }
+}
+
+// Spark orders NULL elements/fields nested inside ARRAY and STRUCT values as the smallest value (and
+// the whole comparison is reversed for DESC); NULLS FIRST/LAST only applies to top-level NULLs.
+// Velox applies the sort key's nullsFirst flag recursively to nested values, so for
+// ASC NULLS LAST and DESC NULLS FIRST the nested NULL order differs from Spark.
+bool hasSparkIncompatibleNestedNullOrder(const TypePtr& type, ::substrait::SortField_SortDirection direction) {
+  if (!type->isArray() && !type->isRow() && !type->isMap()) {
+    return false;
+  }
+  return direction == ::substrait::SortField_SortDirection_SORT_DIRECTION_ASC_NULLS_LAST ||
+      direction == ::substrait::SortField_SortDirection_SORT_DIRECTION_DESC_NULLS_FIRST;
 }
 } // namespace
 
@@ -141,38 +163,51 @@ bool SubstraitToVeloxPlanValidator::flattenDualLevel(const TypePtr& type, std::v
 
 bool SubstraitToVeloxPlanValidator::validateRound(
     const ::substrait::Expression::ScalarFunction& scalarFunction,
-    const RowTypePtr& inputType) {
+    const std::vector<core::TypedExprPtr>& params) {
   const auto& arguments = scalarFunction.arguments();
   if (arguments.size() < 2) {
     return false;
   }
-
-  if (!arguments[1].value().has_literal()) {
-    LOG_VALIDATION_MSG("Round scale is expected.");
+  if (params.empty() || !params[0]) {
+    LOG_VALIDATION_MSG("Round value expression is unavailable.");
     return false;
   }
-
-  // Velox has different result with Spark on negative scale.
-  auto typeCase = arguments[1].value().literal().literal_type_case();
-  switch (typeCase) {
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI32: {
-      int32_t scale = arguments[1].value().literal().i32();
-      if (scale < 0) {
-        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale) + " is negative.");
+  if (!arguments[1].value().has_literal()) {
+    LOG_VALIDATION_MSG("Round scale must be a literal integer for native execution.");
+    return false;
+  }
+  const auto& valueType = params[0]->type();
+  const auto& scale = arguments[1].value().literal();
+  if (valueType->isDecimal()) {
+    if (scale.has_null() && scale.null().has_i32()) {
+      return true;
+    }
+    if (scale.has_i32() && scale.i32() != std::numeric_limits<int32_t>::min() &&
+        scale.i32() != std::numeric_limits<int32_t>::min() + 1) {
+      return true;
+    }
+    LOG_VALIDATION_MSG("Decimal ROUND does not support INTEGER scales INT_MIN and INT_MIN + 1.");
+    return false;
+  }
+  if (scale.has_null() && scale.null().has_i32() && isIntegerType(valueType)) {
+    return true;
+  }
+  switch (scale.literal_type_case()) {
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI32:
+      if (scale.i32() < 0) {
+        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale.i32()) + " is negative.");
         return false;
       }
       return true;
-    }
-    case ::substrait::Expression_Literal::LiteralTypeCase::kI64: {
-      int64_t scale = arguments[1].value().literal().i64();
-      if (scale < 0) {
-        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale) + " is negative.");
+    case ::substrait::Expression_Literal::LiteralTypeCase::kI64:
+      if (scale.i64() < 0) {
+        LOG_VALIDATION_MSG("Round scale validation failed: scale " + std::to_string(scale.i64()) + " is negative.");
         return false;
       }
       return true;
-    }
     default:
-      LOG_VALIDATION_MSG("Round scale validation is not supported for type case " + std::to_string(typeCase));
+      LOG_VALIDATION_MSG(
+          "Round scale validation is not supported for type case " + std::to_string(scale.literal_type_case()));
       return false;
   }
 }
@@ -260,7 +295,7 @@ bool SubstraitToVeloxPlanValidator::validateScalarFunction(
   std::vector<std::string> types = SubstraitParser::getSubFunctionTypes(function);
 
   if (name == "round") {
-    return validateRound(scalarFunction, inputType);
+    return validateRound(scalarFunction, params);
   }
   if (name == "extract") {
     return validateExtractExpr(params);
@@ -600,6 +635,12 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::TopNRel& topNRel
   }
 
   auto [sortingKeys, sortingOrders] = planConverter_->processSortField(topNRel.sorts(), rowType);
+  for (auto i = 0; i < sortingKeys.size(); ++i) {
+    if (hasSparkIncompatibleNestedNullOrder(sortingKeys[i]->type(), topNRel.sorts(i).direction())) {
+      LOG_VALIDATION_MSG("Nested null ordering of complex-type sort key is incompatible with Spark in TopNRel.");
+      return false;
+    }
+  }
   folly::F14FastSet<std::string> sortingKeyNames;
   for (const auto& sortingKey : sortingKeys) {
     auto result = sortingKeyNames.insert(sortingKey->name());
@@ -719,19 +760,6 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ExpandRel& expan
   return true;
 }
 
-bool validateBoundType(::substrait::Expression_WindowFunction_Bound boundType) {
-  switch (boundType.kind_case()) {
-    case ::substrait::Expression_WindowFunction_Bound::kUnbounded:
-    case ::substrait::Expression_WindowFunction_Bound::kCurrentRow:
-    case ::substrait::Expression_WindowFunction_Bound::kFollowing:
-    case ::substrait::Expression_WindowFunction_Bound::kPreceding:
-      break;
-    default:
-      return false;
-  }
-  return true;
-}
-
 bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartitionWindowRel& windowRel) {
   if (windowRel.has_input() && !validate(windowRel.input())) {
     LOG_VALIDATION_MSG("ConsistentPartitionWindowRel input fails to validate.");
@@ -794,11 +822,32 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartit
         return false;
     }
 
-    bool boundTypeSupported =
-        validateBoundType(windowFunction.upper_bound()) && validateBoundType(windowFunction.lower_bound());
-    if (!boundTypeSupported) {
+    const auto validateBound = [&](const ::substrait::Expression_WindowFunction_Bound& bound) {
+      const auto validateOffset = [&](const auto& offset) {
+        if (windowFunction.bounds_type() == ::substrait::Expression_WindowFunction_BoundsType_BOUNDS_TYPE_ROWS) {
+          return offset.has_offset();
+        }
+        if (!offset.has_ref()) {
+          return false;
+        }
+        exprConverter_->toVeloxExpr(offset.ref(), rowType);
+        return true;
+      };
+      switch (bound.kind_case()) {
+        case ::substrait::Expression_WindowFunction_Bound::kUnbounded:
+        case ::substrait::Expression_WindowFunction_Bound::kCurrentRow:
+          return true;
+        case ::substrait::Expression_WindowFunction_Bound::kFollowing:
+          return validateOffset(bound.following());
+        case ::substrait::Expression_WindowFunction_Bound::kPreceding:
+          return validateOffset(bound.preceding());
+        default:
+          return false;
+      }
+    };
+    if (!validateBound(windowFunction.upper_bound()) || !validateBound(windowFunction.lower_bound())) {
       LOG_VALIDATION_MSG(
-          "Found unsupported Bound Type: upper " + std::to_string(windowFunction.upper_bound().kind_case()) +
+          "Found unsupported window bound: upper " + std::to_string(windowFunction.upper_bound().kind_case()) +
           ", lower " + std::to_string(windowFunction.lower_bound().kind_case()));
       return false;
     }
@@ -841,6 +890,10 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ConsistentPartit
       auto exprField = dynamic_cast<const core::FieldAccessTypedExpr*>(expression.get());
       if (!exprField) {
         LOG_VALIDATION_MSG("in windowRel, the sorting key in Sort Operator only support field.");
+        return false;
+      }
+      if (hasSparkIncompatibleNestedNullOrder(exprField->type(), sort.direction())) {
+        LOG_VALIDATION_MSG("in windowRel, nested null ordering of complex-type sort key is incompatible with Spark.");
         return false;
       }
       exec::ExprSet exprSet1({std::move(expression)}, execCtx_.get());
@@ -911,6 +964,11 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::WindowGroupLimit
       auto exprField = dynamic_cast<const core::FieldAccessTypedExpr*>(expression.get());
       if (!exprField) {
         LOG_VALIDATION_MSG("in windowGroupLimitRel, the sorting key in Sort Operator only support field.");
+        return false;
+      }
+      if (hasSparkIncompatibleNestedNullOrder(exprField->type(), sort.direction())) {
+        LOG_VALIDATION_MSG(
+            "in windowGroupLimitRel, nested null ordering of complex-type sort key is incompatible with Spark.");
         return false;
       }
       exec::ExprSet exprSet1({std::move(expression)}, execCtx_.get());
@@ -1013,6 +1071,10 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::SortRel& sortRel
       auto exprField = dynamic_cast<const core::FieldAccessTypedExpr*>(expression.get());
       if (!exprField) {
         LOG_VALIDATION_MSG("in SortRel, the sorting key in Sort Operator only support field.");
+        return false;
+      }
+      if (hasSparkIncompatibleNestedNullOrder(exprField->type(), sort.direction())) {
+        LOG_VALIDATION_MSG("in SortRel, nested null ordering of complex-type sort key is incompatible with Spark.");
         return false;
       }
       exec::ExprSet exprSet({std::move(expression)}, execCtx_.get());
@@ -1273,6 +1335,7 @@ bool SubstraitToVeloxPlanValidator::validateAggRelFunctionType(const ::substrait
           resolveType = binder.tryResolveType(
               exec::isPartialOutput(funcStep) ? signature->intermediateType() : signature->returnType());
         } catch (const VeloxException& e) {
+          rethrowIfJavaException(e);
           if (!exec::isPartialOutput(funcStep) && funcName.find("merge_extract") != std::string::npos) {
             // For the merge_extract companion function, result
             // types may not always be inferable from the intermediate types. As a
@@ -1568,6 +1631,7 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::Plan& plan) {
 
     return false;
   } catch (const VeloxException& err) {
+    rethrowIfJavaException(err);
     LOG_VALIDATION_MSG_FROM_EXCEPTION(err);
     return false;
   }
@@ -1591,6 +1655,7 @@ bool SubstraitToVeloxPlanValidator::validate(
     exec::ExprSet exprSet(std::move(expressions), execCtx_.get());
     return true;
   } catch (const VeloxException& err) {
+    rethrowIfJavaException(err);
     return false;
   }
 }

@@ -74,8 +74,8 @@ object NativeWriteFilesWithSkippingSortAndProject extends Logging {
         if (validationResult.ok()) {
           Some(transformer)
         } else {
-          // If we can not transform the project, then we fallback to origin plan which means
-          // we also retain the sort operator.
+          // If we can not transform the project, keep it. A V1Writes sort above it is still
+          // removed, see `extractV1WritesSortAndProject`.
           FallbackTags.add(p, validationResult)
           None
         }

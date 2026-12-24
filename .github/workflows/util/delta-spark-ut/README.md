@@ -43,22 +43,57 @@ starts failing** (a regression).
 | `run-delta-tests.sh` | The shard step's body: runs `sbt spark/test` (tuned JVM/heap flags) under a hang watchdog, prints memory forensics, then gates the results against the baseline via `compare-test-results.py`. |
 | `java-test-args.sh` | Shared Gluten Spark defaults and JVM flags (`--add-opens` + Netty property). Sourced by `run-delta-tests.sh` and by local runs. |
 | `setup-delta.sh` | Clones Delta, drops in the Gluten bundle, and applies temporary compatibility patches. Takes `<delta_ref> <delta_dir> <gluten_bundle_jar>`. |
-| `apply-delta-test-patches.sh` | Cherry-picks upstream scan fixes, applies the ordered local patch list, and verifies the resulting test sources. Called by `setup-delta.sh` with `<delta_ref> <delta_dir>`. |
-| `patches/*.patch` | Separate patches for CDF plan assertions, mock-S3 fixture writes, the two Parquet row-group fixtures, and 2B-row DV fail-fast behavior. Each patch documents its rationale and removal condition. |
+| `apply-delta-test-patches.sh` | Cherry-picks upstream test fixes, applies the ordered local patch list, and verifies the resulting test sources. Called by `setup-delta.sh` with `<delta_ref> <delta_dir>`. |
+| `patches/*.patch` | Temporary Delta test adaptations. Each patch documents its rationale and removal condition. |
 
 ## Temporary Delta test patches
 
+The patcher uses `cherry_pick_delta_fix` for upstream fixes. If a cherry-pick
+conflicts, the helper logs the failure and restores the affected files.
+Before applying local patches, setup checks that both data-skipping fixtures
+use the deterministic 11-row range. This accepts a checkout that already
+contains the fix but fails setup if a conflict leaves the old layout in place.
+
 Local workarounds live in `patches/`, one file per purpose. The patcher applies
 an explicit ordered list with `git apply` after the upstream cherry-picks,
-then verifies the expected row-count-scope and fail-fast counts.
+then verifies the expected fixture scopes and fail-fast counts.
 Patch paths are resolved relative to the script, independent of the caller's
 working directory. Missing patches, incompatible source context, or unexpected
 counts fail setup explicitly. Run through `setup-delta.sh` to reset the Delta
 checkout before applying the patches again.
 
+Validate patched Scala sources with Delta's `spark/testScalastyle` task as well
+as targeted `spark/testOnly` runs. `spark/test` invokes this style gate, but
+`testOnly` does not.
+
+The data-skipping fix replaces Delta v4.4.1's shuffle with
+`spark.range(0, 11, 1, numPartitions = 2)`
+in the `data skipping flags` and `data skipping stats before and after optimize`
+tests. Without a shuffle, one file has five IDs (0–4) and the other has six
+(5–10). The unequal counts catch a writer that reports the same count for both
+files. After `OPTIMIZE`, the test expects one file with all 11 IDs. The
+file-pruning checks are unchanged. Remove the cherry-pick and its layout
+check when the pinned Delta release includes
+[delta-io/delta#8356](https://github.com/delta-io/delta/pull/8356).
+
 The `dv-2b-row-fail-fast.patch` keeps the two memory-hog DV tests failing
 immediately rather than skipping them. Their known-failure entries remain
 enforced until the underlying native-memory issue is fixed.
+
+## Temporary MERGE file-count fixture workaround
+
+`patches/merge-delete-duplicate-file-layout.patch` scopes
+`spark.sql.files.minPartitionNum=1` to the unpartitioned, CDF-disabled
+`merge-metrics: delete-only with duplicates` case in `MergeIntoMetricsBase`.
+Its three touched native-written files can have equal sizes; scan packing can
+then put the surviving rows in separate tasks and correctly produce two files,
+while the test expects one. For this small fixture, the scoped setting packs
+the touched files together. It is not a general guarantee of one output file.
+
+The patch leaves the explicit input partitions, global default parallelism,
+native execution, metric assertions, and other test variants unchanged. The
+failure remains enforced, not quarantined. Remove the patch when the upstream
+test no longer depends on incidental file-size ordering and scan packing.
 
 ## Temporary CDF plan-assertion workaround
 
@@ -104,7 +139,6 @@ apply to every suite:
 
 | Setting | Default |
 |---|---|
-| `spark.default.parallelism` | `1` |
 | `spark.sql.shuffle.partitions` | `5` |
 | `spark.unsafe.exceptionOnMemoryLeak` | `true` |
 | `spark.sql.ansi.enabled` | `false` |
@@ -112,6 +146,12 @@ apply to every suite:
 | `spark.gluten.sql.columnar.backend.velox.delta.enableNativeWrite` | `true` |
 | `spark.databricks.delta.snapshotPartitions` | `2` |
 | `spark.gluten.sql.fallbackUnexpectedMetadataParquet` | `true` |
+
+The shared defaults leave `spark.default.parallelism` unset, preserving each
+Delta test context's upstream Spark default (normally two in `TestSparkSession`).
+Forcing one changes small `LocalTableScan` fixtures from two one-row files to
+one two-row file. That changes Delta DML candidate-file skipping for swapped
+temp-view projections and can change UPDATE/DELETE results even without Gluten.
 
 Suites can still override these defaults through their Spark configuration.
 In particular, ANSI-specific tests can enable ANSI explicitly.
@@ -127,7 +167,13 @@ Each test shard:
 1. Runs `sbt spark/test` with ScalaTest's JUnit XML reporter enabled
    (`-u target/test-reports`), so every suite writes per-test results. (Delta
    itself only configures the console reporter, so the workflow injects this.)
-2. Runs `compare-test-results.py --mode enforce`, which classifies every test:
+2. Rejects an incomplete run before enforcing **or seeding** the baseline. A
+   watchdog kill, an sbt `ForkMain` failure with a nonzero exit code, or an
+   increase in the shard's cgroup v2 `oom_kill` counter fails the shard even if
+   other suites wrote valid XML. The counter is sampled around `sbt spark/test`
+   when available; earlier OOM kills do not count. An ordinary nonzero **sbt**
+   exit is not enough to fail the shard, since baselined assertions also cause it.
+3. Runs `compare-test-results.py --mode enforce`, which classifies every test:
    - **regression** — failed, but not in the baseline → **fails the shard**.
    - **expected** — failed and in the baseline → ignored.
    - **now-passing** — in the baseline but passed this run → fails the shard

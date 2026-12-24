@@ -92,14 +92,8 @@ object GlutenIcebergSourceUtil {
     }
   }
 
-  def deleteExists(p: SparkDataSourceRDDPartition): Boolean = {
-    p.inputPartitions.exists {
-      case ip: SparkInputPartition =>
-        val tasks = ip.taskGroup[ScanTask]().tasks().asScala
-        asFileScanTask(tasks.toList).exists(task => !task.deletes().isEmpty())
-      case _ => throw new UnsupportedOperationException(s"Unsupported InputPartition type")
-    }
-  }
+  def deleteExists(sparkScan: Scan): Boolean =
+    asFileScanTask(getScanTasks(sparkScan).toList).exists(task => !task.deletes().isEmpty())
 
   def genSplitInfo(
       partition: SparkDataSourceRDDPartition,
@@ -219,6 +213,8 @@ object GlutenIcebergSourceUtil {
    * Scan#toBatch().planInputPartitions(), and was the root cause of the DPP regression from
    * https://github.com/apache/gluten/issues/12712 when a prior revision of this fix read paths from
    * BatchScanExecTransformerBase#finalPartitions).
+   *
+   * A scan that plans no data files reports Parquet, since there is nothing to read.
    */
   def getFileFormatAndRootPaths(
       sparkScan: Scan,
@@ -246,7 +242,12 @@ object GlutenIcebergSourceUtil {
       }
     }
 
-    asFileScanTask(getScanTasks(sparkScan).toList).foreach {
+    val tasks = asFileScanTask(getScanTasks(sparkScan).toList)
+    if (tasks.isEmpty) {
+      return (ReadFileFormat.ParquetReadFormat, Seq.empty)
+    }
+
+    tasks.foreach {
       task =>
         val currentFileFormat = convertFileFormat(task.file().format())
         if (fileFormat == ReadFileFormat.UnknownFormat) {
@@ -260,15 +261,17 @@ object GlutenIcebergSourceUtil {
           task.deletes().asScala.foreach(deleteFile => recordPath(deleteFile.path().toString))
         }
     }
-
-    if (fileFormat == ReadFileFormat.UnknownFormat) {
-      throw new GlutenNotSupportException("Iceberg Only support parquet and orc file format.")
-    }
     (fileFormat, rootPathsBuilder.result())
   }
 
   def getReadPartitionSchema(sparkScan: Scan): StructType = {
-    asFileScanTask(getScanTasks(sparkScan).toList).foreach {
+    val tasks = asFileScanTask(getScanTasks(sparkScan).toList)
+    // No splits are generated, so this schema never lays out any output rows.
+    if (tasks.isEmpty) {
+      return new StructType()
+    }
+
+    tasks.foreach {
       task =>
         val spec = task.spec()
         if (spec.isPartitioned) {

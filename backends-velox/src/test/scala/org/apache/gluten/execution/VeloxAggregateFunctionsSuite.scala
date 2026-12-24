@@ -20,11 +20,15 @@ import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.extension.columnar.validator.FallbackInjects
 
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial, PartialMerge}
+import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.catalyst.expressions.{Alias, Expression, If}
+import org.apache.spark.sql.catalyst.expressions.aggregate.{Complete, Final, Partial, PartialMerge, RegrR2}
+import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeLike
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.util.SparkVersionUtil
 
 import java.sql.Timestamp
 
@@ -35,6 +39,17 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
   override protected val fileFormat: String = "parquet"
 
   import testImplicits._
+
+  /**
+   * Spark 4.3 (SPARK-43317, `spark.sql.execution.combineAdjacentAggregation`) combines a Partial
+   * aggregate and the Final aggregate directly on top of it, with no exchange in between, into a
+   * single Complete mode aggregate. This happens, for example, when `spark.sql.shuffle.partitions`
+   * is 1 and the partial aggregate's output already satisfies the final aggregate's distribution.
+   */
+  protected val combinesAdjacentAggregates: Boolean = SparkVersionUtil.gteSpark43
+
+  /** Number of aggregates in the plan of a single, global distinct aggregate function. */
+  private val oneDistinctGlobalAggregateCount = if (combinesAdjacentAggregates) 3 else 4
 
   override def beforeAll(): Unit = {
     super.beforeAll()
@@ -346,6 +361,37 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
           }
       }
     }
+
+    // All integral input types, negative values, nulls and an all-null group. Spark
+    // returns the input type for bit_and, bit_or and bit_xor.
+    withTempPath {
+      path =>
+        Seq[(Int, Option[Byte], Option[Short], Option[Int], Option[Long])](
+          (1, Some(-1), Some(-1), Some(-1), Some(-1L)),
+          (1, Some(6), Some(300), Some(70000), Some(5000000000L)),
+          (1, None, None, None, None),
+          (2, Some(Byte.MinValue), Some(Short.MinValue), Some(Int.MinValue), Some(Long.MinValue)),
+          (2, Some(Byte.MaxValue), Some(Short.MaxValue), Some(Int.MaxValue), Some(Long.MaxValue)),
+          (3, None, None, None, None)
+        ).toDF("k", "b", "s", "i", "l")
+          .write
+          .parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("bit_agg_tbl")
+
+        for (func <- bitAggs) {
+          val aggs = Seq("b", "s", "i", "l").map(c => s"$func($c)").mkString(", ")
+          runQueryAndCompare(s"select k, $aggs from bit_agg_tbl group by k") {
+            df =>
+              checkGlutenPlan[HashAggregateExecTransformer](df)
+              assert(
+                df.schema.fields.drop(1).map(_.dataType).toSeq ==
+                  Seq(ByteType, ShortType, IntegerType, LongType))
+          }
+          runQueryAndCompare(s"select $aggs from bit_agg_tbl") {
+            checkGlutenPlan[HashAggregateExecTransformer]
+          }
+        }
+    }
   }
 
   test("corr covar_pop covar_samp") {
@@ -415,6 +461,69 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
                 plan.isInstanceOf[HashAggregateExecTransformer]
               }) == 4)
         }
+    }
+  }
+
+  private def withRegrR2Table(f: => Unit): Unit = {
+    // k = 3 has a constant x and k = 4 a constant y.
+    withTable("regr_r2_src") {
+      Seq(
+        (1, 1.0, 2.0, 1),
+        (1, 2.0, 4.5, 2),
+        (1, 3.5, 3.5, 1),
+        (1, 4.0, 8.0, 3),
+        (2, 1.5, 1.0, 2),
+        (2, 2.5, 3.0, 2),
+        (2, 3.0, 6.5, 4),
+        (2, 5.0, 5.0, 1),
+        (3, 2.0, 1.0, 1),
+        (3, 2.0, 3.0, 2),
+        (3, 2.0, 7.0, 3),
+        (4, 1.0, 5.0, 1),
+        (4, 3.0, 5.0, 2),
+        (4, 6.0, 5.0, 3)
+      ).toDF("k", "x", "y", "z").write.format("parquet").saveAsTable("regr_r2_src")
+      f
+    }
+  }
+
+  private def checkRegrR2RunsInBothEngines(df: DataFrame): Unit = {
+    val regrR2Aggs = getExecutedPlan(df).collect {
+      case agg: BaseAggregateExec
+          if agg.aggregateExpressions.exists(_.aggregateFunction.isInstanceOf[RegrR2]) =>
+        agg
+    }
+    assert(
+      regrR2Aggs.exists(_.isInstanceOf[HashAggregateExecTransformer]),
+      "Expected a Velox aggregation that computes regr_r2")
+    assert(
+      regrR2Aggs.exists(!_.isInstanceOf[HashAggregateExecTransformer]),
+      "Expected a vanilla Spark aggregation that computes regr_r2")
+  }
+
+  test("regr_r2 with a Velox partial and a vanilla Spark final aggregation") {
+    withRegrR2Table {
+      // Spark plans a single DISTINCT as four aggregations that all carry regr_r2.
+      // histogram_numeric is not offloaded, so the last two run in vanilla Spark and merge the
+      // buffer Velox produced.
+      runQueryAndCompare(
+        "select k, regr_r2(y, x), histogram_numeric(distinct z, 3) from regr_r2_src group by k") {
+        checkRegrR2RunsInBothEngines
+      }
+    }
+  }
+
+  test("regr_r2 with a vanilla Spark partial and a Velox final aggregation") {
+    withRegrR2Table {
+      // For a constant x or y, Velox's final regr_r2 result matches Spark only after SPARK-55969,
+      // so only k = 1 and k = 2 are compared here.
+      FallbackInjects.fallbackOn {
+        case agg: BaseAggregateExec => agg.aggregateExpressions.exists(_.mode == Partial)
+      } {
+        runQueryAndCompare("select k, regr_r2(y, x) from regr_r2_src where k <= 2 group by k") {
+          checkRegrR2RunsInBothEngines
+        }
+      }
     }
   }
 
@@ -626,7 +735,7 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
             getExecutedPlan(df).count(
               plan => {
                 plan.isInstanceOf[HashAggregateExecTransformer]
-              }) == 4)
+              }) == oneDistinctGlobalAggregateCount)
         }
     }
   }
@@ -647,7 +756,7 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
             getExecutedPlan(df).count(
               plan => {
                 plan.isInstanceOf[HashAggregateExecTransformer]
-              }) == 4)
+              }) == oneDistinctGlobalAggregateCount)
         }
     }
   }
@@ -1115,6 +1224,83 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
       df => assert(getExecutedPlan(df).count(_.isInstanceOf[HashAggregateExecTransformer]) == 2))
   }
 
+  test("aggregate with a FILTER clause evaluates its input only on the rows the filter keeps") {
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false") {
+      // Group 3 has only rows both filters reject: it must stay, with the full count(*).
+      runQueryAndCompare(
+        """
+          |select b, sum(1 / a) filter (where a > 0), count(10 div a) filter (where a <> 0),
+          |  count(*)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2), (0, 3), (null, 3) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        assertAggregatesNative
+      }
+    }
+  }
+
+  test("aggregate FILTER guard computes an input shared by several aggregates once") {
+    // Vanilla whole-stage codegen computes the shared `10 div a` before it checks the filters,
+    // so it fails with DIVIDE_BY_ZERO on a = 0 while its interpreted path returns rows. Compare
+    // with whole-stage codegen and subexpression elimination off.
+    withSQLConf(
+      SQLConf.ANSI_ENABLED.key -> "true",
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false",
+      SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
+      SQLConf.SUBEXPRESSION_ELIMINATION_ENABLED.key -> "false"
+    ) {
+      // Only aggregates with a FILTER read `10 div a`: one column guarded by (a > 0 OR a < 0),
+      // which also keeps the a = 0 rows from dividing by zero.
+      runQueryAndCompare(
+        """
+          |select b, min(10 div a) filter (where a > 0),
+          |  max(10 div a) filter (where a < 0)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        df =>
+          assertAggregatesNative(df)
+          assert(guardConditions(df).size == 1)
+      }
+      // An aggregate without a FILTER needs `a + b` on every row, so it is not guarded.
+      runQueryAndCompare(
+        """
+          |select b, min(a + b), max(a + b) filter (where a > 0)
+          |from values (0, 1), (2, 1), (-4, 2), (0, 2), (5, 2) as tab(a, b)
+          |group by b
+          |""".stripMargin) {
+        df =>
+          assertAggregatesNative(df)
+          assert(guardConditions(df).isEmpty)
+      }
+    }
+  }
+
+  /** The conditions of the `If(filter, input, NULL)` guards the native pre-project computes. */
+  private def guardConditions(df: DataFrame): Seq[Expression] =
+    getExecutedPlan(df)
+      .collect { case p: ProjectExecTransformer => p.projectList }
+      .flatten
+      .collect { case Alias(If(condition, _, _), _) => condition }
+
+  private def assertAggregatesNative(df: DataFrame): Unit = {
+    val nodes = getExecutedPlan(df)
+    // The pre-project that computes the guarded inputs and the aggregates must all be native.
+    assert(
+      !nodes.exists(
+        node =>
+          node.isInstanceOf[ProjectExec] || (node.isInstanceOf[BaseAggregateExec] &&
+            !node.isInstanceOf[HashAggregateExecBaseTransformer])))
+    // The Partial aggregate is the one that reads the guarded inputs.
+    assert(nodes.exists {
+      case agg: HashAggregateExecTransformer =>
+        agg.aggregateExpressions.exists(ae => ae.mode == Partial && ae.filter.isDefined)
+      case _ => false
+    })
+  }
+
   test("collect_list null inputs") {
     runQueryAndCompare("""
                          |select collect_list(a) from values (1), (-1), (null) AS tab(a)
@@ -1227,13 +1413,20 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
               executedPlan.count(_.isInstanceOf[SortHashAggregateExecTransformer])
             val flushableCount =
               executedPlan.count(_.isInstanceOf[FlushableHashAggregateExecTransformer])
-            assert(sortHashCount + flushableCount == 2)
-            if (VeloxConfig.get.enableVeloxFlushablePartialAggregation) {
+            if (combinesAdjacentAggregates) {
+              // The partial and final aggregates are combined into one Complete aggregate, which
+              // is never flushable.
               assert(sortHashCount == 1)
-              assert(flushableCount == 1)
-            } else {
-              assert(sortHashCount == 2)
               assert(flushableCount == 0)
+            } else {
+              assert(sortHashCount + flushableCount == 2)
+              if (VeloxConfig.get.enableVeloxFlushablePartialAggregation) {
+                assert(sortHashCount == 1)
+                assert(flushableCount == 1)
+              } else {
+                assert(sortHashCount == 2)
+                assert(flushableCount == 0)
+              }
             }
           }
       }
@@ -1293,11 +1486,36 @@ class VeloxAggregateFunctionsFlushSuite extends VeloxAggregateFunctionsSuite {
           .range(0, 10, 1, 1)
           .selectExpr("id % 2 as k")
           .createOrReplaceTempView("single_partition")
-        runQueryAndCompare("select k, count(*) from single_partition group by k") {
-          df =>
-            val executedPlan = getExecutedPlan(df)
-            assert(!executedPlan.exists(_.isInstanceOf[ShuffleExchangeLike]))
-            assert(executedPlan.exists(_.isInstanceOf[FlushableHashAggregateExecTransformer]))
+        val query = "select k, count(*) from single_partition group by k"
+        def checkFlushablePartialAggregate(): Unit = {
+          runQueryAndCompare(query) {
+            df =>
+              val executedPlan = getExecutedPlan(df)
+              assert(!executedPlan.exists(_.isInstanceOf[ShuffleExchangeLike]))
+              assert(executedPlan.exists(_.isInstanceOf[FlushableHashAggregateExecTransformer]))
+          }
+        }
+        if (combinesAdjacentAggregates) {
+          // Spark combines the partial and final aggregates into one Complete aggregate, so there
+          // is no partial aggregate left to make flushable.
+          runQueryAndCompare(query) {
+            df =>
+              val executedPlan = getExecutedPlan(df)
+              assert(!executedPlan.exists(_.isInstanceOf[ShuffleExchangeLike]))
+              assert(!executedPlan.exists(_.isInstanceOf[FlushableHashAggregateExecTransformer]))
+              assert(executedPlan.exists {
+                case agg: RegularHashAggregateExecTransformer =>
+                  agg.aggregateExpressions.nonEmpty &&
+                  agg.aggregateExpressions.forall(_.mode == Complete)
+                case _ => false
+              })
+          }
+          // The partial aggregate is still made flushable when Spark doesn't combine it.
+          withSQLConf("spark.sql.execution.combineAdjacentAggregation" -> "false") {
+            checkFlushablePartialAggregate()
+          }
+        } else {
+          checkFlushablePartialAggregate()
         }
       }
     }

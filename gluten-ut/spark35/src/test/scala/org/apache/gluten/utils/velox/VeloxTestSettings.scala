@@ -47,7 +47,19 @@ import org.apache.spark.sql.sources._
 
 class VeloxTestSettings extends BackendTestSettings {
   import SuiteSettings._
+  // Kafka wrappers are compiled only with -Pkafka. Register by name to keep it optional.
+  enableSuite("org.apache.spark.sql.kafka010.GlutenKafkaMicroBatchV2SourceSuite")
+    // Spark 3.5 ProgressReporter recognizes MicroBatchScanExec, but not the native transformer,
+    // when attributing input rows to a V2 source. Native reads report zero numInputRows.
+    .exclude("input row metrics")
+    // Spark's self-join input-row totals have the same unsupported progress attribution.
+    // The Gluten replacement retains output, offset-log, exchange-reuse and native-scan checks.
+    .exclude("ensure stream-stream self-join generates only one offset in log and correct metrics")
+  enableSuite("org.apache.spark.sql.kafka010.GlutenKafkaHybridSourceSuite")
+  // @DoNotDiscover keeps the longer stress run separate; CI selects it explicitly.
+  enableSuite("org.apache.spark.sql.kafka010.GlutenKafkaSourceStressSuite")
   enableSuite[GlutenStringFunctionsSuite]
+  enableSuite[GlutenDecimalRoundSuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuite]
   enableSuite[GlutenBloomFilterAggregateQuerySuiteCGOff]
   enableSuite[GlutenDataSourceV2DataFrameSessionCatalogSuite]
@@ -86,10 +98,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "INCONSISTENT_BEHAVIOR_CROSS_VERSION: compatibility with Spark 2.4/3.2 in reading/writing dates")
     // Doesn't support unhex with failOnError=true.
     .exclude("CONVERSION_INVALID_INPUT: to_binary conversion function hex")
-    // bitmap_construct_agg offloaded to Velox throws GlutenException instead of
-    // SparkArrayIndexOutOfBoundsException.
-    .exclude("INVALID_BITMAP_POSITION: position out of bounds")
-    .exclude("INVALID_BITMAP_POSITION: negative position")
     // Different exceptions when reading Timestamp from ORC.
     .exclude("UNSUPPORTED_FEATURE - SPARK-36346: can't read Timestamp as TimestampNTZ")
   enableSuite[GlutenQueryParsingErrorsSuite]
@@ -221,7 +229,8 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-33933",
       "SPARK-31220",
       "SPARK-35874",
-      "SPARK-39551"
+      "SPARK-39551",
+      "SPARK-39915"
     )
     .include(
       "Union/Except/Intersect queries",
@@ -305,14 +314,14 @@ class VeloxTestSettings extends BackendTestSettings {
     // Expected exception org.apache.spark.sql.AnalysisException to be thrown
     // , but no exception was thrown
     .exclude("SPARK-20728 Make ORCFileFormat configurable between sql/hive and sql/core")
-    // not supported ignoreCorruptFiles
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // Schema mismatch, From Kind: BIGINT, To Kind: VARCHAR
     .exclude("SPARK-39830: Reading ORC table that requires type promotion may throw AIOOBE")
     // Unsupported.
     .exclude("SPARK-37463: read/write Timestamp ntz to Orc with different time zone")
   enableSuite[GlutenOrcV2QuerySuite]
-// feature not supported
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // Schema mismatch, From Kind: BIGINT, To Kind: VARCHAR
     .exclude("SPARK-39830: Reading ORC table that requires type promotion may throw AIOOBE")
@@ -357,8 +366,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenParquetFileFormatV1Suite]
   enableSuite[GlutenParquetFileFormatV2Suite]
   enableSuite[GlutenParquetV1FilterSuite]
-    // Rewrite.
-    .exclude("SPARK-23852: Broken Parquet push-down for partially-written stats")
     // Exception bebaviour.
     .exclude("SPARK-25207: exception when duplicate fields in case-insensitive mode")
     // Ignore Spark's filter pushdown check.
@@ -372,8 +379,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("filter pushdown - StringPredicate")
     .exclude("SPARK-38825: in and notIn filters")
   enableSuite[GlutenParquetV2FilterSuite]
-    // Rewrite.
-    .exclude("SPARK-23852: Broken Parquet push-down for partially-written stats")
     // Exception bebaviour.
     .exclude("SPARK-25207: exception when duplicate fields in case-insensitive mode")
     // Ignore Spark's filter pushdown check.
@@ -402,7 +407,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenParquetV1QuerySuite]
     // No fix needed: INT read as LONG is allowed.
     .exclude("row group skipping doesn't overflow when reading into larger type")
-    // Unsupport spark.sql.files.ignoreCorruptFiles.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // No fix needed: narrowing the scale should not be allowed.
     .exclude("SPARK-34212 Parquet should read decimals correctly")
@@ -417,7 +422,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenParquetV2QuerySuite]
     // No fix needed: INT read as LONG is allowed.
     .exclude("row group skipping doesn't overflow when reading into larger type")
-    // Unsupport spark.sql.files.ignoreCorruptFiles.
+    // Checks the error of Spark's reader, which the native scan doesn't give.
     .exclude("Enabling/disabling ignoreCorruptFiles")
     // No fix needed: narrowing the scale should not be allowed.
     .exclude("SPARK-34212 Parquet should read decimals correctly")
@@ -432,14 +437,14 @@ class VeloxTestSettings extends BackendTestSettings {
     // Velox doesn't write file metadata into parquet file.
     .excludeByPrefix("SPARK-33163, SPARK-37705: write the metadata keys")
     .excludeByPrefix("SPARK-33160, SPARK-37705: write the metadata key")
-    // jar path and ignore PARQUET_REBASE_MODE_IN_READ, rewrite some
+    // Velox does not honor PARQUET_REBASE_MODE_IN_READ for these files.
     .excludeByPrefix("SPARK-31159")
     .excludeByPrefix("SPARK-35427")
   enableSuite[GlutenParquetRebaseDatetimeV2Suite]
     // Velox doesn't write file metadata into parquet file.
     .excludeByPrefix("SPARK-33163, SPARK-37705: write the metadata keys")
     .excludeByPrefix("SPARK-33160, SPARK-37705: write the metadata key")
-    // jar path and ignore PARQUET_REBASE_MODE_IN_READ
+    // Velox does not honor PARQUET_REBASE_MODE_IN_READ for these files.
     .excludeByPrefix("SPARK-31159")
     .excludeByPrefix("SPARK-35427")
   enableSuite[GlutenParquetSchemaInferenceSuite]
@@ -447,15 +452,10 @@ class VeloxTestSettings extends BackendTestSettings {
     // error message mismatch is accepted
     .exclude("schema mismatch failure error message for parquet reader")
     .exclude("schema mismatch failure error message for parquet vectorized reader")
-    // [PATH_NOT_FOUND] Path does not exist:
-    // file:/opt/spark331/sql/core/src/test/resources/test-data/timestamp-nanos.parquet
-    // May require for newer spark.test.home
     .excludeByPrefix("SPARK-40819")
     // Different exceptions between Spark and Velox.
     .exclude("SPARK-45604: schema mismatch failure error on timestamp_ntz to array<timestamp_ntz>")
   enableSuite[GlutenParquetThriftCompatibilitySuite]
-    // Rewrite for file locating.
-    .exclude("Read Parquet file generated by parquet-thrift")
   enableSuite[GlutenParquetVectorizedSuite]
   enableSuite[GlutenTextV1Suite]
   enableSuite[GlutenTextV2Suite]
@@ -583,14 +583,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // The case expects a SparkException; Gluten surfaces the raw
     // FileAlreadyExistsException instead.
     .exclude("Stop task set if FileAlreadyExistsException was thrown")
-    // Rewrite: Additional support for file scan with default values has been added in Spark-3.4.
-    // It appends the default value in record if it is not present while scanning.
-    // Velox supports default values for new records but it does not backfill the
-    // existing records and provides null for the existing ones.
-    .exclude("INSERT rows, ALTER TABLE ADD COLUMNS with DEFAULTs, then SELECT them")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with array defaults")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with struct defaults")
-    .exclude("SPARK-39557 INSERT INTO statements with tables with map defaults")
   enableSuite[GlutenPartitionedWriteSuite]
   enableSuite[GlutenPathOptionSuite]
   enableSuite[GlutenPrunedScanSuite]
@@ -599,8 +591,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenTableScanSuite]
   enableSuite[GlutenApproxCountDistinctForIntervalsQuerySuite]
   enableSuite[GlutenApproximatePercentileQuerySuite]
-    // requires resource files from Vanilla spark jar
-    .exclude("SPARK-32908: maximum target error in percentile_approx")
   enableSuite[GlutenCachedTableSuite]
     .exclude("A cached table preserves the partitioning and ordering of its cached SparkPlan")
     .exclude("InMemoryRelation statistics")
@@ -609,49 +599,12 @@ class VeloxTestSettings extends BackendTestSettings {
     // Rewrite for different cache size.
     .exclude("SPARK-36120: Support cache/uncache table with TimestampNTZ type")
   enableSuite[GlutenFileSourceCharVarcharTestSuite]
-    .exclude("length check for input string values: nested in array")
-    .exclude("length check for input string values: nested in array")
-    .exclude("length check for input string values: nested in map key")
-    .exclude("length check for input string values: nested in map value")
-    .exclude("length check for input string values: nested in both map key and value")
-    .exclude("length check for input string values: nested in array of struct")
-    .exclude("length check for input string values: nested in array of array")
-    // Following tests are excluded as these are overridden in Gluten test suite..
-    // The overridden tests assert against Velox-specific error messages for char/varchar
-    // length validation, which differ from the original vanilla Spark tests.
-    .exclude("length check for input string values: top-level columns")
+    // Spark expects the length error of these partitioned inserts wrapped in TASK_WRITE_FAILED,
+    // but Gluten throws it unwrapped. Rewritten in GlutenCharVarcharTestSuite.
     .exclude("length check for input string values: partitioned columns")
-    .exclude("length check for input string values: nested in struct of array")
-    .exclude("length check for input string values: with implicit cast")
     .exclude("char/varchar type values length check: partitioned columns of other types")
   enableSuite[GlutenDSV2CharVarcharTestSuite]
-    // Following tests are excluded as these are overridden in Gluten test suite..
-    // The overridden tests assert against Velox-specific error messages for char/varchar
-    // length validation, which differ from the original vanilla Spark tests.
-    .exclude("length check for input string values: top-level columns")
-    .exclude("length check for input string values: nested in array")
-    .exclude("length check for input string values: nested in struct of array")
-    .exclude("length check for input string values: nested in array of struct")
-    .exclude("length check for input string values: nested in array of array")
-    .exclude("length check for input string values: with implicit cast")
-    .exclude("char/varchar type values length check: partitioned columns of other types")
-    .exclude("SPARK-42611: check char/varchar length in reordered structs within arrays")
-    // Overridden.
-    .exclude("length check for input string values: nested in map key")
-    // Overridden.
-    .exclude("length check for input string values: nested in map value")
-    // Overridden.
-    .exclude("length check for input string values: nested in both map key and value")
-    // Overridden.
-    .exclude("SPARK-42611: check char/varchar length in reordered structs within map keys")
-    // Overridden.
-    .exclude("SPARK-42611: check char/varchar length in reordered structs within map values")
   enableSuite[GlutenColumnExpressionSuite]
-    // Velox raise_error('errMsg') throws a velox_user_error exception with the message 'errMsg'.
-    // The final caught Spark exception's getCause().getMessage() contains 'errMsg' but does not
-    // equal 'errMsg' exactly. The following two tests will be skipped and overridden in Gluten.
-    .exclude("raise_error")
-    .exclude("assert_true")
   enableSuite[GlutenComplexTypeSuite]
   enableSuite[GlutenConfigBehaviorSuite]
     // Will be fixed by cleaning up ColumnarShuffleExchangeExec.
@@ -688,8 +641,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("aggregate function - array for non-primitive type")
     // Rewrite this test because Velox sorts rows by key for primitive data types, which disrupts the original row sequence.
     .exclude("map_zip_with function - map of primitive types")
-    // Overridden.
-    .exclude("map with arrays")
   enableSuite[GlutenDataFrameHintSuite]
   enableSuite[GlutenDataFrameImplicitsSuite]
   enableSuite[GlutenDataFrameJoinSuite]
@@ -801,8 +752,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenExpressionsSchemaSuite]
   enableSuite[GlutenExtraStrategiesSuite]
   enableSuite[GlutenFileBasedDataSourceSuite]
-    // test data path is jar path, rewrite
-    .exclude("Option recursiveFileLookup: disable partition inferring")
     // gluten executor exception cannot get in driver, rewrite
     .exclude("Spark native readers should respect spark.sql.caseSensitive - parquet")
     // shuffle_partitions config is different, rewrite
@@ -989,10 +938,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("Dependent Batched Python UDFs and Scalar Pandas UDFs should not be combined")
     .exclude("Python UDF should not break column pruning/filter pushdown -- Parquet V2")
   enableSuite[GlutenStreamingQuerySuite]
-    // requires test resources that don't exist in Gluten repo
-    .exclude("detect escaped path and report the migration guide")
-    .exclude("ignore the escaped path check when the flag is off")
-    .excludeByPrefix("SPARK-51187")
   enableSuite[GlutenQueryExecutionSuite]
     // Rewritten to set root logger level to INFO so that logs can be parsed
     .exclude("Logging plan changes for execution")

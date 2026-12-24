@@ -16,15 +16,45 @@
  */
 package org.apache.spark.util
 
-import org.apache.spark.{SparkConf, SparkMasterRegex}
+import org.apache.spark.{SparkConf, SparkEnv, SparkMasterRegex, TaskContext}
 import org.apache.spark.internal.Logging
-import org.apache.spark.internal.config.{EXECUTOR_MEMORY, EXECUTOR_MEMORY_OVERHEAD}
+import org.apache.spark.internal.config.{EXECUTOR_MEMORY, EXECUTOR_MEMORY_OVERHEAD, MEMORY_OFFHEAP_ENABLED, MEMORY_OFFHEAP_SIZE, MEMORY_STORAGE_FRACTION}
 import org.apache.spark.network.util.ByteUnit
 import org.apache.spark.sql.internal.SQLConf
 
 object SparkResourceUtil extends Logging {
   private val MEMORY_OVERHEAD_FACTOR = "spark.executor.memoryOverheadFactor"
   private val MIN_MEMORY_OVERHEAD = "spark.executor.minMemoryOverhead"
+
+  case class TaskOffHeapBudget(bytes: Long, conservativeBytes: Long)
+
+  def taskOffHeapBudget(
+      offHeapSize: Long,
+      taskSlots: Int,
+      storageFraction: Double): TaskOffHeapBudget = {
+    // Isolation reserves room for non-borrowable storage memory.
+    val executionSize = (offHeapSize * (1.0d - storageFraction)).toLong
+    TaskOffHeapBudget(offHeapSize / taskSlots, executionSize / taskSlots)
+  }
+
+  def currentTaskOffHeapBudget(): Option[TaskOffHeapBudget] = {
+    val task = TaskContext.get()
+    val env = SparkEnv.get
+    // Driver-side native validation can run with a synthetic task context.
+    if (task == null || task.taskAttemptId() < 0 || env == null) {
+      return None
+    }
+    val conf = env.conf
+    if (!conf.get(MEMORY_OFFHEAP_ENABLED)) {
+      return None
+    }
+    // Spark applies the resource profile to the executor conf before running tasks.
+    val taskSlots = getTaskSlots(getExecutorCores(conf), SparkTaskUtil.cpuAmount(task))
+    Some(taskOffHeapBudget(
+      conf.get(MEMORY_OFFHEAP_SIZE),
+      taskSlots,
+      conf.get(MEMORY_STORAGE_FRACTION)))
+  }
 
   /** Get the total cores of the Spark application */
   def getTotalCores(sqlConf: SQLConf): Int = {
@@ -39,6 +69,9 @@ object SparkResourceUtil extends Logging {
         Math.max(
           sqlConf.getConfString("spark.cores.max", "1").toInt,
           sqlConf.getConfString("spark.default.parallelism", "1").toInt)
+      case _ =>
+        // Other cluster managers, e.g. mesos:// or one plugged in through ExternalClusterManager.
+        sqlConf.getConfString("spark.default.parallelism", "1").toInt
     }
   }
 
@@ -79,15 +112,24 @@ object SparkResourceUtil extends Logging {
     val executorCores = SparkResourceUtil.getExecutorCores(conf)
     // spark.task.cpus is read raw here, which bypasses Spark's own checkValue(_ > 0) (and on
     // Spark < 4.2 that positivity check does not exist at all). getTaskSlots runs during driver
-    // plugin init, before Spark validates the value, so fail fast on a non-positive setting rather
-    // than dividing by it: a zero would throw an opaque "/ by zero" ArithmeticException and a
-    // negative would silently produce negative task slots and off-heap budgets.
-    val taskCores = conf.getInt("spark.task.cpus", 1)
-    require(taskCores > 0, s"spark.task.cpus should be positive, but was $taskCores")
+    // plugin init, before Spark validates the value. Spark 4.3 allows fractional task cpus
+    // (SPARK-58192), so read it as a decimal.
+    getTaskSlots(executorCores, BigDecimal(conf.get("spark.task.cpus", "1").trim))
+  }
+
+  /** Returns floor(executorCores / taskCpus), at least one, like Spark's own slot computation. */
+  def getTaskSlots(executorCores: Int, taskCpus: BigDecimal): Int = {
+    // Fail fast on a non-positive setting rather than dividing by it: a zero would throw an opaque
+    // ArithmeticException and a negative would silently produce negative task slots and off-heap
+    // budgets.
+    require(taskCpus > 0, s"spark.task.cpus should be positive, but was $taskCpus")
     // Floor at one slot. spark.task.cpus > executor cores is an invalid combination that Spark
     // rejects later with a dedicated message, but callers divide by the slot count during init, so
     // a 0 quotient would throw before Spark can report the real misconfiguration.
-    Math.max(executorCores / taskCores, 1)
+    val slots = BigDecimal(
+      BigDecimal(executorCores).bigDecimal
+        .divide(taskCpus.bigDecimal, 0, java.math.RoundingMode.FLOOR))
+    Math.max(slots.min(Int.MaxValue).toInt, 1)
   }
 
   def isLocalMaster(conf: SparkConf): Boolean = {

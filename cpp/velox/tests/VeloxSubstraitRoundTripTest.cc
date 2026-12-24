@@ -21,6 +21,7 @@
 #include "operators/functions/RegistrationAllFunctions.h"
 
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/OperatorTestBase.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
 #include "velox/functions/sparksql/aggregates/Register.h"
@@ -91,9 +92,7 @@ class VeloxSubstraitRoundTripTest : public OperatorTestBase {
 
   void assertFailingPlanConversion(const std::shared_ptr<const core::PlanNode>& plan, const std::string& errorMessage) {
     try {
-      CursorParameters params;
-      params.planNode = plan;
-      readCursor(params, [](auto /*task*/) {});
+      AssertQueryBuilder(plan).countResults();
 
       // Convert Velox Plan to Substrait Plan.
       google::protobuf::Arena arena;
@@ -113,8 +112,7 @@ class VeloxSubstraitRoundTripTest : public OperatorTestBase {
       auto samePlan = substraitConverter_->toVeloxPlan(substraitPlan);
 
       // Assert velox again.
-      params.planNode = samePlan;
-      readCursor(params, [](auto /*task*/) {});
+      AssertQueryBuilder(samePlan).countResults();
       FAIL() << "Expected an exception";
     } catch (const VeloxException& e) {
       ASSERT_TRUE(e.message().find(errorMessage) != std::string::npos)
@@ -347,13 +345,27 @@ TEST_F(VeloxSubstraitRoundTripTest, avg) {
 TEST_F(VeloxSubstraitRoundTripTest, caseWhen) {
   auto vectors = makeVectors(3, 4, 2);
   createDuckDbTable(vectors);
-  auto plan =
-      PlanBuilder().values(vectors).project({"case when c0=1 then c1 when c0=2 then c2 else c3  end as x"}).planNode();
+
+  // The parser turns 'c0=1 ... c0=2' into a simple CASE on c0, which requires
+  // the WHEN values to have the subject's type. Keep integer literals as
+  // INTEGER so they match the INTEGER column c0.
+  parse::ParseOptions options;
+  options.parseIntegerAsBigint = false;
+
+  auto plan = PlanBuilder()
+                  .setParseOptions(options)
+                  .values(vectors)
+                  .project({"case when c0=1 then c1 when c0=2 then c2 else c3  end as x"})
+                  .planNode();
 
   assertPlanConversion(plan, "SELECT case when c0=1 then c1 when c0=2 then c2 else c3 end as x FROM tmp");
 
-  // Switch expression without else.
-  plan = PlanBuilder().values(vectors).project({"case when c0=1 then c1 when c0=2 then c2 end as x"}).planNode();
+  // CASE expression without else.
+  plan = PlanBuilder()
+             .setParseOptions(options)
+             .values(vectors)
+             .project({"case when c0=1 then c1 when c0=2 then c2 end as x"})
+             .planNode();
   assertPlanConversion(plan, "SELECT case when c0=1 then c1 when c0=2 then c2  end as x FROM tmp");
 }
 

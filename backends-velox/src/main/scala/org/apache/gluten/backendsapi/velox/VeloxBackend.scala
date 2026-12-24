@@ -50,6 +50,7 @@ import org.apache.hadoop.fs.Path
 
 import java.util.Locale
 
+import scala.util.Try
 import scala.util.control.Breaks.breakable
 
 class VeloxBackend extends SubstraitBackend {
@@ -115,9 +116,44 @@ object VeloxBackendSettings extends BackendSettingsApi {
     "timestamptype" -> IntegerType
   )
 
+  // Only offload consumer settings whose semantics are preserved by KafkaDataSource. In
+  // particular, ignoring Java-only authentication settings can make a working Spark scan fail.
+  private val kafkaConsumerProperties = Set(
+    "bootstrap.servers",
+    "group.id",
+    "client.id",
+    "metadata.max.age.ms",
+    "isolation.level",
+    "security.protocol",
+    "key.deserializer",
+    "value.deserializer",
+    "auto.offset.reset",
+    "enable.auto.commit",
+    "receive.buffer.bytes"
+  )
+
+  private def validateKafkaProperties(properties: Map[String, String]): Option[String] = {
+    val unsupported = properties.keys.toSeq.sorted.find {
+      case "security.protocol" => !properties("security.protocol").equalsIgnoreCase("PLAINTEXT")
+      case "isolation.level" =>
+        !Set("read_uncommitted", "read_committed").contains(properties("isolation.level"))
+      case "metadata.max.age.ms" =>
+        Try(properties("metadata.max.age.ms").toLong).toOption
+          .forall(value => value < 1L || value > 86400000L)
+      // Spark inserts this Java client default. The native reader does not translate custom
+      // receive buffer sizes to librdkafka's socket.receive.buffer.bytes.
+      case "receive.buffer.bytes" => properties("receive.buffer.bytes") != "65536"
+      case key => !kafkaConsumerProperties.contains(key)
+    }
+    // Report the option name only: values may contain credentials or other sensitive data.
+    unsupported.map(key => s"Unsupported Kafka consumer property $key for native Kafka scan.")
+  }
+
   override def primaryBatchType: Convention.BatchType = VeloxBatchType
 
   override def supportTimestampNtz: Boolean = true
+
+  override def supportLargeVarTypes: Boolean = true
 
   override def validateScanExec(
       format: ReadFileFormat,
@@ -204,9 +240,11 @@ object VeloxBackendSettings extends BackendSettingsApi {
               .orElse(validateTypes(schemaTypeValidator, dataSchema.fields))
           }
         case KafkaReadFormat =>
-          fields
-            .find(f => !kafkaColumns.get(f.name.toLowerCase(Locale.ROOT)).contains(f.dataType))
-            .map(f => s"Unsupported Kafka column ${f.name}: ${f.dataType.simpleString}.")
+          validateKafkaProperties(properties).orElse {
+            fields
+              .find(f => !kafkaColumns.get(f.name.toLowerCase(Locale.ROOT)).contains(f.dataType))
+              .map(f => s"Unsupported Kafka column ${f.name}: ${f.dataType.simpleString}.")
+          }
         case _ => Some(s"Unsupported file format $format.")
       }
     }
@@ -268,7 +306,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
     val validationChecks = Seq(
       validateScheme(),
       validateFormats(),
-      validateMetadata(),
+      // Skip the storage I/O of the root-path pre-check when the validation is off.
+      if (GlutenConfig.get.parquetMetadataValidationEnabled) validateMetadata() else None,
       validateDataSchema()
     )
 
@@ -490,6 +529,11 @@ object VeloxBackendSettings extends BackendSettingsApi {
             case _: Lag =>
             case _: Lead =>
             case ae: AggregateExpression =>
+              // Spark 4.2+ allows FILTER on window aggregates. The native window conversion does
+              // not pass the FILTER to Velox, so fall back rather than ignore it.
+              if (ae.filter.isDefined) {
+                allSupported = false
+              }
               // Velox only supports count() and count(T) signatures for the window count
               // function. Spark's count(c1, c2, ...) (counts rows where ALL arguments are
               // non-null) is normally rewritten to single-arg form by RewriteMultiChildrenCount.
@@ -577,6 +621,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
   override def supportColumnarArrowUdf(): Boolean = true
 
   override def needPreComputeRangeFrameBoundary(): Boolean = true
+
+  override def guardFilteredAggregateInputs(): Boolean = true
 
   override def supportIcebergEqualityDeleteRead(): Boolean = false
 

@@ -20,8 +20,4 @@ import org.apache.spark.sql.GlutenSQLTestsBaseTrait
 
 class GlutenQueryExecutionErrorsSuite
   extends QueryExecutionErrorsSuite
-  with GlutenSQLTestsBaseTrait {
-  override protected def getResourceParquetFilePath(name: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + name
-  }
-}
+  with GlutenSQLTestsBaseTrait

@@ -240,7 +240,9 @@ case class ColumnarUnionExec(children: Seq[SparkPlan], partitioning: Partitionin
   extends ValidatablePlan {
   require(children.nonEmpty, "ColumnarUnionExec requires at least one child.")
   children.foreach {
-    case w: WholeStageTransformer =>
+    // AQE can copy this union with unresolved attributes during canonicalization.
+    // Only compute its output for backends that require the merged schema.
+    case w: WholeStageTransformer if BackendsApiManager.getSettings.needOutputSchemaForPlan() =>
       // FIXME: Avoid such practice for plan immutability.
       w.setOutputSchemaForPlan(output)
     case _ =>
@@ -282,12 +284,13 @@ case class ColumnarUnionExec(children: Seq[SparkPlan], partitioning: Partitionin
     } else {
       // This union has a known partitioning, i.e., its children have the same partitioning
       // in semantics so this union can choose not to change the partitioning by using a
-      // custom partitioning aware union RDD.
+      // custom partitioning aware union RDD. For a Spark 4.3 KeyedPartitioning, the shim
+      // concatenates the children's partitions instead, as Spark's UnionExec does.
       val nonEmptyRdds = children.map(_.executeColumnar()).filter(!_.partitions.isEmpty)
       SparkContextUtils.createPartitioningAwareUnionRDD(
         sparkContext,
         nonEmptyRdds,
-        outputPartitioning.numPartitions)
+        outputPartitioning)
     }
   }
 }

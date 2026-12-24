@@ -27,6 +27,7 @@
 #include "JavaException.h"
 #include "compute/ProtobufUtils.h"
 #include "compute/Runtime.h"
+#include "jni/JniThreadExit.h"
 #include "memory/AllocationListener.h"
 #include "shuffle/ShuffleReader.h"
 #include "shuffle/rss/RssClient.h"
@@ -114,6 +115,11 @@ static inline void attachCurrentThreadAsDaemonOrThrow(JavaVM* vm, JNIEnv** out) 
     if (getEnvStat != JNI_OK) {
       throw gluten::GlutenException("Failed to reattach current thread to JVM.");
     }
+    // Detach when this native thread exits, so the JVM is not left with a JavaThread for a dead pthread.
+    // Only threads attached here are registered: Java-created threads, and native threads that Java
+    // or libhdfs attached first, never return JNI_EDETACHED above, so the JVM and libhdfs keep
+    // managing their detach.
+    gluten::detachCurrentThreadOnExit(vm);
     DLOG(INFO) << "Succeeded attaching current thread.";
     return;
   }
@@ -200,6 +206,12 @@ void registerJniInputIteratorFactory(const std::string& runtimeKind, JniInputIte
 
 std::unique_ptr<ColumnarBatchIterator>
 createJniInputIterator(JNIEnv* env, jobject iterator, Runtime* runtime, int32_t iteratorIndex);
+
+using JniAllocationListenerFactory = std::function<std::unique_ptr<AllocationListener>(JavaVM*, jobject)>;
+
+void registerJniAllocationListenerFactory(const std::string& backend, JniAllocationListenerFactory factory);
+std::unique_ptr<AllocationListener>
+createJniAllocationListener(const std::string& backend, JavaVM* vm, jobject listener);
 
 // Safe version of JNI {Get|Release}<PrimitiveType>ArrayElements routines.
 // SafeNativeArray would release the managed array elements automatically
@@ -393,7 +405,7 @@ static inline gluten::CodecBackend getCodecBackend(JNIEnv* env, jstring codecBac
 NOTE: the class must be thread safe
  */
 
-class SparkAllocationListener final : public gluten::AllocationListener {
+class SparkAllocationListener : public gluten::AllocationListener {
  public:
   SparkAllocationListener(JavaVM* vm, jobject jListenerLocalRef) : vm_(vm) {
     JNIEnv* env;
@@ -457,10 +469,8 @@ class SparkAllocationListener final : public gluten::AllocationListener {
 
  private:
   jclass javaReservationListenerClass(JNIEnv* env) {
-    static jclass javaReservationListenerClass = createGlobalClassReference(
-        env,
-        "Lorg/apache/gluten/memory/listener/"
-        "ReservationListener;");
+    static jclass javaReservationListenerClass =
+        createGlobalClassReference(env, "org/apache/gluten/memory/listener/ReservationListener");
     return javaReservationListenerClass;
   }
 
@@ -644,7 +654,7 @@ class SparkThreadInitializer final : public gluten::ThreadInitializer {
 
   jclass nativeThreadInitializerClass(JNIEnv* env) {
     static jclass javaInitializerClass =
-        createGlobalClassReferenceOrError(env, "Lorg/apache/gluten/threads/NativeThreadInitializer;");
+        createGlobalClassReferenceOrError(env, "org/apache/gluten/threads/NativeThreadInitializer");
     return javaInitializerClass;
   }
 

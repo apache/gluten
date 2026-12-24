@@ -27,7 +27,8 @@ import org.apache.gluten.utils.PullOutProjectHelper
 
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.execution.{GenerateExec, ProjectExec, SparkPlan}
-import org.apache.spark.sql.types.{BooleanType, IntegerType}
+import org.apache.spark.sql.types.{BooleanType, IntegerType, LongType}
+import org.apache.spark.util.SparkVersionUtil
 
 import com.google.protobuf.StringValue
 
@@ -61,9 +62,15 @@ case class GenerateExecTransformer(
       generator: Generator,
       outer: Boolean): ValidationResult = {
     if (!supportsGenerate(generator)) {
+      val jsonTupleReason = generator match {
+        case JsonTuple(Seq(_, fields @ _*)) =>
+          fields.flatMap(GenerateExecTransformer.jsonTupleFieldFallbackReason).headOption
+        case _ => None
+      }
       ValidationResult.failed(
-        s"Velox backend does not support this generator: ${generator.getClass.getSimpleName}" +
-          s", outer: $outer")
+        jsonTupleReason.getOrElse(
+          s"Velox backend does not support this generator: ${generator.getClass.getSimpleName}" +
+            s", outer: $outer"))
     } else {
       ValidationResult.succeeded
     }
@@ -159,10 +166,29 @@ case class GenerateExecTransformer(
 object GenerateExecTransformer {
   def supportsGenerate(generator: Generator): Boolean = {
     generator match {
-      case _: Inline | _: ExplodeBase | _: JsonTuple | _: Stack =>
+      case JsonTuple(Seq(_, fields @ _*)) =>
+        fields.forall(jsonTupleFieldFallbackReason(_).isEmpty)
+      case _: Inline | _: ExplodeBase | _: Stack =>
         true
       case _ =>
         false
+    }
+  }
+
+  // json_tuple fields are read with the get_json_object path $['field'], but Spark's JSON path
+  // parser rejects empty names, names containing ' and, before Spark 4.0, names containing ?. It
+  // also skips leading whitespace and reads ['*'] as a wildcard. Fall back for such fields and for
+  // fields known only at runtime, which can be any of them.
+  private def jsonTupleFieldFallbackReason(field: Expression): Option[String] = {
+    if (!field.foldable) {
+      Some("json_tuple field name is not a constant")
+    } else {
+      Option(field.eval()).map(_.toString).collect {
+        case name
+            if name.isEmpty || name.head.isWhitespace || name == "*" || name.contains('\'') ||
+              (!SparkVersionUtil.gteSpark40 && name.contains('?')) =>
+          s"json_tuple field name '$name' cannot be quoted in a JSON path"
+      }
     }
   }
 }
@@ -237,12 +263,6 @@ object PullOutGenerateProjectHelper extends PullOutProjectHelper {
                   case _ =>
                     Literal.create(null)
                 }
-              case jsonPath =>
-                // Build bracket notation uniformly to
-                // allow dot-containing field names in JSON paths, e.g., $['a.b']
-                GetJsonObject(
-                  jsonObj,
-                  Concat(Seq(Literal.create("$['"), jsonPath, Literal.create("']"))))
             }.toIndexedSeq
           }
           val preGenerateExprs =
@@ -273,8 +293,11 @@ object PullOutGenerateProjectHelper extends PullOutProjectHelper {
       generate.generator match {
         case PosExplode(_) =>
           val originalOrdinal = generate.generatorOutput.head
+          // Velox Unnest emits a one-based BIGINT ordinality. Give it its own attribute;
+          // the post projection restores Spark's zero-based INT position and exprId.
+          val nativeOrdinal = originalOrdinal.newInstance().withDataType(LongType)
           val ordinal = {
-            val subtract = Subtract(Cast(originalOrdinal, IntegerType), Literal(1))
+            val subtract = Subtract(Cast(nativeOrdinal, IntegerType), Literal(1))
             Alias(subtract, generatePostAliasName)(
               originalOrdinal.exprId,
               originalOrdinal.qualifier)
@@ -295,12 +318,12 @@ object PullOutGenerateProjectHelper extends PullOutProjectHelper {
 
             // Reorder the generatorOutput to match the output from the Unnest operator in Velox.
             val newGenerate = generate.copy(generatorOutput =
-              generate.generatorOutput.tail :+ originalOrdinal :+ isPresent)
+              generate.generatorOutput.tail :+ nativeOrdinal :+ isPresent)
 
             ProjectExec(generate.requiredChildOutput ++ newOutput, newGenerate)
           } else {
             val newGenerate =
-              generate.copy(generatorOutput = generate.generatorOutput.tail :+ originalOrdinal)
+              generate.copy(generatorOutput = generate.generatorOutput.tail :+ nativeOrdinal)
             ProjectExec(
               (generate.requiredChildOutput :+ ordinal) ++ generate.generatorOutput.tail,
               newGenerate)

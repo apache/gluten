@@ -57,6 +57,11 @@ There are some code style conventions need to comply. See [CppCodingStyle.md](ht
 For Velox backend, developer can just execute `dev/format-cpp-code.sh` to format C/C++ code. It requires `clang-format-15`
 installed in your development env.
 
+##### Configuration key naming
+In a config key such as `spark.gluten.sql.columnar.partialProject`, each dot-separated segment is a namespace that groups related configs
+(`sql.columnar.backend.velox.*`, `sql.columnar.shuffle.*`). Write a multi-word name inside one segment in camelCase instead of splitting it with dots.
+For example, use `spark.gluten.sql.columnar.partialProject`, not `spark.gluten.sql.columnar.partial.project`, because `partial` is not a group of configs.
+
 ### License Header
 
 An identical license header is used for all Gluten source code. If lacked or wrongly used, a check failure will be reported by Gluten CI.
@@ -78,7 +83,7 @@ To check CI failure for Velox backend, please go into the GitHub action page fro
 
 For a pull request from a fork, the Velox x86, ARM and Kafka workflows (`velox_backend_x86.yml`, `velox_backend_arm.yml` and `velox_kafka.yml`) run in your fork each time you push the PR branch, not in apache/gluten. To make that work:
 
-- Enable GitHub Actions in the Actions tab of your fork.
+- Enable GitHub Actions in the Actions tab of your fork, and allow all actions in Settings > Actions > General. The workflows use actions from other owners, such as `actions/checkout`.
 - Open the pull request from a branch other than your fork's `main`.
 
 Each run tests your branch merged onto the current apache/gluten `main`, but it runs the workflow files from your branch. After a CI change lands on `main`, merge or rebase onto `main` and push to pick it up.

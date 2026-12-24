@@ -25,15 +25,12 @@ std::unique_ptr<facebook::velox::parquet::ParquetReader> createReader(
     const std::string& path,
     const facebook::velox::dwio::common::ReaderOptions& opts) {
   auto input = std::make_unique<facebook::velox::dwio::common::BufferedInput>(
-      std::make_shared<facebook::velox::LocalReadFile>(path), opts.memoryPool());
+      std::make_shared<facebook::velox::dwio::common::ReadFileInputStream>(
+          std::make_shared<facebook::velox::LocalReadFile>(path)),
+      opts.memoryPool());
   return std::make_unique<facebook::velox::parquet::ParquetReader>(std::move(input), opts);
 }
 
-std::shared_ptr<facebook::velox::common::ScanSpec> makeScanSpec(const facebook::velox::RowTypePtr& rowType) {
-  auto scanSpec = std::make_shared<facebook::velox::common::ScanSpec>("");
-  scanSpec->addAllChildFields(*rowType);
-  return scanSpec;
-}
 } // namespace
 
 ParquetReaderIterator::ParquetReaderIterator(
@@ -43,14 +40,17 @@ ParquetReaderIterator::ParquetReaderIterator(
     : FileReaderIterator(path), pool_(std::move(pool)), batchSize_(batchSize) {}
 
 void ParquetReaderIterator::createRowReader() {
-  facebook::velox::dwio::common::ReaderOptions readerOptions{pool_.get()};
+  // The file schema is only known after opening the reader. The reader shares the ScanSpec, so populate it before
+  // creating the row reader.
+  auto scanSpec = std::make_shared<facebook::velox::common::ScanSpec>("");
+  facebook::velox::dwio::common::ReaderOptions readerOptions{pool_.get(), scanSpec};
   auto reader = createReader(path_, readerOptions);
 
   rowType_ = reader->rowType();
+  scanSpec->addAllChildFields(*rowType_);
 
   facebook::velox::dwio::common::RowReaderOptions rowReaderOpts;
   rowReaderOpts.select(std::make_shared<facebook::velox::dwio::common::ColumnSelector>(rowType_, rowType_->names()));
-  rowReaderOpts.setScanSpec(makeScanSpec(rowType_));
 
   rowReader_ = reader->createRowReader(rowReaderOpts);
 

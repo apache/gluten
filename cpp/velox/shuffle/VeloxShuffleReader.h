@@ -64,7 +64,8 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
       bool hasComplexType,
       bool enableStreamMerge,
       int64_t& deserializeTime,
-      int64_t& decompressTime);
+      int64_t& decompressTime,
+      int64_t preferredBatchBytes = -1);
 
   ~VeloxHashShuffleReaderDeserializer() override;
 
@@ -84,6 +85,7 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
   std::shared_ptr<arrow::util::Codec> codec_;
   facebook::velox::RowTypePtr rowType_;
   uint32_t batchSize_;
+  int64_t preferredBatchBytes_;
   int64_t readerBufferSize_;
   VeloxMemoryManager* memoryManager_;
   std::vector<bool> isValidityBuffer_;
@@ -202,7 +204,8 @@ class VeloxShuffleReader final : public ShuffleReader {
   VeloxShuffleReader(
       const std::shared_ptr<arrow::Schema>& schema,
       VeloxMemoryManager* memoryManager,
-      const std::shared_ptr<ShuffleReaderOptions>& options);
+      const std::shared_ptr<ShuffleReaderOptions>& options,
+      facebook::velox::RowTypePtr rowType = nullptr);
 
   std::shared_ptr<ResultIterator> read(const std::shared_ptr<StreamReader>& streamReader, const OutputType& outputType)
       override;

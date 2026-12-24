@@ -17,7 +17,9 @@
 
 #include <arrow/c/bridge.h>
 #include <arrow/io/api.h>
+#include <arrow/util/io_util.h>
 
+#include <cerrno>
 #include <cstring>
 #include <optional>
 
@@ -224,6 +226,27 @@ class VeloxShuffleWriterTestEnvironment : public ::testing::Environment {
     VeloxShuffleWriterTestBase::tearDownVeloxBackend();
   }
 };
+
+TEST(LocalPartitionWriterTest, openFailuresPreserveErrno) {
+  GLUTEN_ASSIGN_OR_THROW(auto tempDir, arrow::internal::TemporaryDir::Make("shuffle-open-error-"));
+  const auto dir = tempDir->path().ToString();
+  GLUTEN_ASSIGN_OR_THROW(auto file, createTempShuffleFile(dir));
+  const std::vector<std::pair<std::string, int>> failures{
+      {dir, EISDIR}, {dir + "/missing/data", ENOENT}, {file + "/data", ENOTDIR}};
+
+  for (const auto& [path, error] : failures) {
+    SCOPED_TRACE(path);
+    auto options = std::make_shared<LocalPartitionWriterOptions>();
+    LocalPartitionWriter writer(1, nullptr, getDefaultMemoryManager(), options, path, {dir});
+    ShuffleWriterMetrics metrics;
+    int64_t evictBytes = 0;
+    const auto status = writer.stop(&metrics, evictBytes);
+
+    ASSERT_TRUE(status.IsIOError()) << status;
+    EXPECT_EQ(arrow::internal::ErrnoFromStatus(status), error) << status;
+    EXPECT_NE(status.message().find(path), std::string::npos) << status;
+  }
+}
 
 class VeloxShuffleWriterTest : public ::testing::TestWithParam<ShuffleTestParams>, public VeloxShuffleWriterTestBase {
  protected:
@@ -532,11 +555,15 @@ class VeloxShuffleReaderStreamMergeTest : public ::testing::Test, public VeloxSh
       const RowTypePtr& rowType,
       int32_t batchSize,
       std::vector<std::shared_ptr<arrow::io::InputStream>> streams,
-      std::optional<bool> enableStreamMerge = std::nullopt) {
+      std::optional<bool> enableStreamMerge = std::nullopt,
+      std::optional<int64_t> preferredBatchBytes = std::nullopt) {
     const auto schema = toArrowSchema(rowType, getDefaultMemoryManager()->getLeafMemoryPool().get());
     const auto options = std::make_shared<ShuffleReaderOptions>();
     options->compressionType = arrow::Compression::UNCOMPRESSED;
     options->batchSize = batchSize;
+    if (preferredBatchBytes.has_value()) {
+      options->preferredBatchBytes = preferredBatchBytes.value();
+    }
     options->readerBufferSize = kDefaultReadBufferSize;
     options->deserializerBufferSize = kDefaultDeserializerBufferSize;
     options->shuffleWriterType = ShuffleWriterType::kHashShuffle;
@@ -594,6 +621,204 @@ TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderMergesWithinStream) {
   ASSERT_EQ(output[1]->size(), inputs[3]->size());
   facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[0], inputs[1], inputs[2]}), output[0]);
   facebook::velox::test::assertEqualVectors(inputs[3], output[1]);
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderRespectsPreferredBatchBytes) {
+  constexpr int32_t kBatchSize = 4096;
+  const std::string payload512(512, 'x');
+  const StringView sv512(payload512.data(), payload512.size());
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({sv512, sv512})})};
+
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+  // Each input payload is slightly above 1 KiB. With a 2.5 KiB byte budget,
+  // at most two payloads should be merged per output batch despite kBatchSize = 4096.
+  auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 2500);
+
+  ASSERT_EQ(output.size(), 2);
+  facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[0], inputs[1]}), output[0]);
+  facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[2], inputs[3]}), output[1]);
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderPreferredBatchBytesOversizedPayload) {
+  constexpr int32_t kBatchSize = 4096;
+  const std::string payload512(512, 'x');
+  const StringView sv512(payload512.data(), payload512.size());
+  auto largeStrings = makeFlatVector<StringView>({sv512, sv512, sv512, sv512});
+  auto large = makeRowVector({makeFlatVector<int32_t>({1, 2, 3, 4}), largeStrings});
+  auto small1 = makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({"a", "b"})});
+  auto small2 = makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({"c", "d"})});
+  const auto rowType = facebook::velox::asRowType(large->type());
+
+  // Oversized payload as the first block in the stream.
+  {
+    std::vector<RowVectorPtr> inputs = {large, small1};
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 500);
+    ASSERT_EQ(output.size(), 2);
+    facebook::velox::test::assertEqualVectors(large, output[0]);
+    facebook::velox::test::assertEqualVectors(small1, output[1]);
+  }
+
+  // Oversized payload carried over via pending after a smaller preceding block.
+  // Verify with an unbuffered counting stream that emitting the already-full carried-over
+  // payload performs zero read-ahead on the underlying stream.
+  {
+    class CountingInputStream final : public arrow::io::InputStream {
+     public:
+      explicit CountingInputStream(std::shared_ptr<arrow::io::InputStream> inner) : inner_(std::move(inner)) {}
+
+      arrow::Status Close() override {
+        return inner_->Close();
+      }
+
+      bool closed() const override {
+        return inner_->closed();
+      }
+
+      arrow::Result<int64_t> Tell() const override {
+        return inner_->Tell();
+      }
+
+      arrow::Result<int64_t> Read(int64_t nbytes, void* out) override {
+        ++readCount_;
+        return inner_->Read(nbytes, out);
+      }
+
+      arrow::Result<std::shared_ptr<arrow::Buffer>> Read(int64_t nbytes) override {
+        ++readCount_;
+        return inner_->Read(nbytes);
+      }
+
+      int64_t readCount() const {
+        return readCount_;
+      }
+
+     private:
+      std::shared_ptr<arrow::io::InputStream> inner_;
+      int64_t readCount_{0};
+    };
+
+    std::vector<RowVectorPtr> inputs = {small1, large, small2};
+    auto countingIn = std::make_shared<CountingInputStream>(writeSinglePartitionStream(inputs));
+
+    const auto schema = toArrowSchema(rowType, getDefaultMemoryManager()->getLeafMemoryPool().get());
+    const auto options = std::make_shared<ShuffleReaderOptions>();
+    options->compressionType = arrow::Compression::UNCOMPRESSED;
+    options->batchSize = kBatchSize;
+    options->preferredBatchBytes = 500;
+    options->readerBufferSize = 0;
+    options->deserializerBufferSize = kDefaultDeserializerBufferSize;
+    options->shuffleWriterType = ShuffleWriterType::kHashShuffle;
+    options->enableHashShuffleReaderStreamMerge = true;
+
+    const auto reader = std::make_shared<gluten::VeloxShuffleReader>(schema, getDefaultMemoryManager(), options);
+    std::vector<std::shared_ptr<arrow::io::InputStream>> streams{countingIn};
+    auto streamReader = std::make_shared<MultiStreamReader>(std::move(streams));
+    const auto iter = reader->read(streamReader, ShuffleReader::OutputType::kRowVector);
+
+    // Step iter->next() directly (without iter->hasNext() prefetch).
+    auto batch0 = iter->next();
+    ASSERT_NE(batch0, nullptr);
+    auto rv0 = std::dynamic_pointer_cast<VeloxColumnarBatch>(batch0)->getRowVector();
+    facebook::velox::test::assertEqualVectors(small1, rv0);
+    const int64_t readsAfterFirst = countingIn->readCount();
+    ASSERT_GT(readsAfterFirst, 0);
+
+    // The carried-over oversized payload must be emitted without reading ahead from the stream.
+    auto batch1 = iter->next();
+    ASSERT_NE(batch1, nullptr);
+    EXPECT_EQ(countingIn->readCount(), readsAfterFirst);
+    auto rv1 = std::dynamic_pointer_cast<VeloxColumnarBatch>(batch1)->getRowVector();
+    facebook::velox::test::assertEqualVectors(large, rv1);
+
+    auto batch2 = iter->next();
+    ASSERT_NE(batch2, nullptr);
+    EXPECT_GT(countingIn->readCount(), readsAfterFirst);
+    auto rv2 = std::dynamic_pointer_cast<VeloxColumnarBatch>(batch2)->getRowVector();
+    facebook::velox::test::assertEqualVectors(small2, rv2);
+
+    ASSERT_EQ(iter->next(), nullptr);
+  }
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderPreferredBatchBytesZeroAndUnlimited) {
+  constexpr int32_t kBatchSize = 4096;
+  const std::string payload512(512, 'x');
+  const StringView sv512(payload512.data(), payload512.size());
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({sv512, sv512})})};
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+
+  // 0 acts as an active zero-byte cap (no merging), matching VeloxBatchResizer semantics.
+  {
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 0);
+    ASSERT_EQ(output.size(), inputs.size());
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      facebook::velox::test::assertEqualVectors(inputs[i], output[i]);
+    }
+  }
+
+  // -1 disables the byte cap so all payloads merge up to kBatchSize.
+  {
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, -1);
+    ASSERT_EQ(output.size(), 1);
+    facebook::velox::test::assertEqualVectors(mergeRowVectors(inputs), output[0]);
+  }
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderPreferredBatchBytesExactBoundary) {
+  constexpr int32_t kBatchSize = 4096;
+  const std::string payload512(512, 'x');
+  const StringView sv512(payload512.data(), payload512.size());
+  // Each 2-row non-null payload has rawSize = 2*4 (int32) + 2*4 (lengths) + 2*512 (values) = 1040 bytes.
+  // Merging two payloads produces exactly 2080 bytes.
+  constexpr int64_t kTwoPayloadBytes = 2080;
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>({1, 2}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({3, 4}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({5, 6}), makeFlatVector<StringView>({sv512, sv512})}),
+      makeRowVector({makeFlatVector<int32_t>({7, 8}), makeFlatVector<StringView>({sv512, sv512})})};
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+
+  // Exact equality allows merging two payloads into one batch.
+  {
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, kTwoPayloadBytes);
+    ASSERT_EQ(output.size(), 2);
+    facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[0], inputs[1]}), output[0]);
+    facebook::velox::test::assertEqualVectors(mergeRowVectors({inputs[2], inputs[3]}), output[1]);
+  }
+
+  // One byte below prevents merging any pair of payloads.
+  {
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, kTwoPayloadBytes - 1);
+    ASSERT_EQ(output.size(), 4);
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      facebook::velox::test::assertEqualVectors(inputs[i], output[i]);
+    }
+  }
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderPreferredBatchBytesBitmapAccounting) {
+  constexpr int32_t kBatchSize = 4096;
+  // Each 2-row payload has bool values (1B) + int32 validity (1B) + int32 values (8B) = 10B.
+  // Merging repacks bitmaps to BytesForBits(mergedRows): after 3 payloads (6 rows),
+  // merged_->rawSize() is 1B + 1B + 24B = 26B rather than 30B, so a 36B budget still fits the 4th payload.
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<bool>({true, false}), makeNullableFlatVector<int32_t>({1, std::nullopt})}),
+      makeRowVector({makeFlatVector<bool>({false, true}), makeNullableFlatVector<int32_t>({std::nullopt, 4})}),
+      makeRowVector({makeFlatVector<bool>({true, true}), makeNullableFlatVector<int32_t>({5, std::nullopt})}),
+      makeRowVector({makeFlatVector<bool>({false, false}), makeNullableFlatVector<int32_t>({std::nullopt, 8})})};
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+
+  auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 36);
+  ASSERT_EQ(output.size(), 1);
+  facebook::velox::test::assertEqualVectors(mergeRowVectors(inputs), output[0]);
 }
 
 TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderDoesNotMergeByDefault) {
@@ -861,6 +1086,22 @@ TEST_P(HashPartitioningShuffleWriterTest, hashPart3Vectors) {
 
   testShuffleRoundTrip(
       *shuffleWriter, {hashInputVector1_, hashInputVector2_, hashInputVector1_}, 2, {blockPid2, blockPid1});
+}
+
+TEST_P(HashPartitioningShuffleWriterTest, rssCompressTime) {
+  const auto& params = GetParam();
+  if (params.shuffleWriterType != ShuffleWriterType::kHashShuffle ||
+      params.partitionWriterType != PartitionWriterType::kRss ||
+      params.compressionType == arrow::Compression::UNCOMPRESSED) {
+    GTEST_SKIP() << "Only checks the hash shuffle writer with the RSS partition writer and a codec.";
+  }
+  auto shuffleWriter = createShuffleWriter(2);
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_NOT_OK(splitRowVector(*shuffleWriter, hashInputVector1_));
+  }
+  ASSERT_NOT_OK(shuffleWriter->stop());
+  // RSS evictions compress every block, so the compression time must be reported.
+  EXPECT_GT(shuffleWriter->totalCompressTime(), 0);
 }
 
 TEST_P(HashPartitioningShuffleWriterTest, hashLargeVectors) {

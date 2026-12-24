@@ -26,7 +26,8 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.analysis.PartitionSpec
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, MakeTimestamp, Minute, Second, TimestampAdd, WindowFrame, WindowSpecDefinition}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, MakeTimestamp, Minute, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
+import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
 import org.apache.spark.sql.execution.datasources.WriteFilesExec
@@ -35,7 +36,7 @@ import org.apache.spark.sql.execution.exchange.{BroadcastExchangeExec, ShuffleEx
 import org.apache.spark.sql.execution.joins._
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer
-import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType, TimestampNTZType}
+import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StringType, StructType, TimestampNTZType, UserDefinedType}
 
 object Validators {
   implicit class ValidatorBuilderImplicits(builder: Validator.Builder) {
@@ -80,6 +81,11 @@ object Validators {
      */
     def fallbackByBackendSettings(): Validator.Builder = {
       builder.add(new FallbackByBackendSettings(settings))
+    }
+
+    /** Fails validation if a plan node relies on a Spark feature Gluten doesn't support yet. */
+    def fallbackByUnsupportedSparkFeatures(): Validator.Builder = {
+      builder.add(FallbackByUnsupportedSparkFeatures)
     }
 
     /**
@@ -130,6 +136,26 @@ object Validators {
     }
   }
 
+  private[gluten] object FallbackByCollation extends Validator {
+    private def hasUnsupportedCollation(dataType: DataType): Boolean = dataType match {
+      case string: StringType => !SparkShimLoader.getSparkShims.isBinaryCollationString(string)
+      case ArrayType(elementType, _) => hasUnsupportedCollation(elementType)
+      case MapType(keyType, valueType, _) =>
+        hasUnsupportedCollation(keyType) || hasUnsupportedCollation(valueType)
+      case struct: StructType => struct.fields.exists(f => hasUnsupportedCollation(f.dataType))
+      case udt: UserDefinedType[_] => hasUnsupportedCollation(udt.sqlType)
+      case _ => false
+    }
+
+    override def validate(plan: SparkPlan): Validator.OutCome = {
+      val attributes = plan.output ++ plan.children.flatMap(_.output)
+      if (attributes.exists(a => hasUnsupportedCollation(a.dataType))) {
+        return fail(s"${plan.nodeName} has non-binary collation in input/output schema")
+      }
+      pass()
+    }
+  }
+
   private class FallbackComplexExpressions(threshold: Int) extends Validator {
     override def validate(plan: SparkPlan): Validator.OutCome = {
       if (ExpressionUtils.hasComplexExpressions(plan, threshold)) {
@@ -165,6 +191,16 @@ object Validators {
       case p: OverwritePartitionsDynamicExec if !settings.supportOverwritePartitionsDynamic() =>
         fail(p)
       case p: WriteToDataSourceV2Exec if !settings.supportWriteToDataSourceV2() => fail(p)
+      case _ => pass()
+    }
+  }
+
+  private object FallbackByUnsupportedSparkFeatures extends Validator {
+    override def validate(plan: SparkPlan): Validator.OutCome = plan match {
+      // The scan reports `SinglePartition` and Spark may have elided a shuffle above it, while the
+      // native scan doesn't coalesce its splits into a single task.
+      case p: FileSourceScanExec if p.outputPartitioning == SinglePartition =>
+        fail(s"${p.nodeName} uses single-task execution, which is not supported")
       case _ => pass()
     }
   }
@@ -308,6 +344,8 @@ object Validators {
                   case Second(child, _) => containsNTZ(child.dataType)
                   case TimestampAdd(_, _, child, _) => containsNTZ(child.dataType)
                   case ConvertTimezone(_, _, child) => containsNTZ(child.dataType)
+                  case u: UnixTimestamp => containsNTZ(u.timeExp.dataType)
+                  case t: ToUnixTimestamp => containsNTZ(t.timeExp.dataType)
                   case m: MakeTimestamp if isNTZ(m.dataType) => true
                   case c: Cast if isNTZ(c.dataType) || isNTZ(c.child.dataType) => true
                   case IsNull(child) => containsNTZ(child.dataType)
@@ -397,9 +435,11 @@ object Validators {
     Validator
       .builder()
       .fallbackByHint()
+      .add(FallbackByCollation)
       .fallbackIfScanOnlyWithFilterPushed(conf.enableScanOnly)
       .fallbackComplexExpressions()
       .fallbackByBackendSettings()
+      .fallbackByUnsupportedSparkFeatures()
       .fallbackByUserOptions()
       .fallbackByTimestampNTZ()
       .fallbackByTestInjects()

@@ -36,6 +36,7 @@ import org.apache.spark.sql.execution.{ExplainUtils, OrderPreservingUnaryExecNod
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
 import org.apache.spark.sql.hive.{HiveUDFTransformer, VeloxHiveUDFTransformer}
 import org.apache.spark.sql.types.DecimalType
+import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import scala.collection.JavaConverters._
@@ -55,7 +56,7 @@ import scala.collection.mutable.ListBuffer
  *   child plan
  */
 case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: SparkPlan)(
-    replacedAlias: Seq[Alias])
+    val replacedAlias: Seq[Alias])
   extends UnaryExecNode
   with OrderPreservingUnaryExecNode
   with PartitioningPreservingUnaryExecNode
@@ -149,7 +150,7 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
       // e.g. udf1(col) + udf2(col), it will introduce 2 cols for a2c
       return ValidationResult.failed("Number of RowToColumn columns is more than ProjectExec")
     }
-    if (!projectList.forall(ColumnarPartialProjectExec.validateExpression)) {
+    if (!projectList.forall(_.deterministic)) {
       return ValidationResult.failed("Contains expression not supported")
     }
     if (
@@ -166,14 +167,24 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
     val totalTime = longMetric("time")
     val c2a = longMetric("velox_to_arrow_time")
     val a2c = longMetric("arrow_to_velox_time")
+    // Capture only the projection inputs and metrics in the task closure.
+    val aliases = replacedAlias
+    val projectedSchema = ExpressionUtils.structFromAttributes(aliases.map(_.toAttribute))
+    val inputAttributes = projectAttributes.toVector
+    val inputIndices = projectIndexInChild.toArray
     child.executeColumnar().mapPartitions {
       batches =>
-        val res: Iterator[Iterator[ColumnarBatch]] = new Iterator[Iterator[ColumnarBatch]] {
-          // select part of child output and child data
-          val projection: MutableProjection =
-            MutableProjection.create(replacedAlias, projectAttributes.toSeq)
+        val projectRow: InternalRow => InternalRow = {
+          val projection = MutableProjection.create(aliases, inputAttributes)
           projection.initialize(TaskContext.getPartitionId())
-
+          if (aliases.exists(_.exists(_.isInstanceOf[LambdaFunction]))) {
+            // Convert to UnsafeRow before evaluating JVM lambdas so that array element
+            // access preserves nulls. ColumnarArray.get skips the element null check.
+            val toUnsafe = UnsafeProjection.create(inputAttributes, inputAttributes)
+            row => projection(toUnsafe(row))
+          } else projection
+        }
+        val res: Iterator[Iterator[ColumnarBatch]] = new Iterator[Iterator[ColumnarBatch]] {
           override def hasNext: Boolean = batches.hasNext
 
           override def next(): Iterator[ColumnarBatch] = {
@@ -183,9 +194,14 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
             } else {
               val start = System.currentTimeMillis()
               val childData = ColumnarBatches
-                .select(BackendsApiManager.getBackendName, batch, projectIndexInChild.toArray)
+                .select(BackendsApiManager.getBackendName, batch, inputIndices)
               try {
-                val projectedBatch = getProjectedBatchArrow(childData, projection, c2a, a2c)
+                val projectedBatch = ColumnarPartialProjectExec.getProjectedBatchArrow(
+                  childData,
+                  projectRow,
+                  projectedSchema,
+                  c2a,
+                  a2c)
                 val batchIterator = projectedBatch.map {
                   b =>
                     if (b.numCols() != 0) {
@@ -214,39 +230,6 @@ case class ColumnarPartialProjectExec(projectList: Seq[Expression], child: Spark
           .create()
 
     }
-  }
-
-  private def getProjectedBatchArrow(
-      childData: ColumnarBatch,
-      proj: MutableProjection,
-      c2a: SQLMetric,
-      a2c: SQLMetric): Iterator[ColumnarBatch] = {
-    val numRows = childData.numRows()
-    val start = System.currentTimeMillis()
-    val sparkColumnarBatch = if (childData.numCols() == 0) {
-      childData
-    } else {
-      ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), childData)
-    }
-    c2a += System.currentTimeMillis() - start
-
-    val schema =
-      ExpressionUtils.structFromAttributes(replacedAlias.map(_.toAttribute))
-    val targetBatch = ArrowColumnVectors.fromRows(
-      schema,
-      (0 until numRows).iterator.map(i => proj(sparkColumnarBatch.getRow(i))))
-    val start2 = System.currentTimeMillis()
-    val veloxBatch = VeloxColumnarBatches.toVeloxBatch(
-      ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), targetBatch))
-    a2c += System.currentTimeMillis() - start2
-    Iterators
-      .wrap(Iterator.single(veloxBatch))
-      .recycleIterator {
-        sparkColumnarBatch.close()
-        targetBatch.close()
-      }
-      .create()
-    // TODO: should check the size <= 1, but now it has bug, will change iterator to empty
   }
 
   override def verboseStringWithOperatorId(): String = {
@@ -278,9 +261,35 @@ object ColumnarPartialProjectExec {
 
   val dummyPrefix = "_dummy"
 
-  def validateExpression(expr: Expression): Boolean = {
-    expr.deterministic && !expr.isInstanceOf[LambdaFunction] && expr.children
-      .forall(validateExpression)
+  private def getProjectedBatchArrow(
+      childData: ColumnarBatch,
+      projectRow: InternalRow => InternalRow,
+      schema: StructType,
+      c2a: SQLMetric,
+      a2c: SQLMetric): Iterator[ColumnarBatch] = {
+    val numRows = childData.numRows()
+    val start = System.currentTimeMillis()
+    val sparkColumnarBatch = if (childData.numCols() == 0) {
+      childData
+    } else {
+      ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), childData)
+    }
+    c2a += System.currentTimeMillis() - start
+
+    val rows = (0 until numRows).iterator.map(sparkColumnarBatch.getRow)
+    val targetBatch = ArrowColumnVectors.fromRows(schema, rows.map(projectRow))
+    val start2 = System.currentTimeMillis()
+    val veloxBatch = VeloxColumnarBatches.toVeloxBatch(
+      ColumnarBatches.offload(ArrowBufferAllocators.contextInstance(), targetBatch))
+    a2c += System.currentTimeMillis() - start2
+    Iterators
+      .wrap(Iterator.single(veloxBatch))
+      .recycleIterator {
+        sparkColumnarBatch.close()
+        targetBatch.close()
+      }
+      .create()
+    // TODO: should check the size <= 1, but now it has bug, will change iterator to empty
   }
 
   /** Check if it's a hive udf but not transformable */
@@ -292,7 +301,7 @@ object ColumnarPartialProjectExec {
     ExpressionMappings.blacklistExpressionMap.contains(e.getClass)
   }
 
-  private def containsUDFOrBlacklistExpression(expr: Expression): Boolean = {
+  def containsUDFOrBlacklistExpression(expr: Expression): Boolean = {
     if (expr == null) return false
     expr match {
       case _: ScalaUDF => true
@@ -321,6 +330,8 @@ object ColumnarPartialProjectExec {
     // Decimal PMOD can skip its dividend for a null divisor (or a zero divisor in legacy
     // mode). Extracting a UDF from that dividend would evaluate it unconditionally.
     case p: Pmod if p.dataType.isInstanceOf[DecimalType] => true
+    case _: And => true
+    case _: Or => true
     case _ => false
   }
 
@@ -332,6 +343,12 @@ object ColumnarPartialProjectExec {
       case h if containsUnsupportedHiveUDF(h) =>
         replaceByAlias(h, replacedAlias)
       case e if isBlacklistExpression(e) =>
+        replaceByAlias(e, replacedAlias)
+      case e if e.children.exists {
+            case lambda: LambdaFunction => containsUDFOrBlacklistExpression(lambda)
+            case _ => false
+          } =>
+        // Keep the lambda and its variable bindings together, including nested lambdas.
         replaceByAlias(e, replacedAlias)
       case au @ Alias(_: ScalaUDF, _) =>
         val replaceIndex = replacedAlias.indexWhere(r => r.exprId == au.exprId)
@@ -355,6 +372,10 @@ object ColumnarPartialProjectExec {
         } else expr
       case p => p.withNewChildren(p.children.map(c => replaceExpression(c, replacedAlias)))
     }
+  }
+
+  private def hasLambdaChild(expr: Expression): Boolean = {
+    expr.children.exists(_.isInstanceOf[LambdaFunction])
   }
 
   private def doNativeValidateExpression(
@@ -386,8 +407,13 @@ object ColumnarPartialProjectExec {
       expr: Expression,
       replacedAlias: ListBuffer[Alias],
       childOutput: Seq[Attribute]): Expression = {
-    val newExpr = expr.withNewChildren(expr.children.map {
+    val newExpr = if (hasLambdaChild(expr)) {
+      // Validate the higher-order function with its lambda variables in scope.
+      expr
+    } else expr.mapChildren {
       case a: AttributeReference => a
+      case child if hasLambdaChild(child) =>
+        traverseUpExpression(child, replacedAlias, childOutput)
       case child =>
         val newChild = child.withNewChildren(
           child.children.map(c => traverseUpExpression(c, replacedAlias, childOutput)))
@@ -416,7 +442,7 @@ object ColumnarPartialProjectExec {
         } else {
           newChild
         }
-    })
+    }
     if (!doNativeValidateExpression(newExpr, replacedAlias, childOutput)) {
       replaceByAlias(newExpr, replacedAlias)
     } else {
@@ -430,7 +456,7 @@ object ColumnarPartialProjectExec {
       replacedAlias: ListBuffer[Alias]): Expression = {
     if (expr == null) return null
     val newExpr = replaceExpression(expr, replacedAlias)
-    if (!GlutenConfig.get.enableNativeValidation || !validateExpression(newExpr)) {
+    if (!GlutenConfig.get.enableNativeValidation || !newExpr.deterministic) {
       return newExpr
     }
     newExpr match {
@@ -491,5 +517,27 @@ object ColumnarPartialProjectExec {
     val partialProject =
       ColumnarPartialProjectExec(original.projectList, original.child)(replacedAlias.toSeq)
     ProjectExecTransformer(newProjectList, partialProject)
+  }
+
+  /**
+   * Builds a partial project over `child` that evaluates the non-offload-able parts of `exprs`.
+   * Returns the rewritten `exprs`, which reference the partial project output, and the partial
+   * project, or the validation result if the partial project fails validation.
+   */
+  def createForExpressions(
+      exprs: Seq[Expression],
+      child: SparkPlan): Either[ValidationResult, (Seq[Expression], ColumnarPartialProjectExec)] = {
+    val aliases = exprs.zipWithIndex.map { case (e, i) => Alias(e, s"_partial_input$i")() }
+    val transformer = create(ProjectExec(child.output ++ aliases, child))
+    val partialProject = transformer.child.asInstanceOf[ColumnarPartialProjectExec]
+    val result = partialProject.doValidate()
+    if (!result.ok()) {
+      return scala.util.Left(result)
+    }
+    val rewritten = transformer.projectList.takeRight(aliases.size).map {
+      case a: Alias => a.child
+      case other => other
+    }
+    scala.util.Right((rewritten, partialProject))
   }
 }

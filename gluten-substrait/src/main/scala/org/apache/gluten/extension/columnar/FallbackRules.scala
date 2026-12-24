@@ -21,7 +21,6 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution._
-import org.apache.spark.sql.execution.adaptive.{AQEShuffleReadExec, QueryStageExec}
 import org.apache.spark.sql.execution.exchange._
 import org.apache.spark.sql.execution.joins._
 
@@ -79,13 +78,6 @@ case class FallbackMultiCodegens(session: SparkSession) extends Rule[SparkPlan] 
     case _ => false
   }
 
-  def isAQEShuffleReadExec(plan: SparkPlan): Boolean = {
-    plan match {
-      case _: AQEShuffleReadExec => true
-      case _ => false
-    }
-  }
-
   def addFallbackTagRecursive(plan: SparkPlan): SparkPlan = {
     plan match {
       case p: ShuffleExchangeExec =>
@@ -96,9 +88,6 @@ case class FallbackMultiCodegens(session: SparkSession) extends Rule[SparkPlan] 
         addFallbackTag(p.withNewChildren(p.children.map(addFallbackTagRecursive)))
       case p if !supportCodegen(p) =>
         p.withNewChildren(p.children.map(tagOnFallbackForMultiCodegens))
-      case p if isAQEShuffleReadExec(p) =>
-        p.withNewChildren(p.children.map(tagOnFallbackForMultiCodegens))
-      case p: QueryStageExec => p
       case p => addFallbackTag(p.withNewChildren(p.children.map(addFallbackTagRecursive)))
     }
   }

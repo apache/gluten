@@ -32,6 +32,7 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
   val SUPPORTED_SQL_QUERY_LIST: Set[String] = Set(
     "ansi/conditional-functions.sql",
     "ansi/decimalArithmeticOperations.sql",
+    "bitwise.sql",
     "cast.sql",
     "change-column.sql",
     "ceil-floor-with-scale-param.sql",
@@ -183,6 +184,7 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "transform.sql",
     "try-string-functions.sql",
     "try_aggregates.sql",
+    "try_element_at.sql",
     "typeCoercion/native/arrayJoin.sql",
     "typeCoercion/native/binaryComparison.sql",
     "typeCoercion/native/booleanEquality.sql",
@@ -235,8 +237,6 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "linear-regression.sql",
     // Overwrite exception message.
     "array.sql",
-    // Overwrite exception message.
-    "bitwise.sql",
     // Enable NullPropagation rule for
     // "legacy behavior: allow calling function count without parameters".
     "count.sql",
@@ -280,8 +280,6 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "subquery/in-subquery/in-null-semantics.sql",
     // Removed some result mismatch cases.
     "try_datetime_functions.sql",
-    // Overwrite exception message.
-    "try_element_at.sql",
     // Overwrite exception message.
     "url-functions.sql",
     // Removed failed query. Adjust the output order for some queries.
