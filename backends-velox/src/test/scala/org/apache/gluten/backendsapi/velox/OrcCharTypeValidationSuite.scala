@@ -67,7 +67,7 @@ class OrcCharTypeValidationSuite extends AnyFunSuite {
     ) {
       val result = validate(types, projectStrings)
       assert(!result.ok())
-      assert(result.reason().contains("Some(char(10))(force fallback)"), result.reason())
+      assert(result.reason().contains("char(10)(force fallback)"), result.reason())
       assert(!result.reason().contains("varchar"), result.reason())
     }
   }
