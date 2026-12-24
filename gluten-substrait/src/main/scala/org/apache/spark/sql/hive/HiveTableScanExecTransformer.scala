@@ -27,7 +27,7 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, HiveTableRelation}
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, AttributeSeq, Expression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
-import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.execution.{ExecSubqueryExpression, SparkPlan}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer._
 import org.apache.spark.sql.hive.client.HiveClientImpl
@@ -100,7 +100,7 @@ case class HiveTableScanExecTransformer(
     var hasTableFormatPartitions = false
     val formatCache =
       collection.mutable.Map[(Class[_ <: InputFormat[_, _]], Option[String]), ReadFileFormat]()
-    basePrunedPartitions.foreach {
+    partitionsToValidate.foreach {
       partition =>
         val cls = partition.getInputFormatClass
         if (cls == tableInputFormatClass) {
@@ -118,6 +118,23 @@ case class HiveTableScanExecTransformer(
       otherFormats
     }
   }
+
+  // When the optimizer has not pruned the partitions, basePrunedPartitions lists them with the
+  // partition pruning predicates, and the catalog evaluates the predicates on the listed
+  // partitions. A subquery in the predicates, e.g. of dynamic partition pruning, has not run while
+  // validating, so list every partition instead. The optimizer prunes the partitions by the
+  // predicates without subqueries, so this happens only when every predicate has one.
+  @transient private lazy val partitionsToValidate: Seq[HivePartition] =
+    if (
+      relation.prunedPartitions.isEmpty &&
+      partitionPruningPred.exists(ExecSubqueryExpression.hasSubquery)
+    ) {
+      sparkSession.sessionState.catalog
+        .listPartitions(relation.tableMeta.identifier)
+        .map(HiveClientImpl.toHivePartition(_, hiveQlTable))
+    } else {
+      basePrunedPartitions
+    }
 
   override def getPartitionSchema: StructType = relation.tableMeta.partitionSchema
 
