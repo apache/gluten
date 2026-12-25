@@ -385,8 +385,8 @@ std::tuple<int32_t, int32_t, int32_t, int64_t, int32_t> BoltBackend::getScanPrel
   // if avgTaskMemory in [1G, 2G), set ioThreads to maxTaskNumber, prefetch rowgroup to 4
   // else set to default values.
   int32_t ioThreads = conf->get<int32_t>(kBoltIOThreads, kBoltIOThreadsDefault);
-  int32_t prefetchRowGroups = conf->get<int32_t>(bytedance::bolt::connector::hive::HiveConfig::kPrefetchRowGroups, 16);
-  int32_t preloadSplitPerDriver = conf->get<int32_t>(bytedance::bolt::core::QueryConfig::kMaxSplitPreloadPerDriver, 4);
+  int32_t prefetchRowGroups = conf->get<int32_t>(kPrefetchRowGroups, kPrefetchRowGroupsDefault);
+  int32_t preloadSplitPerDriver = conf->get<int32_t>(kBoltSplitPreloadPerDriver, kBoltSplitPreloadPerDriverDefault);
   // 0 for disable, 1 for adaptive enabled, -1 for force enabled
   int32_t preloadEnabled = conf->get<int32_t>(kPreloadEnabled, kPreloadEnabledDefault);
   if (ioThreads == 0 || preloadEnabled == 0) {

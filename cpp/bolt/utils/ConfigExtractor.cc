@@ -258,10 +258,12 @@ std::shared_ptr<bytedance::bolt::config::ConfigBase> getHiveConfig(
       conf->get<bool>(kBoltFileHandleCacheEnabled, kBoltFileHandleCacheEnabledDefault) ? "true" : "false";
   hiveConfMap[bytedance::bolt::connector::hive::HiveConfig::kMaxCoalescedBytes] =
       conf->get<std::string>(kMaxCoalescedBytes, "67108864"); // 64M
-  hiveConfMap[bytedance::bolt::connector::hive::HiveConfig::kMaxCoalescedDistance] =
+  hiveConfMap[bytedance::bolt::connector::hive::HiveConfig::kMaxCoalescedDistanceBytes] =
       conf->get<std::string>(kMaxCoalescedDistance, "512KB"); // 512KB
   hiveConfMap[bytedance::bolt::connector::hive::HiveConfig::kPrefetchRowGroups] =
-      conf->get<std::string>(kPrefetchRowGroups, "1");
+      std::to_string(conf->get<int32_t>(kPrefetchRowGroups, kPrefetchRowGroupsDefault));
+  hiveConfMap[bytedance::bolt::connector::hive::HiveConfig::kPrefetchMemoryPercent] =
+      std::to_string(conf->get<int32_t>(kPrefetchMemoryPercent, kPrefetchMemoryPercentDefault));
   hiveConfMap[bytedance::bolt::connector::hive::HiveConfig::kLoadQuantum] =
       conf->get<std::string>(kLoadQuantum, "268435456"); // 256M
   auto footerEstimatedSize = conf->get<std::string>(kDirectorySizeGuess, "32768"); // 32K
