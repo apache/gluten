@@ -694,6 +694,26 @@ abstract class VeloxAggregateFunctionsSuite extends VeloxWholeStageTransformerSu
     }
   }
 
+  test("first and last skip a partial aggregate with no qualifying rows") {
+    // range(0, 8, 1, 2) puts ids 0-3 and 4-7 in two partitions, so for each filter below one of
+    // the two partial aggregates has no qualifying rows. Whatever the merge order, some of the
+    // columns merge that empty state before or after the other one, so they only match vanilla
+    // Spark if the empty state is skipped rather than taken as a selected null.
+    runQueryAndCompare("""
+                         |select first(id) filter (where id = 0), first(id) filter (where id = 7),
+                         |  last(id) filter (where id = 0), last(id) filter (where id = 7)
+                         |from range(0, 8, 1, 2)
+                         |""".stripMargin)(
+      df => assert(getExecutedPlan(df).count(_.isInstanceOf[HashAggregateExecTransformer]) == 2))
+    runQueryAndCompare("""
+                         |select id % 2, first(id) filter (where id < 4),
+                         |  first(id) filter (where id >= 4), last(id) filter (where id < 4),
+                         |  last(id) filter (where id >= 4)
+                         |from range(0, 8, 1, 2) group by id % 2
+                         |""".stripMargin)(
+      df => assert(getExecutedPlan(df).count(_.isInstanceOf[HashAggregateExecTransformer]) == 2))
+  }
+
   test("approx_count_distinct") {
     runQueryAndCompare(
       """
