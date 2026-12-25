@@ -45,7 +45,8 @@ public class RexCallConverterFactory {
                   () -> new StringCompareRexCallConverter("greaterthan"),
                   () -> new StringNumberCompareRexCallConverter("greaterthan"),
                   () -> new IntervalCompareRexCallConverter("interval_greaterthan"),
-                  () -> new DecimalArithmeticOperatorRexCallConverters("greaterthan", true))),
+                  () -> new DecimalArithmeticOperatorRexCallConverters("greaterthan", true),
+                  () -> new TimestampCompareRexCallConverter("greaterthan"))),
           Map.entry(
               "<",
               Arrays.asList(
@@ -53,19 +54,22 @@ public class RexCallConverterFactory {
                   () -> new StringCompareRexCallConverter("lessthan"),
                   () -> new StringNumberCompareRexCallConverter("lessthan"),
                   () -> new IntervalCompareRexCallConverter("interval_lessthan"),
-                  () -> new DecimalArithmeticOperatorRexCallConverters("lessthan", true))),
+                  () -> new DecimalArithmeticOperatorRexCallConverters("lessthan", true),
+                  () -> new TimestampCompareRexCallConverter("lessthan"))),
           Map.entry(
               "=",
               Arrays.asList(
                   () -> new BasicArithmeticOperatorRexCallConverter("equalto"),
                   () -> new StringCompareRexCallConverter("equalto"),
                   () -> new StringNumberCompareRexCallConverter("equalto"),
-                  () -> new IntervalCompareRexCallConverter("interval_equalto"))),
+                  () -> new IntervalCompareRexCallConverter("interval_equalto"),
+                  () -> new TimestampCompareRexCallConverter("equalto"))),
           Map.entry(
               "<>",
               Arrays.asList(
                   () -> new DecimalArithmeticOperatorRexCallConverters("decimal_notequalto"),
-                  () -> new IntervalCompareRexCallConverter("interval_notequalto"))),
+                  () -> new IntervalCompareRexCallConverter("interval_notequalto"),
+                  () -> new TimestampCompareRexCallConverter("notequalto"))),
           Map.entry(
               "/", Arrays.asList(() -> new DecimalArithmeticOperatorRexCallConverters("divide"))),
           Map.entry(
@@ -89,12 +93,15 @@ public class RexCallConverterFactory {
                   () -> new IntervalArithmeticRexCallConverter("plus", true))),
           Map.entry("MOD", Arrays.asList(() -> new ModRexCallConverter())),
           Map.entry("Reinterpret", Arrays.asList(() -> new ReinterpretRexCallConverter())),
-          Map.entry("CAST", Arrays.asList(() -> new DefaultRexCallConverter("cast"))),
+          Map.entry("CAST", Arrays.asList(() -> new TimestampCastRexCallConverter())),
           Map.entry("CASE", Arrays.asList(() -> new DefaultRexCallConverter("if"))),
           Map.entry("AND", Arrays.asList(() -> new DefaultRexCallConverter("and"))),
           Map.entry("SPLIT_INDEX", Arrays.asList(() -> new SplitIndexRexCallConverter())),
           Map.entry("SEARCH", Arrays.asList(() -> new SearchRexCallConverter())),
-          Map.entry("DATE_FORMAT", Arrays.asList(() -> new DefaultRexCallConverter("date_format"))),
+          Map.entry(
+              "DATE_FORMAT",
+              Arrays.asList(
+                  () -> new LtzRoutingRexCallConverter("date_format", "date_format_ltz", 0))),
           Map.entry("FROM_UNIXTIME", Arrays.asList(() -> new FromUnixtimeRexCallConverter())),
           Map.entry("UNIX_TIMESTAMP", Arrays.asList(() -> new UnixTimestampRexCallConverter())),
           Map.entry(
@@ -104,7 +111,8 @@ public class RexCallConverterFactory {
                   () -> new StringCompareRexCallConverter("greaterthanorequal"),
                   () -> new StringNumberCompareRexCallConverter("greaterthanorequal"),
                   () -> new TimestampIntervalRexCallConverter("greaterthanorequal"),
-                  () -> new IntervalCompareRexCallConverter("interval_greaterthanorequal"))),
+                  () -> new IntervalCompareRexCallConverter("interval_greaterthanorequal"),
+                  () -> new TimestampCompareRexCallConverter("greaterthanorequal"))),
           Map.entry(
               "<=",
               Arrays.asList(
@@ -112,8 +120,10 @@ public class RexCallConverterFactory {
                   () -> new StringCompareRexCallConverter("lessthanorequal"),
                   () -> new StringNumberCompareRexCallConverter("lessthanorequal"),
                   () -> new TimestampIntervalRexCallConverter("lessthanorequal"),
-                  () -> new IntervalCompareRexCallConverter("interval_lessthanorequal"))),
-          Map.entry("PROCTIME", Arrays.asList(() -> new DefaultRexCallConverter("unix_timestamp"))),
+                  () -> new IntervalCompareRexCallConverter("interval_lessthanorequal"),
+                  () -> new TimestampCompareRexCallConverter("lessthanorequal"))),
+          Map.entry("PROCTIME", Arrays.asList(() -> new ProctimeRexCallConverter())),
+          Map.entry("PROCTIME_MATERIALIZE", Arrays.asList(() -> new ProctimeRexCallConverter())),
           Map.entry("OR", Arrays.asList(() -> new DefaultRexCallConverter("or"))),
           Map.entry("IS NOT NULL", Arrays.asList(() -> new DefaultRexCallConverter("isnotnull"))),
           Map.entry("IS NULL", Arrays.asList(() -> new DefaultRexCallConverter("isnull"))),
@@ -145,7 +155,9 @@ public class RexCallConverterFactory {
           Map.entry("MD5", Arrays.asList(() -> new DefaultRexCallConverter("md5"))),
           Map.entry("SHA1", Arrays.asList(() -> new DefaultRexCallConverter("sha1"))),
           Map.entry("count_char", Arrays.asList(() -> new DefaultRexCallConverter("count_char"))),
-          Map.entry("EXTRACT", Arrays.asList(() -> new DefaultRexCallConverter("extract"))),
+          Map.entry(
+              "EXTRACT",
+              Arrays.asList(() -> new LtzRoutingRexCallConverter("extract", "extract_ltz", 1))),
           Map.entry("IS TRUE", Arrays.asList(() -> new DefaultRexCallConverter("is_true"))),
           Map.entry("IS FALSE", Arrays.asList(() -> new DefaultRexCallConverter("is_false"))),
           Map.entry("IS NOT TRUE", Arrays.asList(() -> new DefaultRexCallConverter("is_not_true"))),

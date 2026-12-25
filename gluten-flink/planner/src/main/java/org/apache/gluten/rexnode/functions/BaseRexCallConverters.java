@@ -24,9 +24,7 @@ import org.apache.gluten.rexnode.ValidationResult;
 import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.CastTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
-import io.github.zhztheplayer.velox4j.type.BigIntType;
 import io.github.zhztheplayer.velox4j.type.DecimalType;
-import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.Type;
 
 import org.apache.calcite.rex.RexCall;
@@ -72,22 +70,7 @@ class DefaultRexCallConverter extends BaseRexCallConverter {
 
   @Override
   public TypedExpr toTypedExpr(RexCall callNode, RexConversionContext context) {
-    List<TypedExpr> params = getParams(callNode, context);
-    Type resultType = getResultType(callNode);
-
-    // TODO: cast don't support input and result has same type. Refine it.
-    if ("cast".equals(functionName)) {
-      TypedExpr sourceExpr = params.get(0);
-      Type sourceType = sourceExpr.getReturnType();
-
-      if (sourceType instanceof TimestampType && resultType instanceof TimestampType) {
-        return sourceExpr;
-      }
-    } else if ("unix_timestamp".equals(functionName)) {
-      // TODO: this is a trick here for q12, refine it.
-      resultType = new BigIntType();
-    }
-    return new CallTypedExpr(resultType, params, functionName);
+    return new CallTypedExpr(getResultType(callNode), getParams(callNode, context), functionName);
   }
 }
 

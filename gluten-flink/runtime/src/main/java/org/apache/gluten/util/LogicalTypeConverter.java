@@ -26,6 +26,7 @@ import org.apache.flink.table.types.logical.DateType;
 import org.apache.flink.table.types.logical.DayTimeIntervalType;
 import org.apache.flink.table.types.logical.DecimalType;
 import org.apache.flink.table.types.logical.DoubleType;
+import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
@@ -60,6 +61,8 @@ public class LogicalTypeConverter {
               BigIntType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.BigIntType()),
           Map.entry(
+              FloatType.class, logicalType -> new io.github.zhztheplayer.velox4j.type.RealType()),
+          Map.entry(
               DoubleType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.DoubleType()),
           Map.entry(
@@ -67,10 +70,11 @@ public class LogicalTypeConverter {
               logicalType -> new io.github.zhztheplayer.velox4j.type.VarCharType()),
           Map.entry(
               CharType.class, logicalType -> new io.github.zhztheplayer.velox4j.type.VarCharType()),
-          // TODO: may need precision
           Map.entry(
               TimestampType.class,
-              logicalType -> new io.github.zhztheplayer.velox4j.type.TimestampType()),
+              logicalType ->
+                  new io.github.zhztheplayer.velox4j.type.FlinkTimestampType(
+                      ((TimestampType) logicalType).getPrecision())),
           Map.entry(
               DecimalType.class,
               logicalType -> {
@@ -112,13 +116,13 @@ public class LogicalTypeConverter {
                 Type valueType = toVLType(mapType.getValueType());
                 return io.github.zhztheplayer.velox4j.type.MapType.create(keyType, valueType);
               }),
-          // Map the flink's `TimestampLTZ` type to velox `Timestamp` type. And the timezone would
-          // be specified by using flink's table config `LOCAL_TIME_ZONE`, which would be passed to
-          // velox's `session_timezone` config.
-          // TODO: may need precision
+          // The timezone is specified by flink's table config `LOCAL_TIME_ZONE`, which is passed
+          // to velox's `session_timezone` config.
           Map.entry(
               LocalZonedTimestampType.class,
-              logicalType -> new io.github.zhztheplayer.velox4j.type.TimestampType()),
+              logicalType ->
+                  new io.github.zhztheplayer.velox4j.type.FlinkTimestampLtzType(
+                      ((LocalZonedTimestampType) logicalType).getPrecision())),
           Map.entry(
               TinyIntType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.TinyIntType()),
