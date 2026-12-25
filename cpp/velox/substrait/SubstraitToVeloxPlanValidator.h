@@ -93,6 +93,9 @@ class SubstraitToVeloxPlanValidator {
   /// Used to validate whether the computing of this WindowGroupLimit is supported.
   bool validate(const ::substrait::WindowGroupLimitRel& windowGroupLimitRel);
 
+  /// Used to validate whether the computing of this RPCRel is supported.
+  bool validate(const ::substrait::RPCRel& rpcRel);
+
   /// Used to validate whether the computing of this Set is supported.
   bool validate(const ::substrait::SetRel& setRel);
 

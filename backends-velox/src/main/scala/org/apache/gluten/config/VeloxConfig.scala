@@ -105,6 +105,12 @@ class VeloxConfig(conf: SQLConf) extends GlutenConfig(conf) {
 
   def enableRddScan: Boolean = getConf(COLUMNAR_VELOX_RDD_SCAN_ENABLED)
 
+  def rpcStreamingMode: String = getConf(RPC_STREAMING_MODE)
+
+  def rpcDispatchBatchSize: Int = getConf(RPC_DISPATCH_BATCH_SIZE)
+
+  def rpcAllowScalarFallback: Boolean = getConf(RPC_ALLOW_SCALAR_FALLBACK)
+
   def cudfEnableTableScan: Boolean = getConf(CUDF_ENABLE_TABLE_SCAN)
 
   def cudfEnableValidation: Boolean = getConf(CUDF_ENABLE_VALIDATION)
@@ -938,6 +944,34 @@ object VeloxConfig extends ConfigRegistry {
       .doc("Enable check memory usage leak.")
       .booleanConf
       .createWithDefault(true)
+
+  val RPC_STREAMING_MODE =
+    buildConf("spark.gluten.sql.columnar.backend.velox.rpc.streamingMode")
+      .doc(
+        "How an RPC function call sends its rows when the call does not choose: PER_ROW sends " +
+          "one request per row, BATCH sends rows in batches (see rpc.dispatchBatchSize).")
+      .stringConf
+      .transform(_.toUpperCase(Locale.ROOT))
+      .checkValues(Set("PER_ROW", "BATCH"))
+      .createWithDefault("PER_ROW")
+
+  val RPC_DISPATCH_BATCH_SIZE =
+    buildConf("spark.gluten.sql.columnar.backend.velox.rpc.dispatchBatchSize")
+      .doc(
+        "In BATCH streaming mode, the number of rows an RPC function call sends per batch. " +
+          "0 sends the task's whole input as one batch.")
+      .intConf
+      .checkValue(_ >= 0, "must be zero or a positive number")
+      .createWithDefault(0)
+
+  val RPC_ALLOW_SCALAR_FALLBACK =
+    buildConf("spark.gluten.sql.columnar.backend.velox.rpc.allowScalarFallback")
+      .doc(
+        "If true, an RPC function call in a position the RPC operator cannot serve (a lambda " +
+          "body) runs as a native scalar function of the same name, which the library must " +
+          "register. If false, planning such a query fails.")
+      .booleanConf
+      .createWithDefault(false)
 
   val CUDF_MEMORY_RESOURCE =
     buildStaticConf("spark.gluten.sql.columnar.backend.velox.cudf.memoryResource")

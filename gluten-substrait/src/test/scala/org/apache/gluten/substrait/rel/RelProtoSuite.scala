@@ -67,7 +67,8 @@ class RelProtoSuite extends AnyFunSuite {
     "lateral_join" -> 24
   )
 
-  private val glutenRelations = Seq("generate" -> 1000, "windowGroupLimit" -> 1001)
+  private val glutenRelations =
+    Seq("generate" -> 1000, "windowGroupLimit" -> 1001, "rpc" -> 1002)
 
   test("the standard relations carry their expected tags") {
     assertFieldNumbers(Rel.getDescriptor, standardRelations: _*)
