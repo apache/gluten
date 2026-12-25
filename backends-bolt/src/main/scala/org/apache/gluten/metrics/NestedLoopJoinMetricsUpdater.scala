@@ -62,6 +62,12 @@ class NestedLoopJoinMetricsUpdater(override val metrics: Map[String, SQLMetric])
     nestedLoopJoinProbeWallNanos += nestedLoopJoinProbeMetrics.wallNanos
     nestedLoopJoinProbePeakMemoryBytes += nestedLoopJoinProbeMetrics.peakMemoryBytes
     nestedLoopJoinProbeNumMemoryAllocations += nestedLoopJoinProbeMetrics.numMemoryAllocations
+    // Without a post-projection, e.g. in a cartesian product, the probe is the join's output.
+    if (!joinParams.postProjectionNeeded) {
+      numOutputRows += nestedLoopJoinProbeMetrics.outputRows
+      numOutputVectors += nestedLoopJoinProbeMetrics.outputVectors
+      numOutputBytes += nestedLoopJoinProbeMetrics.outputBytes
+    }
 
     // nestedLoopJoinBuild
     val nestedLoopJoinBuildMetrics = joinMetrics.get(1)
