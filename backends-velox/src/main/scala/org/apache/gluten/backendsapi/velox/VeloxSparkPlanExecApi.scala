@@ -1501,11 +1501,39 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
     )
   }
 
+  private def supportsTableInsertValue(expr: Expression): Boolean = {
+    val supportedTarget = expr.dataType match {
+      case ByteType | ShortType | IntegerType | LongType | _: DecimalType => true
+      case _ => false
+    }
+    supportedTarget && (expr match {
+      case cast: Cast =>
+        ExpressionUtils.withAnsiEvalMode(cast) &&
+        cast.child.dataType.isInstanceOf[NumericType]
+      // PushFoldableIntoBranches can move the assignment Cast into IF/CASE value branches;
+      // ConstantFolding can then replace checked casts of constants with typed literals.
+      case If(_, trueValue, falseValue) =>
+        supportsTableInsertValue(trueValue) && supportsTableInsertValue(falseValue)
+      case CaseWhen(branches, elseValue) =>
+        branches.forall { case (_, value) => supportsTableInsertValue(value) } &&
+        elseValue.forall(supportsTableInsertValue)
+      case _: Literal => true
+      case _ => false
+    })
+  }
+
   override def extraExpressionConverter(
       substraitExprName: String,
       expr: Expression,
       attributeSeq: Seq[Attribute]): Option[ExpressionTransformer] = {
     expr match {
+      case insert: CheckOverflowInTableInsert if supportsTableInsertValue(insert.child) =>
+        // Preserve every remaining Cast's own evaluation mode, including after Spark pushes
+        // it into conditional branches. Native errors do not carry Spark's destination context.
+        Some(ChildTransformer(
+          substraitExprName,
+          ExpressionConverter.replaceWithExpressionTransformer(insert.child, attributeSeq),
+          insert))
       case SparkRightShape(str, len, original) =>
         // `substraitExprName` is the outer `if`. If any function in Spark's replacement or in the
         // converted expression is blacklisted, keep Spark's replacement, which Gluten converts or
