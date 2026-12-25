@@ -909,6 +909,15 @@ class BoltSparkPlanExecApi extends SparkPlanExecApi {
     ToJsonTransformer(substraitExprName, child, expr)
   }
 
+  // ToJsonTransformer passes the expression's time zone to the backend, and so does
+  // ToUnixTimestampTransformer for a DATE input.
+  override def usesExpressionTimeZone(expr: TimeZoneAwareExpression): Boolean = expr match {
+    case _: StructsToJson => true
+    case e: UnixTimestamp => e.timeExp.dataType == DateType
+    case e: ToUnixTimestamp => e.timeExp.dataType == DateType
+    case _ => false
+  }
+
   override def genUnbase64Transformer(
       substraitExprName: String,
       child: ExpressionTransformer,

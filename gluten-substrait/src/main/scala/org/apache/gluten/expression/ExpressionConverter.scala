@@ -32,6 +32,9 @@ import org.apache.spark.sql.execution.ScalarSubquery
 import org.apache.spark.sql.hive.HiveUDFTransformer
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
+import org.apache.spark.unsafe.types.UTF8String
+
+import java.util.Locale
 
 import scala.util.control.NonFatal
 
@@ -311,6 +314,7 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       // StructsToJson evaluator
       case StructsToJsonInvoke(options, child, timeZoneId) =>
         val toJsonExpr = StructsToJson(options, child, timeZoneId)
+        checkTimeZone(toJsonExpr)
         val substraitExprName = getAndCheckSubstraitName(toJsonExpr, expressionsMap)
         BackendsApiManager.getSparkPlanExecApiInstance.genToJsonTransformer(
           substraitExprName,
@@ -333,6 +337,7 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       s"replaceWithExpressionTransformer expr: $expr class: ${expr.getClass} " +
         s"name: ${expr.prettyName}")
 
+    checkTimeZone(expr)
     tryTransformWithoutExpressionMapping(expr, attributeSeq, expressionsMap).getOrElse {
       val substraitExprName: String = getAndCheckSubstraitName(expr, expressionsMap)
       val backendConverted = BackendsApiManager.getSparkPlanExecApiInstance
@@ -1056,6 +1061,74 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       BackendsApiManager.getSparkPlanExecApiInstance.rewriteRegexPattern(patternChild),
       attributeSeq,
       expressionsMap)
+  }
+
+  /**
+   * The backend evaluates time-zone-aware expressions in the session time zone, while an expression
+   * keeps the time zone the analyzer set on it. The two differ when the session time zone changes
+   * after a DataFrame is analyzed, so such an expression falls back. The check also runs when a
+   * validated plan is converted for execution, so a plan validated in another session time zone
+   * fails rather than return results in the current one. From Spark 4.0 a plan keeps the RDD it was
+   * converted to, so a later action on the same plan is not checked again. Cast has its own check.
+   */
+  private def checkTimeZone(expr: Expression): Unit = expr match {
+    case _: Cast =>
+    case e: TimeZoneAwareExpression if !dependsOnTimeZone(e) =>
+    case e: TimeZoneAwareExpression =>
+      e.timeZoneId.foreach {
+        tz =>
+          val sessionTz = SQLConf.get.sessionLocalTimeZone
+          if (tz != sessionTz) {
+            throw new GlutenNotSupportException(
+              s"${e.prettyName} with time zone '$tz' different from session time zone " +
+                s"'$sessionTz' is not supported")
+          }
+      }
+    case _ =>
+  }
+
+  /** Whether the result of the expression can depend on its time zone in the backend. */
+  private def dependsOnTimeZone(expr: TimeZoneAwareExpression): Boolean = expr match {
+    // A timestamp input is converted to seconds without the time zone.
+    case e: ToTimestamp
+        if e.left.dataType == TimestampType || e.left.dataType == TimestampNTZType =>
+      false
+    // These evaluate a timestamp_ntz input in UTC rather than in their time zone.
+    case e: GetTimeField if e.child.dataType == TimestampNTZType => false
+    case e: TimestampAdd if e.timestamp.dataType == TimestampNTZType => false
+    case e: TimestampDiff if e.endTimestamp.dataType == TimestampNTZType => false
+    case e: SubtractTimestamps if e.left.dataType == TimestampNTZType => false
+    case e: TimestampAddYMInterval if e.left.dataType == TimestampNTZType => false
+    // Units up to an hour add elapsed time.
+    case e: TimestampAdd
+        if Set("MICROSECOND", "MILLISECOND", "SECOND", "MINUTE", "HOUR")
+          .contains(e.unit.toUpperCase(Locale.ROOT)) =>
+      false
+    // Truncation up to a second applies to the UTC value.
+    case e: TruncTimestamp if e.format.foldable && truncatesToSecondOrFiner(e.format) => false
+    // The time zone argument, if given, is used instead, and a timestamp_ntz result has none.
+    case e: MakeTimestamp if e.timezone.isDefined || e.dataType == TimestampNTZType => false
+    // A sequence of integers has no time zone.
+    case e: Sequence
+        if Seq(ByteType, ShortType, IntegerType, LongType).contains(e.start.dataType) =>
+      false
+    // The time zone is only used to parse timestamps.
+    case e: JsonToStructs if !involvesAnyTimestampType(e.dataType) => false
+    case e => !BackendsApiManager.getSparkPlanExecApiInstance.usesExpressionTimeZone(e)
+  }
+
+  private def truncatesToSecondOrFiner(format: Expression): Boolean = format.eval() match {
+    case f: UTF8String =>
+      Set("MICROSECOND", "MILLISECOND", "SECOND").contains(f.toString.toUpperCase(Locale.ROOT))
+    case _ => false
+  }
+
+  private def involvesAnyTimestampType(dataType: DataType): Boolean = dataType match {
+    case a: ArrayType => involvesAnyTimestampType(a.elementType)
+    case m: MapType => involvesAnyTimestampType(m.keyType) || involvesAnyTimestampType(m.valueType)
+    case s: StructType => s.exists(f => involvesAnyTimestampType(f.dataType))
+    case udt: UserDefinedType[_] => involvesAnyTimestampType(udt.sqlType)
+    case t => t.typeName.startsWith("timestamp")
   }
 
   /**
