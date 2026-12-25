@@ -5,6 +5,22 @@ nav_order: 10
 ---
 ## Troubleshooting
 
+### Native cast errors
+
+When Velox reports `CAST_OVERFLOW` or `CAST_INVALID_INPUT`, Gluten uses that
+condition and reads the value and types from the cast reason. Without a condition,
+Gluten requires a known reason format, including for decimal precision failures.
+
+Gluten keeps the native error if the condition conflicts with the cast, the input
+makes the target type ambiguous, or Spark would accept the value. For example,
+`CAST_INVALID_INPUT` for a boolean is not a string-to-integer parsing error.
+Translating an error does not change how the cast is evaluated.
+
+Velox does not supply the original SQL fragment. If you enable
+`spark.gluten.velox.castFromVarcharAddTrimNode` (off by default), an invalid
+string-to-integer cast can also report the trimmed value: for input `'  bad  '`,
+`CAST_INVALID_INPUT` may quote `'bad'`.
+
 ### Fatal error after native exception is thrown
 
 We depend on checking exceptions thrown from native code to validate whether a spark plan can

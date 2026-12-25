@@ -16,18 +16,21 @@
  */
 package org.apache.spark.sql.errors
 
+import org.apache.gluten.exception.GlutenNativeException
+
 import org.apache.spark.{QueryContext, SparkArrayIndexOutOfBoundsException, SparkRuntimeException}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
+import scala.collection.mutable
+
 /**
  * Translates Velox errors into the matching Spark exceptions that NativeErrorTranslator does not
  * translate.
  *
- * An error with an error condition is translated by VeloxErrorConditionTranslator. Any other error
- * is translated by its message. The translation by message for an error can be removed once Velox
- * attaches its error condition.
+ * Use the Spark condition when present. Only a cast without a condition needs to infer it from the
+ * reason. Never match a cast's diagnostic by message: it can contain arbitrary user input.
  */
 object VeloxNativeErrorTranslator extends Logging {
 
@@ -73,17 +76,19 @@ object VeloxNativeErrorTranslator extends Logging {
   // ArithmeticException Java's Math.*Exact methods throw for Spark.
   private val LongOverflow = "(?m)^Reason: long overflow$".r
 
-  /**
-   * Returns the Spark exception for a Velox error, with the error as its cause. Returns null if
-   * neither its error condition nor its message is recognized.
-   */
-  def translate(error: Throwable): RuntimeException =
-    Option(error)
-      .flatMap(e => VeloxErrorConditionTranslator.translate(e).orElse(translateByMessage(e)))
-      .orNull
+  /** Returns null if none of the translators recognizes the error. */
+  def translate(error: Throwable): RuntimeException = {
+    val cast = VeloxCastErrors.find(causes(error))
+    val translated = cast match {
+      case Some(native: GlutenNativeException) if native.getErrorCondition.isEmpty =>
+        VeloxCastErrors.translate(native)
+      case _ => VeloxErrorConditionTranslator.translate(cast.getOrElse(error))
+    }
+    translated.orElse(cast).orElse(translateByMessage(error)).orNull
+  }
 
   private def translateByMessage(error: Throwable): Option[RuntimeException] = {
-    val translated = firstNonNullMessage(error).flatMap {
+    val translated = causes(error).map(_.getMessage).find(_ != null).flatMap {
       message =>
         toSchemaException(message, error)
           .orElse(toCharVarcharLengthException(message, error))
@@ -290,6 +295,8 @@ object VeloxNativeErrorTranslator extends Logging {
     }
   }
 
-  private def firstNonNullMessage(error: Throwable): Option[String] =
-    Iterator.iterate(error)(_.getCause).takeWhile(_ != null).map(_.getMessage).find(_ != null)
+  private def causes(error: Throwable): Iterator[Throwable] = {
+    val seen = mutable.Set.empty[Throwable]
+    Iterator.iterate(error)(_.getCause).takeWhile(e => e != null && seen.add(e))
+  }
 }

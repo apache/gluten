@@ -26,6 +26,8 @@ object SparkErrorCodes {
 
   val ArithmeticOverflow = "ARITHMETIC_OVERFLOW"
   val CannotParseTimestamp = "CANNOT_PARSE_TIMESTAMP"
+  val CastInvalidInput = "CAST_INVALID_INPUT"
+  val CastOverflow = "CAST_OVERFLOW"
   val DatetimeFieldOutOfBoundsWithoutSuggestion = "DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION"
   val DivideByZero = "DIVIDE_BY_ZERO"
   val IllegalDayOfWeek = "ILLEGAL_DAY_OF_WEEK"

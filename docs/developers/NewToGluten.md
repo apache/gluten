@@ -99,6 +99,15 @@ To format Java/Scala code using the [Spotless](https://github.com/diffplug/spotl
 
 ### Java exceptions crossing native code
 
+Where an error starts determines what Java receives:
+
+- **Java callback:** If a Java input iterator throws an `ArithmeticException`,
+  JNI restores that same object when it returns to Java.
+- **Native cast:** If Velox evaluates `CAST(n AS TINYINT)` in ANSI mode and the
+  `INT` column `n` contains `128`, Gluten raises a `SparkArithmeticException`
+  (`CAST_OVERFLOW`) with the native error as its cause. See
+  [when cast errors stay native](../backends/velox/velox-backend-troubleshooting.md#native-cast-errors).
+
 JNI callbacks must call `checkException(env)` after invoking Java. It throws
 `gluten::JavaException`, which owns a shared global reference to the original Java
 throwable. `JNI_METHOD_END` restores that same object with JNI `Throw`, retaining
@@ -154,7 +163,8 @@ For every backend, `NativeErrorTranslator` raises the Spark exception for the
 conditions `DIVIDE_BY_ZERO`, `REMAINDER_BY_ZERO` and
 `INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION`. For the Velox backend,
 `VeloxErrorConditionTranslator` raises it for the conditions `ARITHMETIC_OVERFLOW`,
-`CANNOT_PARSE_TIMESTAMP`, `DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`,
+`CANNOT_PARSE_TIMESTAMP`, `CAST_INVALID_INPUT`, `CAST_OVERFLOW`,
+`DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION`,
 `ILLEGAL_DAY_OF_WEEK`, `INVALID_FRACTION_OF_SECOND` and `INVALID_TIMEZONE`. Both use
 the condition and message parameters of the running Spark version:
 
@@ -166,6 +176,9 @@ the condition and message parameters of the running Spark version:
   or `SMALLINT` overflow, which is translated only on Spark 4.0+, and for a `ceil` or
   `floor` overflow of a `DOUBLE`, which is translated only on Spark 4.3+.
 - `REMAINDER_BY_ZERO` is raised as `DIVIDE_BY_ZERO` before Spark 4.1, as Spark does.
+- `CAST_OVERFLOW` and `CAST_INVALID_INPUT` are translated for numeric and string
+  casts to integral types, respectively. `VeloxCastErrors` reads the parameters
+  from the native reason. It infers the condition only for untagged casts.
 
 A native error that is not translated keeps the `GlutenException` fallback.
 
@@ -177,8 +190,7 @@ initialization. The ordinary `JNI_METHOD_END` handler follows registered and
 standard nested causes without a runtime, including when lazy loading fails.
 It leaves an already-pending Java exception alone. Native callers still see the
 native exception. The runtime/system wrapper prevents TRY expressions from suppressing
-failed Java callbacks. Other native errors keep their existing handling; this
-mechanism does not classify or translate native cast failures.
+failed Java callbacks.
 Preserving the throwable does not merge Java and C++ frames into a hybrid stack
 trace (see [#9642](https://github.com/apache/gluten/issues/9642)).
 When a wrapped Java exception ends a Velox task, `WholeStageResultIterator` logs
