@@ -17,14 +17,27 @@
 package org.apache.gluten.extension.columnar
 
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.expression.CollapsedGetJsonObject
 
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions._
-import org.apache.spark.sql.catalyst.plans.logical.{Filter, LogicalPlan, Project}
+import org.apache.spark.sql.catalyst.expressions.objects.Invoke
+import org.apache.spark.sql.catalyst.optimizer.SimplifyConditionals
+import org.apache.spark.sql.catalyst.plans.logical.{Filter, LocalRelation, LogicalPlan, OneRowRelation, Project}
+import org.apache.spark.sql.catalyst.rules.RuleExecutor
 import org.apache.spark.sql.test.SharedSparkSession
 import org.apache.spark.sql.types._
 
 class CollapseGetJsonObjectExpressionRuleSuite extends SharedSparkSession {
+
+  private def lookup(json: Expression, paths: String*): Expression =
+    paths.foldLeft(json)((input, path) => GetJsonObject(input, Literal(path)))
+
+  private def evalNativeRetry(expr: Expression): Any =
+    expr.transformUp {
+      case c: CollapsedGetJsonObject => Coalesce(Seq(c.collapsed, c.original))
+    }.eval()
 
   private def checkExpression(expr: Expression, path: String): Boolean = {
     expr match {
@@ -194,6 +207,191 @@ class CollapseGetJsonObjectExpressionRuleSuite extends SharedSparkSession {
         assert(checkPathAfterRule(invalid, "a"))
         assert(!checkPathAfterRule(invalid, "$a.y"))
       }
+    }
+  }
+
+  test("CollapseGetJsonObject preserves lookups through JSON strings") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val rule = CollapseGetJsonObjectExpressionRule(spark)
+      val cases = Seq(
+        ("""{"a":"{\"v\":1}"}""", Seq("$.a", "$.v"), "$.a.v"),
+        ("""{"a$b":"{\"v\":1}"}""", Seq("$.a$b", "$.v"), "$.a$b.v"),
+        ("""{"a":{"b":"{\"v$\":1}"}}""", Seq("$.a", "$.b", "$['v$']"), "$.a.b['v$']"),
+        ("""{"a":"[1]"}""", Seq("$.a", "$[0]"), "$.a[0]")
+      )
+      for ((json, paths, collapsed) <- cases) {
+        val value = lookup(Literal(json), paths: _*)
+        val plan = Project(Seq(Alias(value, "value")()), OneRowRelation())
+        val optimized = rule(plan).asInstanceOf[Project]
+        assert(checkPlan(optimized, collapsed))
+        assert(optimized.projectList.head.asInstanceOf[Alias].child.eval() == Literal("1").value)
+        assert(
+          evalNativeRetry(optimized.projectList.head.asInstanceOf[Alias].child) == Literal(
+            "1").value)
+
+        val filter = rule(Filter(EqualTo(value, Literal("1")), OneRowRelation()))
+        assert(filter.asInstanceOf[Filter].condition.eval() == true)
+        assert(checkPlan(filter, collapsed))
+        assert(rule(filter) == filter)
+      }
+    }
+  }
+
+  test("CollapseGetJsonObject preserves Spark fallback semantics") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val rule = CollapseGetJsonObjectExpressionRule(spark)
+      val cases = Seq(
+        ("""{"a":{"c":1},"a":{"b":2}}""", Seq("$.a", "$.b")),
+        ("""{"a":[{"b":1},{"b":2}]}""", Seq("$.a[*]", "$.b")),
+        ("""{"a":"{\"b\":3}"}""", Seq("$.a", "$.b")))
+      cases.foreach {
+        case (json, paths) =>
+          val original = lookup(Literal(json), paths: _*)
+          val plan = Project(Seq(Alias(original, "value")()), OneRowRelation())
+          val rewritten = rule(plan).expressions.head.children.head
+          val expected = original.eval()
+          assert(rewritten.eval() == expected)
+          val generated = UnsafeProjection.create(Seq(rewritten))
+          assert(generated(InternalRow.empty).getUTF8String(0) == expected)
+      }
+    }
+  }
+
+  test("CollapseGetJsonObject does not rewrite its fallback again") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val rule = CollapseGetJsonObjectExpressionRule(spark)
+      val doc = AttributeReference("doc", StringType)()
+      val j = AttributeReference("j", StringType)()
+      val once = rule(Filter(EqualTo(lookup(j, "$.b", "$.c"), Literal("1")), LocalRelation(doc, j)))
+      // As if another optimizer rule inlined j = get_json_object(doc, '$.a').
+      val inlined = once.transformExpressions { case `j` => lookup(doc, "$.a") }
+      val twice = rule(inlined)
+      val paths = twice.expressions.flatMap(_.collect {
+        case GetJsonObject(_, Literal(path, _)) => String.valueOf(path)
+      })
+      assert(paths.count(_ == "$.a.b.c") == 1, paths)
+      val json = Literal("""{"a":{"b":"{\"c\":1}"}}""")
+      assert(twice.asInstanceOf[Filter].condition.transform { case `doc` => json }.eval() == true)
+    }
+  }
+
+  test("CollapseGetJsonObject retries inlined JSON chains under other functions") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val rule = CollapseGetJsonObjectExpressionRule(spark)
+      val doc = AttributeReference("doc", StringType)()
+      val j = AttributeReference("j", StringType)()
+      val input = Coalesce(Seq(j, Literal("""{"a":{"b":"0"}}""")))
+      val once =
+        rule(Filter(EqualTo(lookup(input, "$.a", "$.b"), Literal("1")), LocalRelation(doc, j)))
+      val inlined = once.transformExpressions { case `j` => lookup(doc, "$.x", "$.y") }
+      val twice = rule(inlined)
+      val json = Literal("""{"x":"{\"y\":{\"a\":{\"b\":\"1\"}}}"}""")
+      val condition = twice.asInstanceOf[Filter].condition.transform { case `doc` => json }
+      assert(condition.eval() == true)
+      assert(evalNativeRetry(condition) == true)
+      assert(rule(twice) == twice)
+    }
+  }
+
+  test("CollapseGetJsonObject respects expression blacklists") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val json = AttributeReference("json", StringType)()
+      val plan =
+        Project(Seq(Alias(lookup(json, "$.a", "$.b"), "value")()), LocalRelation(json))
+      Seq("coalesce", "get_json_object", " COALESCE ", "regexp_replace,Get_Json_Object").foreach {
+        blacklist =>
+          withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> blacklist) {
+            assert(CollapseGetJsonObjectExpressionRule(spark)(plan) == plan)
+          }
+      }
+    }
+  }
+
+  test("CollapseGetJsonObject keeps the path of a lookup on a rewritten chain") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val rule = CollapseGetJsonObjectExpressionRule(spark)
+      def optimize(value: Expression): Expression =
+        rule(Project(Seq(Alias(value, "value")()), OneRowRelation())).expressions.head.children.head
+      val json = Literal("""{"a":{"b":{"c":"1"}}}""")
+      val rewritten = optimize(GetJsonObject(optimize(lookup(json, "$.a", "$.b")), Literal("$.c")))
+      assert(rewritten.isInstanceOf[GetJsonObject])
+      assert(rewritten.children.head.isInstanceOf[CollapsedGetJsonObject])
+      assert(rewritten.eval() == Literal("1").value)
+      assert(evalNativeRetry(rewritten) == Literal("1").value)
+    }
+  }
+
+  test("CollapseGetJsonObject reaches a fixed point with other optimizer rules") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val s = AttributeReference("s", StringType)()
+      val c = AttributeReference("c", BooleanType)()
+      val ab = lookup(s, "$.a", "$.b")
+      // SimplifyConditionals rebuilds the fallback of the rule between passes.
+      val input = If(c, ab, ab)
+      val plan = Filter(EqualTo(lookup(input, "$.c", "$.d"), Literal("1")), LocalRelation(s, c))
+      val optimizer = new RuleExecutor[LogicalPlan] {
+        override protected def batches: Seq[Batch] = Seq(
+          Batch(
+            "Collapse",
+            FixedPoint(10),
+            CollapseGetJsonObjectExpressionRule(spark),
+            SimplifyConditionals))
+      }
+      val optimized = optimizer.execute(plan)
+      assert(optimized.expressions.forall(_.find(_.isInstanceOf[If]).isEmpty))
+      val json = Literal("""{"a":{"b":{"c":{"d":"1"}}}}""")
+      val condition = optimized.asInstanceOf[Filter].condition.transform { case `s` => json }
+      assert(condition.eval() == true)
+      assert(evalNativeRetry(condition) == true)
+      assert(optimizer.execute(optimized) == optimized)
+    }
+  }
+
+  test("CollapseGetJsonObject still optimizes independent lookups inside coalesce") {
+    withJsonTestTable {
+      withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+        val query =
+          """SELECT * FROM json_test WHERE coalesce(
+            |  get_json_object(get_json_object(string_field1, '$.a'), '$.x'),
+            |  get_json_object(get_json_object(string_field1, '$.a'), '$.y')) = '5'""".stripMargin
+        assert(checkPathAfterRule(query, "$.a.x"))
+        assert(checkPathAfterRule(query, "$.a.y"))
+      }
+    }
+  }
+
+  test("CollapseGetJsonObject does not duplicate a nondeterministic input") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val query =
+        "SELECT get_json_object(get_json_object(cast(rand() AS string), '$.a'), '$.x')"
+      assert(!checkPathAfterRule(query, "$.a.x"))
+
+      // A deterministic input of a nondeterministic lookup can still be collapsed.
+      val j = AttributeReference("j", StringType)()
+      val path = If(LessThan(Rand(Literal(0L)), Literal(0.5)), Literal("$.x"), Literal("$.y"))
+      val value = GetJsonObject(lookup(j, "$.a", "$.b"), path)
+      val plan = Project(Seq(Alias(value, "value")()), LocalRelation(j))
+      val optimized = CollapseGetJsonObjectExpressionRule(spark)(plan)
+      assert(checkPlan(optimized, "$.a.b"))
+      assert(optimized.expressions.flatMap(_.collect { case r: Rand => r }).size == 1)
+
+      // Invoke is deterministic even if its receiver is not.
+      val trimmed = Invoke(Cast(Rand(Literal(17L)), StringType), "trim", StringType)
+      val invoked = Project(Seq(Alias(lookup(trimmed, "$.a", "$.b"), "value")()), OneRowRelation())
+      val rewritten = CollapseGetJsonObjectExpressionRule(spark)(invoked)
+      assert(rewritten.expressions.flatMap(_.collect { case r: Rand => r }).size == 1)
+    }
+  }
+
+  test("CollapseGetJsonObject does not duplicate a subquery") {
+    withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+      val query =
+        """SELECT get_json_object(get_json_object(
+          |  (SELECT max(v) FROM VALUES (1, '{}') AS t2(k, v) WHERE t2.k = t1.k), '$.a'), '$.b')
+          |FROM VALUES (1) AS t1(k)""".stripMargin
+      val analyzed = spark.sql(query).queryExecution.analyzed
+      val plan = CollapseGetJsonObjectExpressionRule(spark)(analyzed)
+      assert(plan.expressions.flatMap(_.collect { case s: SubqueryExpression => s }).size == 1)
     }
   }
 
