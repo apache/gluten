@@ -27,7 +27,7 @@ import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation
 import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.execution.ProjectExec
-import org.apache.spark.sql.functions.col
+import org.apache.spark.sql.functions.{col, typedLit}
 import org.apache.spark.sql.types.{IntegerType, StringType}
 
 class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
@@ -502,6 +502,110 @@ class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
     runQueryAndCompare(
       s"select l_orderkey, regexp_replace(l_comment, '([a-z])', '1', 10) " +
         s"from $LINEITEM_TABLE limit 5")(checkGlutenPlan[ProjectExecTransformer])
+  }
+
+  test("regexp_replace at the end does not replace an empty suffix") {
+    val input = "concat('a', cast(id AS string))"
+    // RE2 reads \123 as an octal escape, Java as a backreference followed by digits.
+    for (pattern <- Seq("^", "", "(?m)^", "(?im:^)", """(a?)\\123?""")) {
+      runQueryAndCompare(
+        s"SELECT regexp_replace($input, '$pattern', '|', 3) FROM range(2)",
+        noFallBack = false)(checkSparkPlan[ProjectExec])
+    }
+    // The native conversion reads a field of a struct literal as a literal pattern.
+    compareDfResultsAgainstVanillaSpark(
+      () =>
+        spark
+          .range(2)
+          .select(col("id"), typedLit(Tuple1("^")).as("t"))
+          .selectExpr(s"regexp_replace($input, t._1, '|', 3)"),
+      customCheck = checkSparkPlan[ProjectExec],
+      noFallBack = false
+    )
+    // Java cannot compile this pattern, which must fall back instead of failing the query.
+    runQueryAndCompare(
+      s"SELECT IF(id < 0, regexp_replace($input, '(?P<x>a?)', '|', 3), 'ok') FROM range(2)",
+      noFallBack = false)(checkSparkPlan[ProjectExec])
+    // The guard only applies after the first position, which keeps its existing behavior.
+    runQueryAndCompare(
+      s"SELECT regexp_replace($input, '(?m)^', '|', 1) FROM range(2)")(
+      checkGlutenPlan[ProjectExecTransformer])
+    runQueryAndCompare(
+      s"SELECT regexp_replace($input, '[0-9]', '|', 2) FROM range(2)")(
+      checkGlutenPlan[ProjectExecTransformer])
+  }
+
+  test("regexp_replace validation does not backtrack on the empty string") {
+    // In Java, checking the first two on the empty string takes over a minute: it tries every
+    // combination of the empty groups, or repeats ^ 10^10 times, before \b fails. The third is
+    // longer than the check allows, and the fourth and fifth fall back only for a counted
+    // repetition, which the fifth hides behind an empty \Q\E. The strings are too short for
+    // Spark to run the regex.
+    val start = System.nanoTime()
+    val count = "{100000}"
+    val patterns = Seq("(|)" * 32, s"(?:(?:^)$count)$count", "()" * 500, "a{2}", """a{\\Q\\E2}""")
+    for (pattern <- patterns) {
+      runQueryAndCompare(
+        s"SELECT regexp_replace(concat('a', cast(id AS string)), '$pattern\\\\b', '|', 3) " +
+          "FROM range(2)",
+        noFallBack = false)(checkSparkPlan[ProjectExec])
+    }
+    val seconds = (System.nanoTime() - start) / 1e9
+    assert(seconds < 60, s"The queries took $seconds seconds")
+  }
+
+  test("regexp_replace with partial projection") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true") {
+      withTempPath {
+        path =>
+          spark
+            .sql("SELECT * FROM VALUES (1, array('x'), 0, 'a0', '['), " +
+              "(0, array('x'), 1, 'a1', '1') AS t(k, a, i, s, p)")
+            .write
+            .parquet(path.getCanonicalPath)
+          val table = s"parquet.`${path.getCanonicalPath}`"
+          // element_at(a, 0) must not run on the row that skips the replacement.
+          runQueryAndCompare(
+            s"""SELECT named_struct('r', IF(k = 0,
+               |  regexp_replace(element_at(a, i), '(?m)^', '|', 2), NULL)), k + 1
+               |FROM $table""".stripMargin,
+            noFallBack = false
+          )(checkSparkPlan[ProjectExec])
+          // The pattern '[' must not be compiled for the row that skips the replacement.
+          runQueryAndCompare(
+            s"""SELECT named_struct('r', IF(k = 0, regexp_replace(s, p, '|', 2), NULL)), k + 1
+               |FROM $table""".stripMargin,
+            noFallBack = false
+          )(checkSparkPlan[ProjectExec])
+          // A replacement that can stay native must not make the whole projection fall back.
+          runQueryAndCompare(
+            s"""SELECT k + 1, concat(regexp_replace(s, 'a', 'b'),
+               |  regexp_extract(s, '(?=a)', 0)) FROM $table""".stripMargin,
+            noFallBack = false)(checkGlutenPlan[ColumnarPartialProjectExec])
+      }
+      // Without native validation, nothing rejects a regex column at a position that partial
+      // projection computes in Spark.
+      withSQLConf(
+        GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> "false",
+        GlutenConfig.EXPRESSION_BLACK_LIST.key -> "abs") {
+        withTempPath {
+          path =>
+            spark
+              .sql("SELECT * FROM VALUES ('a', 'x*', 1L, 0), ('bc', 'q?', 2L, 0) " +
+                "AS t(s, p, n, k)")
+              .write
+              .parquet(path.getCanonicalPath)
+            for (pattern <- Seq("p", "'x*'")) {
+              runQueryAndCompare(
+                s"""SELECT s, n, k FROM parquet.`${path.getCanonicalPath}`
+                   |WHERE concat(regexp_replace(s, $pattern, '|', abs(2)), abs(n)) <> concat(s, n)
+                   |""".stripMargin,
+                noFallBack = false
+              )(_ => {})
+            }
+        }
+      }
+    }
   }
 
   test("regex invalid") {
