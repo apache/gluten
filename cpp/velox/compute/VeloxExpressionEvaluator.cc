@@ -842,6 +842,26 @@ VeloxExpressionEvaluator::PreparedInput VeloxExpressionEvaluator::prepare(const 
   return PreparedInput(prepareInput(input), inputType_);
 }
 
+bool VeloxExpressionEvaluator::invalidateStringEncodingForBenchmark(const PreparedInput& input) {
+  const auto row = input.batch_->getRowVector();
+  GLUTEN_CHECK(row != nullptr, "Input columnar batch contains no row vector");
+  bool hasStringColumn = false;
+  bool allStringColumnsCached = true;
+  for (const auto& child : row->children()) {
+    if (child->typeKind() == TypeKind::VARCHAR) {
+      GLUTEN_CHECK(
+          child->encoding() == VectorEncoding::Simple::FLAT,
+          "String encoding invalidation requires flat top-level string columns");
+      hasStringColumn = true;
+      auto* stringVector = child->as<SimpleVector<StringView>>();
+      const bool allRowsCached = row->size() > 0 && stringVector->isAscii(SelectivityVector(row->size())).has_value();
+      allStringColumnsCached = allRowsCached && allStringColumnsCached;
+      stringVector->invalidateIsAscii();
+    }
+  }
+  return hasStringColumn && allStringColumnsCached;
+}
+
 bool VeloxExpressionEvaluator::expressionMemoizationDisabled() const {
   return queryCtx_->queryConfig().debugDisableExpressionsWithMemoization();
 }

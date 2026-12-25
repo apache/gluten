@@ -84,6 +84,10 @@ class VeloxExpressionEvaluator final {
   // The input/output pool lifetime requirements also apply to the handle.
   PreparedInput prepare(const std::shared_ptr<ColumnarBatch>& input);
 
+  // Clears cached string-encoding metadata on a prepared input for repeatable benchmarks.
+  // Returns true only if all rows of every top-level string column had cached metadata.
+  bool invalidateStringEncodingForBenchmark(const PreparedInput& input);
+
   // Reports the memoization override from the caller's QueryConfig. Record this with
   // the evaluation mode: when false, regular mode can memoize dictionary results.
   bool expressionMemoizationDisabled() const;

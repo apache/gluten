@@ -32,6 +32,7 @@
 #include "VeloxBackend.h"
 #include "compute/ResultIterator.h"
 #include "compute/Runtime.h"
+#include "compute/VeloxExpressionEvaluator.h"
 #include "compute/VeloxPlanConverter.h"
 #include "compute/delta/DeltaConnector.h"
 #include "config/VeloxConfig.h"
@@ -532,6 +533,19 @@ void VeloxRuntime::requestBarrier(ResultIterator* iter) {
 std::shared_ptr<ColumnarToRowConverter> VeloxRuntime::createColumnar2RowConverter(int64_t column2RowMemThreshold) {
   auto veloxPool = memoryManager()->getLeafMemoryPool();
   return std::make_shared<VeloxColumnarToRowConverter>(veloxPool, column2RowMemThreshold);
+}
+
+std::shared_ptr<VeloxExpressionEvaluator> VeloxRuntime::createExpressionEvaluator(const uint8_t* data, int32_t size) {
+  const auto taskInfo = taskInfo_.value_or(SparkTaskInfo{});
+  auto queryCtx = velox::core::QueryCtx::create(
+      executor_.get(),
+      velox::core::QueryConfig{getQueryContextConf(veloxCfg_.get(), taskInfo.partitionId)},
+      {},
+      VeloxBackend::get()->getAsyncDataCache(),
+      memoryManager()->getAggregateMemoryPool(),
+      spillExecutor_.get());
+  return std::make_shared<VeloxExpressionEvaluator>(
+      memoryManager()->getLeafMemoryPool(), std::move(queryCtx), data, size);
 }
 
 std::shared_ptr<ColumnarBatch> VeloxRuntime::createOrGetEmptySchemaBatch(int32_t numRows) {
