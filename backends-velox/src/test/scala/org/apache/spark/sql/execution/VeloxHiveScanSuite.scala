@@ -21,7 +21,9 @@ import org.apache.spark.internal.config.IGNORE_CORRUPT_FILES
 import org.apache.spark.internal.config.UI.UI_ENABLED
 import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row, SparkSession}
 import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.catalyst.expressions.DynamicPruningExpression
 import org.apache.spark.sql.classic.ClassicTypes._
+import org.apache.spark.sql.execution.datasources.FilePartition
 import org.apache.spark.sql.hive.{HiveTableScanExecTransformer, HiveUtils}
 import org.apache.spark.sql.internal.{SQLConf, StaticSQLConf}
 import org.apache.spark.sql.test.SQLTestUtils
@@ -115,6 +117,60 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
               assert(isOffloaded(df) == !ignore)
             }
         }
+      }
+    }
+  }
+
+  test("validate a Hive table scan pruned only by dynamic partition pruning") {
+    withTable("fact", "dim") {
+      spark.sql("CREATE TABLE fact (v BIGINT) PARTITIONED BY (p INT) STORED AS ORC")
+      Seq(1, 2, 3).foreach(p => spark.sql(s"INSERT INTO fact PARTITION (p = $p) VALUES ($p * 10)"))
+      // A NULL partition value is stored as __HIVE_DEFAULT_PARTITION__.
+      withSQLConf("hive.exec.dynamic.partition.mode" -> "nonstrict") {
+        spark.sql("INSERT INTO fact PARTITION (p) SELECT 40, CAST(NULL AS INT)")
+      }
+      spark.sql("CREATE TABLE dim (k INT, name STRING) USING parquet")
+      spark.sql("INSERT INTO dim VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+      Seq(true, false).foreach {
+        metastorePruning =>
+          // With metastore partition pruning on, partitions are pruned the way the catalog does,
+          // which also handles the NULL partition in ANSI mode, as on Spark 4 by default. With it
+          // off, vanilla Spark casts the partition values and fails on the NULL partition in ANSI
+          // mode, so that case runs without ANSI.
+          val ansiConfs =
+            if (metastorePruning) {
+              Seq(
+                SQLConf.ANSI_ENABLED.key -> "true",
+                "spark.gluten.sql.ansiFallback.enabled" -> "false")
+            } else {
+              Seq(SQLConf.ANSI_ENABLED.key -> "false")
+            }
+          withSQLConf(
+            Seq(
+              HiveUtils.CONVERT_METASTORE_ORC.key -> "false",
+              SQLConf.HIVE_METASTORE_PARTITION_PRUNING.key -> metastorePruning.toString,
+              SQLConf.DYNAMIC_PARTITION_PRUNING_ENABLED.key -> "true"
+            ) ++ ansiConfs: _*) {
+            // A join on an array of the partition column infers no IS NOT NULL predicate on it,
+            // so the optimizer doesn't prune the partitions statically.
+            val df = spark.sql(
+              "SELECT f.v, f.p FROM fact f JOIN dim d ON array(f.p) = array(d.k) " +
+                "WHERE d.name = 'b'")
+            checkAnswer(df, Row(20, 2))
+            val scans = df.queryExecution.executedPlan.collect {
+              case s: HiveTableScanExecTransformer => s
+            }
+            assert(scans.size == 1)
+            assert(scans.head.relation.prunedPartitions.isEmpty)
+            assert(
+              scans.head.partitionPruningPred.exists(_.isInstanceOf[DynamicPruningExpression]))
+            // Dynamic partition pruning still applies to the scanned partitions.
+            val files = scans.head.getPartitions.flatMap {
+              case p: FilePartition => p.files.map(_.filePath.toString)
+              case p => fail(s"unexpected partition $p")
+            }
+            assert(files.nonEmpty && files.forall(_.contains("p=2")), files)
+          }
       }
     }
   }
