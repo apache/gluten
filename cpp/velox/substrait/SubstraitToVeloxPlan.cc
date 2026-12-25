@@ -1725,7 +1725,13 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::
         connectorId, "hive_table", std::move(subfieldFilters), remainingFilter, dataColumns);
   } else {
     tableHandle = std::make_shared<connector::hive::HiveTableHandle>(
-        connectorId, "hive_table", std::move(subfieldFilters), remainingFilter, dataColumns);
+        connectorId,
+        "hive_table",
+        std::move(subfieldFilters),
+        remainingFilter,
+        dataColumns,
+        std::vector<std::string>{},
+        splitInfo->hiveSerdeProperties);
   }
 
   // Required subfields of scan columns (map-key pruning), from the RequiredSubfieldsExtension the

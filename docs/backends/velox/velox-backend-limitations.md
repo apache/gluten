@@ -36,6 +36,14 @@ spark.gluten.sql.fallbackRegexpExpressions
 #### FileSource format
 Currently, Gluten only fully supports parquet file format and partially support ORC. If other format is used, scan operator falls back to vanilla spark.
 
+Hive text tables (`STORED AS TEXTFILE` with the default `LazySimpleSerDe`) are read natively when all their data
+columns are of boolean, integral, floating-point, decimal or string types, or arrays of them, and their files are
+uncompressed or gzip-compressed. Tables with DATE, TIMESTAMP, BINARY, CHAR, VARCHAR, MAP or STRUCT columns, other
+SerDes, or other compression codecs fall back to vanilla spark, as do partitions whose SerDe or SerDe properties differ
+from their table's, and sessions that set `textinputformat.record.delimiter`, or set
+`hive.lazysimple.extended_boolean_literal` for a table with BOOLEAN columns. As in vanilla Spark,
+`skip.header.line.count`, `skip.footer.line.count` and `collection.delim` are ignored.
+
 #### Partitioned Table Scan
 Gluten only support the partitioned table scan when the file path contain the partition info, otherwise will fall back to vanilla spark.
 
