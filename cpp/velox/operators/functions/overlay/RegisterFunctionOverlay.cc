@@ -17,6 +17,7 @@
 #include "operators/functions/overlay/RegisterFunctionOverlay.h"
 
 #include "operators/functions/overlay/GetMapValue.h"
+#include "operators/functions/overlay/LegacyTranslate.h"
 #include "operators/functions/overlay/Round.h"
 #include "velox/functions/lib/RegistrationHelpers.h"
 
@@ -27,6 +28,11 @@ namespace {
 
 // Leave upstream integral registrations intact; SQL eligibility is controlled by validation.
 // Retain only the floating-point overlay here.
+void registerLegacyTranslateFunction() {
+  velox::registerFunction<LegacyTranslateFunction, velox::Varchar, velox::Varchar, velox::Varchar, velox::Varchar>(
+      {"translate_legacy"});
+}
+
 void registerRoundFunction() {
   velox::registerFunction<RoundFunction, double, double>({"round"});
   velox::registerFunction<RoundFunction, float, float>({"round"});
@@ -37,6 +43,7 @@ void registerRoundFunction() {
 } // namespace
 
 void registerFunctionOverlay() {
+  registerLegacyTranslateFunction();
   registerRoundFunction();
   // Spark GetMapValue (m[key]) is emitted as get_map_value rather than being
   // rewritten to Velox's element_at: a map-only subscript can report
