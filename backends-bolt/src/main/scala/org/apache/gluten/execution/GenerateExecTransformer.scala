@@ -60,12 +60,15 @@ case class GenerateExecTransformer(
   override protected def doGeneratorValidate(
       generator: Generator,
       outer: Boolean): ValidationResult = {
-    if (!supportsGenerate(generator)) {
-      ValidationResult.failed(
-        s"Bolt backend does not support this generator: ${generator.getClass.getSimpleName}" +
-          s", outer: $outer")
-    } else {
-      ValidationResult.succeeded
+    generator match {
+      case j: JsonTuple =>
+        GenerateExecTransformer.validateJsonTuple(j)
+      case _ if !supportsGenerate(generator) =>
+        ValidationResult.failed(
+          s"Bolt backend does not support this generator: ${generator.getClass.getSimpleName}" +
+            s", outer: $outer")
+      case _ =>
+        ValidationResult.succeeded
     }
   }
 
@@ -157,10 +160,31 @@ case class GenerateExecTransformer(
 }
 
 object GenerateExecTransformer {
+  def validateJsonTuple(jsonTuple: JsonTuple): ValidationResult = {
+    if (jsonTuple.children.size < 2) {
+      return ValidationResult.failed("json_tuple requires at least one key")
+    }
+    val keyExprs = jsonTuple.children.tail
+    if (!keyExprs.forall(_.isInstanceOf[Literal])) {
+      return ValidationResult.failed(
+        "Bolt backend only supports constant literal keys in json_tuple")
+    }
+    val nonNullKeys = keyExprs.collect {
+      case Literal(value, _) if value != null => value
+    }
+    if (nonNullKeys.distinct.size != nonNullKeys.size) {
+      return ValidationResult.failed(
+        "Bolt backend does not support duplicate keys in json_tuple")
+    }
+    ValidationResult.succeeded
+  }
+
   def supportsGenerate(generator: Generator): Boolean = {
     generator match {
-      case _: ExplodeBase | _: JsonTuple =>
+      case _: ExplodeBase =>
         true
+      case j: JsonTuple =>
+        validateJsonTuple(j).ok()
       // TODO: need to support inline and stack
       case _: Inline | _: Stack =>
         false
@@ -171,7 +195,6 @@ object GenerateExecTransformer {
 }
 
 object PullOutGenerateProjectHelper extends PullOutProjectHelper {
-  val JSON_PATH_PREFIX = "$."
   def pullOutPreProject(generate: GenerateExec): SparkPlan = {
     if (GenerateExecTransformer.supportsGenerate(generate.generator)) {
       generate.generator match {
@@ -230,35 +253,20 @@ object PullOutGenerateProjectHelper extends PullOutProjectHelper {
             generator = generate.generator,
             child = ProjectExec(generate.child.output ++ newProjections, generate.child)
           )
-        case JsonTuple(Seq(jsonObj, jsonPaths @ _*)) =>
-          val getJsons: IndexedSeq[Expression] = {
-            jsonPaths.map {
-              case jsonPath if jsonPath.foldable =>
-                Option(jsonPath.eval()) match {
-                  case Some(path) =>
-                    GetJsonObject(jsonObj, Literal.create(JSON_PATH_PREFIX + path))
-                  case _ =>
-                    Literal.create(null)
-                }
-              case jsonPath =>
-                // TODO: The prefix is just for adapting to GetJsonObject.
-                // Maybe, we can remove this handling in the future by
-                // making path without "$." recognized
-                GetJsonObject(jsonObj, Concat(Seq(Literal.create(JSON_PATH_PREFIX), jsonPath)))
-            }.toIndexedSeq
+        case j @ JsonTuple(Seq(jsonObj, jsonPaths @ _*)) =>
+          val expressionMap = new mutable.HashMap[Expression, NamedExpression]()
+          val newJsonObj = replaceExpressionWithAttribute(
+            jsonObj,
+            expressionMap,
+            replaceBoundReference = true)
+          if (expressionMap.nonEmpty) {
+            generate.copy(
+              generator = j.withNewChildren(newJsonObj +: jsonPaths).asInstanceOf[Generator],
+              child = ProjectExec(generate.child.output ++ expressionMap.values, generate.child)
+            )
+          } else {
+            generate
           }
-          val preGenerateExprs =
-            Alias(
-              CreateArray(Seq(CreateStruct(getJsons))),
-              generatePreAliasName
-            )()
-          // use JsonTupleExplode here instead of Explode so that we can distinguish
-          // JsonTuple and Explode, because JsonTuple has an extra post-projection
-          val newGenerator = JsonTupleExplode(preGenerateExprs.toAttribute)
-          generate.copy(
-            generator = newGenerator,
-            child = ProjectExec(generate.child.output ++ Seq(preGenerateExprs), generate.child)
-          )
         case _ =>
           // Unreachable.
           throw new IllegalStateException(
