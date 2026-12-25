@@ -24,6 +24,7 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.Decimal
 
 import java.sql.Timestamp
+import java.time.{Instant, LocalDateTime}
 
 class DateFunctionsValidateSuite extends FunctionsValidateSuite {
   disableFallbackCheck
@@ -99,6 +100,52 @@ class DateFunctionsValidateSuite extends FunctionsValidateSuite {
         }
         withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
           checkAnswer(df, Row(8))
+        }
+    }
+  }
+
+  test("expressions that don't use their time zone run natively after a session time zone change") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-03-10 09:30:00.123456 UTC' AS ts, 2024 AS y, 8 AS h, " +
+            "1 AS a, 3 AS b")
+          .write
+          .parquet(path.getCanonicalPath)
+        var df: DataFrame = null
+        var dfDay: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          df = spark.read
+            .parquet(path.getCanonicalPath)
+            .selectExpr(
+              "sequence(a, b)",
+              "make_timestamp(y, 1, 1, h, 30, 0, 'UTC')",
+              "make_timestamp_ntz(y, 1, 1, h, 30, 0)",
+              "timestampadd(HOUR, 1, ts)",
+              "date_trunc('SECOND', ts)"
+            )
+          dfDay = spark.read.parquet(path.getCanonicalPath).selectExpr("date_trunc('DAY', ts)")
+        }
+        // Los Angeles moves its clocks forward at 10:00 UTC on 2024-03-10.
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          checkAnswer(
+            df,
+            Row(
+              Seq(1, 2, 3),
+              Timestamp.from(Instant.parse("2024-01-01T08:30:00Z")),
+              LocalDateTime.of(2024, 1, 1, 8, 30),
+              Timestamp.from(Instant.parse("2024-03-10T10:30:00.123456Z")),
+              Timestamp.from(Instant.parse("2024-03-10T09:30:00Z"))
+            )
+          )
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+          // Truncation to a day uses the time zone of the expression.
+          checkAnswer(dfDay, Row(Timestamp.from(Instant.parse("2024-03-09T15:00:00Z"))))
+          assert(collect(dfDay.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.isEmpty)
         }
     }
   }
