@@ -18,7 +18,7 @@ package org.apache.spark.shuffle
 
 import org.apache.gluten.config.{BoltConfig, GlutenConfig}
 import org.apache.gluten.proto.ShuffleReaderInfo
-import org.apache.gluten.vectorized.{ColumnarBatchSerializerInstance, SettableColumnarBatchSerializer, ShuffleStreamReader}
+import org.apache.gluten.vectorized.{BoltShuffleConfig, ColumnarBatchSerializerInstance, SettableColumnarBatchSerializer, ShuffleStreamReader}
 
 import org.apache.spark._
 import org.apache.spark.internal.{config, Logging}
@@ -139,22 +139,19 @@ class ColumnarShuffleReader[K, C](
       GlutenConfig.get.columnarShuffleCodecBackend.getOrElse("none")
     val batchSize = GlutenConfig.get.maxBatchSize
     val shuffleBatchByteSize = BoltConfig.get.maxShuffleBatchByteSize
-    val forceShuffleWriterType = BoltConfig.get.forceShuffleWriterType
-    val rowFormat = BoltConfig.get.shuffleRowFormat
+    val shuffleConfig = BoltShuffleConfig.fromSerializer(dep.serializer)
     val nativePartitioning =
       dep
         .asInstanceOf[ColumnarShuffleDependency[Int, ColumnarBatch, ColumnarBatch]]
         .nativePartitioning
-    val builder = ShuffleReaderInfo.newBuilder()
+    val builder = shuffleConfig.newReaderInfoBuilder()
     builder
       .setBatchSize(batchSize)
       .setShuffleBatchByteSize(shuffleBatchByteSize)
       .setNumPartitions(nativePartitioning.getNumPartitions)
       .setPartitionShortName(nativePartitioning.getShortName)
-      .setForcedWriterType(forceShuffleWriterType)
       .setCompressionType(compressionCodec)
       .setCodec(compressionCodecBackend)
-      .setRowFormat(rowFormat)
     builder.build()
   }
 

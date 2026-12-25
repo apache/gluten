@@ -24,6 +24,7 @@ import org.apache.gluten.memory.memtarget.{MemoryTarget, Spiller}
 import org.apache.gluten.proto.{ShuffleWriterInfo, ShuffleWriterResult}
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.shuffle.{BoltShuffleWriterJniWrapper, BoltSplitResult}
+import org.apache.gluten.vectorized.BoltShuffleConfig
 
 import org.apache.spark._
 import org.apache.spark.internal.Logging
@@ -120,11 +121,7 @@ class ColumnarShuffleWriter[K, V](
   private val bufferCompressThreshold =
     BoltConfig.get.columnarShuffleCompressionThreshold
 
-  private val forceShuffleWriterType =
-    BoltConfig.get.forceShuffleWriterType
-
-  private val shuffleRowFormat =
-    BoltConfig.get.shuffleRowFormat
+  private val shuffleConfig = BoltShuffleConfig.fromSerializer(dep.serializer)
 
   private val useV2PreAllocSizeThreshold =
     BoltConfig.get.useV2PreallocSizeThreshold
@@ -195,7 +192,9 @@ class ColumnarShuffleWriter[K, V](
     builder.setMemLimit(availableOffHeapPerTask())
     builder.setPushBufferMaxSize(0)
     builder.setWriterType("local")
-    builder.setForcedWriterType(forceShuffleWriterType)
+    builder.setForcedWriterType(shuffleConfig.forceShuffleWriterType)
+    builder.setPreferCellShuffle(shuffleConfig.preferCellShuffle)
+    builder.setCell(shuffleConfig.cell)
     builder.setUseV2PreallocThreshold(useV2PreAllocSizeThreshold)
     builder.setRowCompressionMinCols(rowVectorModeCompressionMinColumns)
     builder.setRowCompressionMaxBuffer(rowVectorModeCompressionMaxBufferSize)
@@ -203,7 +202,8 @@ class ColumnarShuffleWriter[K, V](
     builder.setAccumulateBatchMaxBatches(accumulateBatchMaxBatches)
     builder.setRecommendedC2RSize(recommendedColumn2RowSize)
     builder.setShuffleCheckRatio(shuffleCheckRatio)
-    builder.setRowFormat(shuffleRowFormat)
+    builder.setRowFormat(shuffleConfig.rowFormat)
+    builder.setRowBasedShuffleThreshold(shuffleConfig.rowBasedShuffleThreshold)
 
     builder.build()
   }
@@ -246,6 +246,7 @@ class ColumnarShuffleWriter[K, V](
     dep.metrics("flattenTime").add(metrics.getFlattenTime)
     dep.metrics("dataSize").add(metrics.getDataSize)
     dep.metrics("useRowBased").add(metrics.getUseRowBased)
+    dep.metrics("useCellShuffle").add(metrics.getUseCellShuffle)
     partitionLengths = result.getPartitionLengthsList.asScala.toArray.map(l => l.toLong)
     try {
       shuffleBlockResolver.writeMetadataFileAndCommit(
@@ -349,6 +350,7 @@ class ColumnarShuffleWriter[K, V](
     dep.metrics("flattenTime").add(splitResult.getFlattenTime)
     dep.metrics("dataSize").add(splitResult.getRawPartitionLengths.sum)
     dep.metrics("useRowBased").add(splitResult.getUseRowBased)
+    dep.metrics("useCellShuffle").add(splitResult.getUseCellShuffle)
     writeMetrics.incBytesWritten(splitResult.getTotalBytesWritten)
     writeMetrics.incWriteTime(splitResult.getTotalWriteTime)
     // TODO report memory bytes spilled

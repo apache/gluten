@@ -29,8 +29,4 @@ class GlutenQueryExecutionErrorsSuite
     super.sparkConf
       .set("spark.gluten.sql.columnar.backend.velox.resizeBatches.shuffleInput", "false")
   }
-
-  override protected def getResourceParquetFilePath(name: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + name
-  }
 }
