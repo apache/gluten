@@ -16,8 +16,8 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.columnarbatch.ColumnarBatches
-import org.apache.gluten.columnarbatch.VeloxColumnarBatches
+import org.apache.gluten.columnarbatch.{ColumnarBatches, VeloxColumnarBatches}
+import org.apache.gluten.iterator.Iterators
 
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.vectorized.ColumnarBatch
@@ -50,39 +50,70 @@ object ColumnarCollectTailExec {
     val tailQueue = new mutable.ListBuffer[ColumnarBatch]()
     var totalRowsInTail = 0L
 
-    while (partitionIter.hasNext) {
-      val batch = partitionIter.next()
-      val batchRows = batch.numRows()
-      ColumnarBatches.retain(batch)
-      tailQueue += batch
-      totalRowsInTail += batchRows
+    try {
+      while (partitionIter.hasNext) {
+        val batch = partitionIter.next()
+        val batchRows = batch.numRows()
+        ColumnarBatches.retain(batch)
+        tailQueue += batch
+        totalRowsInTail += batchRows
 
-      breakable {
-        while (tailQueue.nonEmpty) {
-          val front = tailQueue.head
-          val frontRows = front.numRows()
+        breakable {
+          while (tailQueue.nonEmpty) {
+            val front = tailQueue.head
+            val frontRows = front.numRows()
 
-          if (totalRowsInTail - frontRows >= limit) {
-            val dropped = tailQueue.remove(0)
-            dropped.close()
-            totalRowsInTail -= frontRows
-          } else {
-            break
+            if (totalRowsInTail - frontRows >= limit) {
+              val dropped = tailQueue.remove(0)
+              dropped.close()
+              totalRowsInTail -= frontRows
+            } else {
+              break
+            }
           }
         }
       }
+
+      val overflow = totalRowsInTail - limit
+      if (overflow > 0) {
+        val first = tailQueue.remove(0)
+        val keep = first.numRows() - overflow
+        val sliced =
+          try {
+            VeloxColumnarBatches.slice(first, overflow.toInt, keep.toInt)
+          } finally {
+            first.close()
+          }
+        tailQueue.prepend(sliced)
+      }
+    } catch {
+      case t: Throwable =>
+        tailQueue.foreach(_.close())
+        tailQueue.clear()
+        throw t
     }
 
-    val overflow = totalRowsInTail - limit
-    if (overflow > 0) {
-      val first = tailQueue.remove(0)
-      val keep = first.numRows() - overflow
-      val sliced = VeloxColumnarBatches.slice(first, overflow.toInt, keep.toInt)
-      tailQueue.prepend(sliced)
-      first.close()
+    val iter = new Iterator[ColumnarBatch] {
+      override def hasNext: Boolean = tailQueue.nonEmpty
+
+      override def next(): ColumnarBatch = {
+        if (!hasNext) {
+          throw new NoSuchElementException("No more batches available.")
+        }
+        tailQueue.remove(0)
+      }
     }
 
-    tailQueue.iterator
+    Iterators
+      .wrap(iter)
+      .recyclePayload(_.close())
+      .recycleIterator {
+        while (tailQueue.nonEmpty) {
+          tailQueue.remove(0).close()
+        }
+      }
+      .protectInvocationFlow()
+      .create()
   }
 
 }
