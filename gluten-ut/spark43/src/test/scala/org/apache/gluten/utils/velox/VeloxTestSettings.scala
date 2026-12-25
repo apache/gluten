@@ -1236,9 +1236,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-47546: invalid variant binary")
   enableSuite[GlutenVariantWriteShreddingSuite]
   enableSuite[GlutenXmlFunctionsSuite]
-    .exclude(
-      "from_xml variant output validates each record against rowValidationXSDPath"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenApproxCountDistinctForIntervalsQuerySuite]
   enableSuite[GlutenAddMetadataColumnsSuite]
   enableSuite[GlutenAlwaysPersistedConfigsSuite]
