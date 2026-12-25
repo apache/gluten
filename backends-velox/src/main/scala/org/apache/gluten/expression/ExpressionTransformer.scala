@@ -23,7 +23,7 @@ import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression._
 
 import org.apache.spark.sql.catalyst.expressions._
-import org.apache.spark.sql.types.{IntegerType, LongType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{ArrayType, BooleanType, ByteType, DataType, IntegerType, LongType, MapType, NullType, ShortType, StructType, TimestampNTZType, TimestampType}
 
 import java.lang.{Integer => JInteger}
 import java.util.{ArrayList => JArrayList}
@@ -38,6 +38,64 @@ case class VeloxAliasTransformer(
 
   override def doTransform(context: SubstraitContext): ExpressionNode = {
     child.doTransform(context)
+  }
+}
+
+case class VeloxToJsonInputTransformer(child: ExpressionTransformer)
+  extends UnaryExpressionTransformer {
+  override def substraitExprName: String = "cast"
+  override def original: Expression = child.original
+
+  override def doTransform(context: SubstraitContext): ExpressionNode = {
+    // Spark's struct field names are JSON keys, not case-insensitive column references.
+    // Restore them by position without changing the field types or the rest of the plan.
+    val inputType = ConverterUtils.getTypeNode(dataType, nullable, preserveStructFieldNames = true)
+    ExpressionBuilder.makeCast(inputType, child.doTransform(context), CastNode.CastMode.LEGACY)
+  }
+}
+
+object VeloxToJsonInputTransformer {
+  val CAST_MATCH_STRUCT_BY_NAME: String =
+    "spark.gluten.sql.columnar.backend.velox.cast_match_struct_by_name"
+  val JSON_IGNORE_NULL_FIELDS: String =
+    "spark.gluten.sql.columnar.backend.velox.spark.json_ignore_null_fields"
+
+  // The raw settings are forwarded to Velox and parsed there by Folly. Recognize its boolean
+  // spellings here so validation can fall back on unknown values without changing forwarding.
+  private val FalseValues = """(?i)[ \t-\r]*(?:0+|false|f|no|n|off)[ \t-\r]*""".r
+  private val TrueValues = """(?i)[ \t-\r]*(?:0*1|true|t|yes|y|on)[ \t-\r]*""".r
+
+  def parseFollyBoolean(value: String): Option[Boolean] = {
+    if (FalseValues.pattern.matcher(value).matches()) {
+      Some(false)
+    } else if (TrueValues.pattern.matcher(value).matches()) {
+      Some(true)
+    } else {
+      None
+    }
+  }
+
+  // Only widen offload to schemas whose JSON representation is safe to preserve by position.
+  // Native map producers can reorder keys or use an encoding the JSON writer cannot read.
+  // This does not change the existing no-rename path.
+  def supportsSchemaForRename(dataType: DataType): Boolean = dataType match {
+    case struct: StructType =>
+      struct.forall {
+        field =>
+          !field.metadata.contains("EXISTS_DEFAULT") && supportsSchemaForRename(field.dataType)
+      }
+    case ArrayType(elementType, _) => supportsSchemaForRename(elementType)
+    case BooleanType | ByteType | ShortType | IntegerType | LongType | NullType => true
+    case _ => false
+  }
+
+  def hasFieldName(dataType: DataType)(matches: String => Boolean): Boolean = dataType match {
+    case struct: StructType =>
+      struct.exists(field => matches(field.name) || hasFieldName(field.dataType)(matches))
+    case ArrayType(elementType, _) => hasFieldName(elementType)(matches)
+    case MapType(keyType, valueType, _) =>
+      hasFieldName(keyType)(matches) || hasFieldName(valueType)(matches)
+    case _ => false
   }
 }
 
