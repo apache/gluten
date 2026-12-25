@@ -86,11 +86,25 @@ class TimestampCastRexCallConverter extends BaseRexCallConverter {
       return truncate(source, sourceType, target);
     }
     if (sourceType instanceof TimestampType) {
-      String functionName =
-          resultType instanceof DateType ? "timestamp_to_date" : "timestamp_to_string";
-      return new CallTypedExpr(resultType, List.of(source), functionName);
+      String toFunction = castToFunction(resultType);
+      if (toFunction != null) {
+        return new CallTypedExpr(resultType, List.of(source), toFunction);
+      }
     }
     return new CallTypedExpr(resultType, List.of(source), functionName);
+  }
+
+  // The flinksql function of a cast from a timestamp to a string or a date, or
+  // null to stay on the generic velox cast. Flink's TIME is an INTEGER in
+  // velox, which these VARCHAR- and DATE-returning functions do not produce.
+  private static String castToFunction(Type resultType) {
+    if (resultType instanceof DateType) {
+      return "timestamp_to_date";
+    }
+    if (resultType instanceof VarCharType) {
+      return "timestamp_to_string";
+    }
+    return null;
   }
 
   private static TypedExpr convertKind(TypedExpr source, Type sourceType, Type resultType) {

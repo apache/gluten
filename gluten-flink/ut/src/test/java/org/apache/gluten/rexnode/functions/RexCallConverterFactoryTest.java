@@ -23,6 +23,7 @@ import io.github.zhztheplayer.velox4j.expression.CastTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.ConstantTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
+import io.github.zhztheplayer.velox4j.type.IntegerType;
 import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.VarCharType;
 import io.github.zhztheplayer.velox4j.variant.BigIntValue;
@@ -461,6 +462,16 @@ public class RexCallConverterFactoryTest {
     assertThat(((TimestampType) retyped.getReturnType()).getPrecision()).isEqualTo(6);
     assertThat(((ConstantTypedExpr) retyped.getInputs().get(1)).getValue())
         .isEqualTo(new BigIntValue(6L));
+  }
+
+  /** A TIME target is an INTEGER in velox: it is not routed to the string function. */
+  @Test
+  public void testCastTimestampToTimeStaysOnTheGenericCast() {
+    RelDataType time = typeFactory.createSqlType(SqlTypeName.TIME);
+    TypedExpr expr = convertCast(ts(false, 6), time);
+    assertThat(functionName(expr)).isEqualTo("cast");
+    assertThat(expr.getReturnType()).isInstanceOf(IntegerType.class);
+    assertThat(expr.getInputs().get(0)).isInstanceOf(FieldAccessTypedExpr.class);
   }
 
   @Test
