@@ -163,6 +163,11 @@ class VeloxTestSettings extends BackendTestSettings {
     .excludeGlutenTest("from_unixtime")
     // Replaced by a gluten test to pass timezone through config.
     .exclude("months_between")
+    // Velox drops the seconds of local mean time offsets, which time zones used before
+    // standard time, so values for such timestamps differ.
+    .exclude("SPARK-38284: difference between two timestamps in units")
+    // Velox does not raise DATETIME_OVERFLOW when timestampadd overflows.
+    .exclude("SPARK-38195: add a quantity of interval units to a timestamp")
   enableSuite[GlutenDecimalExpressionSuite]
   enableSuite[GlutenDecimalPrecisionSuite]
   enableSuite[GlutenGeneratorExpressionSuite]
@@ -208,6 +213,9 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenMathExpressionsSuite]
     // Spark round UT for round(3.1415,3) is not correct.
     .exclude("round/bround/floor/ceil")
+    // This Spark version computes asinh as log(x + sqrt(x * x + 1)), which returns 0.0 for tiny x.
+    // Velox returns the exact value.
+    .exclude("asinh")
   enableSuite[GlutenMiscExpressionsSuite]
   enableSuite[GlutenNondeterministicSuite]
     .exclude("MonotonicallyIncreasingID")
