@@ -217,7 +217,7 @@ jobs:
           ref: ${{ env.DELTA_CHECKOUT_REF }}
       - name: Get Ccache from Apache Stash
         id: ccache-stash
-        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        uses: apache/infrastructure-actions/stash/restore@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-almalinux8-release-default-${{ hashFiles('ep/build-velox/src/**') }}
@@ -291,7 +291,7 @@ jobs:
           chmod +x /usr/local/bin/jq
           python3 --version && gh --version && jq --version
       - name: Get Maven repository from Apache Stash
-        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        uses: apache/infrastructure-actions/stash/restore@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: /root/.m2/repository
           key: m2-delta-spark-ut-bundle-${{ env.GLUTEN_SPARK_PROFILE }}-${{ env.GLUTEN_SCALA_PROFILE }}-${{ hashFiles('pom.xml', '**/pom.xml') }}
@@ -441,7 +441,7 @@ jobs:
           jq --version
 
       - name: Get sbt / Ivy / Coursier from Apache Stash
-        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        uses: apache/infrastructure-actions/stash/restore@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           # Stash restore accepts one destination. The save step preserves the
           # three selected cache paths relative to their common /root directory.

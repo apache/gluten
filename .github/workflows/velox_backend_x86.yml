@@ -257,7 +257,7 @@ jobs:
           ref: ${{ needs.detect-changes.outputs.revision }}
       - name: Get Ccache from Apache Stash
         id: ccache-stash
-        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        uses: apache/infrastructure-actions/stash/restore@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-almalinux8-release-default-${{ hashFiles('ep/build-velox/src/**') }}
@@ -1224,7 +1224,7 @@ jobs:
           gh --version && jq --version
       - name: Get Ccache from Apache Stash
         id: ccache-stash
-        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        uses: apache/infrastructure-actions/stash/restore@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-centos9-release-shared-${{runner.arch}}-${{ hashFiles('ep/build-velox/src/**') }}
@@ -1374,7 +1374,7 @@ jobs:
           ref: ${{ needs.detect-changes.outputs.revision }}
       - name: Get Ccache from Apache Stash
         id: ccache-stash
-        uses: apache/infrastructure-actions/stash/restore@69afc125e535c4c41e7f1b7470f583087e0f344b
+        uses: apache/infrastructure-actions/stash/restore@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-centos9-cudf-release-shared-${{runner.arch}}-${{ hashFiles('ep/build-velox/src/**') }}
