@@ -90,7 +90,9 @@ public final class TreeMemoryConsumers {
 
     /**
      * A hub to provide memory target instances whose shared size (in the same task) is limited to
-     * X, X = executor memory / task slots.
+     * X, where X = off-heap execution memory / task slots = off-heap size * (1 -
+     * spark.memory.storageFraction) / task slots (using {@code spark.memory.offHeap.size} unless
+     * dynamic off-heap sizing is enabled), reserving room for non-borrowable storage memory.
      *
      * <p>Using this to prevent OOMs if the delegated memory target could possibly hold large memory
      * blocks that are not spill-able.
