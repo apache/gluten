@@ -22,20 +22,16 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.types.{ArrayType => SparkArray, DataType => SparkType, MapType => SparkMap, StructType}
 
-import com.google.common.collect.MapMaker
 import org.apache.paimon.CoreOptions
 import org.apache.paimon.CoreOptions.{COUNT_LIMIT, FIELDS_PREFIX, FIELDS_SEPARATOR, MergeEngine, NESTED_KEY}
 import org.apache.paimon.format.OrcOptions.ORC_TIMESTAMP_LTZ_LEGACY_TYPE
 import org.apache.paimon.fs.Path
 import org.apache.paimon.io.DataFileMeta
 import org.apache.paimon.mergetree.compact.PartialUpdateMergeFunction
-import org.apache.paimon.mergetree.compact.aggregate.FieldAggregator
 import org.apache.paimon.spark.SparkTypeUtils
 import org.apache.paimon.table.{BucketMode, FileStoreTable}
 import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.types.{ArrayType, DataField, DataType, DataTypeChecks, DataTypeFamily, DataTypeRoot, DecimalType, LocalZonedTimestampType, MapType, RowType, TimestampType, VarCharType}
-
-import java.util.concurrent.ConcurrentHashMap
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable
@@ -53,8 +49,7 @@ final private[execution] class VeloxPaimonReaderCapabilities(
     format == ReadFileFormat.ParquetReadFormat || format == ReadFileFormat.OrcReadFormat
   private val isPk = !schema.primaryKeys().isEmpty
   private val schemaCompatible = mutable.HashMap.empty[Long, Boolean]
-  private lazy val fileSchemas = VeloxPaimonReaderCapabilities.historicalSchemas
-    .computeIfAbsent(table, _ => new ConcurrentHashMap[Long, RowType]())
+  private lazy val historicalSchemas = mutable.HashMap.empty[Long, RowType]
   private lazy val legacyOrcLtz =
     options.toConfiguration.get(ORC_TIMESTAMP_LTZ_LEGACY_TYPE).booleanValue()
   private val readNames = projection.fieldNames.toSeq
@@ -99,7 +94,7 @@ final private[execution] class VeloxPaimonReaderCapabilities(
 
   private def fileType(id: Long): RowType =
     if (id == schema.id()) rowType
-    else fileSchemas.computeIfAbsent(id, _ => table.schemaManager().schema(id).logicalRowType())
+    else historicalSchemas.getOrElseUpdate(id, table.schemaManager().schema(id).logicalRowType())
 
   // Some Paimon pushdowns rewrite a column, e.g. a map becomes a struct of selected keys.
   // Neither the raw file reader nor a plain SDK projection supplies those rewritten values.
@@ -363,11 +358,6 @@ final private[execution] class VeloxPaimonReaderCapabilities(
 }
 
 private[execution] object VeloxPaimonReaderCapabilities {
-  // Weak identity keys share historical schemas across copies of a scan without
-  // conflating branches or a table recreated at the same location.
-  private val historicalSchemas =
-    new MapMaker().weakKeys().makeMap[FileStoreTable, ConcurrentHashMap[Long, RowType]]()
-
   // SDK 0.4 creates its field aggregators lazily and has no public capability query for them.
   private val sdkAggregates = Set(
     "primary-key",
@@ -385,19 +375,11 @@ private[execution] object VeloxPaimonReaderCapabilities {
     "theta_sketch"
   )
 
-  // SDK 0.4 wraps integral sums and checks integral products. Java 1.4.1 wraps both,
-  // while Java 2.0.0 checks both. Other Java builds keep these merges on their own reader.
-  private lazy val compatibleIntegralAggregate =
-    Option(classOf[FieldAggregator].getPackage.getImplementationVersion).collect {
-      case "1.4.1" => "sum"
-      case "2.0.0" => "product"
-    }
-
   def supportsSdkAggregate(function: String, field: DataField, options: CoreOptions): Boolean = {
     val t = field.`type`()
     function match {
-      case "sum" | "product" if t.is(DataTypeFamily.INTEGER_NUMERIC) =>
-        compatibleIntegralAggregate.contains(function)
+      // Integral overflow semantics vary across Paimon versions. Let Java handle
+      // integral sums and products whenever the split actually needs a merge.
       case "product" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC) || t.is(DataTypeRoot.DECIMAL)
       // Java returns null when a sum exceeds the decimal precision.
       case "sum" => t.is(DataTypeFamily.APPROXIMATE_NUMERIC)

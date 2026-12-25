@@ -174,12 +174,13 @@ pruning on sub-microsecond timestamps can omit matches before Gluten opens a rea
 
 Scans that need inline BLOB contents and merges that need unsupported aggregates use Java.
 These include `listagg`, decimal `sum`, and `nested_update` with both `nested-key` and
-`count-limit`, or with `nested-sequence-field` or `nested-key-null-strategy`. For integral fields,
-SDK 0.4 preserves the overflow behavior of `sum` with Paimon Java 1.4.1 and `product` with 2.0.0.
-Other combinations of these integral aggregates and Java versions use Java.
+`count-limit`, or with `nested-sequence-field` or `nested-key-null-strategy`. Integral `sum` and
+`product` also use Java because overflow behavior varies across Paimon versions.
 
 Gluten forwards representable predicates on projected scalar columns, including non-key columns.
-Paimon decides where they can prune safely. Query filters still apply after merging.
+Paimon decides where they can prune safely. If the SDK rejects a predicate while opening a
+split or reading its first batch, Gluten retries the split once without pruning hints.
+Query filters still apply after merging.
 Complex-column null checks and `IS_NAN` stay in the query filter. The SDK uses
 `spark.gluten.sql.columnar.maxBatchSize` and decodes Parquet on the task thread unless the table
 or query sets `read.batch-size` or `parquet.read.executor.thread-count`.

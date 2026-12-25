@@ -29,7 +29,6 @@ import org.apache.paimon.catalog.{CatalogContext, CatalogFactory, Identifier}
 import org.apache.paimon.data.{BlobDescriptor, GenericRow, Timestamp}
 import org.apache.paimon.fs.Path
 import org.apache.paimon.io.DataInputDeserializer
-import org.apache.paimon.mergetree.compact.aggregate.FieldAggregator
 import org.apache.paimon.schema.Schema
 import org.apache.paimon.table.source.DataSplit
 import org.apache.paimon.types.DataTypes
@@ -307,7 +306,7 @@ class VeloxPaimonSuite extends PaimonSuite {
             assert(
               rangeBytes > 0 && rangeBytes < fullBytes,
               s"filtered=$rangeBytes full=$fullBytes")
-            // SDK 0.4 rejects the ARRAY null test. Its valid range sibling can still prune.
+            // Skip the ARRAY null test before pushdown so the scalar range can still prune.
             val arrayBytes = readBytes("a IS NOT NULL")
             val selectiveBytes = readBytes("a IS NOT NULL AND v BETWEEN 100 AND 199")
             assert(
@@ -719,7 +718,7 @@ class VeloxPaimonSuite extends PaimonSuite {
                 None
             }
           }
-          def checkIntegral(column: String, wrapped: Int, sdkThrows: Boolean): Unit = {
+          def checkIntegral(column: String, wrapped: Int): Unit = {
             val query = s"SELECT $column FROM paimon_overflow"
             var expected = Option.empty[Seq[Row]]
             withSQLConf("spark.gluten.enabled" -> "false") {
@@ -728,13 +727,10 @@ class VeloxPaimonSuite extends PaimonSuite {
             assert(expected.forall(_ == Seq(Row(wrapped))))
             val df = sql(query)
             assert(rowsOrOverflow(df) == expected)
-            val version = classOf[FieldAggregator].getPackage.getImplementationVersion
-            if (Set("1.4.1", "2.0.0").contains(version) && sdkThrows == expected.isEmpty) {
-              assert(files(df).exists(_.getPaimon.hasSplitReadSpec))
-            } else assertJavaScan(df)
+            assertJavaScan(df)
           }
-          checkIntegral("p", -1794967296, sdkThrows = true)
-          checkIntegral("total", Int.MinValue, sdkThrows = false)
+          checkIntegral("p", -1794967296)
+          checkIntegral("total", Int.MinValue)
           val sum = runAndCompare("SELECT amount FROM paimon_overflow")
           checkAnswer(sum, Row(null))
           assertJavaScan(sum)

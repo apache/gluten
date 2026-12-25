@@ -30,7 +30,7 @@ import org.apache.paimon.schema.{SchemaManager, TableSchema}
 import org.apache.paimon.table.FileStoreTable
 import org.apache.paimon.table.source.{DataSplit, DeletionFile}
 import org.apache.paimon.types.{CharType, DataField, DataType, DataTypes, IntType, MapType}
-import org.mockito.Mockito.{mock, verify, when}
+import org.mockito.Mockito.{mock, times, verify, when}
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.util.Optional
@@ -177,7 +177,7 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
     assert(path("one.parquet", Some("ext://data/one.parquet")) == "ext://data/one.parquet")
   }
 
-  test("historical schemas are reused per table and bounded VARCHAR growth stays on Java") {
+  test("raw and SDK checks share historical schemas only within a planning pass") {
     val options = Map("file.format" -> "parquet").asJava
     def schema(id: Long, t: DataType): TableSchema =
       new TableSchema(
@@ -202,7 +202,7 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
         when(table.schema()).thenReturn(schema(2L, target))
         when(table.coreOptions()).thenReturn(new CoreOptions(options))
         when(manager.schema(1L)).thenReturn(schema(1L, DataTypes.VARCHAR(4)))
-        for (_ <- 1 to 2) {
+        for (pass <- 1 to 2) {
           val planner = new VeloxPaimonReaderCapabilities(
             table,
             new StructType().add("v", StringType),
@@ -210,8 +210,8 @@ class PaimonReadPlannerSuite extends AnyFunSuite {
           val unbounded = target == DataTypes.STRING()
           assert(planner.canReadRaw(split) == unbounded)
           assert(planner.sdkFallbackReason(split, Set("parquet")).isEmpty == unbounded)
+          verify(manager, times(pass)).schema(1L)
         }
-        verify(manager).schema(1L)
     }
   }
 
