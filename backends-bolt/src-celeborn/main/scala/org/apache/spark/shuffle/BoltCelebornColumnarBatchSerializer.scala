@@ -19,7 +19,6 @@ package org.apache.spark.shuffle
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.{BoltConfig, GlutenConfig}
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
-import org.apache.gluten.proto.ShuffleReaderInfo
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.shuffle.{BoltShuffleReaderJniWrapper, BoltShuffleReaderMetrics, BoltShuffleWriterJniWrapper}
 import org.apache.gluten.utils.ArrowAbiUtil
@@ -80,7 +79,8 @@ class CelebornColumnarBatchSerializer(
       deserializeTime,
       totalReadTime,
       numPartitions,
-      partitionShortName)
+      partitionShortName,
+      getShuffleConfig)
   }
 }
 
@@ -92,7 +92,8 @@ private class CelebornColumnarBatchSerializerInstance(
     deserializeTime: SQLMetric,
     totalReadTime: SQLMetric,
     numPartitions: Int,
-    partitionShortName: String)
+    partitionShortName: String,
+    shuffleConfig: BoltShuffleConfig)
   extends SerializerInstance
   with Logging {
 
@@ -120,18 +121,14 @@ private class CelebornColumnarBatchSerializerInstance(
     val batchSize = GlutenConfig.get.maxBatchSize
 
     val shuffleBatchByteSize = BoltConfig.get.maxShuffleBatchByteSize
-    val forceShuffleWriterType = BoltConfig.get.forceShuffleWriterType
-    val rowFormat = BoltConfig.get.shuffleRowFormat
-    val builder = ShuffleReaderInfo.newBuilder()
+    val builder = shuffleConfig.newReaderInfoBuilder()
     builder
       .setBatchSize(batchSize)
       .setShuffleBatchByteSize(shuffleBatchByteSize)
       .setNumPartitions(numPartitions)
       .setPartitionShortName(partitionShortName)
-      .setForcedWriterType(forceShuffleWriterType)
       .setCompressionType(compressionCodec)
       .setCodec(compressionCodecBackend)
-      .setRowFormat(rowFormat)
     val handle = jniWrapper
       .make(
         cSchema.memoryAddress(),

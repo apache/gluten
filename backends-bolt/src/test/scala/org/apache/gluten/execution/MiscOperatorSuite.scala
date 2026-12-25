@@ -18,6 +18,7 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.config.{BoltConfig, GlutenConfig, GlutenCoreConfig}
 import org.apache.gluten.expression.BoltDummyExpression
+import org.apache.gluten.vectorized.SettableColumnarBatchSerializer
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
@@ -796,6 +797,76 @@ class MiscOperatorSuite extends BoltWholeStageTransformerSuite with AdaptiveSpar
       assert(metrics("numInputBatches").value == 14)
       assert(metrics("numOutputRows").value == 27)
       assert(metrics("numOutputBatches").value == 14)
+    }
+  }
+
+  test("shuffle writer and reader use the config captured by the dependency") {
+    withSQLConf(
+      BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> "dense",
+      BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "3",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false"
+    ) {
+      val input = spark
+        .range(0, 1000, 1, 4)
+        .select(
+          (col("id") % 7).as("key"),
+          concat(lit("payload-"), col("id").cast("string")).as("payload"))
+      val shuffled = input.repartition(4, col("key"))
+      val exchange = shuffled.queryExecution.executedPlan.collectFirst {
+        case e: ColumnarShuffleExchangeExec => e
+      }.get
+
+      val serializer =
+        exchange.columnarShuffleDependency.serializer
+          .asInstanceOf[SettableColumnarBatchSerializer]
+      assert(serializer.getShuffleConfig.rowFormat == "dense")
+      assert(serializer.getShuffleConfig.forceShuffleWriterType == 3)
+      assert(
+        serializer.getShuffleConfig.rowBasedShuffleThreshold ==
+          BoltConfig.DEFAULT_ROW_BASED_SHUFFLE_THRESHOLD)
+
+      val expected = (0L until 1000L).map(id => Row(id % 7, s"payload-$id"))
+      withSQLConf(
+        BoltConfig.COLUMNAR_SHUFFLE_ROW_FORMAT.key -> "compact",
+        BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "0",
+        BoltConfig.PREFER_CELL_SHUFFLE.key -> "true"
+      ) {
+        checkAnswer(shuffled, expected)
+      }
+      assert(exchange.metrics("useRowBased").value > 0)
+    }
+  }
+
+  test("shuffle dependency captures row-based threshold and Cell options") {
+    withSQLConf(
+      BoltConfig.BOLT_ROW_BASED_SHUFFLE_THRESHOLD.key -> "12345",
+      BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "4",
+      BoltConfig.PREFER_CELL_SHUFFLE.key -> "true",
+      BoltConfig.CELL_NATIVE_NESTED_TYPES.key -> "false",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false"
+    ) {
+      val exchange = spark
+        .table("lineitem")
+        .select(col("l_orderkey"))
+        .repartition(2, col("l_orderkey"))
+        .queryExecution
+        .executedPlan
+        .collectFirst { case e: ColumnarShuffleExchangeExec => e }
+        .get
+      val serializer =
+        exchange.columnarShuffleDependency.serializer
+          .asInstanceOf[SettableColumnarBatchSerializer]
+
+      withSQLConf(
+        BoltConfig.FORCE_SHUFFLE_WRITER_TYPE.key -> "0",
+        BoltConfig.PREFER_CELL_SHUFFLE.key -> "false",
+        BoltConfig.CELL_NATIVE_NESTED_TYPES.key -> "true") {
+        val captured = serializer.getShuffleConfig
+        assert(captured.rowBasedShuffleThreshold == 12345L)
+        assert(captured.forceShuffleWriterType == 4)
+        assert(captured.preferCellShuffle)
+        assert(!captured.cell.getNativeNestedTypes)
+      }
     }
   }
 

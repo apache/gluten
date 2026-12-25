@@ -27,6 +27,7 @@ import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.Runtimes;
 import org.apache.gluten.shuffle.BoltShuffleWriterJniWrapper;
 import org.apache.gluten.shuffle.BoltSplitResult;
+import org.apache.gluten.vectorized.BoltShuffleConfig;
 
 import org.apache.spark.SparkConf;
 import org.apache.spark.TaskContext;
@@ -132,6 +133,7 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
 
   private ShuffleWriterInfo getShuffleWriterInfo() {
     BoltConfig config = BoltConfig.get();
+    BoltShuffleConfig shuffleConfig = BoltShuffleConfig.fromSerializer(columnarDep.serializer());
     return ShuffleWriterInfo.newBuilder()
         .setPartitioningName(columnarDep.nativePartitioning().getShortName())
         .setNumPartitions(numPartitions)
@@ -152,7 +154,7 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
         .setPushBufferMaxSize(bufferSize)
         .setShuffleBatchByteSize(config.maxShuffleBatchByteSize())
         .setWriterType(BoltShuffleWriterJniWrapper.RSS_PARTITION_WRITER_TYPE)
-        .setForcedWriterType(config.forceShuffleWriterType())
+        .setForcedWriterType(shuffleConfig.forceShuffleWriterType())
         .setUseV2PreallocThreshold(config.useV2PreallocSizeThreshold())
         .setRowCompressionMinCols(config.rowVectorModeCompressionMinColumns())
         .setRowCompressionMaxBuffer(config.rowvectorModeCompressionMaxBufferSize())
@@ -161,7 +163,8 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
         .setAccumulateBatchMaxBatches(config.accumulateBatchMaxBatches())
         .setRecommendedC2RSize(config.recommendedColumn2RowSize())
         .setShuffleCheckRatio(config.shuffleCheckRatio())
-        .setRowFormat(config.shuffleRowFormat())
+        .setRowFormat(shuffleConfig.rowFormat())
+        .setRowBasedShuffleThreshold(shuffleConfig.rowBasedShuffleThreshold())
         .build();
   }
 

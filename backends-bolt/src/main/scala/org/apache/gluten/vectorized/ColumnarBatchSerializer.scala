@@ -20,7 +20,6 @@ import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.{BoltConfig, GlutenConfig}
 import org.apache.gluten.iterator.ClosableIterator
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
-import org.apache.gluten.proto.ShuffleReaderInfo
 import org.apache.gluten.runtime.Runtimes
 import org.apache.gluten.shuffle.{BoltShuffleReaderJniWrapper, BoltShuffleReaderMetrics}
 import org.apache.gluten.utils.ArrowAbiUtil
@@ -80,7 +79,8 @@ class ColumnarBatchSerializer(
       deserializeTime,
       totalReadTime,
       numPartitions,
-      partitionShortName)
+      partitionShortName,
+      getShuffleConfig)
   }
 
   override def supportsRelocationOfSerializedObjects: Boolean = true
@@ -94,7 +94,8 @@ private class ColumnarBatchSerializerInstanceImpl(
     deserializeTime: SQLMetric,
     totalReadTime: SQLMetric,
     numPartitions: Int,
-    partitionShortName: String)
+    partitionShortName: String,
+    shuffleConfig: BoltShuffleConfig)
   extends ColumnarBatchSerializerInstance
   with Logging {
 
@@ -123,19 +124,14 @@ private class ColumnarBatchSerializerInstanceImpl(
     val batchSize = GlutenConfig.get.maxBatchSize
 
     val shuffleBatchByteSize = BoltConfig.get.maxShuffleBatchByteSize
-    val forceShuffleWriterType = BoltConfig.get.forceShuffleWriterType
-    val rowFormat = BoltConfig.get.shuffleRowFormat
-
-    val builder = ShuffleReaderInfo.newBuilder()
+    val builder = shuffleConfig.newReaderInfoBuilder()
     builder
       .setBatchSize(batchSize)
       .setShuffleBatchByteSize(shuffleBatchByteSize)
       .setNumPartitions(numPartitions)
       .setPartitionShortName(partitionShortName)
-      .setForcedWriterType(forceShuffleWriterType)
       .setCompressionType(compressionCodec)
       .setCodec(compressionCodecBackend)
-      .setRowFormat(rowFormat)
     val shuffleReaderHandle = jniWrapper.make(
       cSchema.memoryAddress(),
       builder.build().toByteArray
