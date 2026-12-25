@@ -136,6 +136,12 @@ class InMemoryPayload final : public Payload {
   static arrow::Result<std::unique_ptr<InMemoryPayload>>
   merge(std::unique_ptr<InMemoryPayload> source, std::unique_ptr<InMemoryPayload> append, arrow::MemoryPool* pool);
 
+  // Merges all the payloads in a single pass. Every payload must share the same
+  // buffer layout. The input payloads are consumed.
+  static arrow::Result<std::unique_ptr<InMemoryPayload>> merge(
+      std::vector<std::unique_ptr<InMemoryPayload>>& payloads,
+      arrow::MemoryPool* pool);
+
   arrow::Status serialize(arrow::io::OutputStream* outputStream) override;
 
   arrow::Result<std::shared_ptr<arrow::Buffer>> readBufferAt(uint32_t index);
@@ -148,6 +154,10 @@ class InMemoryPayload final : public Payload {
   int64_t rawSize() override;
 
   uint32_t numBuffers() const;
+
+  const std::vector<std::shared_ptr<arrow::Buffer>>& buffers() const {
+    return buffers_;
+  }
 
   int64_t rawCapacity() const;
 

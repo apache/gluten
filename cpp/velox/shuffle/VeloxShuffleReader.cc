@@ -438,6 +438,14 @@ arrow::Result<VectorPtr> readDictionary<TypeKind::VARBINARY>(
 
 } // namespace
 
+std::shared_ptr<VeloxColumnarBatch> makeColumnarBatchFromPayload(
+    const facebook::velox::RowTypePtr& rowType,
+    std::unique_ptr<InMemoryPayload> payload,
+    facebook::velox::memory::MemoryPool* pool) {
+  int64_t deserializeTime = 0;
+  return makeColumnarBatch(rowType, std::move(payload), pool, deserializeTime);
+}
+
 class VeloxDictionaryReader {
  public:
   VeloxDictionaryReader(
