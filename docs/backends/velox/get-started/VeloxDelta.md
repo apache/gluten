@@ -89,7 +89,9 @@ spark.sql.ansi.enabled=false
 
 Gluten's Delta tests run with ANSI mode off in CI. The nightly Delta Lake job turns ANSI mode off in the test setup that loads Gluten. That setup and some Gluten Delta suites also set `spark.gluten.sql.ansiFallback.enabled=false`. On Spark 3.x, turning ANSI mode on makes every query fall back in the same way. From code.
 
-Keeping ANSI on and setting `spark.gluten.sql.ansiFallback.enabled=false` removes that fallback. Gluten passes ANSI mode to Velox. Velox does not implement ANSI behavior for every expression, so some invalid input returns a result where Spark fails ([#10134](https://github.com/apache/gluten/issues/10134)). For Delta Lake, only the nightly Delta Lake job tests that combination, in the Delta Lake 4.2.0 suites that turn ANSI on. It has a known MERGE problem (see [MERGE, UPDATE and DELETE problems](#merge-update-and-delete-problems)). Cast overflow errors raised in Velox have a different exception type (see [Error types](#error-types)).
+Keeping ANSI on and setting `spark.gluten.sql.ansiFallback.enabled=false` removes that fallback. Gluten passes ANSI mode to Velox. Velox does not implement ANSI behavior for every expression, so some invalid input returns a result where Spark fails ([#10134](https://github.com/apache/gluten/issues/10134)). The nightly Delta Lake job tests this combination in suites that explicitly enable ANSI. Cast overflow errors raised in Velox have a different exception type (see [Error types](#error-types)).
+
+ANSI casts from ARRAY to ARRAY, MAP to MAP or STRUCT to STRUCT fall back to Spark unless Spark considers them safe upcasts, including nested types and nullability. This also keeps some non-throwing conversions on Spark, such as `ARRAY<TIMESTAMP>` to `ARRAY<DATE>`. When a MERGE narrows `ARRAY<BIGINT>` to `ARRAY<INT>` with an ANSI cast, overflow fails the MERGE without committing. If Delta rebuilds a struct by casting its fields individually, Gluten validates those field casts separately.
 
 ## Support Status
 The following values show the Delta Lake support status:
@@ -493,7 +495,6 @@ MERGE is a write command, but on main Delta's writer writes its files even with 
 |---|---|---|---|
 | UPDATE or DELETE through a temp view that swaps column names, such as `SELECT value AS key, key AS value FROM t`, changes different rows than Delta Lake. Delta Lake's tests use two rows that both match the condition through the view's column names. Delta Lake changes one, the row that matches through the table's column names. With Gluten, the DELETE removes both rows and the UPDATE changes both rows. One updated row has its two new values in swapped columns. On tables with deletion vectors, the DELETE also removes both rows (seen on 4.1). That DELETE writes no data files, so the mismatch also happens with native write off (from code). The UPDATE and the DELETE without deletion vectors are not checked with native write off. | ResultMismatch | 3.5 and 4.x, seen on 4.1 | |
 | Row counts of a MERGE with a `WHEN MATCHED` or `WHEN NOT MATCHED BY SOURCE` clause can be too high, both in the result of the MERGE statement (`num_affected_rows` and the other counts) and in the `DESCRIBE HISTORY` operation metrics. A MERGE with one `WHEN NOT MATCHED` clause and no other clause reports the same counts as Delta Lake (seen on 4.1). With several `WHEN NOT MATCHED` clauses and no other clause, the inserted and affected row counts can be too high (from code). A MERGE that changes nothing records change data rows on a change data feed table. | ResultMismatch | 3.5 and 4.x, seen on 4.1 | [#9003](https://github.com/apache/gluten/issues/9003) |
-| With ANSI mode on, `spark.gluten.sql.ansiFallback.enabled=false` and `spark.databricks.delta.updateAndMergeCastingFollowsAnsiEnabledFlag=true`, a MERGE that casts `ARRAY<BIGINT>` to `ARRAY<INT>` or `MAP<STRING,BIGINT>` to `MAP<STRING,INT>` with overflowing values completes without an error. This was seen in a `WHEN MATCHED THEN UPDATE` clause and in a `WHEN NOT MATCHED THEN INSERT` clause inside `foreachBatch`. The Delta Lake flag is internal and false by default. | ResultMismatch | Seen on 4.1 | |
 | MERGE schema evolution can fail with `map key cannot be indeterminate` when a STRUCT map key in the source has a field the target lacks, or lacks a field the target has. | Exception | Seen on 4.1 | |
 
 ### Error types
@@ -503,7 +504,7 @@ These operations fail as in Delta Lake, with a different exception type or error
 | Failure | Delta Lake raises | Gluten raises |
 |---|---|---|
 | Store-assignment cast overflow in a MERGE `WHEN MATCHED THEN UPDATE` clause | `DeltaArithmeticException` (`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`) | `SparkException` wrapping `GlutenException` |
-| ANSI cast overflow evaluated in Velox. A MERGE that casts overflowing ARRAY or MAP values can complete without an error (see [MERGE, UPDATE and DELETE problems](#merge-update-and-delete-problems)). | `SparkArithmeticException` | `SparkException` wrapping `GlutenException` (`VeloxUserError`) |
+| ANSI cast overflow evaluated in Velox | `SparkArithmeticException` | `SparkException` wrapping `GlutenException` (`VeloxUserError`) |
 | Missing data file | `SparkException` (`FAILED_READ_FILE.FILE_NOT_EXIST`) on Spark 4.x | `SparkException` wrapping `GlutenException` (`FILE_NOT_FOUND`) |
 
 Java exceptions raised while supplying input to native execution are preserved by
