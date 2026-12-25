@@ -314,6 +314,7 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       // StructsToJson evaluator
       case StructsToJsonInvoke(options, child, timeZoneId) =>
         val toJsonExpr = StructsToJson(options, child, timeZoneId)
+        checkTimeZone(toJsonExpr)
         val substraitExprName = getAndCheckSubstraitName(toJsonExpr, expressionsMap)
         BackendsApiManager.getSparkPlanExecApiInstance.genToJsonTransformer(
           substraitExprName,
