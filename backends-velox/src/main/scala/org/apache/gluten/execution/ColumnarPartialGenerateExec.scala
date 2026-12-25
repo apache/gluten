@@ -182,7 +182,9 @@ case class ColumnarPartialGenerateExec(generateExec: GenerateExec, child: SparkP
     if (inputData.numCols() == 0) {
       inputData
     } else {
-      ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), inputData)
+      // Only read here, and closed by this operator, so its native buffers can be untracked: they
+      // stay reserved by the native batch. Buffers the import allocates in Java are reserved.
+      ColumnarBatches.load(ArrowBufferAllocators.contextUntrackedInstance(), inputData)
     }
   }
 
