@@ -1338,21 +1338,12 @@ class VeloxTestSettings extends BackendTestSettings {
     // Not really an issue.
     .exclude("SPARK-10740: handle nondeterministic expressions correctly for set operations")
     .excludeByPrefix("SPARK-52921") // Add Gluten test
-    .exclude(
-      "SPARK-59141: columnar union interleaves the partitions it reports as co-located"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-57881: union partitioning - keyed partitioning"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58317: union partitioning - PartitioningCollection child intersects to single"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58317: union partitioning - all PartitioningCollection children pass through"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58317: union partitioning - empty intersection falls back"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
+    // Rewritten to check ColumnarUnionExec instead of Spark's UnionExec.
+    .exclude("SPARK-59141: columnar union interleaves the partitions it reports as co-located")
+    .exclude("SPARK-57881: union partitioning - keyed partitioning")
+    .exclude("SPARK-58317: union partitioning - PartitioningCollection child intersects to single")
+    .exclude("SPARK-58317: union partitioning - all PartitioningCollection children pass through")
+    .exclude("SPARK-58317: union partitioning - empty intersection falls back")
   enableSuite[GlutenDataFrameStatSuite]
   enableSuite[GlutenDataFrameSuite]
     // Rewrite these tests because it checks Spark's physical operators.
