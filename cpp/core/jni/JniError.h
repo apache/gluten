@@ -71,6 +71,8 @@ struct JniExceptionMetadata {
   std::string diagnostic;
   // The Spark error condition of the error, such as "DIVIDE_BY_ZERO", or empty if it has none.
   std::string errorCondition;
+  // The tag that the plan attached to the failing expression, or empty if it has none.
+  std::string expressionTag;
 };
 
 using ExceptionMetadataProvider = std::optional<JniExceptionMetadata> (*)(const std::exception&);

@@ -17,6 +17,7 @@
 
 #include "jni/VeloxErrorMetadata.h"
 
+#include <memory>
 #include <string_view>
 
 #include "velox/common/base/VeloxException.h"
@@ -26,11 +27,11 @@ namespace gluten {
 
 namespace {
 
-// Velox records the failing function when an error is thrown while evaluating an expression.
-std::string functionNameOf(const facebook::velox::VeloxException& error) {
-  const auto properties =
-      std::dynamic_pointer_cast<const facebook::velox::ExpressionExceptionProperties>(error.properties());
-  return properties == nullptr ? "" : properties->functionName;
+// Velox records the failing function and the tag of the failing expression when an error is thrown while
+// evaluating an expression.
+std::shared_ptr<const facebook::velox::ExpressionExceptionProperties> expressionPropertiesOf(
+    const facebook::velox::VeloxException& error) {
+  return std::dynamic_pointer_cast<const facebook::velox::ExpressionExceptionProperties>(error.properties());
 }
 
 } // namespace
@@ -49,8 +50,13 @@ std::optional<JniExceptionMetadata> describeVeloxError(const std::exception& err
   if (condition.empty()) {
     return std::nullopt;
   }
+  const auto properties = expressionPropertiesOf(*veloxError);
   return JniExceptionMetadata{
-      functionNameOf(*veloxError), veloxError->message(), veloxError->what(), std::string(condition)};
+      properties == nullptr ? "" : properties->functionName,
+      veloxError->message(),
+      veloxError->what(),
+      std::string(condition),
+      properties == nullptr ? "" : properties->tag};
 }
 
 } // namespace gluten
