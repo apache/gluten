@@ -140,6 +140,12 @@ class GlutenConfig(conf: SQLConf) extends GlutenCoreConfig(conf) {
 
   def enableColumnarArrowUDF: Boolean = getConf(COLUMNAR_ARROW_UDF_ENABLED)
 
+  def enableNativePythonUDF: Boolean = getConf(NATIVE_PYTHON_UDF_ENABLED)
+
+  def nativePythonUDFEnvironmentUri: String = getConf(NATIVE_PYTHON_UDF_ENVIRONMENT_URI)
+
+  def nativePythonUDFPythonVersion: String = getConf(NATIVE_PYTHON_UDF_PYTHON_VERSION)
+
   def enableColumnarCoalesce: Boolean = getConf(COLUMNAR_COALESCE_ENABLED)
 
   def enableRewriteDateTimestampComparison: Boolean =
@@ -1171,6 +1177,35 @@ object GlutenConfig extends ConfigRegistry {
       .doc("Enable or disable columnar arrow udf.")
       .booleanConf
       .createWithDefault(true)
+
+  val NATIVE_PYTHON_UDF_ENABLED =
+    buildConf("spark.gluten.sql.columnar.python.udf.native.enabled")
+      .doc(
+        "Enable native evaluation of plain (non-vectorized) Spark Python UDFs in the Velox " +
+          "backend, via the Velox PythonCall operator, instead of falling back to vanilla Spark. " +
+          "Requires a Velox build with VELOX_ENABLE_PYTHON_CALL and a configured Python " +
+          "environment (see the environmentUri and pythonVersion options). Only " +
+          "PythonEvalType.SQL_BATCHED_UDF is offloaded; other UDF types are unaffected.")
+      .booleanConf
+      .createWithDefault(false)
+
+  val NATIVE_PYTHON_UDF_ENVIRONMENT_URI =
+    buildConf("spark.gluten.sql.columnar.python.udf.native.environmentUri")
+      .doc(
+        "URI of the Python environment the native Python UDF workers run in, e.g. " +
+          "file:///usr/bin/python3. The interpreter must be Python 3.10+ with pyarrow importable " +
+          "(and pyspark for UDFs with struct arguments), and must run the same Python version as " +
+          "the one the UDFs were pickled with (see pythonVersion). Empty disables the native path.")
+      .stringConf
+      .createWithDefault("")
+
+  val NATIVE_PYTHON_UDF_PYTHON_VERSION =
+    buildConf("spark.gluten.sql.columnar.python.udf.native.pythonVersion")
+      .doc(
+        "Python major.minor version the Python UDFs were pickled with, e.g. \"3.12\". Must match " +
+          "the interpreter at environmentUri. Empty disables the native path.")
+      .stringConf
+      .createWithDefault("")
 
   val COLUMNAR_COALESCE_ENABLED =
     buildConf("spark.gluten.sql.columnar.coalesce")

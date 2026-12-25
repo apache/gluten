@@ -29,6 +29,8 @@
 #include "velox/expression/SignatureBinder.h"
 #include "velox/type/TypeCoercer.h"
 
+#include "PythonUdfExtension.pb.h"
+
 namespace gluten {
 namespace {
 
@@ -1088,6 +1090,22 @@ bool SubstraitToVeloxPlanValidator::validate(const ::substrait::ProjectRel& proj
   if (projectRel.has_input() && !validate(projectRel.input())) {
     LOG_VALIDATION_MSG("ProjectRel input");
     return false;
+  }
+
+  // A ProjectRel carrying a gluten::PythonUdfExtension is a native Spark Python
+  // UDF evaluation (built as a Velox PythonCallNode). The transformer validates
+  // the Spark-side preconditions (scalar batched UDF, column-ref arguments,
+  // configured environment); here we only confirm the backend can run it, which
+  // is a build property: the PythonCall operator is present only when Velox is
+  // built with VELOX_ENABLE_PYTHON_CALL.
+  if (projectRel.has_advanced_extension() && projectRel.advanced_extension().has_enhancement() &&
+      projectRel.advanced_extension().enhancement().Is<gluten::PythonUdfExtension>()) {
+#ifdef VELOX_ENABLE_PYTHON_CALL
+    return true;
+#else
+    LOG_VALIDATION_MSG("Python UDF offload requires a Velox build with VELOX_ENABLE_PYTHON_CALL.");
+    return false;
+#endif
   }
 
   // Get and validate the input types from extension.
