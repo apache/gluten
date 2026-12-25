@@ -46,6 +46,10 @@ case class FlushableHashAggregateRule(session: SparkSession) extends Rule[SparkP
   }
 
   private def aggregatesNotSupportFlush(aggExprs: Seq[AggregateExpression]): Boolean = {
+    // Abandonment can emit singleton states whose first merge overflows at large magnitudes.
+    if (aggExprs.exists(_.aggregateFunction.isInstanceOf[RegrReplacement])) {
+      return true
+    }
     if (VeloxConfig.get.floatingPointMode == "loose") {
       return false
     }
