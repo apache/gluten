@@ -2257,6 +2257,27 @@ class MiscOperatorSuite extends BoltWholeStageTransformerSuite with AdaptiveSpar
       })
   }
 
+  test("RowToBoltColumnar nextBufferSize") {
+    // Geometric 2x growth: (offset + sizeInBytes) * 2 rather than offset + sizeInBytes * 2.
+    assert(RowToBoltColumnarExec.nextBufferSize(1024L, 256, 10000L) == 2560L)
+
+    // Capped at columnBatchBytes when doubling exceeds the batch byte limit.
+    val limit32MiB = 32L << 20
+    assert(RowToBoltColumnarExec.nextBufferSize(16L << 20, 4 << 20, limit32MiB) == limit32MiB)
+
+    // When the incoming row pushes the batch past columnBatchBytes, allocate exact required size.
+    assert(
+      RowToBoltColumnarExec.nextBufferSize(16L << 20, 20 << 20, limit32MiB) ==
+        (36L << 20))
+
+    // Guard against Int overflow when sizeInBytes > Int.MaxValue / 2: widening via offset: Long
+    // keeps the doubled size positive instead of overflowing Int multiplication.
+    val largeRowBytes = (Int.MaxValue / 2) + 1
+    assert(
+      RowToBoltColumnarExec.nextBufferSize(16L, largeRowBytes, 4L << 30) ==
+        (16L + largeRowBytes) * 2L)
+  }
+
   // FIXME: select get_json_object(to_json(named_struct('a', '{"x":1,"y":2}')), '$.a.x')
   // should return null instead of 1
   ignore("Support two level json path in GetJsonObject(ToJson(NamedStruct))") {
