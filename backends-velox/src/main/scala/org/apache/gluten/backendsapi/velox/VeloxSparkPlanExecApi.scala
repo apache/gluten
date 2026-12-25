@@ -67,6 +67,7 @@ import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
+import org.apache.spark.util.SparkVersionUtil
 
 import io.substrait.proto.JoinRel
 import org.apache.commons.lang3.ClassUtils
@@ -1506,6 +1507,12 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       expr: Expression,
       attributeSeq: Seq[Attribute]): Option[ExpressionTransformer] = {
     expr match {
+      case overlay: Overlay if !SparkVersionUtil.gteSpark43 =>
+        Some(
+          GenericExpressionTransformer(
+            "overlay_legacy",
+            ExpressionConverter.replaceWithExpressionTransformer(overlay.children, attributeSeq),
+            overlay))
       case SparkRightShape(str, len, original) =>
         // `substraitExprName` is the outer `if`. If any function in Spark's replacement or in the
         // converted expression is blacklisted, keep Spark's replacement, which Gluten converts or

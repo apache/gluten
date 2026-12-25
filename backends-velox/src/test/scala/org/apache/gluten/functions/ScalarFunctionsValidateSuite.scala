@@ -229,6 +229,55 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("overlay position and length overflow for strings and binary") {
+    withTempPath {
+      path =>
+        Seq(
+          ("abc", "X", Int.MinValue, 0),
+          ("abc", "X", Int.MinValue, Int.MaxValue),
+          ("abc", "X", Int.MaxValue, 1),
+          ("abc", 0x00f8.toChar.toString, 2, -1)
+        ).toDF("s", "r", "p", "n").write.parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("overlay_input")
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          runQueryAndCompare(
+            """SELECT hex(overlay(s, r, p, n)),
+              |       hex(overlay(CAST(s AS BINARY), CAST(r AS BINARY), p, n)),
+              |       hex(overlay(s, r, p))
+              |FROM overlay_input""".stripMargin) {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
+        }
+    }
+
+    if (!SparkVersionUtil.gteSpark43) {
+      withTempPath {
+        path =>
+          Seq(
+            (Array(0xc3.toByte, 0x61.toByte), Array(0x58.toByte), Int.MaxValue, 1),
+            (
+              Array(0x61.toByte, 0x62.toByte, 0x63.toByte),
+              Array(0xc3.toByte, 0x61.toByte),
+              Int.MaxValue - 1,
+              -1),
+            (Array(0xc3.toByte, 0x61.toByte), Array(0xc3.toByte, 0x61.toByte), 1, -1)
+          )
+            .toDF("s", "r", "p", "n")
+            .write
+            .parquet(path.getCanonicalPath)
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("overlay_malformed")
+          withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+            runQueryAndCompare(
+              "SELECT hex(overlay(CAST(s AS STRING), CAST(r AS STRING), p, n)) " +
+                "FROM overlay_malformed") {
+              checkGlutenPlan[ProjectExecTransformer]
+            }
+          }
+      }
+    }
+  }
+
   test("chr") {
     val df = runQueryAndCompare("SELECT chr(l_orderkey + 64) from lineitem limit 1") {
       checkGlutenPlan[ProjectExecTransformer]
