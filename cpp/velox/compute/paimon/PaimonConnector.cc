@@ -18,7 +18,6 @@
 #include "compute/paimon/PaimonConnector.h"
 
 #include <arrow/c/bridge.h>
-#include <arrow/c/helpers.h>
 #include <arrow/type.h>
 #include <folly/json.h>
 #include <utility>
@@ -158,39 +157,13 @@ bool mayRejectPredicate(const ::paimon::Status& status) {
   return status.IsInvalid() || status.IsNotImplemented() || status.IsTypeError();
 }
 
-// An unfiltered failure is a read error. Otherwise keep every accepted conjunct,
-// testing an OR expression as a single term.
-template <typename Probe>
-::paimon::Status
-retryRejectedConjuncts(const ::paimon::Status& status, PaimonPredicates& predicates, const Probe& probe) {
-  if (status.ok() || predicates.empty() || !mayRejectPredicate(status)) {
-    return status;
-  }
-  auto candidates = std::exchange(predicates, {});
-  PAIMON_RETURN_NOT_OK(probe(predicates));
-  if (candidates.size() == 1) {
-    return ::paimon::Status::OK();
-  }
-  for (const auto& candidate : candidates) {
-    predicates.push_back(candidate);
-    auto result = probe(predicates);
-    if (!result.ok()) {
-      if (!mayRejectPredicate(result)) {
-        return result;
-      }
-      predicates.pop_back();
-    }
-  }
-  return ::paimon::Status::OK();
-}
-
 ::paimon::Result<std::unique_ptr<::paimon::TableRead>> openTable(
     const PaimonScan& scan,
     const std::shared_ptr<::paimon::MemoryPool>& pool,
     const std::shared_ptr<const config::ConfigBase>& config,
     const std::shared_ptr<io::IoStatistics>& stats,
     filesystems::FileOptions fileOptions = {},
-    std::shared_ptr<::paimon::Predicate> predicate = nullptr) {
+    const PaimonPredicates& predicates = {}) {
   const auto& spec = scan.spec;
   ::paimon::ReadContextBuilder builder(spec.table_path());
   builder.WithMemoryPool(pool)
@@ -198,7 +171,10 @@ retryRejectedConjuncts(const ::paimon::Status& status, PaimonPredicates& predica
       .WithFileSystem(
           makePaimonFileSystem(config, spec.table_schema_path(), spec.table_schema(), stats, std::move(fileOptions)));
   builder.SetOptions({spec.read_options().begin(), spec.read_options().end()});
-  builder.SetPredicate(predicate);
+  if (!predicates.empty()) {
+    PAIMON_ASSIGN_OR_RAISE(auto predicate, ::paimon::PredicateBuilder::And(predicates));
+    builder.SetPredicate(predicate);
+  }
   if (!spec.table_schema().empty()) {
     builder.SetTableSchema(spec.table_schema());
   }
@@ -248,22 +224,19 @@ class PaimonSplitReader final : public FileSplitReader {
     auto split = takeResult(sdkPool_->call([&] {
       return ::paimon::Split::Deserialize(input.serializedSplit.data(), input.serializedSplit.size(), sdkPool_);
     }));
-    pending_.emplace(PendingSplit{std::move(split), {}, input.scan->predicatesFor(*scanSpec_)});
-    pending_->options.tokenProvider = connectorQueryCtx_->fsTokenProvider();
-    pending_->options.fileReadOps = fileReadOps;
-    auto& terms = pending_->predicates;
-
-    // Let the SDK validate the read schema before a format reader opens any data file.
-    std::unique_ptr<::paimon::TableRead> table;
-    auto prepare = [&](const PaimonPredicates& filters) -> ::paimon::Status {
-      PAIMON_ASSIGN_OR_RAISE(table, createTable(filters));
-      return ::paimon::Status::OK();
-    };
-    checkStatus(retryRejectedConjuncts(prepare(terms), terms, prepare));
-    auto status = installReader(std::move(table));
-    checkStatus(retryRejectedConjuncts(status, terms, [this](const auto& filters) { return reopen(filters); }));
-    if (terms.empty()) {
-      pending_.reset();
+    ReaderInput source{std::move(split), {}};
+    source.options.tokenProvider = connectorQueryCtx_->fsTokenProvider();
+    source.options.fileReadOps = fileReadOps;
+    const auto predicates = input.scan->predicatesFor(*scanSpec_);
+    auto status = openReader(source, predicates);
+    if (!predicates.empty() && mayRejectPredicate(status)) {
+      checkStatus(openReader(source));
+      return;
+    }
+    checkStatus(status);
+    // Some formats first check predicates when decoding the first batch.
+    if (!predicates.empty()) {
+      retryInput_.emplace(std::move(source));
     }
   }
 
@@ -272,13 +245,13 @@ class PaimonSplitReader final : public FileSplitReader {
     dwio::common::Mutation mutation;
     do {
       auto batch = nextBatch();
-      // Some format readers open lazily. Replay only before the first batch has
-      // been delivered and only for capability/type rejection, never for I/O errors.
-      if (!batch.ok() && pending_ && mayRejectPredicate(batch.status())) {
-        checkStatus(retryFirstBatch(batch.status()));
+      // These predicates are pruning hints. DWIO still applies the scan filters.
+      // Retry once without any hints, before returning data to the caller.
+      if (retryInput_ && mayRejectPredicate(batch.status())) {
+        checkStatus(openReader(*retryInput_));
         batch = nextBatch();
       }
-      pending_.reset();
+      retryInput_.reset();
       auto data = takeResult(std::move(batch));
       if (::paimon::BatchReader::IsEofBatch(data)) {
         return 0;
@@ -310,64 +283,32 @@ class PaimonSplitReader final : public FileSplitReader {
   }
 
  private:
-  // A format can reject a predicate lazily. Keep the split inputs only until its first batch.
-  struct PendingSplit {
+  struct ReaderInput {
     std::shared_ptr<::paimon::Split> split;
     filesystems::FileOptions options;
-    PaimonPredicates predicates;
   };
 
-  ::paimon::Result<std::unique_ptr<::paimon::TableRead>> createTable(const PaimonPredicates& filters) const {
-    auto predicate = filters.empty() ? nullptr : takeResult(::paimon::PredicateBuilder::And(filters));
-    const auto& scan = *fileSplit_->asChecked<PaimonConnectorSplit>()->scan;
-    return sdkPool_->call([&] {
-      return openTable(scan, sdkPool_, fileConfig_->config(), dataIoStats_, pending_->options, std::move(predicate));
-    });
-  }
-
-  ::paimon::Status installReader(std::unique_ptr<::paimon::TableRead> table) {
-    PAIMON_ASSIGN_OR_RAISE(std::unique_ptr<::paimon::BatchReader> reader, sdkPool_->call([&] {
-      return table->CreateReader(pending_->split);
-    }));
+  ::paimon::Status openReader(const ReaderInput& source, const PaimonPredicates& predicates = {}) {
     if (reader_) {
       reader_->Close();
+      reader_.reset();
+      tableRead_.reset();
     }
-    reader_ = std::move(reader);
-    tableRead_ = std::move(table);
+    const auto& scan = *fileSplit_->asChecked<PaimonConnectorSplit>()->scan;
+    PAIMON_ASSIGN_OR_RAISE(tableRead_, sdkPool_->call([&] {
+      return openTable(scan, sdkPool_, fileConfig_->config(), dataIoStats_, source.options, predicates);
+    }));
+    PAIMON_ASSIGN_OR_RAISE(reader_, sdkPool_->call([&] { return tableRead_->CreateReader(source.split); }));
     return ::paimon::Status::OK();
-  }
-
-  ::paimon::Status reopen(const PaimonPredicates& filters) {
-    PAIMON_ASSIGN_OR_RAISE(std::unique_ptr<::paimon::TableRead> table, createTable(filters));
-    return installReader(std::move(table));
   }
 
   ::paimon::Result<::paimon::BatchReader::ReadBatchWithBitmap> nextBatch() {
     return sdkPool_->call([&] { return reader_->NextBatchWithBitmap(); });
   }
 
-  ::paimon::Status retryFirstBatch(const ::paimon::Status& failure) {
-    auto& terms = pending_->predicates;
-    if (terms.size() == 1) {
-      return reopen({});
-    }
-    auto probe = [this](const PaimonPredicates& filters) -> ::paimon::Status {
-      PAIMON_RETURN_NOT_OK(reopen(filters));
-      PAIMON_ASSIGN_OR_RAISE(::paimon::BatchReader::ReadBatchWithBitmap batch, nextBatch());
-      if (!::paimon::BatchReader::IsEofBatch(batch)) {
-        ArrowArrayRelease(batch.first.first.get());
-        ArrowSchemaRelease(batch.first.second.get());
-      }
-      return ::paimon::Status::OK();
-    };
-    PAIMON_RETURN_NOT_OK(retryRejectedConjuncts(failure, terms, probe));
-    // Probing consumed a batch. Reopen the accepted combination at row zero.
-    return reopen(terms);
-  }
-
   const std::shared_ptr<PaimonMemoryPool> sdkPool_{std::make_shared<PaimonMemoryPool>(pool_->shared_from_this())};
   BufferPtr deletedRows_;
-  std::optional<PendingSplit> pending_;
+  std::optional<ReaderInput> retryInput_;
   std::unique_ptr<::paimon::TableRead> tableRead_;
   std::unique_ptr<::paimon::BatchReader> reader_;
 };
