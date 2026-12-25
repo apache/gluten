@@ -193,6 +193,18 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
         getProperties)
   }
 
+  final protected def validateScanFormat(format: ReadFileFormat): ValidationResult =
+    BackendsApiManager.getSettings
+      .validateScanExec(
+        format,
+        schema.fields,
+        getDataSchema,
+        getRootFilePaths,
+        getProperties,
+        sparkContext.hadoopConfiguration,
+        getDistinctPartitionReadFileFormats
+      )
+
   override protected def doValidateInternal(): ValidationResult = {
     // A collision tag is placed by PushDownInputFileExpression.PreOffload when an injected
     // input-file attribute would share a normalized name with a user column in this scan.
@@ -226,16 +238,7 @@ trait BasicScanExecTransformer extends LeafTransformSupport with BaseDataSource 
         "The native scan can't skip corrupt files, which ignoreCorruptFiles asks for.")
     }
 
-    val validationResult = BackendsApiManager.getSettings
-      .validateScanExec(
-        fileFormat,
-        schema.fields,
-        getDataSchema,
-        getRootFilePaths,
-        getProperties,
-        sparkContext.hadoopConfiguration,
-        getDistinctPartitionReadFileFormats
-      )
+    val validationResult = validateScanFormat(fileFormat)
     if (!validationResult.ok()) {
       return validationResult
     }

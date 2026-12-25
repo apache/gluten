@@ -85,6 +85,9 @@ class VeloxConfig(conf: SQLConf) extends GlutenConfig(conf) {
   def veloxBroadcastHashTableBuildTargetBytes: Long =
     getConf(COLUMNAR_VELOX_BROADCAST_HASH_TABLE_BUILD_TARGET_BYTES)
 
+  def paimonNativeCppSourceEnabled: Boolean =
+    getConf(PAIMON_NATIVE_CPP_SOURCE_ENABLED)
+
   def veloxOrcScanEnabled: Boolean =
     getConf(VELOX_ORC_SCAN_ENABLED)
 
@@ -310,6 +313,13 @@ object VeloxConfig extends ConfigRegistry {
       .doc("The split preload per task")
       .intConf
       .createWithDefault(2)
+
+  val PAIMON_NATIVE_CPP_SOURCE_ENABLED =
+    buildConf("spark.gluten.paimon.native.cpp.source.enabled")
+      .doc("Use paimon-cpp for Paimon batch splits that cannot be read as ordinary files. " +
+        "Requires a Velox backend built with ENABLE_PAIMON_CPP.")
+      .booleanConf
+      .createWithDefault(false)
 
   val SCAN_MAP_KEY_PRUNING_ENABLED =
     buildConf("spark.gluten.sql.columnar.backend.velox.scanMapKeyPruningEnabled")
