@@ -40,7 +40,11 @@ select to_timestamp(a) from t;
 select to_unix_timestamp(a) from t;
 select unix_timestamp(a) from t;
 select from_unixtime(a) from t;
+-- Enable ConstantFolding as in Spark, which folds this query to NULL. Without it, Spark fails to
+-- build a formatter for the pattern 'aa'.
+set spark.sql.optimizer.excludedRules=org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.NullPropagation;
 select from_unixtime('2018-01-01', a) from t;
+set spark.sql.optimizer.excludedRules=org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.NullPropagation;
 select next_day(a, 'MO') from t;
 select next_day('2018-01-01', a) from t;
 select trunc(a, 'MM') from t;
