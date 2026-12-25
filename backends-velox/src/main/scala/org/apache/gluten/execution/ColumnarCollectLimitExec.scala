@@ -29,12 +29,41 @@ case class ColumnarCollectLimitExec(
     offset: Int = 0
 ) extends ColumnarCollectLimitBaseExec(limit, child, offset) {
 
+  override protected def limitCollector(
+      offset: Int,
+      limit: Int): Iterator[ColumnarBatch] => Iterator[ColumnarBatch] =
+    input => ColumnarCollectLimitExec.collectWithOffsetAndLimit(input, offset, limit)
+
+  override def executeCollect(): Array[InternalRow] = {
+    val rowsRdd = child.executeColumnar().mapPartitions {
+      it =>
+        val rows = VeloxColumnarToRowExec.toRowIterator(it)
+        rows.map(_.copy())
+    }
+
+    if (limit >= 0) {
+      if (offset > 0) {
+        rowsRdd.take(limit).drop(offset)
+      } else {
+        rowsRdd.take(limit)
+      }
+    } else {
+      rowsRdd.collect().drop(offset)
+    }
+  }
+
+  override protected def withNewChildInternal(newChild: SparkPlan): SparkPlan =
+    copy(child = newChild)
+}
+
+object ColumnarCollectLimitExec {
+
   /**
    * Returns an iterator that gives offset to limit rows in total from the input partitionIter.
    * Either retain the entire batch if it fits within the remaining limit, or prune it if it
    * partially exceeds the remaining limit/offset.
    */
-  override def collectWithOffsetAndLimit(
+  private def collectWithOffsetAndLimit(
       inputIter: Iterator[ColumnarBatch],
       offset: Int,
       limit: Int): Iterator[ColumnarBatch] = {
@@ -96,25 +125,4 @@ case class ColumnarCollectLimitExec(
       }
     }
   }
-
-  override def executeCollect(): Array[InternalRow] = {
-    val rowsRdd = child.executeColumnar().mapPartitions {
-      it =>
-        val rows = VeloxColumnarToRowExec.toRowIterator(it)
-        rows.map(_.copy())
-    }
-
-    if (limit >= 0) {
-      if (offset > 0) {
-        rowsRdd.take(limit).drop(offset)
-      } else {
-        rowsRdd.take(limit)
-      }
-    } else {
-      rowsRdd.collect().drop(offset)
-    }
-  }
-
-  override protected def withNewChildInternal(newChild: SparkPlan): SparkPlan =
-    copy(child = newChild)
 }
