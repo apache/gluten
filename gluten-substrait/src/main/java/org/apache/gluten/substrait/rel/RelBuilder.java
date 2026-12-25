@@ -350,6 +350,41 @@ public class RelBuilder {
     return new WindowGroupLimitRelNode(input, partitionExpressions, sorts, limit);
   }
 
+  public static RelNode makeRPCRel(
+      RelNode input,
+      String functionName,
+      List<ExpressionNode> arguments,
+      TypeNode outputType,
+      RPCRel.StreamingMode streamingMode,
+      int dispatchBatchSize,
+      AdvancedExtensionNode extensionNode,
+      SubstraitContext context,
+      Long operatorId) {
+    context.registerRelToOperator(operatorId);
+    return new RPCRelNode(
+        input,
+        functionName,
+        arguments,
+        outputType,
+        streamingMode,
+        dispatchBatchSize,
+        extensionNode);
+  }
+
+  public static RelNode makeRPCRel(
+      RelNode input,
+      String functionName,
+      List<ExpressionNode> arguments,
+      TypeNode outputType,
+      RPCRel.StreamingMode streamingMode,
+      int dispatchBatchSize,
+      SubstraitContext context,
+      Long operatorId) {
+    context.registerRelToOperator(operatorId);
+    return new RPCRelNode(
+        input, functionName, arguments, outputType, streamingMode, dispatchBatchSize);
+  }
+
   public static RelNode makeGenerateRel(
       RelNode input,
       ExpressionNode generator,
