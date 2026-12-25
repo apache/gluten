@@ -19,6 +19,7 @@ package org.apache.gluten.table.runtime.stream.common;
 import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.table.api.ExplainDetail;
 import org.apache.flink.table.api.Table;
+import org.apache.flink.table.api.TableEnvironment;
 import org.apache.flink.table.api.TableResult;
 import org.apache.flink.table.catalog.Column;
 import org.apache.flink.table.catalog.ResolvedSchema;
@@ -75,6 +76,11 @@ public class GlutenStreamingTestBase extends StreamingTestBase {
    * schema is in format of "a int, b bigint, c string"
    */
   protected void createSimpleBoundedValuesTable(String tableName, String schema, List<Row> rows) {
+    createSimpleBoundedValuesTable(tEnv(), tableName, schema, rows);
+  }
+
+  protected void createSimpleBoundedValuesTable(
+      TableEnvironment tEnv, String tableName, String schema, List<Row> rows) {
     String myTableDataId = TestValuesTableFactory.registerData(rows);
     String sourceTable =
         "CREATE TABLE "
@@ -88,7 +94,7 @@ public class GlutenStreamingTestBase extends StreamingTestBase {
             + String.format(" 'data-id' = '%s',\n", myTableDataId)
             + " 'nested-projection-supported' = 'true'\n"
             + ")";
-    tEnv().executeSql(sourceTable);
+    tEnv.executeSql(sourceTable);
   }
 
   protected void createPrintSinkTable(String tableName, ResolvedSchema schema) {
