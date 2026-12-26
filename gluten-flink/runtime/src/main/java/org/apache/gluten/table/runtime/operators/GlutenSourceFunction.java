@@ -28,6 +28,7 @@ import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
 import io.github.zhztheplayer.velox4j.query.Query;
 import io.github.zhztheplayer.velox4j.query.SerialTask;
 import io.github.zhztheplayer.velox4j.session.Session;
+import io.github.zhztheplayer.velox4j.stateful.NativeCallbackTarget;
 import io.github.zhztheplayer.velox4j.stateful.StatefulElement;
 import io.github.zhztheplayer.velox4j.stateful.StatefulRecord;
 import io.github.zhztheplayer.velox4j.stateful.StatefulWatermark;
@@ -50,14 +51,25 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Gluten legacy source function, call velox plan to execute. It sends RowVector to downstream
  * instead of RowData to avoid data conversion.
+ *
+ * <p><b>Threading vs {@link GlutenOneInputOperator}:</b> Stream operators drain Velox on the Flink
+ * task mailbox thread ({@code MailboxExecutor}). Legacy {@code SourceFunction} must drive {@link
+ * SerialTask} and {@link SourceContext} on the dedicated source {@code run()} thread only. Native
+ * {@link #onProcessingTime(long)} wakes that thread to check native timers.
+ *
+ * <p>Each native scan step and all output it produces share the Flink checkpoint lock so a
+ * checkpoint cannot save connector offsets ahead of the records sent downstream.
  */
 public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
-    implements CheckpointedFunction {
+    implements CheckpointedFunction, NativeCallbackTarget {
   private static final Logger LOG = LoggerFactory.getLogger(GlutenSourceFunction.class);
+  private static final long EMPTY_POLL_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
 
   private final StatefulPlanNode planNode;
   private final Map<String, RowType> outputTypes;
@@ -72,6 +84,10 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   private final Class<OUT> outClass;
   private transient ListState<String> checkpointState;
   private transient String[] restoredCheckpointRecords = new String[0];
+
+  private transient volatile Thread sourceThread;
+  // Written and checked under the SourceContext checkpoint lock.
+  private transient boolean sourceFailed;
 
   public GlutenSourceFunction(
       StatefulPlanNode planNode,
@@ -109,20 +125,44 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
 
   @Override
   public void run(SourceContext<OUT> sourceContext) throws Exception {
-    while (isRunning) {
-      UpIterator.State state = task.advance();
-      switch (state) {
-        case AVAILABLE:
-          processAvailableElement(sourceContext);
-          break;
-        case BLOCKED:
-          task.waitFor();
-          break;
-        default:
-          return;
+    Thread currentThread = Thread.currentThread();
+    sourceThread = currentThread;
+    try {
+      while (isRunning && !currentThread.isInterrupted()) {
+        boolean emitted = false;
+        synchronized (sourceContext.getCheckpointLock()) {
+          if (!isRunning) {
+            return;
+          }
+          try {
+            UpIterator.State state = task.advance();
+            while (state == UpIterator.State.AVAILABLE) {
+              processAvailableElement(sourceContext);
+              emitted = true;
+              state = task.advance();
+            }
+            if (state == UpIterator.State.FINISHED) {
+              return;
+            }
+          } catch (RuntimeException | Error failure) {
+            sourceFailed = true;
+            throw failure;
+          }
+        }
+        metrics.updateMetrics(task, id);
+        if (!emitted && isRunning) {
+          // The JNI waitFor() call can advance the scan, so only advance under the lock.
+          LockSupport.parkNanos(this, EMPTY_POLL_DELAY_NANOS);
+        }
       }
-      metrics.updateMetrics(task, id);
+    } finally {
+      sourceThread = null;
     }
+  }
+
+  @Override
+  public void onProcessingTime(long timestamp) {
+    LockSupport.unpark(sourceThread);
   }
 
   /** Processes an available element from the task, handling records and watermarks. */
@@ -208,24 +248,38 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   @Override
   public void cancel() {
     isRunning = false;
+    LockSupport.unpark(sourceThread);
   }
 
   @Override
   public void close() throws Exception {
     isRunning = false;
-    if (task != null) {
-      task.close();
-      task = null;
-    }
-    if (sessionResource != null) {
-      GlutenTaskSessionContext.unregisterSessionResource(id);
-      sessionResource.close();
-      sessionResource = null;
-    }
+    GlutenCloseables.runWithCleanup(
+        () -> {
+          if (task != null) {
+            task.unbindNativeCallbackTarget();
+          }
+        },
+        () -> {
+          if (task != null) {
+            task.close();
+            task = null;
+          }
+        },
+        () -> {
+          if (sessionResource != null) {
+            GlutenTaskSessionContext.unregisterSessionResource(id);
+            sessionResource.close();
+            sessionResource = null;
+          }
+        });
   }
 
   @Override
   public void snapshotState(FunctionSnapshotContext context) throws Exception {
+    if (sourceFailed) {
+      throw new IllegalStateException("Cannot checkpoint a failed native source batch");
+    }
     checkpointState.clear();
     String[] checkpointRecords = this.task.snapshotState(context.getCheckpointId());
     for (String checkpointRecord : checkpointRecords) {
@@ -279,9 +333,10 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
     query =
         new Query(
             planNode,
-            VeloxQueryConfig.getConfig(getRuntimeContext()),
+            VeloxQueryConfig.getSourceConfig(getRuntimeContext()),
             VeloxConnectorConfig.getConfig(getRuntimeContext()));
     task = session.queryOps().execute(query);
+    task.bindNativeCallbackTarget(this);
     task.addSplit(id, activeSplit);
     task.noMoreSplits(id);
     metrics = new SourceOperatorMetrics(getRuntimeContext().getMetricGroup());

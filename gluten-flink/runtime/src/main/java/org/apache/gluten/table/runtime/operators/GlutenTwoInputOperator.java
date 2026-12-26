@@ -197,13 +197,7 @@ public class GlutenTwoInputOperator<IN, OUT> extends GlutenAbstractStreamOperato
   }
 
   private void drainTaskOutput() {
-    if (closing) {
-      return;
-    }
-    while (true) {
-      if (closing) {
-        return;
-      }
+    while (!closing) {
       UpIterator.State state = task.advance();
       if (state == UpIterator.State.AVAILABLE) {
         final StatefulElement element = task.statefulGet();
@@ -282,19 +276,23 @@ public class GlutenTwoInputOperator<IN, OUT> extends GlutenAbstractStreamOperato
   }
 
   @Override
+  public void finish() throws Exception {
+    super.finish();
+    if (leftInputQueue != null) {
+      leftInputQueue.noMoreInput();
+    }
+    if (rightInputQueue != null) {
+      rightInputQueue.noMoreInput();
+    }
+    if (task != null) {
+      drainTaskOutput();
+    }
+  }
+
+  @Override
   public void close() throws Exception {
     closing = true;
     GlutenCloseables.runWithCleanup(
-        () -> {
-          if (leftInputQueue != null) {
-            leftInputQueue.noMoreInput();
-          }
-        },
-        () -> {
-          if (rightInputQueue != null) {
-            rightInputQueue.noMoreInput();
-          }
-        },
         () -> {
           if (leftInputQueue != null) {
             leftInputQueue.close();

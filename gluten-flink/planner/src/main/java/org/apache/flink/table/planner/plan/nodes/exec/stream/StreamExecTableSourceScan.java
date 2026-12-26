@@ -19,8 +19,10 @@ package org.apache.flink.table.planner.plan.nodes.exec.stream;
 import org.apache.gluten.rexnode.RexConversionContext;
 import org.apache.gluten.rexnode.RexNodeConverter;
 import org.apache.gluten.rexnode.Utils;
+import org.apache.gluten.rexnode.WatermarkExprUtils;
 import org.apache.gluten.util.LogicalTypeConverter;
 import org.apache.gluten.util.PlanNodeIdGenerator;
+import org.apache.gluten.velox.SourceOptionsUtils;
 import org.apache.gluten.velox.VeloxSourceSinkFactory;
 
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
@@ -33,8 +35,8 @@ import org.apache.flink.api.dag.Transformation;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.apache.flink.streaming.api.transformations.SourceTransformation;
 import org.apache.flink.table.api.config.ExecutionConfigOptions;
+import org.apache.flink.table.catalog.WatermarkSpec;
 import org.apache.flink.table.connector.source.ScanTableSource;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.planner.delegation.PlannerBase;
@@ -48,10 +50,10 @@ import org.apache.flink.table.planner.plan.nodes.exec.common.CommonExecTableSour
 import org.apache.flink.table.planner.plan.nodes.exec.spec.DynamicTableSourceSpec;
 import org.apache.flink.table.planner.utils.ShortcutUtils;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.types.logical.BigIntType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.table.types.logical.RowType.RowField;
-import org.apache.flink.table.types.logical.TimestampType;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
@@ -123,7 +125,10 @@ public class StreamExecTableSourceScan extends CommonExecTableSourceScan
       LogicalType inputType, LogicalType outputType, RexNode watermarkExpr) {
     List<String> inNames = Utils.getNamesFromRowType(inputType);
     RexConversionContext conversionContext = new RexConversionContext(inNames);
-    TypedExpr watermarkExprs = RexNodeConverter.toTypedExpr(watermarkExpr, conversionContext);
+    // Native watermark operators expect a flat BIGINT millis vector.
+    TypedExpr watermarkExprs =
+        WatermarkExprUtils.normalizeToMillis(
+            RexNodeConverter.toTypedExpr(watermarkExpr, conversionContext));
     io.github.zhztheplayer.velox4j.type.RowType outputRowType =
         (io.github.zhztheplayer.velox4j.type.RowType) LogicalTypeConverter.toVLType(outputType);
     return new ProjectNode(
@@ -133,35 +138,38 @@ public class StreamExecTableSourceScan extends CommonExecTableSourceScan
         List.of(watermarkExprs));
   }
 
-  private Optional<io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec>
-      getWatermarkPushDownSpec(Transformation<RowData> transformation, ExecNodeConfig config) {
-    io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec watermarkPushDownSpecNode = null;
-    if (transformation instanceof SourceTransformation) {
-      List<SourceAbilitySpec> sourceAbilities = getTableSourceSpec().getSourceAbilities();
-      if (sourceAbilities != null) {
-        for (SourceAbilitySpec sourceAbility : sourceAbilities) {
-          if (sourceAbility instanceof WatermarkPushDownSpec) {
-            final long idleTimeout =
-                config.get(ExecutionConfigOptions.TABLE_EXEC_SOURCE_IDLE_TIMEOUT).toMillis();
-            final long watermarkInterval =
-                config.get(PipelineOptions.AUTO_WATERMARK_INTERVAL).toMillis();
-            WatermarkPushDownSpec watermarkPushDownSpec = (WatermarkPushDownSpec) sourceAbility;
-            RowField watermarkField = new RowField("watermark", new TimestampType(3));
-            ProjectNode project =
-                translateWatermarkExpr(
-                    getOutputType(),
-                    new RowType(List.of(watermarkField)),
-                    watermarkPushDownSpec.getWatermarkExpr());
-            watermarkPushDownSpecNode =
-                new io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec(
-                    project, idleTimeout, watermarkInterval, -1);
-          }
-        }
-      }
+  private Optional<WatermarkPushDownSpec> getWatermarkPushDownSpec() {
+    // The source ability also applies to legacy source transformations such as Pulsar.
+    List<SourceAbilitySpec> sourceAbilities = getTableSourceSpec().getSourceAbilities();
+    if (sourceAbilities == null) {
+      return Optional.empty();
     }
-    return watermarkPushDownSpecNode != null
-        ? Optional.of(watermarkPushDownSpecNode)
-        : Optional.empty();
+    return sourceAbilities.stream()
+        .filter(WatermarkPushDownSpec.class::isInstance)
+        .map(WatermarkPushDownSpec.class::cast)
+        .findFirst();
+  }
+
+  private int getWatermarkRowtimeIndex() {
+    List<WatermarkSpec> watermarks =
+        getTableSourceSpec().getContextResolvedTable().getResolvedSchema().getWatermarkSpecs();
+    if (watermarks.size() != 1) {
+      return -1;
+    }
+    return ((RowType) getOutputType()).getFieldIndex(watermarks.get(0).getRowtimeAttribute());
+  }
+
+  private io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec translateWatermarkSpec(
+      ExecNodeConfig config, WatermarkPushDownSpec spec, int rowtimeIndex) {
+    final long idleTimeout =
+        config.get(ExecutionConfigOptions.TABLE_EXEC_SOURCE_IDLE_TIMEOUT).toMillis();
+    final long watermarkInterval = config.get(PipelineOptions.AUTO_WATERMARK_INTERVAL).toMillis();
+    RowField watermarkField = new RowField("watermark", new BigIntType());
+    ProjectNode project =
+        translateWatermarkExpr(
+            getOutputType(), new RowType(List.of(watermarkField)), spec.getWatermarkExpr());
+    return new io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec(
+        project, idleTimeout, watermarkInterval, rowtimeIndex);
   }
 
   @Override
@@ -173,13 +181,25 @@ public class StreamExecTableSourceScan extends CommonExecTableSourceScan
             .getScanTableSource(
                 planner.getFlinkContext(), ShortcutUtils.unwrapTypeFactory(planner));
     Transformation<RowData> transformation = super.translateToPlanInternal(planner, config);
+    Optional<WatermarkPushDownSpec> sourceWatermark = getWatermarkPushDownSpec();
     Optional<io.github.zhztheplayer.velox4j.plan.WatermarkPushDownSpec> watermarkPushDownSpec =
-        getWatermarkPushDownSpec(transformation, config);
+        Optional.empty();
+    if (sourceWatermark.isPresent()) {
+      int rowtimeIndex = getWatermarkRowtimeIndex();
+      if (rowtimeIndex < 0) {
+        // A computed or projected-out rowtime column cannot be validated by the native scan.
+        return transformation;
+      }
+      watermarkPushDownSpec =
+          Optional.of(translateWatermarkSpec(config, sourceWatermark.get(), rowtimeIndex));
+    }
     return VeloxSourceSinkFactory.buildSource(
         transformation,
         Map.of(
             ScanTableSource.class.getName(),
             tableSource,
+            SourceOptionsUtils.TABLE_OPTIONS_KEY,
+            getTableSourceSpec().getContextResolvedTable().getResolvedTable().getOptions(),
             "checkpoint.enabled",
             planner.getExecEnv().getCheckpointConfig().isCheckpointingEnabled(),
             "watermarkPushDownSpec",

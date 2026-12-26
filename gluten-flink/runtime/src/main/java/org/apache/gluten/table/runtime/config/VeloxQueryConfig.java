@@ -35,12 +35,24 @@ public class VeloxQueryConfig {
   private static final String kStreamingAggregationMinOutputBatchRows =
       "streaming_aggregation_min_output_batch_rows";
 
+  private static final String kYieldAfterSourceBatch = "streaming_yield_after_source_batch";
+
   public static Config getConfig(RuntimeContext context) {
+    return Config.create(getConfigValues(context));
+  }
+
+  public static Config getSourceConfig(RuntimeContext context) {
+    Map<String, String> config = getConfigValues(context);
+    config.put(kYieldAfterSourceBatch, "true");
+    return Config.create(config);
+  }
+
+  private static Map<String, String> getConfigValues(RuntimeContext context) {
+    Map<String, String> configMap = new HashMap<>();
     if (!(context instanceof StreamingRuntimeContext)) {
-      return Config.empty();
+      return configMap;
     }
     Configuration config = ((StreamingRuntimeContext) context).getJobConfiguration();
-    Map<String, String> configMap = new HashMap<>();
     configMap.put(keyVeloxAdjustTimestampToSessionTimeZone, "true");
     String localTimeZone = config.get(TableConfigOptions.LOCAL_TIME_ZONE);
     // Flink's `default` value means the JVM default timezone, not UTC; velox
@@ -53,6 +65,6 @@ public class VeloxQueryConfig {
       configMap.put(keyVeloxSessionTimezone, localTimeZone);
     }
     configMap.put(kStreamingAggregationMinOutputBatchRows, String.valueOf(1));
-    return Config.create(configMap);
+    return configMap;
   }
 }

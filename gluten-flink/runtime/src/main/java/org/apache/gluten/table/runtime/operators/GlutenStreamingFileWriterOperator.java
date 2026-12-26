@@ -29,6 +29,7 @@ import org.apache.flink.runtime.state.StateInitializationContext;
 import org.apache.flink.runtime.state.StateSnapshotContext;
 import org.apache.flink.streaming.api.watermark.Watermark;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
+import org.apache.flink.streaming.runtime.watermarkstatus.WatermarkStatus;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,7 +70,14 @@ public class GlutenStreamingFileWriterOperator<IN>
   @Override
   public void processWatermark(Watermark mark) throws Exception {
     super.processWatermark(mark);
+    // The native sink suppresses control events. Forward them to the Flink committer.
     output.emitWatermark(mark);
+  }
+
+  @Override
+  public void processWatermarkStatus(WatermarkStatus status) throws Exception {
+    super.processWatermarkStatus(status);
+    output.emitWatermarkStatus(status);
   }
 
   @Override
