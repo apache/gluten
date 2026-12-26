@@ -26,10 +26,14 @@ import org.apache.flink.table.data.MapData;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
 import org.apache.flink.table.types.logical.ArrayType;
+import org.apache.flink.table.types.logical.BinaryType;
+import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.SmallIntType;
+import org.apache.flink.table.types.logical.VarBinaryType;
 import org.apache.flink.table.types.logical.VarCharType;
 
 import org.apache.arrow.memory.BufferAllocator;
@@ -83,6 +87,15 @@ public class ArrowVectorWriterTest {
     assertThat(actual.getInt(0)).isEqualTo(x);
     assertThat(actual.isNullAt(1)).isFalse();
     assertThat(actual.getString(1).toString()).isEqualTo(y);
+  }
+
+  @Test
+  public void testHivePrimitiveTypes() {
+    assertThat(writeAndRead(new SmallIntType(false), (short) 2)).isEqualTo((short) 2);
+    assertThat(writeAndRead(new FloatType(false), 1.5f)).isEqualTo(1.5f);
+    byte[] bytes = {1, 2, 3, 4};
+    assertThat((byte[]) writeAndRead(new BinaryType(false, 4), bytes)).containsExactly(bytes);
+    assertThat((byte[]) writeAndRead(new VarBinaryType(4), bytes)).containsExactly(bytes);
   }
 
   @Test

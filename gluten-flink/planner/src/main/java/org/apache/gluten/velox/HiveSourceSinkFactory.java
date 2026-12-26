@@ -29,6 +29,13 @@ import java.util.Properties;
 
 public class HiveSourceSinkFactory extends FileSystemSinkFactory {
   private static final String COMPRESSION_KIND = "sink.file.compression";
+  /**
+   * Velox filesystem parquet writer option. When true, TIMESTAMP columns are written as legacy
+   * INT96 so Hive ParquetHiveSerDe can read them. Without this, Velox defaults to INT64 logical
+   * timestamps and Hive fails with {@code LongWritable cannot be cast to TimestampWritable}.
+   */
+  static final String PARQUET_WRITE_INT96_TIMESTAMP = "parquet.write.int96.timestamp";
+
   private static final String[] SUPPORTED_COMPRESSION_TABLE_KEYS = {
     "orc.compress", "parquet.compression", "parquet.compression.codec", "parquet.compression-codec"
   };
@@ -51,6 +58,7 @@ public class HiveSourceSinkFactory extends FileSystemSinkFactory {
     tableParams.putIfAbsent("format", resolveWriteFormat(bucketsBuilder));
     tableParams.put("connector", "hive");
     addHiveCompressionParams(bucketsBuilder, tableParams);
+    addHiveParquetTimestampParams(tableParams);
     return tableParams;
   }
 
@@ -147,6 +155,18 @@ public class HiveSourceSinkFactory extends FileSystemSinkFactory {
     String compressionKind = resolveCompressionKind(tableProperties);
     if (compressionKind != null) {
       tableParams.put(COMPRESSION_KIND, compressionKind);
+    }
+  }
+
+  /**
+   * Enable Hive-compatible INT96 Parquet timestamps for parquet Hive sinks. Non-parquet formats
+   * leave the option unset so Velox keeps its default writer behavior.
+   */
+  static void addHiveParquetTimestampParams(Map<String, String> tableParams) {
+    if (isParquetFormat(tableParams.get("format"))) {
+      tableParams.put(PARQUET_WRITE_INT96_TIMESTAMP, "true");
+    } else {
+      tableParams.remove(PARQUET_WRITE_INT96_TIMESTAMP);
     }
   }
 
