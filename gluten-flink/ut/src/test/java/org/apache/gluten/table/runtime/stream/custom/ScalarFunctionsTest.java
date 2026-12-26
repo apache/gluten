@@ -449,6 +449,223 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
   }
 
   @Test
+  void testCastLtzAsDate() {
+    // The harness renders DATE as days since epoch (2024-03-15 = 19797).
+    // Flink takes the session-zone date of a TIMESTAMP_LTZ instant
+    // (DateTimeUtils.timestampWithLocalZoneToDate). The planner erases the LTZ
+    // type to TIMESTAMP carrying the UTC instant, so the cast is routed to the
+    // flinksql date_from_instant entry — with the adjust flag off, velox's own
+    // CAST(... AS DATE) would take the UTC date instead.
+    // 2024-03-15T06:15:30Z: 03-15 in Asia/Shanghai, still 03-14 in America/Los_Angeles.
+    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    List<Row> rows =
+        Arrays.asList(
+            Row.of(
+                1,
+                LocalDateTime.parse("2024-03-15 06:15:30", formatter).toInstant(ZoneOffset.UTC)));
+    createSimpleBoundedValuesTable("tblLtzToDate", "a int, c Timestamp_LTZ(3)", rows);
+    String query = "select CAST(c AS DATE) from tblLtzToDate";
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(query, Arrays.asList("+I[19797]")); // 2024-03-15
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(query, Arrays.asList("+I[19796]")); // 2024-03-14
+
+    // A no-timezone TIMESTAMP keeps the wall-clock date regardless of the session zone.
+    rows =
+        Arrays.asList(
+            Row.of(1, LocalDateTime.parse("2024-03-15 06:15:30", formatter)), Row.of(2, null));
+    createSimpleBoundedValuesTable("tblTsToDate", "a int, b Timestamp(3) NULL", rows);
+    String noTzQuery = "select CAST(b AS DATE) from tblTsToDate";
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(noTzQuery, Arrays.asList("+I[19797]", "+I[null]")); // 2024-03-15 in both zones
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(noTzQuery, Arrays.asList("+I[19797]", "+I[null]"));
+  }
+
+  @Test
+  void testCastLtzAndString() {
+    // CAST(TIMESTAMP_LTZ AS VARCHAR) renders the instant in the session timezone and
+    // CAST(VARCHAR AS TIMESTAMP_LTZ) parses the session wall clock into the instant
+    // (Flink 1.19 reference values). The planner routes both by Flink source/target
+    // type: with adjust_timestamp_to_session_timezone off, velox's generic CAST would
+    // use UTC for both. Column operands, non-UTC sessions.
+    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    // The instant 1970-01-01T00:00:00Z, as a Timestamp_LTZ column.
+    List<Row> rows =
+        Arrays.asList(
+            Row.of(
+                1, LocalDateTime.parse("1970-01-01 00:00:00", formatter).toInstant(ZoneOffset.UTC)),
+            Row.of(2, null));
+    createSimpleBoundedValuesTable("tblLtzToStr", "a int, c Timestamp_LTZ(3) NULL", rows);
+    String ltzToString = "select CAST(c AS VARCHAR) from tblLtzToStr";
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(ltzToString, Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[null]"));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(ltzToString, Arrays.asList("+I[1969-12-31 16:00:00.000]", "+I[null]"));
+
+    // The session wall clock "1970-01-01 08:00:00" parsed into a Timestamp_LTZ column,
+    // read back as the instant: 1970-01-01T00:00:00Z renders as 08:00:00 again in Shanghai.
+    // The second row is a wall clock that exists in Shanghai but sits in the Los Angeles
+    // DST gap (02:00-03:00 skipped on 2024-03-10): under Los Angeles it must land after
+    // the transition like Flink's atZone() — 03:30 PDT — rather than fail.
+    rows =
+        Arrays.asList(
+            Row.of(1, "1970-01-01 08:00:00"), Row.of(2, "2024-03-10 02:30:00"), Row.of(3, null));
+    createSimpleBoundedValuesTable("tblStrToLtz", "a int, s VARCHAR NULL", rows);
+    String strToLtz = "select CAST(CAST(s AS TIMESTAMP_LTZ(3)) AS VARCHAR) from tblStrToLtz";
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(
+        strToLtz,
+        Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[2024-03-10 02:30:00.000]", "+I[null]"));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    // The same wall clocks denote other instants under this zone and render back in it;
+    // the gap row resolves forward to 03:30 PDT.
+    runAndCheck(
+        strToLtz,
+        Arrays.asList("+I[1970-01-01 08:00:00.000]", "+I[2024-03-10 03:30:00.000]", "+I[null]"));
+
+    // Flink's CAST grammar rejects a zone/offset suffix on this route (to_timestamp is the
+    // variant that accepts one): both "…Z" and "…+08:00" fail the row.
+    createSimpleBoundedValuesTable(
+        "tblStrToLtzZ", "a int, s VARCHAR", Arrays.asList(Row.of(1, "1970-01-01 00:00:00Z")));
+    assertThatThrownBy(
+            () ->
+                tEnv()
+                    .executeSql("select CAST(s AS TIMESTAMP_LTZ(3)) from tblStrToLtzZ")
+                    .collect()
+                    .next())
+        .hasStackTraceContaining("Cannot parse");
+    createSimpleBoundedValuesTable("tblStrToLtzOff", "a int", Arrays.asList(Row.of(1)));
+    createSimpleBoundedValuesTable(
+        "tblStrToLtzOff2",
+        "a int, s VARCHAR",
+        Arrays.asList(Row.of(1, "1970-01-01 08:00:00+08:00")));
+    assertThatThrownBy(
+            () ->
+                tEnv()
+                    .executeSql("select CAST(s AS TIMESTAMP_LTZ(3)) from tblStrToLtzOff2")
+                    .collect()
+                    .next())
+        .hasStackTraceContaining("Cannot parse");
+
+    // The routes carry the Flink type precision: CAST(LTZ AS VARCHAR) keeps trailing zeros up to
+    // the source precision and LTZ(0) drops the fraction, like Flink's CAST. Plain TIMESTAMP_LTZ
+    // is precision 6.
+    createSimpleBoundedValuesTable(
+        "tblLtzPrecision",
+        "a int, c6 Timestamp_LTZ NULL, c0 Timestamp_LTZ(0) NULL",
+        Arrays.asList(
+            Row.of(
+                1,
+                LocalDateTime.parse("1970-01-01 00:00:00", formatter)
+                    .toInstant(ZoneOffset.UTC)
+                    .plusNanos(123_456_789L),
+                LocalDateTime.parse("1970-01-01 00:00:00", formatter)
+                    .toInstant(ZoneOffset.UTC)
+                    .plusNanos(123_456_789L))));
+    // CAST(VARCHAR AS LTZ(0)) truncates to seconds, seen by widening the result back to LTZ(6).
+    createSimpleBoundedValuesTable(
+        "tblStrToLtzPrecision",
+        "a int, s VARCHAR NULL",
+        Arrays.asList(Row.of(1, "1970-01-01 08:00:00.789")));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    runAndCheck(
+        "select CAST(c6 AS VARCHAR) from tblLtzPrecision",
+        Arrays.asList("+I[1970-01-01 08:00:00.123456]"));
+    runAndCheck(
+        "select CAST(c0 AS VARCHAR) from tblLtzPrecision",
+        Arrays.asList("+I[1970-01-01 08:00:00]"));
+    runAndCheck(
+        "select CAST(CAST(CAST(s AS TIMESTAMP_LTZ(0)) AS TIMESTAMP_LTZ(6)) AS VARCHAR) from tblStrToLtzPrecision",
+        Arrays.asList("+I[1970-01-01 08:00:00.000000]"));
+
+    // A wall clock that occurs twice at the end of DST takes the earlier offset like Flink's
+    // atZone(): 2024-11-03 01:30 in Los Angeles is 08:30Z (PDT), not 09:30Z (PST). Adding seven
+    // hours crosses the end of DST, which makes the chosen offset visible in the wall clock again:
+    // 08:30Z renders as 07:30 PST, 09:30Z would render as 08:30.
+    createSimpleBoundedValuesTable(
+        "tblStrToLtzOverlap",
+        "a int, s VARCHAR NULL",
+        Arrays.asList(Row.of(1, "2024-11-03 01:30:00")));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    runAndCheck(
+        "select CAST(CAST(s AS TIMESTAMP_LTZ(3)) + INTERVAL '7' HOUR AS VARCHAR) from tblStrToLtzOverlap",
+        Arrays.asList("+I[2024-11-03 07:30:00.000]"));
+
+    // velox's zone lookup reads only the hour digits of a fixed-offset id, so a non-zero-minute
+    // offset (GMT-08:30) is rejected on these routes instead of silently becoming GMT-08:00.
+    createSimpleBoundedValuesTable(
+        "tblLtzGmtMinutes",
+        "a int, c Timestamp_LTZ(3) NULL",
+        Arrays.asList(
+            Row.of(
+                1,
+                LocalDateTime.parse("1970-01-01 00:00:00", formatter).toInstant(ZoneOffset.UTC))));
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("GMT-08:30"));
+    assertThatThrownBy(
+            () ->
+                tEnv()
+                    .executeSql("select CAST(c AS VARCHAR) from tblLtzGmtMinutes")
+                    .collect()
+                    .next())
+        .hasStackTraceContaining("non-zero-minute offsets are not supported");
+
+    // Not asserted here: CAST(TIMESTAMP(3) AS VARCHAR) on a no-timezone column is still rendered in
+    // the session zone on the Java side instead of the wall clock — that needs the LTZ type kept
+    // through the plan (apache/gluten #13860), not a planner route.
+  }
+
+  @Test
+  void testCastLtzToFromTimestamp() {
+    // CAST(TIMESTAMP_LTZ AS TIMESTAMP) is the instant's session-timezone wall clock and
+    // CAST(TIMESTAMP AS TIMESTAMP_LTZ) is the instant denoted by the session-timezone wall
+    // clock (Flink's timestampWithLocalZoneToTimestamp / timestampToTimestampWithLocalZone);
+    // both are routed by Flink source/target type. Flink 1.19 reference values.
+    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    List<Row> rows =
+        Arrays.asList(
+            Row.of(
+                LocalDateTime.parse("2024-03-15 06:15:30", formatter),
+                LocalDateTime.parse("2024-03-15 06:15:30", formatter).toInstant(ZoneOffset.UTC)));
+    createSimpleBoundedValuesTable("tblLtzTs", "ts Timestamp(3), ltz Timestamp_LTZ(3)", rows);
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
+    // The instant 06:15:30Z is 14:15:30 on the wall clock in Shanghai.
+    runAndCheck(
+        "select CAST(ltz AS TIMESTAMP) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15T14:15:30.000]"));
+    // The wall clock 06:15:30 in Shanghai denotes the instant 22:15:30Z of the day before;
+    // a TIMESTAMP_LTZ result prints as its UTC wall clock.
+    runAndCheck(
+        "select CAST(ts AS TIMESTAMP_LTZ) from tblLtzTs",
+        Arrays.asList("+I[2024-03-14T22:15:30.000]"));
+    // Round trips are lossless, and the no-timezone identity cast is untouched. The string form
+    // is rendered in the session zone at the target type's precision: a plain TIMESTAMP_LTZ is 6.
+    runAndCheck(
+        "select CAST(CAST(ts AS TIMESTAMP_LTZ) AS STRING) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15 06:15:30.000000]"));
+    runAndCheck(
+        "select CAST(CAST(ltz AS TIMESTAMP) AS TIMESTAMP_LTZ) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15T06:15:30.000]"));
+    runAndCheck(
+        "select CAST(ts AS TIMESTAMP) from tblLtzTs", Arrays.asList("+I[2024-03-15T06:15:30.000]"));
+    runAndCheck("select CAST(ts AS BIGINT) from tblLtzTs", Arrays.asList("+I[1710483330]"));
+
+    tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
+    // 06:15:30Z is 23:15:30 on 03-14 in Los Angeles (PDT, -7 since 2024-03-10).
+    runAndCheck(
+        "select CAST(ltz AS TIMESTAMP) from tblLtzTs",
+        Arrays.asList("+I[2024-03-14T23:15:30.000]"));
+    // The wall clock 06:15:30 in Los Angeles denotes 13:15:30Z.
+    runAndCheck(
+        "select CAST(ts AS TIMESTAMP_LTZ) from tblLtzTs",
+        Arrays.asList("+I[2024-03-15T13:15:30.000]"));
+  }
+
+  @Test
   void testTimestampAddSubDayOnDate() {
     // Flink: TIMESTAMPADD with sub-day units on a DATE returns a TIMESTAMP;
     // the converter casts DATE -> TIMESTAMP before the plus call. DATE_FORMAT
