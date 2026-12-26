@@ -18,6 +18,7 @@ package org.apache.gluten.columnarbatch;
 
 import org.apache.gluten.backendsapi.BackendsApiManager;
 import org.apache.gluten.config.GlutenCoreConfig;
+import org.apache.gluten.config.VeloxConfig;
 import org.apache.gluten.exception.GlutenException;
 import org.apache.gluten.execution.RowToVeloxColumnarExec;
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
@@ -38,6 +39,7 @@ import org.apache.spark.memory.GlobalOffHeapMemory;
 import org.apache.spark.memory.MemoryManager;
 import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow;
+import org.apache.spark.sql.execution.BroadcastUtils;
 import org.apache.spark.sql.execution.unsafe.JniUnsafeByteBuffer;
 import org.apache.spark.sql.internal.SQLConf;
 import org.apache.spark.sql.types.DataTypes;
@@ -53,10 +55,12 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
 import scala.collection.JavaConverters;
@@ -140,6 +144,50 @@ public class ColumnarBatchTest extends VeloxBackendTestBase {
             }
             Assert.assertEquals(globalBefore, global.getAllocatedMemory());
             Assert.assertEquals(broadcastBefore, broadcast.getAllocatedMemory());
+          }
+          return null;
+        });
+  }
+
+  @Test
+  public void testBroadcastSerializationReleasesBuffersOnFailure() {
+    TaskResources$.MODULE$.runUnsafe(
+        () -> {
+          try (ColumnarBatch batch =
+              VeloxColumnarBatches.ensureVeloxBatch(
+                  newArrowBatch("id int", 1, i -> new Object[] {i}))) {
+            final BufferAllocator broadcast = ArrowBufferAllocators.broadcastInstance();
+            final long baseline = broadcast.getAllocatedMemory();
+            final long originalLimit = broadcast.getLimit();
+            final SQLConf conf = new SQLConf();
+            conf.setConfString(VeloxConfig.VELOX_BROADCAST_BUILD_MERGE_BATCHES().key(), "false");
+
+            final Iterator<ColumnarBatch> batches =
+                IntStream.range(0, 2)
+                    .mapToObj(
+                        index -> {
+                          if (index == 1) {
+                            // Leave room for the first buffer only.
+                            final long afterFirst = broadcast.getAllocatedMemory();
+                            Assert.assertTrue(afterFirst > baseline);
+                            broadcast.setLimit(afterFirst);
+                          }
+                          return batch;
+                        })
+                    .iterator();
+            try {
+              Assert.assertThrows(
+                  org.apache.arrow.memory.OutOfMemoryException.class,
+                  () ->
+                      SQLConf.withExistingConf(
+                          conf,
+                          () ->
+                              BroadcastUtils.serializeStream(
+                                  JavaConverters.asScalaIterator(batches))));
+              Assert.assertEquals(baseline, broadcast.getAllocatedMemory());
+            } finally {
+              broadcast.setLimit(originalLimit);
+            }
           }
           return null;
         });

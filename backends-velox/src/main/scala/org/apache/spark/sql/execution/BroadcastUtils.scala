@@ -31,10 +31,12 @@ import org.apache.spark.sql.catalyst.expressions.UnsafeRow
 import org.apache.spark.sql.catalyst.plans.physical.{BroadcastMode, BroadcastPartitioning, IdentityBroadcastMode, Partitioning}
 import org.apache.spark.sql.errors.QueryExecutionErrors
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, EmptyHashedRelation, HashedRelation, HashedRelationBroadcastMode, LongHashedRelation}
-import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
+import org.apache.spark.sql.execution.unsafe.{JniUnsafeByteBuffer, UnsafeColumnarBuildSideRelation}
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
+
+import org.apache.arrow.util.AutoCloseables
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -226,31 +228,34 @@ object BroadcastUtils {
   private def serializeStreamPerBatch(
       filtered: Iterator[ColumnarBatch]): ColumnarBatchSerializeResult = {
     var numRows: Long = 0
-    val values = filtered
-      .map(
-        b => {
-          val handle = ColumnarBatches.getNativeHandle(BackendsApiManager.getBackendName, b)
-          numRows += b.numRows()
+    val values = new ArrayBuffer[JniUnsafeByteBuffer]()
+    try {
+      filtered.foreach {
+        b =>
           try {
-            ColumnarBatchSerializerJniWrapper
+            val handle = ColumnarBatches.getNativeHandle(BackendsApiManager.getBackendName, b)
+            numRows += b.numRows()
+            val buffer = ColumnarBatchSerializerJniWrapper
               .create(
                 Runtimes
                   .contextInstance(
                     BackendsApiManager.getBackendName,
                     "BroadcastUtils#serializeStream"))
               .serialize(handle, ArrowBufferAllocators.broadcastInstance())
+            values += buffer
           } finally {
             ColumnarBatches.release(b)
           }
-        })
-      .toArray
+      }
+    } catch {
+      case failure: Throwable =>
+        AutoCloseables.close(failure, values.asJava)
+        throw failure
+    }
     if (values.nonEmpty) {
       val useOffheapBroadcastBuildRelation =
         VeloxConfig.get.enableBroadcastBuildRelationInOffheap
-      new ColumnarBatchSerializeResult(
-        useOffheapBroadcastBuildRelation,
-        numRows,
-        values.toSeq.asJava)
+      new ColumnarBatchSerializeResult(useOffheapBroadcastBuildRelation, numRows, values.asJava)
     } else {
       ColumnarBatchSerializeResult.EMPTY
     }
