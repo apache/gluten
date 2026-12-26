@@ -528,6 +528,11 @@ object VeloxBackendSettings extends BackendSettingsApi {
             case _: NthValue =>
             case _: Lag =>
             case _: Lead =>
+            case ae: AggregateExpression if ae.filter.isDefined =>
+              // Velox window functions have no mask. RewriteWindowAggregateFilter folds the
+              // FILTER clause into the inputs of null-ignoring aggregates. Any FILTER left here
+              // would be silently dropped, so fall back to vanilla Spark.
+              allSupported = false
             case ae: AggregateExpression =>
               // Spark 4.2+ allows FILTER on window aggregates. The native window conversion does
               // not pass the FILTER to Velox, so fall back rather than ignore it.
