@@ -134,6 +134,12 @@ trait SparkShims {
   // Compatible with Spark-3.5 and later
   def getShuffleAdvisoryPartitionSize(shuffle: ShuffleExchangeLike): Option[Long] = None
 
+  /**
+   * Spark 4.1+ `ShufflePartitionIdPassThrough` (`Dataset.repartitionById`): its
+   * `partitionIdExpression`, `pmod(id, numPartitions)`, which can be null.
+   */
+  def getShufflePartitionIdPassThrough(partitioning: Partitioning): Option[Expression] = None
+
   def getFileStatus(partition: PartitionDirectory): Seq[(FileStatus, Map[String, Any])]
 
   def isFileSplittable(relation: HadoopFsRelation, filePath: Path, sparkSchema: StructType): Boolean

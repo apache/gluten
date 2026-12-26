@@ -14,6 +14,8 @@
 # limitations under the License.
 
 add_test_case(round_robin_partitioner_test SOURCES RoundRobinPartitionerTest.cc)
+add_test_case(partition_id_pass_through_partitioner_test SOURCES
+              PartitionIdPassThroughPartitionerTest.cc)
 add_test_case(object_store_test SOURCES ObjectStoreTest.cc)
 add_test_case(memory_allocator_test SOURCES MemoryAllocatorTest.cc)
 add_test_case(ffor_codec_test SOURCES FForCodecTest.cc)

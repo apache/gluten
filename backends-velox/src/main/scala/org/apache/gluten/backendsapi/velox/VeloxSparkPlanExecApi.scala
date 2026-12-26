@@ -449,6 +449,22 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
 
     val child = shuffle.child
 
+    // The native partitioner reads the int partition key from the first column.
+    def shuffleByPartitionKey(partitionKey: Expression, name: String): SparkPlan = {
+      val projectList = Seq(Alias(partitionKey, name)()) ++ child.output
+      val projectTransformer = ProjectExecTransformer(projectList, child)
+      val validationResult = projectTransformer.doValidate()
+      if (validationResult.ok()) {
+        ColumnarShuffleExchangeExec(shuffle, projectTransformer, projectTransformer.output.drop(1))
+      } else {
+        FallbackTags.add(shuffle, validationResult)
+        shuffle.withNewChildren(child :: Nil)
+      }
+    }
+
+    val passThrough =
+      SparkShimLoader.getSparkShims.getShufflePartitionIdPassThrough(shuffle.outputPartitioning)
+
     val newShuffle = shuffle.outputPartitioning match {
       case HashPartitioning(exprs, _) =>
         val hashExpr = if (exprs.isEmpty) {
@@ -460,18 +476,11 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         } else {
           new Murmur3Hash(exprs)
         }
-        val projectList = Seq(Alias(hashExpr, "hash_partition_key")()) ++ child.output
-        val projectTransformer = ProjectExecTransformer(projectList, child)
-        val validationResult = projectTransformer.doValidate()
-        if (validationResult.ok()) {
-          ColumnarShuffleExchangeExec(
-            shuffle,
-            projectTransformer,
-            projectTransformer.output.drop(1))
-        } else {
-          FallbackTags.add(shuffle, validationResult)
-          shuffle.withNewChildren(child :: Nil)
-        }
+        shuffleByPartitionKey(hashExpr, "hash_partition_key")
+      case _ if passThrough.isDefined =>
+        // Spark reads a null partition id as 0 (InternalRow.getInt). The native pass-through
+        // partitioner uses the id as is, so it must already be in [0, numPartitions).
+        shuffleByPartitionKey(Coalesce(Seq(passThrough.get, Literal(0))), "partition_id")
       case RoundRobinPartitioning(num) if SQLConf.get.sortBeforeRepartition && num > 1 =>
         // scalastyle:off line.size.limit
         // Temporarily allow hash on map if it's disabled, otherwise HashExpression will fail to get
