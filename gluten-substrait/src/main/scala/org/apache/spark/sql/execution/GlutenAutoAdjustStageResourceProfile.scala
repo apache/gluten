@@ -39,10 +39,9 @@ import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
 
 /**
- * This rule dynamically adjusts the resource profile of each AQE query stage. It handles three
- * cases:
+ * This rule dynamically adjusts the resource profile of each stage. It handles three cases:
  *
- *   1. CPU/GPU hybrid execution: if every `WholeStageTransformer` in the stage is fully
+ *   1. CPU/GPU hybrid execution with AQE: if every `WholeStageTransformer` in the stage is fully
  *      cuDF-offloaded, the stage is assigned a GPU resource profile so that Spark schedules its
  *      tasks on GPU-equipped executors.
  *   2. Whole-stage fallback: if a stage contains no native Gluten operators (or only
@@ -63,9 +62,6 @@ case class GlutenAutoAdjustStageResourceProfile(glutenConf: GlutenConfig, spark:
     if (!glutenConf.enableAutoAdjustStageResourceProfile) {
       return plan
     }
-    if (!SQLConf.get.adaptiveExecutionEnabled) {
-      return plan
-    }
     if (!sparkConf.getBoolean(GlutenCoreConfig.SPARK_OFFHEAP_ENABLED_KEY, defaultValue = false)) {
       return plan
     }
@@ -77,7 +73,11 @@ case class GlutenAutoAdjustStageResourceProfile(glutenConf: GlutenConfig, spark:
     val executorResource =
       mutable.Map.empty[String, ExecutorResourceRequest] ++= defaultRP.executorResources
 
-    if (glutenConf.enableColumnarCudf && glutenConf.enableHybridExecution) {
+    // TODO: Support hybrid execution without AQE by selecting the GPU profile per stage.
+    if (
+      glutenConf.enableColumnarCudf && glutenConf.enableHybridExecution &&
+      SQLConf.get.adaptiveExecutionEnabled
+    ) {
       val transformers = plan.collect { case t: WholeStageTransformer => t }
       if (
         transformers.nonEmpty && transformers.forall {
@@ -93,74 +93,81 @@ case class GlutenAutoAdjustStageResourceProfile(glutenConf: GlutenConfig, spark:
       }
     }
 
-    val planNodes = GlutenResourceProfile.collectStagePlan(plan)
-    if (planNodes.isEmpty) {
-      return plan
-    }
-    log.info(s"detailPlanNodes ${planNodes.map(_.nodeName).mkString("Array(", ", ", ")")}")
-
     val memoryRequest = executorResource.get(ResourceProfile.MEMORY)
     val offheapRequest = executorResource.get(ResourceProfile.OFFHEAP_MEM)
     logInfo(s"default memory request $memoryRequest")
     logInfo(s"default offheap request $offheapRequest")
 
-    val countedPlanNodes = planNodes.filterNot(GlutenExplainUtils.shouldIgnoreInFallbackStats)
-    if (countedPlanNodes.isEmpty) {
-      return plan
-    }
+    lazy val newExecutorMemory = new ExecutorResourceRequest(
+      ResourceProfile.MEMORY,
+      (memoryRequest.get.amount * glutenConf.autoAdjustStageRPHeapRatio).toLong
+    )
 
-    // case 1: whole stage fallback to vanilla spark in such case we increase the heap
-    //
-    // one stage is considered as fallback if all node is not GlutenPlan
-    // or all GlutenPlan node is C2R node.
-    val wholeStageFallback = countedPlanNodes
-      .filter(_.isInstanceOf[GlutenPlan])
-      .count(!_.isInstanceOf[ColumnarToRowExecBase]) == 0
-    if (wholeStageFallback) {
-      val newMemoryAmount = memoryRequest.get.amount * glutenConf.autoAdjustStageRPHeapRatio
-      val newExecutorMemory =
-        new ExecutorResourceRequest(ResourceProfile.MEMORY, newMemoryAmount.toLong)
-      executorResource.put(ResourceProfile.MEMORY, newExecutorMemory)
-
+    lazy val wholeStageFallbackRP: ResourceProfile = {
       val newExecutorOffheap =
         new ExecutorResourceRequest(ResourceProfile.OFFHEAP_MEM, offheapRequest.get.amount / 10)
-      executorResource.put(ResourceProfile.OFFHEAP_MEM, newExecutorOffheap)
-
-      return GlutenResourceProfile.applyNewResourceProfile(
-        plan,
-        executorResource,
-        taskResource,
-        rpManager)
+      val adjustedExecutorResource = defaultRP.executorResources
+        .updated(ResourceProfile.MEMORY, newExecutorMemory)
+        .updated(ResourceProfile.OFFHEAP_MEM, newExecutorOffheap)
+      new ResourceProfile(adjustedExecutorResource, defaultRP.taskResources)
     }
 
-    // case 2: check whether fallback exists and decide whether increase heap memory
-    // and decrease offheap memory.
-    val fallenNodeCnt = countedPlanNodes.count {
-      case _: GlutenPlan => false
-      case i: InMemoryTableScanExec => !PlanUtil.isGlutenTableCache(i)
-      case _ => true
-    }
-    val totalCount = countedPlanNodes.size
-
-    if (1.0 * fallenNodeCnt / totalCount >= glutenConf.autoAdjustStageFallenNodeThreshold) {
-      val newMemoryAmount = memoryRequest.get.amount * glutenConf.autoAdjustStageRPHeapRatio
-      val newExecutorMemory =
-        new ExecutorResourceRequest(ResourceProfile.MEMORY, newMemoryAmount.toLong)
-      executorResource.put(ResourceProfile.MEMORY, newExecutorMemory)
-
+    lazy val partialFallbackRP: ResourceProfile = {
       val newOffHeapMemoryAmount =
         offheapRequest.get.amount * glutenConf.autoAdjustStageRPOffHeapRatio
       val newExecutorOffheap =
         new ExecutorResourceRequest(ResourceProfile.OFFHEAP_MEM, newOffHeapMemoryAmount.toLong)
-      executorResource.put(ResourceProfile.OFFHEAP_MEM, newExecutorOffheap)
-
-      return GlutenResourceProfile.applyNewResourceProfile(
-        plan,
-        executorResource,
-        taskResource,
-        rpManager)
+      val adjustedExecutorResource = defaultRP.executorResources
+        .updated(ResourceProfile.MEMORY, newExecutorMemory)
+        .updated(ResourceProfile.OFFHEAP_MEM, newExecutorOffheap)
+      new ResourceProfile(adjustedExecutorResource, defaultRP.taskResources)
     }
-    plan
+
+    def adjustStage(
+        plan: SparkPlan,
+        rpManager: ResourceProfileManager): SparkPlan = {
+      val planNodes = GlutenResourceProfile.collectStagePlan(plan)
+      if (planNodes.isEmpty) {
+        return plan
+      }
+      log.info(s"detailPlanNodes ${planNodes.map(_.nodeName).mkString("Array(", ", ", ")")}")
+
+      val countedPlanNodes = planNodes.filterNot(GlutenExplainUtils.shouldIgnoreInFallbackStats)
+      if (countedPlanNodes.isEmpty) {
+        return plan
+      }
+
+      // case 1: whole stage fallback to vanilla spark in such case we increase the heap
+      //
+      // one stage is considered as fallback if all node is not GlutenPlan
+      // or all GlutenPlan node is C2R node.
+      val wholeStageFallback = countedPlanNodes
+        .filter(_.isInstanceOf[GlutenPlan])
+        .count(!_.isInstanceOf[ColumnarToRowExecBase]) == 0
+      if (wholeStageFallback) {
+        return GlutenResourceProfile.applyNewResourceProfile(plan, wholeStageFallbackRP, rpManager)
+      }
+
+      // case 2: check whether fallback exists and decide whether increase heap memory
+      // and decrease offheap memory.
+      val fallenNodeCnt = countedPlanNodes.count {
+        case _: GlutenPlan => false
+        case i: InMemoryTableScanExec => !PlanUtil.isGlutenTableCache(i)
+        case _ => true
+      }
+      val totalCount = countedPlanNodes.size
+
+      if (1.0 * fallenNodeCnt / totalCount >= glutenConf.autoAdjustStageFallenNodeThreshold) {
+        return GlutenResourceProfile.applyNewResourceProfile(plan, partialFallbackRP, rpManager)
+      }
+      plan
+    }
+
+    // AQE applies this rule per stage. Without AQE, nested exchanges mark child stages,
+    // so adjust them bottom-up before the root stage.
+    val childStagesAdjusted =
+      plan.mapChildren(_.transformUp { case e: Exchange => adjustStage(e, rpManager) })
+    adjustStage(childStagesAdjusted, rpManager)
   }
 }
 
@@ -183,7 +190,8 @@ object GlutenAutoAdjustStageResourceProfile extends Logging {
       if (plan.isInstanceOf[QueryStageExec]) {
         return
       }
-      plan.children.foreach(collectStagePlan(_, planNodes))
+      // A nested exchange and its input belong to the producer stage.
+      plan.children.filterNot(_.isInstanceOf[Exchange]).foreach(collectStagePlan(_, planNodes))
     }
 
     val planNodes = new ArrayBuffer[SparkPlan]()
@@ -211,14 +219,13 @@ object GlutenAutoAdjustStageResourceProfile extends Logging {
 
   def applyNewResourceProfile(
       plan: SparkPlan,
-      executorResource: mutable.Map[String, ExecutorResourceRequest],
-      taskResource: mutable.Map[String, TaskResourceRequest],
+      rp: ResourceProfile,
       rpManager: ResourceProfileManager): SparkPlan = {
-    val rp = new ResourceProfile(executorResource.toMap, taskResource.toMap)
     val finalRP = getFinalResourceProfile(rpManager, rp)
 
     plan match {
-      case _: Exchange | _: DataWritingCommandExec | _: V2TableWriteExec =>
+      case _: Exchange | _: DataWritingCommandExec | _: V2TableWriteExec |
+          _: ColumnarToRowTransition =>
         val child = plan.children.head
         logInfo(s"Apply resource profile $finalRP for child ${child.nodeName}")
         // Wrap the child with ApplyResourceProfileExec so that we can apply new ResourceProfile
@@ -247,6 +254,7 @@ object GlutenAutoAdjustStageResourceProfile extends Logging {
       gpuResourceName,
       new TaskResourceRequest(gpuResourceName, glutenConf.gpuResourceAmountPerTask))
 
-    applyNewResourceProfile(plan, executorResource, taskResource, rpManager)
+    val rp = new ResourceProfile(executorResource.toMap, taskResource.toMap)
+    applyNewResourceProfile(plan, rp, rpManager)
   }
 }
