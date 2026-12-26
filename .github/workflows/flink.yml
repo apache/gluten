@@ -89,10 +89,22 @@ jobs:
           export VELOX_DEPENDENCY_SOURCE=BUNDLED
           export fmt_SOURCE=BUNDLED
           export folly_SOURCE=BUNDLED
-          git clone -b gluten-20260829 https://github.com/bigo-sg/velox4j.git
+          # Dev pin: point at the velox4j PR branch (bigo-sg/velox4j#81) until it lands, then revert
+          # to bigo-sg/gluten-20260829 and pin the merged commit (same pattern as #13670).
+          git clone -b window-agg-upstream https://github.com/AnissaLiu/velox4j.git
           cd velox4j
           git reset --hard $(cat $GITHUB_WORKSPACE/gluten-flink/velox4j-ref.txt)
           git apply $GITHUB_WORKSPACE/gluten-flink/patches/fix-velox4j.patch
+          # The PR branch pins a velox commit that exists on the velox PR branch only
+          # (bigo-sg/velox#103), so build against that checkout instead of bigo-sg/velox.
+          mkdir -p $GITHUB_WORKSPACE/velox-pr
+          cd $GITHUB_WORKSPACE/velox-pr
+          git init -q
+          git remote add origin https://github.com/AnissaLiu/velox.git
+          git fetch -q --depth 1 origin $(cat $GITHUB_WORKSPACE/velox4j/src/main/cpp/velox-ref.txt)
+          git checkout -q FETCH_HEAD
+          cd $GITHUB_WORKSPACE/velox4j
+          export VELOX4J_VELOX_SOURCE_DIR=$GITHUB_WORKSPACE/velox-pr
           $GITHUB_WORKSPACE/build/mvn clean install -DskipTests -Dgpg.skip -Dspotless.skip=true
           cd ..
           ccache -s

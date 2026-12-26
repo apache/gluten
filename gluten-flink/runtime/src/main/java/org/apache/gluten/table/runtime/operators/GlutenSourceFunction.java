@@ -65,6 +65,18 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   private final ConnectorSplit split;
   private volatile boolean isRunning = true;
 
+  /**
+   * Serializes every call into the native task: Flink runs the checkpoint callbacks under the
+   * source's checkpoint lock, and the source thread takes the same lock around the iterator.
+   */
+  private transient volatile Object checkpointLock = new Object();
+
+  /**
+   * The native task ended, so the operator chain behind it is gone; later checkpoint callbacks must
+   * not reach it. Read and written under {@link #checkpointLock}.
+   */
+  private boolean taskFinished = false;
+
   private GlutenSessionResource sessionResource;
   private Query query;
   private SerialTask task;
@@ -109,19 +121,23 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
 
   @Override
   public void run(SourceContext<OUT> sourceContext) throws Exception {
+    checkpointLock = sourceContext.getCheckpointLock();
     while (isRunning) {
-      UpIterator.State state = task.advance();
-      switch (state) {
-        case AVAILABLE:
-          processAvailableElement(sourceContext);
-          break;
-        case BLOCKED:
-          task.waitFor();
-          break;
-        default:
+      synchronized (checkpointLock) {
+        if (task == null) {
           return;
+        }
+        UpIterator.State state = task.advance();
+        if (state == UpIterator.State.AVAILABLE) {
+          processAvailableElement(sourceContext);
+        } else if (state == UpIterator.State.BLOCKED) {
+          task.waitFor();
+        } else {
+          taskFinished = true;
+          return;
+        }
+        metrics.updateMetrics(task, id);
       }
-      metrics.updateMetrics(task, id);
     }
   }
 
@@ -213,9 +229,11 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   @Override
   public void close() throws Exception {
     isRunning = false;
-    if (task != null) {
-      task.close();
-      task = null;
+    synchronized (checkpointLock) {
+      if (task != null) {
+        task.close();
+        task = null;
+      }
     }
     if (sessionResource != null) {
       GlutenTaskSessionContext.unregisterSessionResource(id);
@@ -227,9 +245,16 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
   @Override
   public void snapshotState(FunctionSnapshotContext context) throws Exception {
     checkpointState.clear();
-    String[] checkpointRecords = this.task.snapshotState(context.getCheckpointId());
-    for (String checkpointRecord : checkpointRecords) {
-      checkpointState.add(checkpointRecord);
+    synchronized (checkpointLock) {
+      // A checkpoint triggered while the task was ending is delivered after the native task
+      // finished (StreamTask drains its mailbox in afterInvoke); nothing is left to snapshot.
+      if (taskFinished || task == null) {
+        return;
+      }
+      String[] checkpointRecords = this.task.snapshotState(context.getCheckpointId());
+      for (String checkpointRecord : checkpointRecords) {
+        checkpointState.add(checkpointRecord);
+      }
     }
   }
 
@@ -253,12 +278,18 @@ public class GlutenSourceFunction<OUT> extends RichParallelSourceFunction<OUT>
 
   public String[] notifyCheckpointComplete(long checkpointId) throws Exception {
     // TODO: notify velox
-    return this.task.notifyCheckpointComplete(checkpointId);
+    synchronized (checkpointLock) {
+      return taskFinished || task == null ? null : this.task.notifyCheckpointComplete(checkpointId);
+    }
   }
 
   public void notifyCheckpointAborted(long checkpointId) throws Exception {
     // TODO: notify velox
-    this.task.notifyCheckpointAborted(checkpointId);
+    synchronized (checkpointLock) {
+      if (!taskFinished && task != null) {
+        this.task.notifyCheckpointAborted(checkpointId);
+      }
+    }
   }
 
   private void initSession() {
