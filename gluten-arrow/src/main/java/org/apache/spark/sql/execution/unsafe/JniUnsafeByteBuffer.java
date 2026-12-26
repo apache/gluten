@@ -19,6 +19,7 @@ package org.apache.spark.sql.execution.unsafe;
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
 
 import org.apache.arrow.memory.ArrowBuf;
+import org.apache.arrow.memory.BufferAllocator;
 import org.apache.spark.unsafe.Platform;
 
 /**
@@ -26,20 +27,23 @@ import org.apache.spark.unsafe.Platform;
  * buffer has to be converted either to a Java on-heap byte array or to a Java off-heap unsafe byte
  * array after Java code receives this object.
  */
-public class JniUnsafeByteBuffer {
+public class JniUnsafeByteBuffer implements AutoCloseable {
   private ArrowBuf buffer;
   private long size;
   private boolean released = false;
 
-  private JniUnsafeByteBuffer(ArrowBuf buffer, long size) {
-    this.buffer = buffer;
+  private JniUnsafeByteBuffer(long size, BufferAllocator allocator) {
+    this.buffer = allocator.buffer(size);
     this.size = size;
   }
 
-  // Invoked by C++ code via JNI.
   public static JniUnsafeByteBuffer allocate(long size) {
-    final ArrowBuf arrowBuf = ArrowBufferAllocators.globalInstance().buffer(size);
-    return new JniUnsafeByteBuffer(arrowBuf, size);
+    return allocate(size, ArrowBufferAllocators.globalInstance());
+  }
+
+  // Invoked by C++ code via JNI.
+  public static JniUnsafeByteBuffer allocate(long size, BufferAllocator allocator) {
+    return new JniUnsafeByteBuffer(size, allocator);
   }
 
   // Invoked by C++ code via JNI.
@@ -60,8 +64,11 @@ public class JniUnsafeByteBuffer {
     }
   }
 
-  private synchronized void release() {
-    ensureOpen();
+  @Override
+  public synchronized void close() {
+    if (released) {
+      return;
+    }
     buffer.close();
     released = true;
     buffer = null;
@@ -70,20 +77,23 @@ public class JniUnsafeByteBuffer {
 
   public synchronized byte[] toByteArray() {
     ensureOpen();
-    final byte[] values = new byte[Math.toIntExact(size)];
-    Platform.copyMemory(
-        null, buffer.memoryAddress(), values, Platform.BYTE_ARRAY_OFFSET, values.length);
-    release();
-    return values;
+    try {
+      final byte[] values = new byte[Math.toIntExact(size)];
+      Platform.copyMemory(
+          null, buffer.memoryAddress(), values, Platform.BYTE_ARRAY_OFFSET, values.length);
+      return values;
+    } finally {
+      close();
+    }
   }
 
   public synchronized UnsafeByteArray toUnsafeByteArray() {
-    final UnsafeByteArray out;
     ensureOpen();
-    // We can safely release the buffer after UnsafeByteArray is constructed because it keeps
-    // its own reference to the buffer.
-    out = new UnsafeByteArray(buffer, size);
-    release();
-    return out;
+    try {
+      // UnsafeByteArray retains its own reference before we release this one.
+      return new UnsafeByteArray(buffer, size);
+    } finally {
+      close();
+    }
   }
 }

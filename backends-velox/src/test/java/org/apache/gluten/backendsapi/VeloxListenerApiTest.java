@@ -17,6 +17,8 @@
 package org.apache.gluten.backendsapi;
 
 import org.apache.gluten.backendsapi.velox.VeloxListenerApi;
+import org.apache.gluten.config.GlutenConfig;
+import org.apache.gluten.config.GlutenCoreConfig;
 import org.apache.gluten.exception.GlutenException;
 
 import org.apache.spark.SparkConf;
@@ -26,6 +28,7 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 
 import scala.collection.JavaConverters;
 import scala.collection.immutable.Map;
@@ -46,6 +49,53 @@ public class VeloxListenerApiTest {
     assertEquals(
         "52428800",
         parsed.get("spark.gluten.sql.columnar.backend.velox.filePreloadThreshold").get());
+  }
+
+  @Test
+  public void testParseDriverMemoryOverhead() {
+    final String overheadKey = GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES().key();
+    final String ratioKey = GlutenConfig.MEMORY_MANAGER_CAPACITY_RATIO().key();
+    final long mib = 1024L * 1024;
+    final SparkConf conf =
+        new SparkConf(false)
+            .setMaster("yarn")
+            .set("spark.submit.deployMode", "cluster")
+            .set("spark.driver.memoryOverhead", "512")
+            .set(overheadKey, Long.toString(4096 * mib))
+            .set(ratioKey, "0.5");
+    final SparkConf original = conf.clone();
+
+    final Map<String, String> driverConf = VeloxListenerApi.parseConf(conf, true);
+    assertEquals(Long.toString(512 * mib), driverConf.apply(overheadKey));
+    assertEquals("0.5", driverConf.apply(ratioKey));
+    assertEquals(
+        original.get(overheadKey), VeloxListenerApi.parseConf(conf, false).apply(overheadKey));
+    final SparkConf clientConf = conf.clone().set("spark.submit.deployMode", "client");
+    assertEquals(
+        driverConf.apply(overheadKey),
+        VeloxListenerApi.parseConf(clientConf, true).apply(overheadKey));
+    final SparkConf localConf = clientConf.clone().setMaster("local[2]");
+    assertEquals(
+        original.get(overheadKey), VeloxListenerApi.parseConf(localConf, true).apply(overheadKey));
+    assertEquals(
+        new HashSet<>(Arrays.asList(original.getAll())),
+        new HashSet<>(Arrays.asList(conf.getAll())));
+
+    final SparkConf yarnConf =
+        conf.clone().remove("spark.driver.memoryOverhead").set("spark.driver.memory", "1g");
+    assertEquals(
+        Long.toString(384 * mib), VeloxListenerApi.parseConf(yarnConf, true).apply(overheadKey));
+    yarnConf.set("spark.driver.memoryOverheadFactor", "0.5");
+    assertEquals(
+        Long.toString(512 * mib), VeloxListenerApi.parseConf(yarnConf, true).apply(overheadKey));
+    yarnConf.set("spark.driver.minMemoryOverhead", "640m");
+    assertEquals(
+        Long.toString(640 * mib), VeloxListenerApi.parseConf(yarnConf, true).apply(overheadKey));
+
+    final SparkConf zeroOverhead = conf.clone().set("spark.driver.memoryOverhead", "0");
+    final Map<String, String> zeroDriverConf = VeloxListenerApi.parseConf(zeroOverhead, true);
+    assertEquals("0", zeroDriverConf.apply(overheadKey));
+    assertEquals(original.get(ratioKey), zeroDriverConf.apply(ratioKey));
   }
 
   // Library file names are platform specific (.so on Linux, .dylib on macOS).

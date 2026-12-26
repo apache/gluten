@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 public class ThrowOnOomMemoryTarget implements MemoryTarget {
   private static final Logger LOG = LoggerFactory.getLogger(ThrowOnOomMemoryTarget.class);
@@ -47,10 +48,25 @@ public class ThrowOnOomMemoryTarget implements MemoryTarget {
           GlutenCoreConfig.COLUMNAR_TASK_OFFHEAP_SIZE_IN_BYTES().key(),
           GlutenCoreConfig.COLUMNAR_CONSERVATIVE_TASK_OFFHEAP_SIZE_IN_BYTES().key());
 
+  private static final ThreadLocal<Boolean> GC_RETRY_DISABLED = new ThreadLocal<>();
+
   private final MemoryTarget target;
 
   public ThrowOnOomMemoryTarget(MemoryTarget target) {
     this.target = target;
+  }
+
+  /** Runs an operation with GC and OOM retries disabled on the current thread. */
+  public static <T> T withoutGcRetry(Supplier<T> operation) {
+    if (Boolean.TRUE.equals(GC_RETRY_DISABLED.get())) {
+      return operation.get();
+    }
+    GC_RETRY_DISABLED.set(true);
+    try {
+      return operation.get();
+    } finally {
+      GC_RETRY_DISABLED.remove();
+    }
   }
 
   @Override
@@ -64,6 +80,10 @@ public class ThrowOnOomMemoryTarget implements MemoryTarget {
       if (granted != 0L) {
         target.repay(granted);
       }
+    }
+
+    if (Boolean.TRUE.equals(GC_RETRY_DISABLED.get())) {
+      throw newOutOfMemoryException(size, granted);
     }
 
     // About to OOM.
@@ -116,6 +136,10 @@ public class ThrowOnOomMemoryTarget implements MemoryTarget {
       sleeps++;
     }
 
+    throw newOutOfMemoryException(size, granted);
+  }
+
+  private OutOfMemoryException newOutOfMemoryException(long size, long granted) {
     // OOM happens.
     // Note if the target is a Spark memory consumer, spilling should already be requested but
     // failed to reclaim enough memory.
@@ -153,7 +177,7 @@ public class ThrowOnOomMemoryTarget implements MemoryTarget {
     // Dump all consumer usages to exception body
     errorBuilder.append(SparkMemoryUtil.dumpMemoryTargetStats(target));
     errorBuilder.append(System.lineSeparator());
-    throw new OutOfMemoryException(errorBuilder.toString());
+    return new OutOfMemoryException(errorBuilder.toString());
   }
 
   private static String getSqlConfStringOrNa(String confKey, Function<String, String> ifPresent) {

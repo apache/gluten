@@ -91,27 +91,31 @@ public class UnsafeByteArray implements Externalizable, KryoSerializable {
 
   @Override
   public void read(Kryo kryo, Input input) {
-    // read length
-    this.size = input.readLong();
+    readBuffer(input.readLong(), input::readBytes);
+  }
 
-    if (size > Integer.MAX_VALUE) {
-      throw new IllegalArgumentException("UnsafeByteArray size too large: " + size);
+  @FunctionalInterface
+  private interface ChunkReader<E extends Exception> {
+    void read(byte[] bytes, int offset, int count) throws E;
+  }
+
+  private <E extends Exception> void readBuffer(long size, ChunkReader<E> reader) throws E {
+    if (size < 0 || size > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException("Invalid UnsafeByteArray size: " + size);
     }
-
-    // allocate ArrowBuf
-    this.buffer = ArrowBufferAllocators.globalInstance().buffer((int) size);
-
-    // stream bytes into ArrowBuf
-    byte[] tmp = chunkBuf();
-
-    long remaining = size;
-    int index = 0;
-    while (remaining > 0) {
-      int chunk = (int) Math.min(CHUNK_SIZE, remaining);
-      input.readBytes(tmp, 0, chunk);
-      buffer.setBytes(index, tmp, 0, chunk);
-      index += chunk;
-      remaining -= chunk;
+    buffer = ArrowBufferAllocators.broadcastInstance().buffer(size);
+    try {
+      byte[] tmp = chunkBuf();
+      for (int index = 0; index < size; ) {
+        int chunk = (int) Math.min(CHUNK_SIZE, size - index);
+        reader.read(tmp, 0, chunk);
+        buffer.setBytes(index, tmp, 0, chunk);
+        index += chunk;
+      }
+      this.size = size;
+    } catch (Throwable t) {
+      release();
+      throw t;
     }
   }
 
@@ -137,26 +141,7 @@ public class UnsafeByteArray implements Externalizable, KryoSerializable {
 
   @Override
   public void readExternal(ObjectInput in) throws IOException {
-    this.size = in.readLong();
-
-    if (size > Integer.MAX_VALUE) {
-      throw new IllegalArgumentException("UnsafeByteArray size too large: " + size);
-    }
-
-    this.buffer = ArrowBufferAllocators.globalInstance().buffer((int) size);
-
-    byte[] tmp = chunkBuf();
-
-    long remaining = size;
-    int index = 0;
-    while (remaining > 0) {
-      int chunk = (int) Math.min(CHUNK_SIZE, remaining);
-      // ObjectInput extends DataInput, so we can use readFully
-      in.readFully(tmp, 0, chunk);
-      buffer.setBytes(index, tmp, 0, chunk);
-      index += chunk;
-      remaining -= chunk;
-    }
+    readBuffer(in.readLong(), in::readFully);
   }
 
   /**

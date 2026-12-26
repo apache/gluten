@@ -16,19 +16,29 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
+import org.apache.gluten.backendsapi.velox.VeloxListenerApi
+import org.apache.gluten.config.{GlutenConfig, GlutenCoreConfig, VeloxConfig}
+import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
+import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget.OutOfMemoryException
 import org.apache.gluten.sql.shims.SparkShimLoader
+import org.apache.gluten.utils.Arm
+import org.apache.gluten.vectorized.HashJoinBuilder
 
-import org.apache.spark.{SparkConf, SparkException}
+import org.apache.spark.{SparkConf, SparkEnv, SparkException}
+import org.apache.spark.memory.GlobalOffHeapMemory
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.expressions.{Add, AttributeReference, AttributeSet, Coalesce, Expression, GreaterThan, IsNull, Literal, Or}
-import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarBuildSideRelation, ColumnarSubqueryBroadcastExec, InputIteratorTransformer, SerializedHashTableBroadcastRelation}
+import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarBuildSideRelation, ColumnarSubqueryBroadcastExec, InputIteratorTransformer, SerializedHashTableBroadcastRelation, SQLExecution}
 import org.apache.spark.sql.execution.exchange.ReusedExchangeExec
 import org.apache.spark.sql.execution.joins.BuildSideRelation
 import org.apache.spark.sql.execution.joins.HashedRelationBroadcastMode
 import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.functions.broadcast
 import org.apache.spark.sql.types.IntegerType
+import org.apache.spark.task.TaskResources
+
+import scala.concurrent.duration.DurationInt
 
 class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
   override protected val resourcePath: String = "/tpch-data-parquet"
@@ -483,6 +493,109 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
         VeloxBroadcastBuildSideCache.cleanAll()
         assert(VeloxBroadcastBuildSideCache.driverSerializedCacheSize() == 0)
       }
+    }
+  }
+
+  test("executor-side joins sharing a broadcast reserve storage only once") {
+    withSQLConf("spark.sql.adaptive.enabled" -> "false") {
+      val qe = spark.sql(
+        """SELECT /*+ BROADCAST(b) */ a.id
+          |FROM range(8) a JOIN range(4) b ON a.id = b.id""".stripMargin).queryExecution
+      val rdd = SQLExecution.withNewExecutionId(qe) {
+        val join = qe.executedPlan.collect { case j: BroadcastHashJoinExecTransformer => j }.head
+        join.columnarInputRDDs.collectFirst {
+          case r: VeloxBroadcastBuildSideRDD => r
+        }.getOrElse(fail("Expected an executor-side broadcast build"))
+      }
+      val cache = VeloxBroadcastBuildSideCache
+      val mm = SparkEnv.get.memoryManager
+      def build(id: String): (String, BroadcastHashTable) = TaskResources.runUnsafe {
+        val context = rdd.broadcastContext.copy(buildHashTableId = id)
+        (cache.taskCacheKey(id), cache.getOrBuildBroadcastHashTable(rdd.broadcasted, context))
+      }
+
+      val baseline = mm.offHeapStorageMemoryUsed
+      val (originalKey, original) = build("original")
+      val reserved = mm.offHeapStorageMemoryUsed
+      val tableBytes = HashJoinBuilder.getHashTableMemoryUsage(original.pointer)
+      assert(tableBytes > 0 && reserved > baseline)
+
+      val (cloneKey, cloned) = build("clone")
+      assert(cloned.relation == null && cloned.pointer != original.pointer)
+      assert(mm.offHeapStorageMemoryUsed == reserved)
+
+      // Wait for asynchronous eviction before checking that the clone still holds the reservation.
+      cache.invalidateBroadcastHashtable(originalKey)
+      eventually(timeout(5.seconds), interval(10.millis)) {
+        intercept[GlutenException](HashJoinBuilder.getHashTableMemoryUsage(original.pointer))
+      }
+      assert(HashJoinBuilder.getHashTableMemoryUsage(cloned.pointer) == tableBytes)
+      assert(mm.offHeapStorageMemoryUsed == reserved)
+
+      cache.invalidateBroadcastHashtable(cloneKey)
+      eventually(timeout(5.seconds), interval(10.millis)) {
+        assert(mm.offHeapStorageMemoryUsed == baseline)
+      }
+    }
+  }
+
+  test("broadcast hash table build and restore fall back to overhead when Spark storage is full") {
+    val mm = SparkEnv.get.memoryManager
+    Seq("true", "false").foreach {
+      driverSideBuild =>
+        withSQLConf(
+          "spark.sql.adaptive.enabled" -> "false",
+          VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key -> driverSideBuild
+        ) {
+          val qe = spark.sql(
+            """SELECT /*+ BROADCAST(b) */ a.id
+              |FROM range(8) a JOIN range(4) b ON a.id = b.id""".stripMargin).queryExecution
+          val join = qe.executedPlan.collect { case j: BroadcastHashJoinExecTransformer => j }.head
+          // The input tasks need execution memory to materialize the broadcast.
+          val side = SQLExecution.withNewExecutionId(qe) {
+            join.columnarInputRDDs.collect { case r: BroadcastBuildSideRDD => r }.head
+          }
+          assert(side.isInstanceOf[VeloxSerializedBroadcastRDD] == driverSideBuild.toBoolean)
+          val reservation = mm.maxOffHeapStorageMemory - mm.offHeapStorageMemoryUsed
+          GlobalOffHeapMemory.acquire(reservation)
+          try {
+            val baseline = GlobalOffHeapMemory.currentBytes()
+            if (driverSideBuild.toBoolean) {
+              val nativeConf = VeloxListenerApi.parseConf(SparkEnv.get.conf, isDriver = true)
+              val overhead = nativeConf(GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key).toLong
+              val ratioConf = GlutenConfig.MEMORY_MANAGER_CAPACITY_RATIO
+              val ratio = nativeConf.getOrElse(ratioConf.key, ratioConf.defaultValueString).toDouble
+              val allocator = ArrowBufferAllocators.broadcastInstance()
+              Arm.withResource(allocator.buffer((overhead * ratio).toLong)) {
+                _ =>
+                  val error = intercept[GlutenException] {
+                    TaskResources.runUnsafe(side.genBroadcastBuildSideIterator())
+                  }
+                  assert(error.getStackTrace.head.getMethodName == "deserializeHashTableDirect")
+                  assert(error.getSuppressed.exists(_.isInstanceOf[OutOfMemoryException]))
+              }
+            }
+            TaskResources.runUnsafe {
+              val cache = VeloxBroadcastBuildSideCache
+              val key = cache.taskCacheKey(join.buildBroadcastTableId)
+              assert(!side.genBroadcastBuildSideIterator().hasNext)
+              val handle = cache.get(key)
+              assert(handle != 0L)
+              val size = HashJoinBuilder.serializedHashTableSizeDirect(handle)
+              side match {
+                case rdd: VeloxSerializedBroadcastRDD =>
+                  val relation =
+                    rdd.broadcasted.value.asInstanceOf[SerializedHashTableBroadcastRelation]
+                  assert(size == relation.estimatedSize)
+                case _ => assert(size > 0)
+              }
+              cache.invalidateBroadcastHashtable(key)
+            }
+            assert(GlobalOffHeapMemory.currentBytes() == baseline)
+          } finally {
+            GlobalOffHeapMemory.release(reservation)
+          }
+        }
     }
   }
 

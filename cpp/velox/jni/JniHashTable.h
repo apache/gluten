@@ -19,7 +19,10 @@
 
 #include <folly/Executor.h>
 #include <jni.h>
+#include <exception>
 #include <optional>
+#include "jni/JniError.h"
+#include "jni/VeloxJavaException.h"
 #include "memory/ColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
 #include "operators/hashjoin/BroadcastHashTable.h"
@@ -82,6 +85,29 @@ class JniHashTableContext {
   jmethodID jniTaskCacheKey_{nullptr};
 };
 
+template <typename F>
+auto buildHashTableWithFallback(JNIEnv* env, jclass outOfMemoryClass, F&& build) {
+  try {
+    return build(defaultLeafVeloxMemoryPool());
+  } catch (const std::exception& e) {
+    // Return unused capacity from the failed attempt before starting another build.
+    getDefaultMemoryManager()->shrink(0);
+    const auto java = findJavaExceptionCause(e, unwrapVeloxException);
+    if (!java || !java->exception.isInstanceOf(env, outOfMemoryClass)) {
+      throw;
+    }
+    try {
+      return build(broadcastOverheadLeafPool());
+    } catch (const std::exception& failure) {
+      handleJniException(env, failure);
+      java->exception.addSuppressedToPending(env);
+      // Carry the decorated throwable through unwinding with no pending JNI exception.
+      JavaException::check(env);
+      throw;
+    }
+  }
+}
+
 // Builds the hash table by running Velox HashBuild in a dedicated task, see
 // buildHashTableWithTask(). The table is also added to HashTableCache under
 // 'hashTableId'. 'memoryPool' converts 'batches' to Velox vectors.
@@ -124,8 +150,12 @@ size_t serializedHashTableSize(const BroadcastHashTable& hashTable);
 void serializeHashTableTo(const BroadcastHashTable& hashTable, uint8_t* data, size_t size);
 
 // Deserialize hash table from broadcast data with explicit ignoreNullKeys parameter
-std::shared_ptr<BroadcastHashTable>
-deserializeHashTable(const uint8_t* data, size_t size, bool ignoreNullKeys, bool joinHasNullKeys = false);
+std::shared_ptr<BroadcastHashTable> deserializeHashTable(
+    const uint8_t* data,
+    size_t size,
+    bool ignoreNullKeys,
+    bool joinHasNullKeys,
+    std::shared_ptr<facebook::velox::memory::MemoryPool> pool);
 
 // Initialize the JNI hash table context
 inline void initVeloxJniHashTable(JNIEnv* env, JavaVM* javaVm) {

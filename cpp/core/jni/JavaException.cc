@@ -146,10 +146,38 @@ const char* JavaException::what() const noexcept {
       : state_->message.c_str();
 }
 
+bool JavaException::isInstanceOf(JNIEnv* env, jclass cls) const noexcept {
+  return env->IsInstanceOf(state_->ref, cls);
+}
+
 void JavaException::throwToJava(JNIEnv* env) const noexcept {
   if (env->Throw(state_->ref) != JNI_OK) {
     LOG(ERROR) << "Unable to restore original Java exception";
   }
+}
+
+void JavaException::addSuppressedToPending(JNIEnv* env) const noexcept {
+  const auto primary = env->ExceptionOccurred();
+  if (primary == nullptr) {
+    return;
+  }
+  env->ExceptionClear();
+  if (!env->IsSameObject(primary, state_->ref)) {
+    const auto type = env->GetObjectClass(primary);
+    if (type != nullptr) {
+      const auto addSuppressed = env->GetMethodID(type, "addSuppressed", "(Ljava/lang/Throwable;)V");
+      if (addSuppressed != nullptr) {
+        env->CallVoidMethod(primary, addSuppressed, state_->ref);
+      }
+      env->DeleteLocalRef(type);
+    }
+    // Keep the primary exception even if adding the diagnostic fails.
+    env->ExceptionClear();
+  }
+  if (env->Throw(primary) != JNI_OK) {
+    LOG(ERROR) << "Unable to restore primary Java exception";
+  }
+  env->DeleteLocalRef(primary);
 }
 
 namespace {

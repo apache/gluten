@@ -100,6 +100,8 @@ jmethodID blockStripesConstructor;
 jclass batchWriteMetricsClass;
 jmethodID batchWriteMetricsConstructor;
 
+jclass outOfMemoryClass;
+
 template <typename PartitionChannels>
 auto makePartitionIdGenerator(
     const facebook::velox::RowTypePtr& inputType,
@@ -148,6 +150,9 @@ jint JNI_OnLoad(JavaVM* vm, void*) {
   batchWriteMetricsClass = createGlobalClassReferenceOrError(env, "org/apache/gluten/metrics/BatchWriteMetrics");
   batchWriteMetricsConstructor = getMethodIdOrError(env, batchWriteMetricsClass, "<init>", "(JIJJ)V");
 
+  outOfMemoryClass = createGlobalClassReferenceOrError(
+      env, "org/apache/gluten/memory/memtarget/ThrowOnOomMemoryTarget$OutOfMemoryException");
+
   DLOG(INFO) << "Loaded Velox backend.";
 
   return jniVersion;
@@ -159,6 +164,7 @@ void JNI_OnUnload(JavaVM* vm, void*) {
 
   env->DeleteGlobalRef(blockStripesClass);
   env->DeleteGlobalRef(infoCls);
+  env->DeleteGlobalRef(outOfMemoryClass);
   finalizeVeloxJniUDF(env);
   finalizeVeloxJniFileSystem(env);
   finalizeVeloxJniHashTable(env);
@@ -1062,6 +1068,26 @@ JNIEXPORT jobject JNICALL Java_org_apache_gluten_execution_IcebergWriteJniWrappe
   JNI_METHOD_END(nullptr)
 }
 
+JNIEXPORT jlong JNICALL
+Java_org_apache_gluten_memory_arrow_alloc_BroadcastAllocationManager_allocateFromBroadcastOverheadPool(
+    JNIEnv* env,
+    jclass,
+    jlong size) {
+  JNI_METHOD_START
+  return reinterpret_cast<jlong>(broadcastOverheadLeafPool()->allocate(size));
+  JNI_METHOD_END(0)
+}
+
+JNIEXPORT void JNICALL Java_org_apache_gluten_memory_arrow_alloc_BroadcastAllocationManager_freeToBroadcastOverheadPool(
+    JNIEnv* env,
+    jclass,
+    jlong address,
+    jlong size) {
+  JNI_METHOD_START
+  broadcastOverheadLeafPool()->free(reinterpret_cast<void*>(address), size);
+  JNI_METHOD_END()
+}
+
 JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_HashJoinBuilder_nativeBuild( // NOLINT
     JNIEnv* env,
     jobject wrapper,
@@ -1142,27 +1168,29 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_HashJoinBuilder_native
   auto* executor = VeloxBackend::get()->broadcastHashTableBuildExecutor();
   // The build vectors and the table use global pools: the table outlives the
   // runtime when it is cached or serialized and broadcast.
-  auto hashTable = nativeHashTableBuild(
-      hashTableId,
-      hashJoinKeys,
-      filterColumns,
-      filterPropagatesNulls,
-      names,
-      veloxTypeList,
-      joinType,
-      hasMixedJoinCondition,
-      isExistenceJoin,
-      isNullAwareAntiJoin,
-      bloomFilterPushdownSize,
-      minTableRowsForParallelJoinBuild,
-      joinBuildVectorHasherMaxNumDistinct,
-      abandonHashBuildDedupMinRows,
-      abandonHashBuildDedupMinPct,
-      cb,
-      executor == nullptr ? 1 : std::max(numThreads, 1),
-      executor,
-      getDefaultMemoryManager()->getAggregateMemoryPool(),
-      defaultLeafVeloxMemoryPool());
+  auto hashTable = buildHashTableWithFallback(env, outOfMemoryClass, [&](const auto& pool) {
+    return nativeHashTableBuild(
+        hashTableId,
+        hashJoinKeys,
+        filterColumns,
+        filterPropagatesNulls,
+        names,
+        veloxTypeList,
+        joinType,
+        hasMixedJoinCondition,
+        isExistenceJoin,
+        isNullAwareAntiJoin,
+        bloomFilterPushdownSize,
+        minTableRowsForParallelJoinBuild,
+        joinBuildVectorHasherMaxNumDistinct,
+        abandonHashBuildDedupMinRows,
+        abandonHashBuildDedupMinPct,
+        cb,
+        executor == nullptr ? 1 : std::max(numThreads, 1),
+        executor,
+        pool->root()->shared_from_this(),
+        pool);
+  });
   return gluten::getHashTableObjStore()->save(hashTable);
   JNI_METHOD_END(kInvalidObjectHandle)
 }
@@ -1177,7 +1205,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_HashJoinBuilder_cloneH
   auto hashTable = ObjectStore::retrieve<gluten::BroadcastHashTable>(tableHandler);
   auto* cache = facebook::velox::exec::HashTableCache::instance();
   if (!cache->exist(cacheKeyStr)) {
-    cache->add(cacheKeyStr, hashTable->hashTable(), hashTable->joinHasNullKeys(), defaultLeafVeloxMemoryPool());
+    cache->add(cacheKeyStr, hashTable->hashTable(), hashTable->joinHasNullKeys(), hashTable->pool());
   }
 
   return gluten::getHashTableObjStore()->save(hashTable);
@@ -1206,14 +1234,17 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_HashJoinBuilder_deseri
     jboolean joinHasNullKeys) {
   JNI_METHOD_START
   auto cacheKeyStr = jStringToCString(env, cacheKey);
-  auto hashTable = gluten::deserializeHashTable(
-      reinterpret_cast<const uint8_t*>(address),
-      static_cast<size_t>(size),
-      static_cast<bool>(ignoreNullKeys),
-      static_cast<bool>(joinHasNullKeys));
+  auto hashTable = buildHashTableWithFallback(env, outOfMemoryClass, [&](const auto& pool) {
+    return gluten::deserializeHashTable(
+        reinterpret_cast<const uint8_t*>(address),
+        static_cast<size_t>(size),
+        static_cast<bool>(ignoreNullKeys),
+        static_cast<bool>(joinHasNullKeys),
+        pool);
+  });
   auto* cache = facebook::velox::exec::HashTableCache::instance();
   if (!cache->exist(cacheKeyStr)) {
-    cache->add(cacheKeyStr, hashTable->hashTable(), hashTable->joinHasNullKeys(), defaultLeafVeloxMemoryPool());
+    cache->add(cacheKeyStr, hashTable->hashTable(), hashTable->joinHasNullKeys(), hashTable->pool());
   }
   return gluten::getHashTableObjStore()->save(hashTable);
   JNI_METHOD_END(kInvalidObjectHandle)
