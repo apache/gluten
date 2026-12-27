@@ -265,7 +265,7 @@ public class ManagedAllocationListenerTest {
       Assert.assertTrue(latch.await(10, TimeUnit.SECONDS));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new AssertionError(e);
+      throw new RuntimeException(e);
     }
   }
 
