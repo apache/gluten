@@ -24,6 +24,7 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 
 import scala.collection.mutable
 import scala.util.control.Breaks._
+import scala.util.control.NonFatal
 
 case class ColumnarCollectTailExec(
     limit: Int,
@@ -39,7 +40,29 @@ case class ColumnarCollectTailExec(
 }
 
 object ColumnarCollectTailExec {
-  private def collectTailRows(
+  private def closeAllBatches(
+      batches: mutable.ListBuffer[ColumnarBatch],
+      primary: Throwable = null): Unit = {
+    var firstError: Throwable = primary
+    while (batches.nonEmpty) {
+      val batch = batches.remove(0)
+      try {
+        batch.close()
+      } catch {
+        case NonFatal(e) =>
+          if (firstError == null) {
+            firstError = e
+          } else if (e ne firstError) {
+            firstError.addSuppressed(e)
+          }
+      }
+    }
+    if (primary == null && firstError != null) {
+      throw firstError
+    }
+  }
+
+  private[execution] def collectTailRows(
       partitionIter: Iterator[ColumnarBatch],
       limit: Int
   ): Iterator[ColumnarBatch] = {
@@ -81,39 +104,42 @@ object ColumnarCollectTailExec {
         val sliced =
           try {
             VeloxColumnarBatches.slice(first, overflow.toInt, keep.toInt)
-          } finally {
-            first.close()
+          } catch {
+            case t: Throwable =>
+              try {
+                first.close()
+              } catch {
+                case NonFatal(e) if e ne t =>
+                  t.addSuppressed(e)
+              }
+              throw t
           }
         tailQueue.prepend(sliced)
+        first.close()
       }
+
+      val iter = new Iterator[ColumnarBatch] {
+        override def hasNext: Boolean = tailQueue.nonEmpty
+
+        override def next(): ColumnarBatch = {
+          if (!hasNext) {
+            throw new NoSuchElementException("No more batches available.")
+          }
+          tailQueue.remove(0)
+        }
+      }
+
+      Iterators
+        .wrap(iter)
+        .recyclePayload(_.close())
+        .recycleIterator(closeAllBatches(tailQueue))
+        .protectInvocationFlow()
+        .create()
     } catch {
       case t: Throwable =>
-        tailQueue.foreach(_.close())
-        tailQueue.clear()
+        closeAllBatches(tailQueue, t)
         throw t
     }
-
-    val iter = new Iterator[ColumnarBatch] {
-      override def hasNext: Boolean = tailQueue.nonEmpty
-
-      override def next(): ColumnarBatch = {
-        if (!hasNext) {
-          throw new NoSuchElementException("No more batches available.")
-        }
-        tailQueue.remove(0)
-      }
-    }
-
-    Iterators
-      .wrap(iter)
-      .recyclePayload(_.close())
-      .recycleIterator {
-        while (tailQueue.nonEmpty) {
-          tailQueue.remove(0).close()
-        }
-      }
-      .protectInvocationFlow()
-      .create()
   }
 
 }

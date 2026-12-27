@@ -21,6 +21,7 @@ import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
 import org.apache.spark.util.LongAccumulator
 
@@ -183,7 +184,7 @@ class ColumnarCollectBatchReleaseSuite extends WholeStageTransformerSuite {
     val childPlan: SparkPlan = df.queryExecution.executedPlan.collectFirst {
       case w: WholeStageTransformer => w
     }.get
-    val tailExec = ColumnarCollectTailExec(15000, childPlan)
+    val tailExec = ColumnarCollectTailExec(14750, childPlan)
 
     val leakedAtTaskEnd = spark.sparkContext.longAccumulator("collectTailLeaked")
     val stats = tailExec
@@ -192,25 +193,49 @@ class ColumnarCollectBatchReleaseSuite extends WholeStageTransformerSuite {
         iter =>
           var batches = 0
           var rows = 0L
+          var firstBatchRows = 0
+          var secondBatchRows = 0
           var liveAfterFirst = 0
           var liveAfterTenth = 0
           while (iter.hasNext) {
             val cb = iter.next()
             batches += 1
             rows += cb.numRows()
+            if (batches == 1) firstBatchRows = cb.numRows()
+            if (batches == 2) secondBatchRows = cb.numRows()
             val live = ColumnarCollectBatchReleaseSuite.liveIndicatorVectorCount()
             if (batches == 1) liveAfterFirst = live
             if (batches == 10) liveAfterTenth = live
           }
           val liveAfterLoop = ColumnarCollectBatchReleaseSuite.liveIndicatorVectorCount()
           ColumnarCollectBatchReleaseSuite.registerLiveCountCheckBeforePoolRelease(leakedAtTaskEnd)
-          Iterator.single((batches, rows, liveAfterFirst, liveAfterTenth, liveAfterLoop))
+          Iterator.single(
+            (
+              batches,
+              rows,
+              firstBatchRows,
+              secondBatchRows,
+              liveAfterFirst,
+              liveAfterTenth,
+              liveAfterLoop))
       }
       .collect()
 
-    val (batches, rows, liveAfterFirst, liveAfterTenth, liveAfterLoop) = stats.head
-    assert(rows == 15000L)
+    val (
+      batches,
+      rows,
+      firstBatchRows,
+      secondBatchRows,
+      liveAfterFirst,
+      liveAfterTenth,
+      liveAfterLoop) = stats.head
+    assert(rows == 14750L)
     assert(batches >= 10)
+    assert(
+      firstBatchRows > 0 && firstBatchRows < secondBatchRows,
+      s"Expected sliced leading batch (overflow > 0), got first=$firstBatchRows, " +
+        s"second=$secondBatchRows"
+    )
     assert(
       liveAfterTenth < liveAfterFirst,
       s"Expected live count to decrease during consumption: " +
@@ -228,7 +253,7 @@ class ColumnarCollectBatchReleaseSuite extends WholeStageTransformerSuite {
     val childPlan: SparkPlan = df.queryExecution.executedPlan.collectFirst {
       case w: WholeStageTransformer => w
     }.get
-    val tailExec = ColumnarCollectTailExec(15000, childPlan)
+    val tailExec = ColumnarCollectTailExec(14750, childPlan)
 
     val leakedAtTaskEnd = spark.sparkContext.longAccumulator("collectTailEarlyStopLeaked")
     val taken = tailExec
@@ -255,16 +280,90 @@ class ColumnarCollectBatchReleaseSuite extends WholeStageTransformerSuite {
   test("ColumnarCollectLimitExec and ColumnarCollectTailExec return exact rows end-to-end") {
     val df = spark.range(0, 10000, 1, 1).selectExpr("id", "id * 2 as v")
 
-    val limitIter = df.limit(2500).toLocalIterator()
+    val limitIter = df.limit(2350).toLocalIterator()
     val limitRows = scala.collection.mutable.ArrayBuffer.empty[Long]
     while (limitIter.hasNext) {
       limitRows += limitIter.next().getLong(0)
     }
-    assert(limitRows.length == 2500)
-    assert(limitRows.head == 0L && limitRows.last == 2499L)
+    assert(limitRows.length == 2350)
+    assert(limitRows.head == 0L && limitRows.last == 2349L)
 
-    val tailRows = df.tail(2500)
-    assert(tailRows.length == 2500)
-    assert(tailRows.head.getLong(0) == 7500L && tailRows.last.getLong(0) == 9999L)
+    val tailRows = df.tail(2350)
+    assert(tailRows.length == 2350)
+    assert(tailRows.head.getLong(0) == 7650L && tailRows.last.getLong(0) == 9999L)
+  }
+
+  test("ColumnarCollectTailExec closes all buffered batches on failure without masking errors") {
+    class TrackingBatch(rows: Int, failOnClose: Option[RuntimeException] = None)
+      extends ColumnarBatch(Array.empty, rows) {
+      var closeCount = 0
+      override def close(): Unit = {
+        closeCount += 1
+        failOnClose.foreach(throw _)
+      }
+    }
+
+    // 1. Upstream next() fails while closing buffered batches also throws.
+    val primaryErr = new RuntimeException("upstream failure")
+    val closeErr0 = new RuntimeException("close-b0")
+    val closeErr2 = new RuntimeException("close-b2")
+    val b0 = new TrackingBatch(10, Some(closeErr0))
+    val b1 = new TrackingBatch(10)
+    val b2 = new TrackingBatch(10, Some(closeErr2))
+    val failingInput = new Iterator[ColumnarBatch] {
+      private val items = Seq(b0, b1, b2).iterator
+      private var failed = false
+      override def hasNext: Boolean = items.hasNext || !failed
+      override def next(): ColumnarBatch = {
+        if (items.hasNext) {
+          items.next()
+        } else {
+          failed = true
+          throw primaryErr
+        }
+      }
+    }
+    val thrown1 = intercept[RuntimeException] {
+      ColumnarCollectTailExec.collectTailRows(failingInput, limit = 50)
+    }
+    assert(thrown1 eq primaryErr)
+    assert(b0.closeCount == 1 && b1.closeCount == 1 && b2.closeCount == 1)
+    assert(thrown1.getSuppressed.toSeq == Seq(closeErr0, closeErr2))
+
+    // 2. Iterators.wrap(...).create() fails outside a Spark task context (overflow == 0).
+    val r0 = new TrackingBatch(10)
+    val r1 = new TrackingBatch(10)
+    intercept[UnsupportedOperationException] {
+      ColumnarCollectTailExec.collectTailRows(Iterator(r0, r1), limit = 20)
+    }
+    assert(r0.closeCount == 1 && r1.closeCount == 1)
+
+    // 3. VeloxColumnarBatches.slice fails on a non-heavy batch while first.close() also throws.
+    val sliceCloseErr = new RuntimeException("close-first")
+    val s0 = new TrackingBatch(10, Some(sliceCloseErr))
+    val s1 = new TrackingBatch(10)
+    val thrown3 = intercept[IllegalStateException] {
+      ColumnarCollectTailExec.collectTailRows(Iterator(s0, s1), limit = 15)
+    }
+    assert(s0.closeCount == 1 && s1.closeCount == 1)
+    assert(thrown3.getSuppressed.contains(sliceCloseErr))
+
+    // 4. recycleIterator closes all remaining batches even when an earlier close() throws.
+    val recErr1 = new RuntimeException("recycle-b1")
+    val recErr3 = new RuntimeException("recycle-b3")
+    val t0 = new TrackingBatch(10)
+    val t1 = new TrackingBatch(10, Some(recErr1))
+    val t2 = new TrackingBatch(10)
+    val t3 = new TrackingBatch(10, Some(recErr3))
+    val thrown4 = intercept[Exception] {
+      TaskResources.runUnsafe {
+        val it = ColumnarCollectTailExec.collectTailRows(Iterator(t0, t1, t2, t3), limit = 40)
+        assert(it.hasNext)
+        assert(it.next() eq t0)
+      }
+    }
+    assert(t0.closeCount == 1 && t1.closeCount == 1 && t2.closeCount == 1 && t3.closeCount == 1)
+    assert(thrown4.getMessage.contains("recycle-b1"))
+    assert(recErr1.getSuppressed.toSeq == Seq(recErr3))
   }
 }
