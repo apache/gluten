@@ -24,8 +24,11 @@ import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression}
 import org.apache.spark.sql.catalyst.plans.physical.BroadcastMode
 import org.apache.spark.sql.execution.joins.BuildSideRelation
+import org.apache.spark.sql.execution.unsafe.UnsafeByteArray
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.util.KnownSizeEstimation
+
+import java.util.UUID
 
 import scala.collection.mutable
 
@@ -68,9 +71,22 @@ case class SerializedHashTableBroadcastRelation(
     BroadcastModeUtils.fromSafe(safeBroadcastMode, output)
 
   override def broadcast(sc: SparkContext): Broadcast[BuildSideRelation] = {
-    val initialBroadcast =
-      SparkContextUtils.broadcastInternal[BuildSideRelation](sc, copy(originalBuildSide = null))
+    val initialBroadcast = broadcastSerialized(sc)
     new DriverHashTableBroadcast(sc, this, initialBroadcast)
+  }
+
+  private[execution] def broadcastSerialized(sc: SparkContext): Broadcast[BuildSideRelation] = {
+    var published = false
+    try {
+      val broadcast =
+        SparkContextUtils.broadcastInternal[BuildSideRelation](sc, copy(originalBuildSide = null))
+      published = true
+      broadcast
+    } finally {
+      if (!published) {
+        serializedHashTable.serializedData.release()
+      }
+    }
   }
 
   // Row conversion and DPP read the exchange's original batches on the driver.
@@ -115,6 +131,8 @@ case class SerializedHashTableBroadcastRelation(
 
 object SerializedHashTableBroadcastRelation {
 
+  def newBuildId(): String = s"broadcast_${UUID.randomUUID()}"
+
   def broadcastForJoin(
       broadcast: Broadcast[BuildSideRelation],
       context: BroadcastHashJoinContext): Broadcast[BuildSideRelation] = broadcast match {
@@ -156,16 +174,17 @@ object SerializedHashTableBroadcastRelation {
 /** Retains the original build side and all Spark broadcasts referenced by the exchange. */
 private class DriverHashTableBroadcast(
     @transient private val sc: SparkContext,
-    @transient private var driverValue: SerializedHashTableBroadcastRelation,
+    @transient private var initialRelation: SerializedHashTableBroadcastRelation,
     initialBroadcast: Broadcast[BuildSideRelation])
   extends Broadcast[BuildSideRelation](initialBroadcast.id) {
 
   // Serialized copies retain only the initial broadcast handle.
-  @transient private var tables = mutable.Map(driverValue.buildKey -> initialBroadcast)
-  @transient private lazy val fallback = driverValue.originalBuildSide.broadcast(sc)
+  @transient private var tables = mutable.Map(initialRelation.buildKey -> initialBroadcast)
+  @transient private var additionalTableBuffers = List.empty[UnsafeByteArray]
+  @transient private lazy val fallback = initialRelation.originalBuildSide.broadcast(sc)
 
   override protected def getValue(): BuildSideRelation =
-    Option(driverValue).getOrElse(initialBroadcast.value)
+    Option(initialRelation).getOrElse(initialBroadcast.value)
 
   // Several build keys may share the same fallback broadcast.
   private def activeBroadcasts: Seq[Broadcast[BuildSideRelation]] =
@@ -177,8 +196,11 @@ private class DriverHashTableBroadcast(
 
   override protected def doDestroy(blocking: Boolean): Unit = synchronized {
     activeBroadcasts.foreach(_.destroy(blocking))
+    Option(initialRelation).foreach(_.serializedHashTable.serializedData.release())
+    Option(additionalTableBuffers).foreach(_.foreach(_.release()))
+    additionalTableBuffers = Nil
     tables = null
-    driverValue = null
+    initialRelation = null
   }
 
   def forJoin(context: BroadcastHashJoinContext): Broadcast[BuildSideRelation] = synchronized {
@@ -190,23 +212,25 @@ private class DriverHashTableBroadcast(
   private def buildTable(
       key: HashTableBuildKey,
       context: BroadcastHashJoinContext): Broadcast[BuildSideRelation] = {
-    val buildId = s"broadcast_${id}_$key"
+    val buildId = SerializedHashTableBroadcastRelation.newBuildId()
     val serialized =
       try {
         VeloxBroadcastBuildSideCache.buildAndSerializeOnDriver(
-          driverValue.originalBuildSide,
+          initialRelation.originalBuildSide,
           context.copy(buildHashTableId = buildId),
-          driverValue.serializedHashTable.numRows)
+          initialRelation.serializedHashTable.numRows)
       } catch {
         case e: Exception =>
-          logWarning(s"Failed to build $buildId on driver, using executor-side build", e)
+          logWarning(
+            s"Failed to build $buildId on driver for broadcast $id and key $key, " +
+              "using executor-side build",
+            e)
           return fallback
       }
-    SparkContextUtils.broadcastInternal[BuildSideRelation](
-      sc,
-      driverValue.copy(
-        serializedHashTable = serialized,
-        buildKey = key,
-        originalBuildSide = null))
+    val broadcast = initialRelation
+      .copy(serializedHashTable = serialized, buildKey = key)
+      .broadcastSerialized(sc)
+    additionalTableBuffers = serialized.serializedData :: additionalTableBuffers
+    broadcast
   }
 }

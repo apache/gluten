@@ -73,7 +73,7 @@ import org.apache.commons.lang3.ClassUtils
 
 import java.net.URI
 import java.util.{ArrayList => JArrayList, List => JList}
-import java.util.{Locale, UUID}
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.JavaConverters._
@@ -1008,8 +1008,8 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             s"Building hash table on driver in BroadcastExchangeExec " +
               s"with join context: $joinContext")
 
-          // Create a broadcast ID for this hash table
-          val broadcastId = s"broadcast_exchange_${UUID.randomUUID()}"
+          // Create a build ID for this hash table.
+          val buildId = SerializedHashTableBroadcastRelation.newBuildId()
 
           // Convert Spark JoinType to Substrait JoinType
           val substraitJoinType = joinContext.joinType match {
@@ -1069,7 +1069,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
             buildSideStructure = newOutput,
             filterBuildColumns = filterBuildColumns,
             filterPropagatesNulls = filterPropagatesNulls,
-            buildHashTableId = broadcastId,
+            buildHashTableId = buildId,
             isNullAwareAntiJoin = joinContext.isNullAwareAntiJoin,
             bloomFilterPushdownSize = bloomFilterPushdownSize,
             buildHashTableTimeMetric = Option(buildHashTableTimeMetric),
@@ -1091,7 +1091,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
                 s"size=${serializedHashTable.sizeInBytes} bytes, " +
                 s"rows=${serializedHashTable.numRows}, " +
                 s"joinType=${joinContext.joinType}, " +
-                s"broadcastId=$broadcastId")
+                s"buildId=$buildId")
 
             // Return SerializedHashTableBroadcastRelation
             SerializedHashTableBroadcastRelation(
@@ -1106,7 +1106,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
           } catch {
             case e: Exception =>
               logWarning(
-                s"Failed to build hash table on driver for broadcastId=$broadcastId, " +
+                s"Failed to build hash table on driver for buildId=$buildId, " +
                   s"falling back to executor-side build: ${e.getMessage}",
                 e)
               columnarRelation

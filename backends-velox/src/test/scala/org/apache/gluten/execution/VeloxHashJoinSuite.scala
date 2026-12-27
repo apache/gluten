@@ -724,8 +724,18 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
                     s"Expected two distinct broadcast IDs, got $broadcastIds")
                   val exchangeBroadcast = exchanges.head.executeBroadcast[BuildSideRelation]()
                   assert(broadcastIds.contains(exchangeBroadcast.id))
+                  val buffers = broadcasts.map {
+                    broadcast =>
+                      broadcast.value match {
+                        case relation: SerializedHashTableBroadcastRelation =>
+                          relation.serializedHashTable.serializedData
+                        case other => fail(s"Expected a serialized relation, got ${other.getClass}")
+                      }
+                  }
+                  assert(buffers.forall(_.size() > 0))
                   exchangeBroadcast.destroy()
                   broadcasts.foreach(broadcast => intercept[SparkException](broadcast.value))
+                  assert(buffers.forall(_.size() == 0))
                 }
             }
           }

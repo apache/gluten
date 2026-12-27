@@ -188,6 +188,12 @@ case class BroadcastHashJoinExecTransformer(
       context)
     val broadcastRDD = broadcast.value match {
       case serializedRelation: SerializedHashTableBroadcastRelation =>
+        val expectedBuildKey = context.hashTableBuildKey
+        if (serializedRelation.buildKey != expectedBuildKey) {
+          throw new IllegalStateException(
+            s"Broadcast ${broadcast.id} hash table build key mismatch: " +
+              s"expected $expectedBuildKey, got ${serializedRelation.buildKey}")
+        }
         joinParamsForMetrics.foreach(_.usesDriverSideSerializedHashTable = true)
         val rdd = VeloxSerializedBroadcastRDD(sparkContext, broadcast, context)
 
