@@ -255,6 +255,16 @@ trait PullOutProjectHelper {
     }
   }
 
+  private def resolvePreProjectExpr(
+      expr: Expression,
+      expressionMap: mutable.HashMap[Expression, NamedExpression]): Expression = {
+    expressionMap
+      .get(expr)
+      .orElse(expressionMap.values.find(_.toAttribute == expr))
+      .collect { case alias: Alias => alias.child }
+      .getOrElse(expr)
+  }
+
   private def preComputeRangeFrameBoundary(
       bound: Expression,
       orderSpec: SortOrder,
@@ -263,15 +273,12 @@ trait PullOutProjectHelper {
       case _: PreComputeRangeFrameBound => bound
       case _ if !bound.foldable => bound
       case _ if bound.foldable =>
-        val orderExpr = if (expressionMap.contains(orderSpec.child)) {
-          expressionMap(orderSpec.child).asInstanceOf[Alias].child
-        } else {
-          orderSpec.child
-        }
+        val orderExpr = resolvePreProjectExpr(orderSpec.child, expressionMap)
+        val boundExpr = Add(orderExpr, bound)
         val a = expressionMap
           .getOrElseUpdate(
-            bound.canonicalized,
-            Alias(Add(orderExpr, bound), generatePreAliasName)())
+            boundExpr.canonicalized,
+            Alias(boundExpr, generatePreAliasName)())
         PreComputeRangeFrameBound(a.asInstanceOf[Alias], bound)
     }
   }
@@ -331,10 +338,11 @@ trait PullOutProjectHelper {
       val orderSpec = orderSpecs.head
       orderSpec.child.dataType match {
         case DateType =>
-          val alias = Alias(
-            DateDiff(orderSpec.child, Literal(Date.valueOf("1970-01-01"))),
-            generatePreAliasName)()
-          expressionMap.getOrElseUpdate(alias.toAttribute, alias)
+          val orderExpr = resolvePreProjectExpr(orderSpec.child, expressionMap)
+          val dateDiff = DateDiff(orderExpr, Literal(Date.valueOf("1970-01-01")))
+          val alias = expressionMap.getOrElseUpdate(
+            dateDiff.canonicalized,
+            Alias(dateDiff, generatePreAliasName)())
           Seq(orderSpec.copy(child = alias.toAttribute))
         case _ => orderSpecs
       }

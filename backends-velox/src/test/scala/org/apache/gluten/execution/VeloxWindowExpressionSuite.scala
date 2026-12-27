@@ -238,4 +238,68 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
       }
     }
   }
+
+  test("range frame with literal partitionSpec does not collide with pre-computed bounds") {
+    withTable("t_range_lit_part") {
+      Seq((1, 10), (2, 20), (3, 30), (4, 40), (5, 50))
+        .toDF("k", "v")
+        .write
+        .saveAsTable("t_range_lit_part")
+      runQueryAndCompare(
+        "SELECT k, sum(v) OVER (PARTITION BY 1 ORDER BY k " +
+          "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING), " +
+          "count(v) OVER (PARTITION BY 1 ORDER BY k " +
+          "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+      runQueryAndCompare(
+        "SELECT k, sum(v) OVER (PARTITION BY -1 ORDER BY k " +
+          "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+      runQueryAndCompare(
+        "SELECT k, sum(v) OVER (PARTITION BY 1L ORDER BY CAST(k AS BIGINT) " +
+          "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+    }
+  }
+
+  test("range frame with literal partitionSpec and date order key") {
+    withTable("t_range_lit_part_date") {
+      Seq(
+        (java.sql.Date.valueOf("2020-01-01"), 10),
+        (java.sql.Date.valueOf("2020-01-02"), 20),
+        (java.sql.Date.valueOf("2020-01-03"), 30),
+        (java.sql.Date.valueOf("2020-01-05"), 50)
+      )
+        .toDF("d", "v")
+        .write
+        .saveAsTable("t_range_lit_part_date")
+      runQueryAndCompare(
+        "SELECT d, sum(v) OVER (PARTITION BY 1 ORDER BY d " +
+          "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part_date") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+    }
+  }
+
+  test("range frame with foldable orderSpec resolves pre-projected order expression") {
+    withTable("t_range_lit_ord") {
+      Seq((1, 10), (2, 20), (3, 30))
+        .toDF("k", "v")
+        .write
+        .saveAsTable("t_range_lit_ord")
+      runQueryAndCompare(
+        "SELECT k, sum(v) OVER (ORDER BY 1 " +
+          "RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM t_range_lit_ord") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+      runQueryAndCompare(
+        "SELECT k, sum(v) OVER (ORDER BY DATE '2020-01-01' " +
+          "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_ord") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+    }
+  }
 }
