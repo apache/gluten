@@ -16,7 +16,11 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.execution.GenerateExec
+import org.apache.spark.sql.execution.GlutenImplicits._
+import org.apache.spark.sql.functions.json_tuple
+import org.apache.spark.util.SparkVersionUtil
 
 class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
   protected val rootPath: String = getClass.getResource("/").getPath
@@ -24,6 +28,11 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
   override protected val fileFormat: String = "parquet"
 
   import testImplicits._
+
+  private def checkFallbackReason(df: DataFrame, reason: String): Unit = {
+    val reasons = df.fallbackSummary().fallbackNodeToReason.flatMap(_.values)
+    assert(reasons.exists(_.contains(reason)), reasons.mkString("\n"))
+  }
 
   test("Test json_tuple with get_json_object fallback") {
     withTempView("t") {
@@ -69,5 +78,42 @@ class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
         )
       }
     }
+  }
+
+  test("Test json_tuple with field names that JSON paths cannot quote") {
+    val df = Seq(
+      """{"": "empty", "a'b": "quote", "a?b": "mark", "*": "star", " a": "space", "a": "decoy"}"""
+    ).toDF("json_field")
+    Seq("" -> "empty", "a'b" -> "quote", "a?b" -> "mark", "*" -> "star", " a" -> "space").foreach {
+      case (field, value) =>
+        val query = df.select(json_tuple($"json_field", field))
+        checkAnswer(query, Row(value))
+        withSQLConf("spark.gluten.expression.blacklist" -> "get_json_object") {
+          checkAnswer(df.select(json_tuple($"json_field", field)), Row(value))
+        }
+        // Spark 4.0 reads ? in quoted JSON path names (SPARK-46761), so a?b can stay native.
+        if (field == "a?b" && SparkVersionUtil.gteSpark40) {
+          checkGlutenPlan[GenerateExecTransformer](query)
+        } else {
+          checkSparkPlan[GenerateExec](query)
+          checkFallbackReason(query, s"json_tuple field name '$field' cannot be quoted")
+        }
+    }
+  }
+
+  test("Test json_tuple with field names known only at runtime") {
+    val json =
+      """{"": "empty", "a'b": "quote", "a?b": "mark", "*": "star", " a": "space", "a": "decoy"}"""
+    val values =
+      Seq("" -> "empty", "a'b" -> "quote", "a?b" -> "mark", "*" -> "star", " a" -> "space")
+    val df = values.map { case (field, _) => (json, field) }.toDF("json_field", "field")
+    val query = df.selectExpr("field", "json_tuple(json_field, field)")
+    val expected = values.map { case (field, value) => Row(field, value) }
+    checkAnswer(query, expected)
+    withSQLConf("spark.gluten.expression.blacklist" -> "get_json_object") {
+      checkAnswer(df.selectExpr("field", "json_tuple(json_field, field)"), expected)
+    }
+    checkSparkPlan[GenerateExec](query)
+    checkFallbackReason(query, "json_tuple field name is not a constant")
   }
 }

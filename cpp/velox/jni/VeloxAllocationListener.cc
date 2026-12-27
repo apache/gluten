@@ -14,20 +14,28 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.spark.sql.hive.execution
 
-import org.apache.spark.SparkFunSuite
+#include "jni/VeloxAllocationListener.h"
 
-import java.nio.file.Path
+#include "jni/JniCommon.h"
+#include "jni/VeloxJavaException.h"
 
-/** Shared helpers for resolving workspace-backed Hive test resources. */
-trait GlutenHiveResourcePathSupport {
-  this: SparkFunSuite =>
+namespace gluten {
+namespace {
 
-  protected lazy val hiveTestResourceDir: Path =
-    getWorkspaceFilePath("sql", "hive", "src", "test", "resources")
+class VeloxJniAllocationListener final : public SparkAllocationListener {
+ public:
+  using SparkAllocationListener::SparkAllocationListener;
 
-  final protected def hiveResourcePath(relativePath: String): Path = {
-    GlutenTestHiveTables.hiveResourcePath(hiveTestResourceDir, relativePath)
+  void allocationChanged(int64_t diff) override {
+    wrapJavaException([&] { SparkAllocationListener::allocationChanged(diff); });
   }
+};
+
+} // namespace
+
+std::unique_ptr<AllocationListener> createVeloxJniAllocationListener(JavaVM* vm, jobject listener) {
+  return std::make_unique<VeloxJniAllocationListener>(vm, listener);
 }
+
+} // namespace gluten

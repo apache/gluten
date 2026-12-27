@@ -1157,8 +1157,8 @@ class BoltAdaptiveQueryExecSuite extends AdaptiveQueryExecSuite with GlutenSQLTe
         .toDF("c1", "c2")
         .createOrReplaceTempView("t2")
 
-      // t1 partition size: [395, 316, 313]
-      // t2 partition size: [140, 50, 0]
+      // V2 partition sizes: t1 [395, 316, 313], t2 [140, 50, 0]
+      // Cell partition sizes: t1 [510, 495, 451], t2 [245, 98, 0]
       withSQLConf(
         SQLConf.SHUFFLE_PARTITIONS.key -> "3",
         SQLConf.AUTO_BROADCASTJOIN_THRESHOLD.key -> "-1",
@@ -1166,8 +1166,8 @@ class BoltAdaptiveQueryExecSuite extends AdaptiveQueryExecSuite with GlutenSQLTe
         // check default value
         checkJoinStrategy(false)
         // t1 no hint.
-        // t2 partition size are all smaller than 200, t2 has SHJ hint. The result is true.
-        withSQLConf(SQLConf.ADAPTIVE_MAX_SHUFFLE_HASH_JOIN_LOCAL_MAP_THRESHOLD.key -> "200") {
+        // t2 partition sizes are all smaller than 300, t2 has SHJ hint. The result is true.
+        withSQLConf(SQLConf.ADAPTIVE_MAX_SHUFFLE_HASH_JOIN_LOCAL_MAP_THRESHOLD.key -> "300") {
           checkJoinStrategy(true)
         }
         // t1 no hint.
@@ -1280,12 +1280,12 @@ class BoltAdaptiveQueryExecSuite extends AdaptiveQueryExecSuite with GlutenSQLTe
           assert(read.head.partitionSpecs.size == totalNumber)
         }
 
-        // Changed ADVISORY_PARTITION_SIZE_IN_BYTES from 150 to 120 because Gluten has smaller
-        // partition size.
-        withSQLConf(SQLConf.ADVISORY_PARTITION_SIZE_IN_BYTES.key -> "120") {
-          // partition size [0,208,54,54,54]
+        // Match upstream Spark's advisory size (150), which fits both Bolt V2 and Cell
+        // partition sizes with comfortable headroom.
+        withSQLConf(SQLConf.ADVISORY_PARTITION_SIZE_IN_BYTES.key -> "150") {
+          // V2 partition sizes: [0, 208, 54, 54, 54]; Cell: [0, 204, 66, 66, 66]
           checkPartitionNumber("SELECT /*+ REBALANCE(c1) */ * FROM v", 2, 4)
-          // partition size [108, 54, 60, 108, 54, 108, 54]
+          // V2 partition sizes: [162, 54, 0, 162, 162]; Cell: [198, 66, 0, 198, 198]
           checkPartitionNumber("SELECT /*+ REBALANCE */ * FROM v", 6, 7)
         }
 

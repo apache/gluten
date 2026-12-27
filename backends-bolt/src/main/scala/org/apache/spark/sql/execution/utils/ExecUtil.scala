@@ -241,6 +241,7 @@ object ExecUtil extends Logging {
       case s: SettableColumnarBatchSerializer =>
         s.setNumPartitions(nativePartitioning.getNumPartitions)
         s.setPartitionShortName(nativePartitioning.getShortName)
+        s.setShuffleConfig(BoltConfig.get.shuffleConfig)
       case _ =>
     }
 

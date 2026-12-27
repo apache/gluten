@@ -208,4 +208,34 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
       checkSparkPlan[WindowExec]
     }
   }
+
+  testWithMinSparkVersion("window aggregate with a FILTER falls back", "4.2") {
+    // Spark 4.2 is the first release that allows FILTER on window aggregates.
+    withTable("t") {
+      Seq(
+        (1, 1, 10, "1.50"),
+        (1, 2, 20, "2.25"),
+        (1, 3, 30, "3.00"),
+        (2, 1, 40, "4.75"),
+        (2, 2, 50, "5.10"),
+        (3, 1, 60, "6.00"))
+        .toDF("g", "k", "i", "s")
+        .selectExpr("g", "k", "i", "cast(s as decimal(5, 2)) as d")
+        .write
+        .saveAsTable("t")
+      // The INT input stays a column, while the DECIMAL(5, 2) input becomes UnscaledValue(d).
+      // Both must be filtered, including partition 3, where no row passes the FILTER.
+      Seq("sum(i)", "sum(d)", "avg(d)", "count(i)").foreach {
+        agg =>
+          runQueryAndCompare(
+            s"SELECT g, k, $agg FILTER (WHERE k > 1) OVER (PARTITION BY g) FROM t",
+            noFallBack = false) {
+            checkSparkPlan[WindowExec]
+          }
+      }
+      runQueryAndCompare("SELECT g, k, sum(i) OVER (PARTITION BY g) FROM t") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+    }
+  }
 }

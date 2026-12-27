@@ -20,12 +20,6 @@ import org.apache.spark.sql.GlutenTestSetWithSystemPropertyTrait
 import org.apache.spark.tags.SlowHiveTest
 
 @SlowHiveTest
-class GlutenPruningSuite
-  extends PruningSuite
-  with GlutenTestSetWithSystemPropertyTrait
-  with GlutenHiveComparisonTestSupport {
-  override def beforeAll(): Unit = {
-    super.beforeAll()
-    GlutenTestHiveTables.registerHiveQTestUtilsTables(hiveTestResourceDir)
-  }
-}
+class GlutenPruningSuite extends {
+    override protected val answerCache = GlutenHiveGoldenFiles.directory
+  } with PruningSuite with GlutenTestSetWithSystemPropertyTrait

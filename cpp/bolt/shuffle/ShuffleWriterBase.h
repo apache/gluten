@@ -63,6 +63,8 @@ class ShuffleWriterBase : public Reclaimable {
 
   virtual int64_t useRowBased() const = 0;
 
+  virtual int64_t useCellShuffle() const = 0;
+
   virtual int64_t totalConvertTime() const = 0;
 
   virtual int64_t totalFlattenTime() const = 0;
