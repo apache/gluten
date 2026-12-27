@@ -345,13 +345,27 @@ TEST_F(VeloxSubstraitRoundTripTest, avg) {
 TEST_F(VeloxSubstraitRoundTripTest, caseWhen) {
   auto vectors = makeVectors(3, 4, 2);
   createDuckDbTable(vectors);
-  auto plan =
-      PlanBuilder().values(vectors).project({"case when c0=1 then c1 when c0=2 then c2 else c3  end as x"}).planNode();
+
+  // The parser turns 'c0=1 ... c0=2' into a simple CASE on c0, which requires
+  // the WHEN values to have the subject's type. Keep integer literals as
+  // INTEGER so they match the INTEGER column c0.
+  parse::ParseOptions options;
+  options.parseIntegerAsBigint = false;
+
+  auto plan = PlanBuilder()
+                  .setParseOptions(options)
+                  .values(vectors)
+                  .project({"case when c0=1 then c1 when c0=2 then c2 else c3  end as x"})
+                  .planNode();
 
   assertPlanConversion(plan, "SELECT case when c0=1 then c1 when c0=2 then c2 else c3 end as x FROM tmp");
 
-  // Switch expression without else.
-  plan = PlanBuilder().values(vectors).project({"case when c0=1 then c1 when c0=2 then c2 end as x"}).planNode();
+  // CASE expression without else.
+  plan = PlanBuilder()
+             .setParseOptions(options)
+             .values(vectors)
+             .project({"case when c0=1 then c1 when c0=2 then c2 end as x"})
+             .planNode();
   assertPlanConversion(plan, "SELECT case when c0=1 then c1 when c0=2 then c2  end as x FROM tmp");
 }
 

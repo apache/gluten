@@ -99,7 +99,11 @@ class GlutenWholeStageCodegenSuite extends WholeStageCodegenSuite with GlutenSQL
   testGluten("SortAggregate should be included in WholeStageCodegen") {
     withSQLConf("spark.sql.test.forceApplySortAggregate" -> "true") {
       val df = spark.range(10).agg(max(col("id")), avg(col("id")))
-      assertWholeStageContains[SortHashAggregateExecTransformer](df)
+      assertWholeStageContains[HashAggregateExecTransformer](df)
+      assert(df.queryExecution.executedPlan.exists {
+        case agg: HashAggregateExecTransformer => agg.isFromSortAggregate
+        case _ => false
+      })
       checkAnswer(df, Row(9, 4.5))
     }
   }

@@ -17,11 +17,11 @@
 package org.apache.gluten.expression
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ColumnarPartialProjectExec, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{ColumnarPartialProjectExec, FilterExecTransformer, WholeStageTransformerSuite}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation}
-import org.apache.spark.sql.execution.ProjectExec
+import org.apache.spark.sql.execution.{FilterExec, ProjectExec}
 import org.apache.spark.sql.functions.udf
 
 import java.io.File
@@ -92,6 +92,114 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   ignore("test plus_one without cast") {
     runQueryAndCompare("SELECT sum(plus_one(l_orderkey) + hash(l_orderkey)) from lineitem") {
       checkGlutenPlan[ColumnarPartialProjectExec]
+    }
+  }
+
+  test("partial filter evaluates a blacklisted OR predicate on one column") {
+    withSQLConf(GlutenConfig.FALLBACK_REGEXP_EXPRESSIONS.key -> "true") {
+      runQueryAndCompare("""
+                           |SELECT l_partkey, l_orderkey, l_comment FROM lineitem
+                           |WHERE l_orderkey > 5 AND
+                           |  (split(l_comment, ' ')[0] = 'the' OR split(l_comment, ' ')[0] = 'a')
+                           |""".stripMargin) {
+        df =>
+          val plan = getExecutedPlan(df)
+          val partial = plan.collect { case p: ColumnarPartialProjectExec => p }
+          assert(partial.size == 1)
+          assert(partial.head.projectList.last.references.map(_.name).toSet == Set("l_comment"))
+          checkGlutenPlan[FilterExecTransformer](df)
+          assert(!plan.exists(_.isInstanceOf[FilterExec]))
+      }
+    }
+  }
+
+  test("partial filter skips rows rejected before a UDF and preserves short-circuiting") {
+    spark.udf.register(
+      "above_five",
+      (key: Long) => {
+        require(key > 5)
+        key > 10
+      })
+    Seq("l_orderkey > 5", "plus_one(l_orderkey) > 6").foreach {
+      guard =>
+        runQueryAndCompare(
+          s"SELECT l_partkey FROM lineitem WHERE $guard AND above_five(l_orderkey)") {
+          df =>
+            checkGlutenPlan[ColumnarPartialProjectExec](df)
+            assert(!getExecutedPlan(df).exists(_.isInstanceOf[FilterExec]))
+        }
+    }
+  }
+
+  test("partial filter applies a guard on an aggregate result before the UDF") {
+    spark.udf.register(
+      "guarded_sum",
+      (total: Long) => {
+        require(total > 5)
+        total > 10
+      })
+    runQueryAndCompare("""
+                         |SELECT l_orderkey, l_partkey + 1
+                         |FROM (
+                         |  SELECT l_orderkey, l_partkey, sum(l_linenumber) AS total
+                         |  FROM lineitem GROUP BY l_orderkey, l_partkey
+                         |)
+                         |WHERE total > 5 AND guarded_sum(total)
+                         |""".stripMargin) {
+      df =>
+        val partial = getExecutedPlan(df).collect { case p: ColumnarPartialProjectExec => p }
+        assert(partial.size == 1)
+        assert(partial.head.child.exists(_.isInstanceOf[FilterExecTransformer]))
+        assert(!getExecutedPlan(df).exists(_.isInstanceOf[FilterExec]))
+    }
+  }
+
+  test("partial filter skips a second UDF when the first returns null") {
+    spark.udf.register(
+      "nullable_guard",
+      (key: Long) => if (key <= 5) null else java.lang.Boolean.TRUE)
+    spark.udf.register(
+      "checked_key",
+      (key: Long) => {
+        require(key > 5)
+        key > 10
+      })
+    runQueryAndCompare("""
+                         |SELECT l_partkey FROM lineitem
+                         |WHERE nullable_guard(l_orderkey) AND checked_key(l_orderkey)
+                         |""".stripMargin) {
+      df => checkGlutenPlan[ColumnarPartialProjectExec](df)
+    }
+  }
+
+  test("partial filter keeps a trailing native predicate behind a nullable UDF") {
+    spark.udf.register(
+      "skip_first",
+      (key: Long) => if (key == 1) null else java.lang.Boolean.TRUE)
+    runQueryAndCompare("""
+                         |SELECT l_orderkey, l_partkey + 1 FROM lineitem
+                         |WHERE skip_first(l_orderkey) AND
+                         |  element_at(array(l_partkey), IF(l_orderkey = 1, 0, 1)) > 0
+                         |""".stripMargin) {
+      df =>
+        val plan = getExecutedPlan(df)
+        val partial = plan.collect { case p: ColumnarPartialProjectExec => p }
+        assert(partial.size == 1)
+        assert(partial.head.projectList.last.references.map(_.name).toSet == Set("l_orderkey"))
+        assert(plan.exists {
+          case f: FilterExecTransformer => f.condition.references.exists(_.name == "l_partkey")
+          case _ => false
+        })
+    }
+  }
+
+  test("partial filter respects the partial project switch") {
+    withSQLConf(GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false") {
+      runQueryAndCompare("SELECT l_partkey FROM lineitem WHERE plus_one(l_orderkey) > 3") {
+        df =>
+          checkSparkPlan[FilterExec](df)
+          assert(!getExecutedPlan(df).exists(_.isInstanceOf[ColumnarPartialProjectExec]))
+      }
     }
   }
 

@@ -23,6 +23,7 @@
 #include <folly/executors/IOThreadPoolExecutor.h>
 
 #include "bolt/dwio/orc/reader/RegisterOrcReader.h"
+#include "bolt/dwio/orc/writer/RegisterOrcWriter.h"
 #include "operators/functions/RegistrationAllFunctions.h"
 #include "operators/plannodes/RowVectorStream.h"
 #include "utils/ConfigExtractor.h"
@@ -214,6 +215,7 @@ void BoltBackend::init(
   bolt::parquet::registerParquetReaderFactory();
   bolt::parquet::registerParquetWriterFactory();
   bolt::orc::registerOrcReaderFactory();
+  bolt::orc::registerOrcWriterFactory();
   bolt::exec::ExprToSubfieldFilterParser::registerParser(std::make_unique<SparkExprToSubfieldFilterParser>());
 
   // Register Bolt functions

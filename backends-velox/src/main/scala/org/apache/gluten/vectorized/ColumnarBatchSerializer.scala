@@ -110,6 +110,7 @@ private class ColumnarBatchSerializerInstanceImpl(
       compressionCodec,
       compressionCodecBackend,
       glutenConfig.maxBatchSize,
+      veloxConfig.veloxPreferredBatchBytes,
       glutenConfig.columnarShuffleReaderBufferSize,
       glutenConfig.columnarSortShuffleDeserializerBufferSize,
       veloxConfig.enableHashShuffleReaderStreamMerge,

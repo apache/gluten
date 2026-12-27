@@ -25,8 +25,6 @@
 #include "utils/VeloxArrowUtils.h"
 #include "velox/buffer/Buffer.h"
 #include "velox/common/base/Nulls.h"
-#include "velox/external/xxhash/xxhash.h"
-#include "velox/row/UnsafeRowFast.h"
 #include "velox/type/HugeInt.h"
 #include "velox/type/Timestamp.h"
 #include "velox/type/Type.h"
@@ -1630,33 +1628,10 @@ void VeloxHashShuffleWriter::computeRowBasedChecksums(const facebook::velox::Row
   if (!rowBasedChecksumEnabled_) {
     return;
   }
-
-  auto numRows = rv.size();
-  VELOX_DCHECK(rv.nulls() == nullptr, "RowVector with top-level nulls not supported for checksum");
-  // Every doSplit caller has already removed the partition id column, so rv holds only data
-  // columns.
-  auto rowType = std::dynamic_pointer_cast<const facebook::velox::RowType>(rv.type());
-  facebook::velox::RowVectorPtr dataVector =
-      std::make_shared<facebook::velox::RowVector>(rv.pool(), rowType, nullptr, numRows, rv.children());
-
-  facebook::velox::row::UnsafeRowFast fast(dataVector);
-  auto dataType = std::dynamic_pointer_cast<const facebook::velox::RowType>(dataVector->type());
-  auto fixedSize = facebook::velox::row::UnsafeRowFast::fixedRowSize(dataType);
-  int32_t bufSize = fixedSize.value_or(1024);
-  if (checksumBuffer_.size() < static_cast<size_t>(bufSize)) {
-    checksumBuffer_.resize(bufSize);
-  }
-
-  for (uint32_t row = 0; row < numRows; ++row) {
-    auto pid = row2Partition_[row];
-    auto size = fast.rowSize(row);
-    if (size > static_cast<int32_t>(checksumBuffer_.size())) {
-      checksumBuffer_.resize(size);
-    }
-    std::memset(checksumBuffer_.data(), 0, size);
-    fast.serialize(row, checksumBuffer_.data());
-
-    updateRowBasedChecksum(pid, static_cast<int64_t>(XXH64(checksumBuffer_.data(), size, 0)));
+  // Every doSplit caller has already removed the partition id column, so rv holds only data columns.
+  rowHasher_.hashRows(rv, rowHashes_);
+  for (facebook::velox::vector_size_t row = 0; row < rv.size(); ++row) {
+    updateRowBasedChecksum(row2Partition_[row], rowHashes_[row]);
   }
 }
 
