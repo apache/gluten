@@ -23,8 +23,9 @@ import org.apache.spark.sql.catalyst.plans.logical.LocalRelation
 import org.apache.spark.sql.columnar.CachedBatchSerializer
 import org.apache.spark.sql.execution.columnar.{CachedRDDBuilder, DefaultCachedBatchSerializer, InMemoryRelation, InMemoryTableScanExec}
 import org.apache.spark.sql.internal.SQLConf
-import org.apache.spark.sql.types.LongType
+import org.apache.spark.sql.types.{LongType, StructType}
 
+import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.{mock, when}
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -39,10 +40,15 @@ class VeloxCacheFallbackReasonSuite extends AnyFunSuite {
     SQLConf.withExistingConf(conf)(f(conf))
   }
 
+  private def glutenSerializer(): CachedBatchSerializer = {
+    val serializer = mock(classOf[ColumnarCachedBatchSerializer])
+    when(serializer.supportsColumnarOutput(any(classOf[StructType]))).thenReturn(true)
+    serializer
+  }
+
   private def cacheScan(
       columns: Int,
-      serializer: CachedBatchSerializer =
-        new ColumnarCachedBatchSerializer): InMemoryTableScanExec = {
+      serializer: CachedBatchSerializer = glutenSerializer()): InMemoryTableScanExec = {
     val output = (0 until columns).map(i => AttributeReference(s"c$i", LongType)())
     val builder = mock(classOf[CachedRDDBuilder])
     when(builder.serializer).thenReturn(serializer)
@@ -72,14 +78,14 @@ class VeloxCacheFallbackReasonSuite extends AnyFunSuite {
     }
   }
 
-  test("wide cache reports unsupported columnar output even for a narrow projection") {
+  test("wide cache reports the field limit even for a narrow projection") {
     withCacheConf {
       _ =>
         val scan = cacheScan(101)
         assert(scan.output.size == 1)
         assert(!scan.supportsColumnar)
         assert(classifications(scan) ==
-          ((Seq("InMemoryTableScan does not support columnar output"), 0)))
+          ((Seq("The cached schema exceeds spark.sql.codegen.maxFields=100"), 0)))
     }
   }
 
@@ -93,14 +99,26 @@ class VeloxCacheFallbackReasonSuite extends AnyFunSuite {
     }
   }
 
-  test("disabled vectorized cache reads report unsupported columnar output") {
+  test("disabled vectorized cache reads report the disabled setting") {
     withCacheConf {
       conf =>
         conf.setConfString("spark.sql.inMemoryColumnarStorage.enableVectorizedReader", "false")
         val scan = cacheScan(1)
         assert(!scan.supportsColumnar)
         assert(classifications(scan) ==
-          ((Seq("InMemoryTableScan does not support columnar output"), 0)))
+          ((Seq("spark.sql.inMemoryColumnarStorage.enableVectorizedReader is false"), 0)))
+    }
+  }
+
+  test("a serializer rejecting the cached schema reports its name") {
+    withCacheConf {
+      _ =>
+        val serializer = mock(classOf[CachedBatchSerializer])
+        val scan = cacheScan(1, serializer)
+        assert(!scan.supportsColumnar)
+        val expected = s"Cache serializer ${serializer.getClass.getName} " +
+          "does not support columnar output for the cached schema"
+        assert(classifications(scan) == ((Seq(expected), 0)))
     }
   }
 

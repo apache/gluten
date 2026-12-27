@@ -31,6 +31,7 @@ import org.apache.spark.sql.execution.command.{DataWritingCommandExec, ExecutedC
 import org.apache.spark.sql.execution.datasources.WriteFilesExec
 import org.apache.spark.sql.execution.datasources.v2.V2CommandExec
 import org.apache.spark.sql.execution.exchange.{Exchange, ReusedExchangeExec}
+import org.apache.spark.sql.internal.SQLConf
 
 import java.util
 import java.util.Collections.newSetFromMap
@@ -112,6 +113,36 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
     }
   }
 
+  private def fallbackReason(
+      p: SparkPlan,
+      defaultReason: => String = "Gluten does not touch it or does not support it"): String =
+    FallbackTags
+      .getOption(p)
+      .orElse(p.logicalLink.flatMap(FallbackTags.getOption))
+      .map(_.reason())
+      .getOrElse(defaultReason)
+
+  private[execution] def cacheFallbackReason(scan: InMemoryTableScanExec): String =
+    fallbackReason(
+      scan, {
+        val serializer = scan.relation.cacheBuilder.serializer.getClass.getName
+        if (scan.supportsColumnar) {
+          s"Cache serializer $serializer does not provide Gluten columnar batches"
+        } else {
+          // Match the checks in Spark's InMemoryTableScanExec, using the full cached schema.
+          val conf = SQLConf.get
+          if (!conf.cacheVectorizedReaderEnabled) {
+            s"${SQLConf.CACHE_VECTORIZED_READER_ENABLED.key} is false"
+          } else if (WholeStageCodegenExec.isTooManyFields(conf, scan.relation.schema)) {
+            s"The cached schema exceeds ${SQLConf.WHOLESTAGE_MAX_NUM_FIELDS.key}=" +
+              s"${conf.wholeStageMaxNumFields}"
+          } else {
+            s"Cache serializer $serializer does not support columnar output for the cached schema"
+          }
+        }
+      }
+    )
+
   /**
    * Walks `plan` and classifies each operator into one of three buckets:
    *   - native Gluten operator: invokes `onGluten`
@@ -136,15 +167,6 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
 
     val visited = newSetFromMap[AnyRef](new util.IdentityHashMap())
 
-    def fallbackReason(
-        p: SparkPlan,
-        defaultReason: => String = "Gluten does not touch it or does not support it"): String =
-      FallbackTags
-        .getOption(p)
-        .orElse(p.logicalLink.flatMap(FallbackTags.getOption))
-        .map(_.reason())
-        .getOrElse(defaultReason)
-
     def visit(tmp: QueryPlan[_]): Unit = {
       tmp.foreachUp {
         node =>
@@ -163,13 +185,7 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
                 if (PlanUtil.isGlutenTableCache(i)) {
                   onGluten(i)
                 } else {
-                  val reason = if (!i.supportsColumnar) {
-                    "InMemoryTableScan does not support columnar output"
-                  } else {
-                    s"Cache serializer ${i.relation.cacheBuilder.serializer.getClass.getName} " +
-                      "does not provide Gluten columnar batches"
-                  }
-                  onFallback(i, fallbackReason(i, reason))
+                  onFallback(i, cacheFallbackReason(i))
                 }
               case p: SparkPlan if shouldIgnoreInFallbackStats(p) => // Ignore
               case p: GlutenPlan =>
