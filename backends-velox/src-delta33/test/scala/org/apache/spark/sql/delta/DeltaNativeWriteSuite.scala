@@ -125,8 +125,9 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
   }
 
   // Vanilla Spark writes with parquet-mr; the Velox writer does not.
+  // Vanilla Spark writes its version to the footer; the Velox writer does not.
   private def writtenByVelox(footer: ParquetMetadata): Boolean =
-    !footer.getFileMetaData.getCreatedBy.startsWith("parquet-mr")
+    !footer.getFileMetaData.getKeyValueMetaData.containsKey("org.apache.spark.version")
 
   private def appendTenRows(path: String): Unit = {
     spark

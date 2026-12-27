@@ -23,6 +23,8 @@ import org.apache.spark.sql.internal.SQLConf.ParquetOutputTimestampType
 import org.apache.spark.sql.types.{StructType, TimestampNTZType, TimestampType}
 import org.apache.spark.util.SparkVersionUtil
 
+import org.apache.parquet.Version
+
 import scala.collection.JavaConverters.mapAsJavaMapConverter
 import scala.collection.mutable
 
@@ -44,6 +46,9 @@ class VeloxParquetWriterInjects extends VeloxFormatWriterInjects {
     sparkOptions.put(
       SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
       VeloxParquetWriterInjects.outputTimestampType(options.get))
+    // Readers that convert INT96 timestamps unless the file was written by parquet-mr, as Spark's
+    // spark.sql.parquet.int96TimestampConversion and Hive do, read the files as vanilla's.
+    sparkOptions.put(VeloxParquetWriterInjects.PARQUET_CREATED_BY, Version.FULL_VERSION)
     val blockSize = options.getOrElse(
       GlutenConfig.PARQUET_BLOCK_SIZE,
       GlutenConfig.get.columnarParquetWriteBlockSize.toString)
@@ -77,6 +82,9 @@ class VeloxParquetWriterInjects extends VeloxFormatWriterInjects {
 object VeloxParquetWriterInjects {
   private val timestampMicros = ParquetOutputTimestampType.TIMESTAMP_MICROS.toString
 
+  /** The created_by of the files that the Velox writer writes, as parquet-mr writes it. */
+  val PARQUET_CREATED_BY = "parquet.created.by"
+
   /** Hive SerDe writes ignore spark.sql.parquet.outputTimestampType and write INT96. */
   val hiveSerDeOutputTimestampType: String = ParquetOutputTimestampType.INT96.toString
 
@@ -96,25 +104,31 @@ object VeloxParquetWriterInjects {
       SQLConf.get.parquetOutputTimestampType.toString)
 
   /**
-   * The encoding the Velox writer uses for the timestamps of `dataSchema`, or why it cannot write
-   * them as Spark does. Spark writes TIMESTAMP columns as `outputTimestampType` and TIMESTAMP_NTZ
-   * columns always as INT64 microseconds. The Velox writer uses one encoding for all timestamp
-   * columns of a file, so it writes microseconds when there is no TIMESTAMP column, and cannot
-   * write both column types unless `outputTimestampType` is TIMESTAMP_MICROS.
+   * The encoding the Velox writer uses for the timestamps of `dataSchema`, or the timestamps it
+   * cannot write as Spark does. Spark writes TIMESTAMP columns as `outputTimestampType` and
+   * TIMESTAMP_NTZ columns always as INT64 microseconds. The Velox writer uses one encoding for all
+   * timestamp columns of a file, so it writes microseconds when there is no TIMESTAMP column, and
+   * cannot write both column types unless `outputTimestampType` is TIMESTAMP_MICROS. It doesn't
+   * rebase INT96 timestamps to the hybrid calendar either.
    */
   def nativeOutputTimestampType(
       outputTimestampType: String,
-      dataSchema: StructType): Either[String, String] = {
+      dataSchema: StructType,
+      int96RebaseMode: String = SQLConf.get
+        .getConf(SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE)
+        .toString): Either[String, String] = {
     if (!dataSchema.existsRecursively(_ == TimestampType)) {
       Right(timestampMicros)
     } else if (
       !outputTimestampType.equalsIgnoreCase(timestampMicros) &&
       dataSchema.existsRecursively(_ == TimestampNTZType)
     ) {
-      Left(
-        "The Velox Parquet writer writes TIMESTAMP and TIMESTAMP_NTZ columns with one encoding, " +
-          s"but Spark writes TIMESTAMP as $outputTimestampType and TIMESTAMP_NTZ as " +
-          timestampMicros)
+      Left(s"TIMESTAMP ($outputTimestampType) and TIMESTAMP_NTZ columns in one file")
+    } else if (
+      outputTimestampType.equalsIgnoreCase(ParquetOutputTimestampType.INT96.toString) &&
+      int96RebaseMode.equalsIgnoreCase("LEGACY")
+    ) {
+      Left(s"INT96 timestamps with ${SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE.key}=LEGACY")
     } else {
       Right(outputTimestampType)
     }
@@ -132,7 +146,9 @@ object VeloxParquetWriterInjects {
     conf.put(
       SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
       nativeOutputTimestampType(outputTimestampType, dataSchema).fold(
-        reason => throw new IllegalStateException(s"$reason; the write should have fallen back"),
+        reason =>
+          throw new IllegalStateException(
+            s"Native Parquet write doesn't support $reason; the write should have fallen back"),
         identity)
     )
     conf

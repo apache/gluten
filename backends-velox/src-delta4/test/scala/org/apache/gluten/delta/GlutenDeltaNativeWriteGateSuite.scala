@@ -113,25 +113,37 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
     }
   }
 
-  test("timestamps fall back unless both the session and the option ask for microseconds") {
+  test("timestamps are written natively in the type that the session and the option agree on") {
+    val key = SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key
     val withTimestamp = plainSchema.add("ts", TimestampType)
     // Spark's default is INT96.
-    assert(unsupported(schema = withTimestamp).isDefined)
+    assert(unsupported(schema = withTimestamp).isEmpty)
     assert(
-      unsupported(
-        deltaOptions(writerOptions =
-          Map(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS")),
-        withTimestamp).isDefined)
-    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
-      assert(unsupported(schema = withTimestamp).isEmpty)
-      assert(unsupported(schema = new StructType().add("a", ArrayType(TimestampType))).isEmpty)
-      assert(
-        unsupported(
-          deltaOptions(writerOptions = Map(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "INT96")),
-          withTimestamp).isDefined)
+      unsupported(deltaOptions(writerOptions = Map(key -> "TIMESTAMP_MICROS")), withTimestamp)
+        .isDefined)
+    for (timestampType <- Seq("INT96", "TIMESTAMP_MICROS", "TIMESTAMP_MILLIS")) {
+      withSQLConf(key -> timestampType) {
+        assert(unsupported(schema = withTimestamp).isEmpty, timestampType)
+        assert(
+          unsupported(deltaOptions(writerOptions = Map(key -> timestampType)), withTimestamp)
+            .isEmpty,
+          timestampType)
+        assert(unsupported(schema = new StructType().add("a", ArrayType(TimestampType))).isEmpty)
+      }
     }
-    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MILLIS") {
-      assert(unsupported(schema = new StructType().add("a", ArrayType(TimestampType))).isDefined)
+    withSQLConf(key -> "TIMESTAMP_MICROS") {
+      assert(
+        unsupported(deltaOptions(writerOptions = Map(key -> "INT96")), withTimestamp).isDefined)
+    }
+  }
+
+  test("INT96 timestamps fall back when Spark rebases them") {
+    val withTimestamp = plainSchema.add("ts", TimestampType)
+    withSQLConf(SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE.key -> "LEGACY") {
+      assert(unsupported(schema = withTimestamp).isDefined)
+      withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
+        assert(unsupported(schema = withTimestamp).isEmpty)
+      }
     }
   }
 
@@ -156,7 +168,7 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
     }
   }
 
-  test("a table property for the timestamp type falls back, as Spark 4.2 honors it") {
+  test("a table property for another timestamp type falls back, as Spark 4.2 honors it") {
     val withTimestamp = plainSchema.add("ts", TimestampType)
     val key = SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key
     withSQLConf(key -> "TIMESTAMP_MICROS") {

@@ -99,6 +99,9 @@ std::shared_ptr<facebook::velox::dwio::common::WriterOptions> makeParquetWriteOp
   auto parquetOptions = std::make_shared<ParquetWriterOptions>();
   parquetOptions->parquetWriteTimestampUnit = parquetWriteTimestampUnit(sparkConfs);
   parquetOptions->writeInt96AsTimestamp = hasOutputTimestampType(sparkConfs, "INT96");
+  if (auto it = sparkConfs.find(kParquetCreatedBy); it != sparkConfs.end()) {
+    parquetOptions->createdBy = it->second;
+  }
   bool writeLegacyParquetFormat = false;
   if (auto it = sparkConfs.find(kParquetStoreDecimalAsInteger); it != sparkConfs.end()) {
     writeLegacyParquetFormat = boost::iequals(it->second, "true");

@@ -24,6 +24,11 @@ takes precedence over the session config, as in Spark.
   `spark.sql.parquet.aggregatePushdown=true` fails on `COUNT` of such a column in a natively
   written file. Set `spark.sql.parquet.aggregatePushdown=false` or write `TIMESTAMP_MICROS` until
   the Velox fix ([velox#21352](https://github.com/velox-foundation/velox/pull/21352)) is in Gluten.
+  `INT96` writes fall back when `spark.sql.parquet.int96RebaseModeInWrite` is `LEGACY`. Native
+  files carry parquet-mr's `created_by`, as vanilla's do, but not Spark's version in the footer yet,
+  so before Spark 4.0 vanilla Spark reads `INT96` timestamps before 1900 from them only with
+  `spark.sql.parquet.int96RebaseModeInRead=CORRECTED`, which is right for these files: they are
+  not rebased. Spark 4.0 and later default to `CORRECTED`.
 - `spark.sql.parquet.writeLegacyFormat`: applied to DECIMAL columns only. Arrays and maps keep the
   standard layout.
 

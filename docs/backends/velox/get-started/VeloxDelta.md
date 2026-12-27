@@ -169,8 +169,9 @@ On Spark 4.x, native Delta write writes what Delta Lake's own writer would write
   conservatively fall back, including those whose values happen to have millisecond precision;
 - column mapping (`name` or `id`), and other columns with `parquet.field.id` metadata, since
   Delta Lake writes Parquet field IDs;
-- timestamps, unless `spark.sql.parquet.outputTimestampType` (and the writer option or table
-  property of the same name, if set) is `TIMESTAMP_MICROS`; Spark's default is `INT96`;
+- timestamps, when the writer option or table property `spark.sql.parquet.outputTimestampType`
+  differs from the session's, and `INT96` timestamps when `spark.sql.parquet.int96RebaseModeInWrite`
+  is `LEGACY`;
 - `TIMESTAMP_NTZ` and `VOID` columns;
 - compression codecs other than `uncompressed`, `snappy`, `gzip`, `lz4` and `zstd`;
 - `maxRecordsPerFile` (option or session conf) on unpartitioned tables;

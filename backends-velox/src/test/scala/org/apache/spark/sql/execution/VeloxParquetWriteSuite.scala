@@ -27,6 +27,7 @@ import org.apache.spark.sql.types.{StructField, StructType, TimestampNTZType, Ti
 import org.apache.spark.util.{SparkVersionUtil, Utils}
 
 import org.apache.hadoop.fs.Path
+import org.apache.parquet.Version
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.{ColumnChunkMetaData, CompressionCodecName}
 import org.apache.parquet.hadoop.util.HadoopInputFile
@@ -208,6 +209,66 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
     }
   }
 
+  test("native Parquet writes have parquet-mr's created_by, as vanilla's") {
+    withTempPath {
+      dir =>
+        checkNativeWrite(
+          s"INSERT OVERWRITE DIRECTORY '${dir.getCanonicalPath}' USING PARQUET SELECT 1 AS id")
+        val file = dir.listFiles().filter(_.getName.endsWith(".parquet")).head
+        val in = HadoopInputFile.fromPath(
+          new Path(file.getCanonicalPath),
+          spark.sessionState.newHadoopConf())
+        Utils.tryWithResource(ParquetFileReader.open(in)) {
+          reader => assert(reader.getFooter.getFileMetaData.getCreatedBy == Version.FULL_VERSION)
+        }
+    }
+  }
+
+  test("native INT96 timestamps before 1900 read back with CORRECTED INT96 rebasing") {
+    val query = "SELECT * FROM VALUES (TIMESTAMP'0001-01-01 00:00:00'), " +
+      "(TIMESTAMP'1899-12-31 23:59:59.999999') AS t(ts)"
+    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "INT96") {
+      withTempPath {
+        dir =>
+          checkNativeWrite(
+            s"INSERT OVERWRITE DIRECTORY '${dir.getCanonicalPath}' USING PARQUET $query")
+          withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+            val read = spark.read.parquet(dir.getCanonicalPath)
+            // Without org.apache.spark.version in the footer, Spark takes the rebase mode from
+            // spark.sql.parquet.int96RebaseModeInRead, which is EXCEPTION before Spark 4.0.
+            if (!SparkVersionUtil.gteSpark40) {
+              val e = intercept[Exception](read.collect())
+              assert(
+                Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).exists(
+                  _.getMessage.contains("INCONSISTENT_BEHAVIOR_CROSS_VERSION")),
+                e)
+            }
+            withSQLConf(SQLConf.PARQUET_INT96_REBASE_MODE_IN_READ.key -> "CORRECTED") {
+              checkAnswer(spark.read.parquet(dir.getCanonicalPath), spark.sql(query))
+            }
+          }
+      }
+    }
+  }
+
+  test("INT96 writes fall back when Spark rebases INT96 timestamps") {
+    val query = "SELECT TIMESTAMP'2024-01-02 03:04:05' AS ts"
+    withSQLConf(SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE.key -> "LEGACY") {
+      withTempPath {
+        dir =>
+          withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "INT96") {
+            checkNativeWrite(
+              s"INSERT OVERWRITE DIRECTORY '${dir.getCanonicalPath}' USING PARQUET $query",
+              expectNative = false)
+          }
+          withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
+            checkNativeWrite(
+              s"INSERT OVERWRITE DIRECTORY '${dir.getCanonicalPath}' USING PARQUET $query")
+          }
+      }
+    }
+  }
+
   test("withNativeOutputTimestampType throws for timestamp encodings Velox cannot write") {
     val key = SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key
     val ntz = StructField("ntz", TimestampNTZType)
@@ -219,6 +280,14 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
         both)
     }
     assert(e.getMessage.contains("should have fallen back"))
+    withSQLConf(SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE.key -> "LEGACY") {
+      intercept[IllegalStateException] {
+        VeloxParquetWriterInjects.withNativeOutputTimestampType(
+          new java.util.HashMap(),
+          "INT96",
+          StructType(Seq(StructField("ts", TimestampType))))
+      }
+    }
     val ntzOnly = VeloxParquetWriterInjects
       .withNativeOutputTimestampType(new java.util.HashMap(), "INT96", StructType(Seq(ntz)))
     assert(ntzOnly.get(key) == "TIMESTAMP_MICROS")

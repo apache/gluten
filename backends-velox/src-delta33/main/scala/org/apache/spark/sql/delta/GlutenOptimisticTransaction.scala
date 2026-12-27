@@ -93,7 +93,8 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
       .toOption
     if (unsupportedTimestampEncoding.isDefined) {
       logInfo(
-        s"${unsupportedTimestampEncoding.get}. Falling back to the vanilla Delta write path.")
+        s"Native Delta write doesn't support ${unsupportedTimestampEncoding.get}; " +
+          "falling back to the vanilla Delta write path.")
       return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
     }
     // Use the track set from the transaction if set,

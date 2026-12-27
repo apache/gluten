@@ -77,8 +77,10 @@ class GlutenDeltaNativeConstraintSuite extends GlutenQueryTest with SharedSparkS
             DeltaFileOperations.absolutePath(path, file.path),
             deltaLog.newDeltaHadoopConf()))
         try {
+          // Vanilla Spark writes its version to the footer; the Velox writer does not.
           assert(
-            reader.getFooter.getFileMetaData.getCreatedBy.startsWith("parquet-cpp-velox"),
+            !reader.getFooter.getFileMetaData.getKeyValueMetaData
+              .containsKey("org.apache.spark.version"),
             s"${file.path} was not written by Velox")
         } finally {
           reader.close()

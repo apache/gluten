@@ -93,6 +93,9 @@ const std::string kParquetStoreDecimalAsInteger = "spark.sql.parquet.writeLegacy
 /// TIMESTAMP_MILLIS. Used in VeloxWriterUtils to set `ParquetWriterOptions::parquetWriteTimestampUnit`.
 const std::string kParquetOutputTimestampType = "spark.sql.parquet.outputTimestampType";
 
+/// The created_by of a Parquet write, which Gluten sets to parquet-mr's, as vanilla Spark writes it.
+const std::string kParquetCreatedBy = "parquet.created.by";
+
 const std::string kColumnarToRowMemoryThreshold = "spark.gluten.sql.columnarToRowMemoryThreshold";
 
 const std::string kUGIUserName = "spark.gluten.ugi.username";
