@@ -60,7 +60,6 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
       .set("spark.sql.test", "")
       .set(UI_ENABLED, false)
       .set(SQLConf.ADAPTIVE_EXECUTION_ENABLED.key, "false")
-      .set(SQLConf.ANSI_ENABLED.key, "false")
       .set("spark.plugins", "org.apache.gluten.GlutenPlugin")
       .set("spark.default.parallelism", "1")
       .set("spark.memory.offHeap.enabled", "true")
@@ -383,6 +382,31 @@ class VeloxHiveScanSuite extends GlutenQueryTest with SQLTestUtils {
         "ALTER TABLE t PARTITION (p = 'y') " +
           "SET SERDEPROPERTIES ('serialization.null.format' = 'c,d')")
       checkScan("SELECT * FROM t WHERE p = 'y'", offloaded = false)
+    }
+  }
+
+  test("read Hive text partitions with the columns of the table, as Spark does") {
+    withTable("t") {
+      spark.sql(
+        "CREATE TABLE t (a INT, s STRING) PARTITIONED BY (p STRING) ROW FORMAT DELIMITED " +
+          "FIELDS TERMINATED BY ',' STORED AS TEXTFILE")
+      spark.sql("INSERT INTO t PARTITION (p = 'x') VALUES (1, 'a')")
+      // Spark's catalog keeps no columns for a partition, so partition x is read with the new
+      // column too, and its file has a value for it.
+      spark.sql("ALTER TABLE t ADD COLUMNS (b INT)")
+      val location = new Path(
+        spark.sessionState.catalog
+          .getPartition(TableIdentifier("t"), Map("p" -> "x"))
+          .location)
+      val fs = location.getFileSystem(spark.sessionState.newHadoopConf())
+      val out = fs.create(new Path(location, "extra"), true)
+      try out.write("2,b,9\n".getBytes(StandardCharsets.UTF_8))
+      finally out.close()
+      spark.sql("INSERT INTO t PARTITION (p = 'y') VALUES (3, 'c', 4)")
+      checkScan("SELECT * FROM t", offloaded = true)
+      checkAnswer(
+        spark.table("t"),
+        Seq(Row(1, "a", null, "x"), Row(2, "b", 9, "x"), Row(3, "c", 4, "y")))
     }
   }
 

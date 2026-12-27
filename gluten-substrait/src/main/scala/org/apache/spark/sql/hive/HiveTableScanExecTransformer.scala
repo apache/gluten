@@ -102,7 +102,7 @@ case class HiveTableScanExecTransformer(
       } else {
         None
       }
-    otherPropertiesPartition
+    val validation = otherPropertiesPartition
       .map(
         partition =>
           ValidationResult.failed(
@@ -114,6 +114,11 @@ case class HiveTableScanExecTransformer(
             codec =>
               ValidationResult.failed(s"Unsupported compression codec $codec of text files.")))
       .getOrElse(result)
+    // The scan falls back, so the transformer that would have used the files listed here won't.
+    if (!validation.ok()) {
+      fileListing.clear()
+    }
+    validation
   }
 
   // The partitions of a partitioned table that the scan may read as text files. They are pruned
@@ -151,7 +156,8 @@ case class HiveTableScanExecTransformer(
     }
 
   // Spark's HadoopTableReader reads a partition with the partition's SerDe and properties over
-  // the table's, but the scan passes the table's properties to the backend for every file.
+  // the table's, but the scan passes the table's properties to the backend for every file. The
+  // columns of a partition are always the table's: Spark's catalog keeps none for a partition.
   private def textPartitionWithOtherProperties: Option[HivePartition] = {
     val tableProperties = tableDesc.getProperties
     textPartitions.find {
@@ -217,8 +223,8 @@ case class HiveTableScanExecTransformer(
   @transient private lazy val hivePartitionConverter =
     new HivePartitionConverter(hadoopConf, session, fileListing)
 
-  @transient private lazy val partitionWithReadFileFormats: Seq[(Partition, ReadFileFormat)] =
-    if (!relation.isPartitioned) {
+  @transient private lazy val partitionWithReadFileFormats: Seq[(Partition, ReadFileFormat)] = {
+    val built = if (!relation.isPartitioned) {
       val tableLocation: URI = relation.tableMeta.storage.locationUri.getOrElse {
         throw new UnsupportedOperationException("Table path not set.")
       }
@@ -246,6 +252,11 @@ case class HiveTableScanExecTransformer(
         relation.partitionCols.map(_.dataType),
         readFileFormats)
     }
+    // The partitions hold the files they read, so the listing that the validation of this scan
+    // shared with it is no longer needed.
+    fileListing.clear()
+    built
+  }
 
   @transient private lazy val partitions: Seq[Partition] = partitionWithReadFileFormats.unzip._1
 
