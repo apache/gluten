@@ -707,19 +707,25 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
               df =>
                 // Check that columnar broadcast exchange is reused.
                 val plan = df.queryExecution.executedPlan
-                assert(collect(plan) { case b: ColumnarBroadcastExchangeExec => b }.size == 1)
+                val exchanges = collect(plan) { case b: ColumnarBroadcastExchangeExec => b }
+                assert(exchanges.size == 1, plan)
                 assert(collect(plan) {
                   case r @ ReusedExchangeExec(_, _: ColumnarBroadcastExchangeExec) => r
                 }.size == 1)
                 if (driverSideBuild) {
                   val joins = collect(plan) { case j: BroadcastHashJoinExecTransformer => j }
                   assert(joins.size == 2, plan)
-                  val broadcastIds = joins.map(_.columnarInputRDDs.last).collect {
-                    case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted.id
+                  val broadcasts = joins.map(_.columnarInputRDDs.last).collect {
+                    case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted
                   }
+                  val broadcastIds = broadcasts.map(_.id)
                   assert(
                     broadcastIds.distinct.size == 2,
                     s"Expected two distinct broadcast IDs, got $broadcastIds")
+                  val exchangeBroadcast = exchanges.head.executeBroadcast[BuildSideRelation]()
+                  assert(broadcastIds.contains(exchangeBroadcast.id))
+                  exchangeBroadcast.destroy()
+                  broadcasts.foreach(broadcast => intercept[SparkException](broadcast.value))
                 }
             }
           }
@@ -728,13 +734,16 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
   }
 
   test("Do not reuse broadcast exchange for different null aware flag") {
-    Seq("true", "false").foreach {
-      enableBroadcastBuildOncePerExecutor =>
+    Seq((false, false), (true, false), (true, true)).foreach {
+      case (buildOncePerExecutor, driverSideBuild) =>
         withSQLConf(
           ("spark.sql.adaptive.enabled", "false"),
           (
             VeloxConfig.VELOX_BROADCAST_BUILD_HASHTABLE_ONCE_PER_EXECUTOR.key,
-            enableBroadcastBuildOncePerExecutor)
+            buildOncePerExecutor.toString),
+          (
+            VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key,
+            driverSideBuild.toString)
         ) {
           withTable("t1", "t2") {
             spark
@@ -770,6 +779,20 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
                 }
                 assert(modes.size == 2)
                 assert(modes.exists(_.isNullAware) && modes.exists(!_.isNullAware))
+                if (driverSideBuild) {
+                  val nullAwareJoins = collect(plan) {
+                    case join: BroadcastHashJoinExecTransformer if join.isNullAwareAntiJoin => join
+                  }
+                  assert(nullAwareJoins.size == 1, plan)
+                  val join = nullAwareJoins.head
+                  val exchangeBroadcast = join.buildPlan.executeBroadcast[BuildSideRelation]()
+                  val joinBroadcastId = join.columnarInputRDDs.last match {
+                    case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted.id
+                    case other =>
+                      fail(s"Expected a serialized broadcast RDD, got ${other.getClass.getName}")
+                  }
+                  assert(joinBroadcastId == exchangeBroadcast.id)
+                }
             }
           }
         }

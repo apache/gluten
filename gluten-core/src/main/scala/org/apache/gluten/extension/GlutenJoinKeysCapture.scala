@@ -84,7 +84,7 @@ case class GlutenJoinKeysCapture() extends SparkStrategy {
           joinType = j.joinType,
           buildRight = buildRight,
           isNullAwareAntiJoin = true,
-          condition = j.condition,
+          condition = None,
           originalLeftKeys = leftKeys,
           originalRightKeys = rightKeys,
           buildOutputSet = buildPlan.outputSet
