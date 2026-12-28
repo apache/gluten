@@ -22,10 +22,31 @@ import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.SparkPlan
 
 object RemoveRedundantLocalTableScan extends Rule[SparkPlan] {
-  override def apply(plan: SparkPlan): SparkPlan = plan.transformUp {
-    // An immediate round trip has no native consumer. Restore Spark's codegen-capable leaf
-    // instead of leaving a non-codegen columnar-to-row transition in the row write path.
-    case VeloxColumnarToRowExec(scan: VeloxLocalTableScanTransformer) =>
-      scan.originalPlan
+  private val disabledForTesting = new ThreadLocal[java.lang.Boolean]()
+
+  private[gluten] def withCleanupDisabledForTesting[T](body: => T): T = {
+    val previous = disabledForTesting.get()
+    disabledForTesting.set(java.lang.Boolean.TRUE)
+    try {
+      body
+    } finally {
+      if (previous == null) {
+        disabledForTesting.remove()
+      } else {
+        disabledForTesting.set(previous)
+      }
+    }
+  }
+
+  override def apply(plan: SparkPlan): SparkPlan = {
+    if (disabledForTesting.get() != null) {
+      return plan
+    }
+    plan.transformUp {
+      // An immediate round trip has no native consumer. Restore Spark's codegen-capable leaf
+      // instead of leaving a non-codegen columnar-to-row transition in the row write path.
+      case VeloxColumnarToRowExec(scan: VeloxLocalTableScanTransformer) =>
+        scan.originalPlan
+    }
   }
 }

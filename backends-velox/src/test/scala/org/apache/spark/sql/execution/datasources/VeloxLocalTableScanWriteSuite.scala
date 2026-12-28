@@ -18,12 +18,12 @@ package org.apache.spark.sql.execution.datasources
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{VeloxColumnarToRowExec, VeloxLocalTableScanTransformer, VeloxWholeStageTransformerSuite}
-import org.apache.gluten.extension.RemoveRedundantLocalTableScan
+import org.apache.gluten.extension.LocalTableScanTestUtils
 
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode.{CODEGEN_ONLY, NO_CODEGEN}
 import org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation
-import org.apache.spark.sql.execution.{CollapseCodegenStages, CommandResultExec, InputAdapter, LocalTableScanExec, LocalTableScanTransformer, ProjectExec, SparkPlan, WholeStageCodegenExec}
+import org.apache.spark.sql.execution.{CommandResultExec, InputAdapter, LocalTableScanExec, LocalTableScanTransformer, ProjectExec, SparkPlan, WholeStageCodegenExec}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.internal.SQLConf
 
@@ -44,48 +44,70 @@ class VeloxLocalTableScanWriteSuite extends VeloxWholeStageTransformerSuite {
     }
   }
 
+  private def withWriterPlan(
+      adaptive: Boolean,
+      plannedWrite: Boolean,
+      codegenMode: String,
+      cleanupEnabled: Boolean = true)(checkPlan: SparkPlan => Unit): Unit = {
+    withSQLConf(
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> adaptive.toString,
+      SQLConf.ADAPTIVE_EXECUTION_FORCE_APPLY.key -> adaptive.toString,
+      SQLConf.PLANNED_WRITE_ENABLED.key -> plannedWrite.toString,
+      SQLConf.CODEGEN_FACTORY_MODE.key -> codegenMode,
+      SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> (codegenMode == CODEGEN_ONLY.toString).toString,
+      SQLConf.ANSI_ENABLED.key -> "false",
+      SQLConf.OPTIMIZER_EXCLUDED_RULES.key -> ConvertToLocalRelation.ruleName,
+      GlutenConfig.COLUMNAR_LOCAL_TABLE_SCAN_ENABLED.key -> "true",
+      GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> "false",
+      GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false"
+    ) {
+      withTable("local_scan_write") {
+        spark.sql("CREATE TABLE local_scan_write (id BIGINT) USING PARQUET")
+        FileFormatWriter.executedPlan = None
+        def runInsert() = {
+          val insert = spark.sql("INSERT INTO local_scan_write VALUES (1), (2)")
+          insert.collect()
+          insert
+        }
+        val insert = if (cleanupEnabled) {
+          runInsert()
+        } else {
+          // With AQE disabled, the write is planned on this thread.
+          LocalTableScanTestUtils.withoutCleanup(runInsert())
+        }
+
+        val writePlan = FileFormatWriter.executedPlan.getOrElse {
+          fail("Expected the executed file-writer plan")
+        }
+        // AQE wraps the command for planned writes, or its input for unplanned writes.
+        val adaptiveCandidate = if (plannedWrite) {
+          insert.queryExecution.executedPlan match {
+            case result: CommandResultExec => result.commandPhysicalPlan
+            case other => fail(s"Expected the executed insert command, got:\n$other")
+          }
+        } else {
+          writePlan
+        }
+        adaptiveCandidate match {
+          case aqe: AdaptiveSparkPlanExec => assert(adaptive && aqe.isFinalPlan, aqe)
+          case other => assert(!adaptive, s"Expected an executed adaptive writer, got:\n$other")
+        }
+        val plan = stripAQEPlan(writePlan)
+        assert(V1WritesUtils.getWriteFilesOpt(plan).isDefined == plannedWrite, plan)
+        checkPlan(plan)
+        checkAnswer(spark.sql("SELECT * FROM local_scan_write"), Seq(Row(1L), Row(2L)))
+      }
+    }
+  }
+
   for {
     adaptive <- Seq(true, false)
     plannedWrite <- Seq(true, false)
     codegenMode <- Seq(CODEGEN_ONLY, NO_CODEGEN)
   } {
     test(s"local scan INSERT VALUES (AQE=$adaptive, planned write=$plannedWrite, $codegenMode)") {
-      withSQLConf(
-        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> adaptive.toString,
-        SQLConf.ADAPTIVE_EXECUTION_FORCE_APPLY.key -> adaptive.toString,
-        SQLConf.PLANNED_WRITE_ENABLED.key -> plannedWrite.toString,
-        SQLConf.CODEGEN_FACTORY_MODE.key -> codegenMode.toString,
-        SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> (codegenMode == CODEGEN_ONLY).toString,
-        SQLConf.ANSI_ENABLED.key -> "false",
-        SQLConf.OPTIMIZER_EXCLUDED_RULES.key -> ConvertToLocalRelation.ruleName,
-        GlutenConfig.COLUMNAR_LOCAL_TABLE_SCAN_ENABLED.key -> "true",
-        GlutenConfig.COLUMNAR_PROJECT_ENABLED.key -> "false",
-        GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false"
-      ) {
-        withTable("local_scan_write") {
-          spark.sql("CREATE TABLE local_scan_write (id BIGINT) USING PARQUET")
-          FileFormatWriter.executedPlan = None
-          val insert = spark.sql("INSERT INTO local_scan_write VALUES (1), (2)")
-          insert.collect()
-
-          val writePlan = FileFormatWriter.executedPlan.getOrElse {
-            fail("Expected the executed file-writer plan")
-          }
-          // AQE wraps the command for planned writes, or its input for unplanned writes.
-          val adaptiveCandidate = if (plannedWrite) {
-            insert.queryExecution.executedPlan match {
-              case result: CommandResultExec => result.commandPhysicalPlan
-              case other => fail(s"Expected the executed insert command, got:\n$other")
-            }
-          } else {
-            writePlan
-          }
-          adaptiveCandidate match {
-            case aqe: AdaptiveSparkPlanExec => assert(adaptive && aqe.isFinalPlan, aqe)
-            case other => assert(!adaptive, s"Expected an executed adaptive writer, got:\n$other")
-          }
-          val plan = stripAQEPlan(writePlan)
-          assert(V1WritesUtils.getWriteFilesOpt(plan).isDefined == plannedWrite, plan)
+      withWriterPlan(adaptive, plannedWrite, codegenMode.toString) {
+        plan =>
           assert(
             plan.exists {
               case ProjectExec(_, _: LocalTableScanExec) => true
@@ -96,31 +118,29 @@ class VeloxLocalTableScanWriteSuite extends VeloxWholeStageTransformerSuite {
             assert(hasFusedProjectAndScan(plan), plan)
           }
           assert(!plan.exists(_.isInstanceOf[LocalTableScanTransformer]), plan)
-          checkAnswer(spark.sql("SELECT * FROM local_scan_write"), Seq(Row(1L), Row(2L)))
-        }
       }
     }
   }
 
-  test("the writer cast and native local scan cannot fuse without cleanup") {
-    withSQLConf(
-      SQLConf.CODEGEN_FACTORY_MODE.key -> CODEGEN_ONLY.toString,
-      SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "true",
-      SQLConf.OPTIMIZER_EXCLUDED_RULES.key -> ConvertToLocalRelation.ruleName
-    ) {
-      val castPlan = spark.sql("SELECT CAST(id AS BIGINT) FROM VALUES (1), (2) AS t(id)")
-        .queryExecution.sparkPlan
-      val preCleanup = castPlan match {
-        case project @ ProjectExec(_, scan: LocalTableScanExec) =>
-          project.copy(child = VeloxColumnarToRowExec(VeloxLocalTableScanTransformer.replace(scan)))
-        case other => fail(s"Expected a writer cast over a local scan, got:\n$other")
-      }
-      val collapse = CollapseCodegenStages()
-      val withoutCleanup = collapse(preCleanup)
-      assert(withoutCleanup.isInstanceOf[WholeStageCodegenExec], withoutCleanup)
-      assert(!hasFusedProjectAndScan(withoutCleanup), withoutCleanup)
-      val withCleanup = collapse(RemoveRedundantLocalTableScan(preCleanup))
-      assert(hasFusedProjectAndScan(withCleanup), withCleanup)
+  test("INSERT VALUES retains the native scan and breaks writer codegen fusion without cleanup") {
+    withWriterPlan(
+      adaptive = false,
+      plannedWrite = false,
+      codegenMode = CODEGEN_ONLY.toString,
+      cleanupEnabled = false) {
+      plan =>
+        assert(
+          plan.exists {
+            case WholeStageCodegenExec(
+                  ProjectExec(
+                    _,
+                    InputAdapter(VeloxColumnarToRowExec(_: VeloxLocalTableScanTransformer)))) =>
+              true
+            case _ => false
+          },
+          plan
+        )
+        assert(!hasFusedProjectAndScan(plan), plan)
     }
   }
 }
