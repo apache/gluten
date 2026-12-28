@@ -16,11 +16,11 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
-import org.apache.spark.sql.execution.window.WindowExec
+import org.apache.spark.sql.execution.window.{GlutenFinal, GlutenPartial, WindowExec}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
@@ -89,8 +89,17 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTab
     )
   }
 
+  private def withWindowGroupLimitConf(shufflePartitions: Int)(f: => Unit): Unit = {
+    withSQLConf(
+      "spark.sql.adaptive.enabled" -> "false",
+      "spark.sql.shuffle.partitions" -> shufflePartitions.toString,
+      // Exercise Velox even when Spark enables ANSI mode by default.
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false"
+    )(f)
+  }
+
   testWithMinSparkVersion("window group limit passes partial and final modes to Velox", "3.5") {
-    withSQLConf("spark.sql.adaptive.enabled" -> "false", "spark.sql.shuffle.partitions" -> "2") {
+    withWindowGroupLimitConf(shufflePartitions = 2) {
       runQueryAndCompare("""
                            |SELECT * FROM (
                            |  SELECT l_partkey, l_orderkey,
@@ -107,6 +116,41 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTab
           assert(topNs.head.contains("limit 2]"), topNs.head)
           assert(topNs.last.contains("limit 2 partial]"), topNs.last)
       }
+    }
+  }
+
+  testWithMinSparkVersion("final window group limit never abandons top 1", "3.5") {
+    withWindowGroupLimitConf(shufflePartitions = 1) {
+      // Each partition crosses Velox's 100,000-row abandonment threshold with distinct
+      // keys before the last 20,000 rows repeat keys from the same partition.
+      val numKeys = 105000
+      val rowsPerPartition = numKeys + 20000
+      def runLimit(numPartitions: Int): Seq[WindowGroupLimitExecTransformer] = {
+        val numRows = rowsPerPartition * numPartitions
+        val df = spark.sql(s"""
+                              |SELECT * FROM (
+                              |  SELECT k, v, row_number() OVER (PARTITION BY k ORDER BY v) AS rn
+                              |  FROM (
+                              |    SELECT id % $numKeys AS k, id AS v
+                              |    FROM range(0, $numRows, 1, $numPartitions)
+                              |  )
+                              |) WHERE rn <= 1
+                              |""".stripMargin)
+        val plan = df.queryExecution.executedPlan
+        assert(plan.execute().count() == numKeys)
+        plan.collect { case w: WindowGroupLimitExecTransformer => w }
+      }
+
+      val limits = runLimit(numPartitions = 2)
+      assert(limits.map(_.mode) == Seq(GlutenFinal, GlutenPartial))
+      // Partial passed through duplicates. A downstream Window and Filter could hide them.
+      assert(limits.last.metrics("numOutputRows").value > 2 * numKeys)
+      assert(limits.head.metrics("numOutputRows").value == numKeys)
+
+      // A single partition already satisfies Final's distribution, so Spark removes Partial.
+      val finalOnly = runLimit(numPartitions = 1)
+      assert(finalOnly.map(_.mode) == Seq(GlutenFinal))
+      assert(finalOnly.head.metrics("numOutputRows").value == numKeys)
     }
   }
 
