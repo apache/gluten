@@ -27,6 +27,8 @@ import io.github.zhztheplayer.velox4j.plan.PartitionFunctionSpec;
 import io.github.zhztheplayer.velox4j.plan.PlanNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
 import io.github.zhztheplayer.velox4j.plan.StreamRankNode;
+import io.github.zhztheplayer.velox4j.stateful.StateKeySpec;
+import io.github.zhztheplayer.velox4j.type.Type;
 
 import org.apache.flink.FlinkVersion;
 import org.apache.flink.api.common.typeutils.TypeSerializer;
@@ -34,6 +36,7 @@ import org.apache.flink.api.dag.Transformation;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
 import org.apache.flink.streaming.api.transformations.OneInputTransformation;
+import org.apache.flink.table.api.config.ExecutionConfigOptions;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.planner.delegation.PlannerBase;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;
@@ -46,8 +49,6 @@ import org.apache.flink.table.planner.plan.nodes.exec.InputProperty;
 import org.apache.flink.table.planner.plan.nodes.exec.SingleTransformationTranslator;
 import org.apache.flink.table.planner.plan.nodes.exec.StateMetadata;
 import org.apache.flink.table.planner.plan.nodes.exec.utils.ExecNodeUtil;
-import org.apache.flink.table.planner.plan.utils.KeySelectorUtil;
-import org.apache.flink.table.runtime.keyselector.RowDataKeySelector;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
 import org.apache.flink.table.runtime.typeutils.TypeCheckUtils;
 import org.apache.flink.table.types.logical.RowType;
@@ -65,13 +66,15 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.apache.flink.table.api.config.ExecutionConfigOptions.TABLE_EXEC_DEDUPLICATE_INSERT_UPDATE_AFTER_SENSITIVE_ENABLED;
+import static org.apache.flink.table.api.config.ExecutionConfigOptions.TABLE_EXEC_DEDUPLICATE_MINIBATCH_COMPACT_CHANGES_ENABLED;
 import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
 /**
- * Stream {@link ExecNode} which deduplicate on keys and keeps only first row or last row. This node
- * is an optimization of {@link StreamExecRank} for some special cases. Compared to {@link
- * StreamExecRank}, this node could use mini-batch and access less state.
+ * Stream {@link ExecNode} which deduplicates on keys and keeps only the first row or the last row.
+ * This node is an optimization of {@link StreamExecRank} for some special cases. Gluten translates
+ * it to a native velox operator that keeps one row per key and emits one change per row it keeps,
+ * as Flink does without mini-batch; the Flink mini-batch options are not read.
  */
 @ExecNodeMetadata(
     name = "stream-exec-deduplicate",
@@ -182,47 +185,71 @@ public class StreamExecDeduplicate extends ExecNodeBase<RowData>
     io.github.zhztheplayer.velox4j.type.RowType outputType =
         (io.github.zhztheplayer.velox4j.type.RowType)
             LogicalTypeConverter.toVLType(getOutputType());
-    if (isRowtime) {
-      int rowtimeIndex = -1;
-      for (int i = 0; i < inputRowType.getFieldCount(); ++i) {
-        if (TypeCheckUtils.isRowTime(inputRowType.getTypeAt(i))) {
-          rowtimeIndex = i;
-          break;
-        }
-      }
-      boolean generateInsert =
-          config.get(TABLE_EXEC_DEDUPLICATE_INSERT_UPDATE_AFTER_SENSITIVE_ENABLED);
-      PlanNode deduplicateNode =
-          new DeduplicateNode(
-              PlanNodeIdGenerator.newId(),
-              List.of(new EmptyNode(inputType)), // sources
-              outputType,
-              stateRetentionTime,
-              rowtimeIndex,
-              generateUpdateBefore,
-              generateInsert,
-              keepLastRow);
-      List<Integer> keyIndexes = Arrays.stream(uniqueKeys).boxed().collect(Collectors.toList());
-      PartitionFunctionSpec keySelectorSpec = new HashPartitionFunctionSpec(inputType, keyIndexes);
-      final PlanNode streamRankNode =
-          new StreamRankNode(
-              PlanNodeIdGenerator.newId(),
-              List.of(new EmptyNode(inputType)), // sources
-              keySelectorSpec,
-              deduplicateNode,
-              outputType);
-      operator =
-          new GlutenOneInputOperator(
-              new StatefulPlanNode(streamRankNode.getId(), streamRankNode),
-              PlanNodeIdGenerator.newId(),
-              inputType,
-              Map.of(streamRankNode.getId(), outputType),
-              RowData.class,
-              RowData.class,
-              "StreamExecDeduplicate");
-    } else {
-      throw new RuntimeException("ProcTime in deduplicate is not supported.");
+    boolean generateInsert =
+        config.get(TABLE_EXEC_DEDUPLICATE_INSERT_UPDATE_AFTER_SENSITIVE_ENABLED);
+    if (!isRowtime) {
+      throw new UnsupportedOperationException("Gluten deduplicate does not support proc-time yet");
     }
+    if (stateRetentionTime > 0) {
+      throw new UnsupportedOperationException("Gluten deduplicate does not support state TTL yet");
+    }
+    if (config.get(ExecutionConfigOptions.TABLE_EXEC_MINIBATCH_ENABLED)
+        && config.get(TABLE_EXEC_DEDUPLICATE_MINIBATCH_COMPACT_CHANGES_ENABLED)) {
+      throw new UnsupportedOperationException(
+          "Gluten deduplicate does not support mini-batch with compact changes yet");
+    }
+    if (planner.getExecEnv().getCheckpointConfig().isCheckpointingEnabled()) {
+      throw new UnsupportedOperationException(
+          "Gluten deduplicate does not support checkpointing yet");
+    }
+    int rowtimeIndex = -1;
+    int proctimeIndex = -1;
+    for (int i = 0; i < inputRowType.getFieldCount(); ++i) {
+      if (TypeCheckUtils.isRowTime(inputRowType.getTypeAt(i))) {
+        rowtimeIndex = i;
+        break;
+      }
+    }
+    checkArgument(rowtimeIndex >= 0, "Rowtime column is not found for deduplicate");
+    List<Integer> keyIndexes = Arrays.stream(uniqueKeys).boxed().collect(Collectors.toList());
+    List<Type> keyTypes =
+        keyIndexes.stream()
+            .map(index -> LogicalTypeConverter.toVLType(inputRowType.getTypeAt(index)))
+            .collect(Collectors.toList());
+    StateKeySpec keyedStateSpec = new StateKeySpec(keyIndexes, keyTypes);
+    // StreamRankNode requires a partition function spec. The dedup operator does not read it (the
+    // keys come from the StateKeySpec above); the hash partition over the key columns only fills
+    // that slot.
+    PartitionFunctionSpec keySelectorSpec = new HashPartitionFunctionSpec(inputType, keyIndexes);
+    PlanNode deduplicateNode =
+        new DeduplicateNode(
+            PlanNodeIdGenerator.newId(),
+            List.of(new EmptyNode(inputType)), // sources
+            outputType,
+            inputType,
+            stateRetentionTime,
+            rowtimeIndex,
+            generateUpdateBefore,
+            generateInsert,
+            keepLastRow,
+            proctimeIndex,
+            keyedStateSpec);
+    final PlanNode streamRankNode =
+        new StreamRankNode(
+            PlanNodeIdGenerator.newId(),
+            List.of(new EmptyNode(inputType)), // sources
+            keySelectorSpec,
+            deduplicateNode,
+            outputType);
+    operator =
+        new GlutenOneInputOperator(
+            new StatefulPlanNode(streamRankNode.getId(), streamRankNode),
+            PlanNodeIdGenerator.newId(),
+            inputType,
+            Map.of(streamRankNode.getId(), outputType),
+            RowData.class,
+            RowData.class,
+            "StreamExecDeduplicate");
     // --- End Gluten-specific code changes ---
 
     final OneInputTransformation<RowData, RowData> transform =
@@ -233,12 +260,6 @@ public class StreamExecDeduplicate extends ExecNodeBase<RowData>
             rowTypeInfo,
             inputTransform.getParallelism(),
             false);
-
-    final RowDataKeySelector selector =
-        KeySelectorUtil.getRowDataSelector(
-            planner.getFlinkContext().getClassLoader(), uniqueKeys, rowTypeInfo);
-    transform.setStateKeySelector(selector);
-    transform.setStateKeyType(selector.getProducedType());
 
     return transform;
   }
