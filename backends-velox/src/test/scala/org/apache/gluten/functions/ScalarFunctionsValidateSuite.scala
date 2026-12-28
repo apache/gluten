@@ -885,6 +885,58 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("least and greatest offload to Velox for array and struct arguments") {
+    // The arguments come from table columns: Spark folds constant arguments before the query
+    // reaches Velox.
+    // Arrays compare element by element, and a shorter array that is a prefix of a longer one is
+    // smaller.
+    runQueryAndCompare(
+      """select least(array(l_orderkey, l_partkey), array(l_orderkey, l_suppkey)),
+        |  greatest(array(l_orderkey, l_partkey), array(l_orderkey, l_suppkey)),
+        |  least(array(l_orderkey), array(l_orderkey, l_partkey)),
+        |  greatest(array(l_orderkey), array(l_orderkey, l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+
+    // A null element is smaller than any non-null element, and a null argument is skipped.
+    runQueryAndCompare(
+      """select least(array(l_orderkey, null), array(l_orderkey, l_partkey)),
+        |  greatest(array(l_orderkey, null), array(l_orderkey, l_partkey)),
+        |  least(cast(null as array<bigint>), array(l_orderkey), array(l_partkey)),
+        |  greatest(cast(null as array<bigint>), array(l_orderkey), array(l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+
+    // Structs compare field by field.
+    runQueryAndCompare(
+      """select least(named_struct('a', l_orderkey, 'b', l_partkey),
+        |    named_struct('a', l_orderkey, 'b', l_suppkey)),
+        |  greatest(named_struct('a', l_orderkey, 'b', l_partkey),
+        |    named_struct('a', l_orderkey, 'b', l_suppkey)),
+        |  least(named_struct('a', l_orderkey, 'b', cast(null as bigint)),
+        |    named_struct('a', l_orderkey, 'b', l_partkey)),
+        |  greatest(named_struct('a', l_orderkey, 'b', cast(null as bigint)),
+        |    named_struct('a', l_orderkey, 'b', l_partkey))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
+  test("least and greatest offload to Velox for arrays of NaN and signed zero") {
+    // Spark orders NaN above every other double and treats -0.0 as equal to 0.0. The NaN comes
+    // from a column so that Spark does not fold it.
+    runQueryAndCompare(
+      """select least(array(cast('NaN' as double) * l_orderkey, 1.0d), array(2.0d, 1.0d)),
+        |  greatest(array(cast('NaN' as double) * l_orderkey, 1.0d), array(2.0d, 1.0d)),
+        |  least(array(-0.0d * l_orderkey, 1.0d), array(0.0d, 2.0d)),
+        |  greatest(array(-0.0d * l_orderkey, 1.0d), array(0.0d, 2.0d))
+        | from lineitem limit 20""".stripMargin) {
+      checkGlutenPlan[ProjectExecTransformer]
+    }
+  }
+
   test("raise_error, assert_true") {
     runQueryAndCompare("""SELECT assert_true(l_orderkey >= 1), l_orderkey
                          | from lineitem limit 100""".stripMargin) {
@@ -2154,6 +2206,42 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
             checkGlutenPlan[ProjectExecTransformer]
           }
         }
+    }
+  }
+
+  // Casting the keys to strings tells -0.0 from 0.0, which map equality does not.
+  private def checkMapKeysOfNegativeZero(): Unit = {
+    withTempPath {
+      path =>
+        Seq((-0.0d, 0.0d)).toDF("a", "b").write.parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("map_key_tbl")
+        Seq(
+          "map(a, 1, b, 2)",
+          "map_from_arrays(array(a, b), array(1, 2))",
+          "map_from_entries(array(named_struct('k', a, 'v', 1), named_struct('k', b, 'v', 2)))",
+          "transform_keys(map(1, a, 2, b), (k, v) -> v)"
+        ).foreach {
+          m =>
+            runQueryAndCompare(
+              s"SELECT transform(map_keys($m), k -> CAST(k AS STRING)), map_values($m) " +
+                "FROM map_key_tbl") {
+              checkGlutenPlan[ProjectExecTransformer]
+            }
+        }
+    }
+  }
+
+  test("map keys -0.0 and 0.0") {
+    // Spark 4.0 normalizes -0.0 map keys to 0.0 (SPARK-47563), so LAST_WIN keeps one key. Earlier
+    // versions keep two keys.
+    withSQLConf(SQLConf.MAP_KEY_DEDUP_POLICY.key -> SQLConf.MapKeyDedupPolicy.LAST_WIN.toString) {
+      checkMapKeysOfNegativeZero()
+    }
+  }
+
+  testWithMinSparkVersion("map keys -0.0 and 0.0 with disableMapKeyNormalization", "4.0") {
+    withSQLConf("spark.sql.legacy.disableMapKeyNormalization" -> "true") {
+      checkMapKeysOfNegativeZero()
     }
   }
 

@@ -34,6 +34,11 @@ case class UnionTransformerRule() extends Rule[SparkPlan] {
       return plan
     }
     plan.transformUp {
+      // UnionExecTransformer merges the same-index partitions of its children, so it cannot replace
+      // a union that reports more partitions than its children, such as a Spark 4.3 union over
+      // KeyedPartitioning, which concatenates its children's partitions.
+      case plan: ColumnarUnionExec if concatenatesPartitions(plan) =>
+        plan
       case plan: ColumnarUnionExec =>
         val transformer = UnionExecTransformer(plan.children)
         if (sameNumPartitions(plan.children) && validate(transformer)) {
@@ -42,6 +47,12 @@ case class UnionTransformerRule() extends Rule[SparkPlan] {
           plan
         }
     }
+  }
+
+  private def concatenatesPartitions(union: ColumnarUnionExec): Boolean = {
+    val partitioning = union.outputPartitioning
+    !partitioning.isInstanceOf[UnknownPartitioning] &&
+    union.children.exists(_.outputPartitioning.numPartitions != partitioning.numPartitions)
   }
 
   private def sameNumPartitions(plans: Seq[SparkPlan]): Boolean = {

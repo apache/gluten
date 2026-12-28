@@ -239,7 +239,7 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     // "nonansi/timestamp.sql",
     // "nonansi/try_arithmetic.sql",
     // "nonansi/try_datetime_functions.sql",
-    // "nonansi/try_element_at.sql"
+    "nonansi/try_element_at.sql",
 
     // newly added test files from spark 4.1
     "alias-resolution-edge-cases.sql",

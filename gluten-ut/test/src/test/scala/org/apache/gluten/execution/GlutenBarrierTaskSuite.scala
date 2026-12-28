@@ -14,20 +14,24 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.spark.sql.hive.execution
+package org.apache.gluten.execution
 
-import org.apache.spark.SparkFunSuite
+import org.apache.spark.task.TaskResources
 
-import java.nio.file.Path
+/**
+ * A barrier stage, as XGBoost and LightGBM use, runs each task under a `BarrierTaskContext`. Its
+ * task resources have to be released at completion like those of any other task.
+ */
+class GlutenBarrierTaskSuite extends WholeStageTransformerSuite {
 
-/** Shared helpers for resolving workspace-backed Hive test resources. */
-trait GlutenHiveResourcePathSupport {
-  this: SparkFunSuite =>
+  override protected val resourcePath: String = "N/A"
+  override protected val fileFormat: String = "N/A"
 
-  protected lazy val hiveTestResourceDir: Path =
-    getWorkspaceFilePath("sql", "hive", "src", "test", "resources")
-
-  final protected def hiveResourcePath(relativePath: String): Path = {
-    GlutenTestHiveTables.hiveResourcePath(hiveTestResourceDir, relativePath)
+  test("barrier tasks release their task resources") {
+    val registries = TaskResources.numRegistries()
+    val counts =
+      spark.range(0, 100, 1, 2).rdd.barrier().mapPartitions(rows => Iterator(rows.size)).collect()
+    assert(counts.sum == 100)
+    assert(TaskResources.numRegistries() == registries, "barrier tasks left task resources behind")
   }
 }

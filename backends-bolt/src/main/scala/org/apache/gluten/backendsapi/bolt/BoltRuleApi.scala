@@ -114,6 +114,7 @@ object BoltRuleApi {
     injector.injectPostTransform(c => PushdownProjectExecBeforeGeneratorRule.apply(c.session))
     injector.injectPostTransform(_ => RemoveProjectExecBeforeGeneratorRule)
     injector.injectPostTransform(_ => CollapseProjectExecTransformer)
+    // Run EliminateLocalSort first because flushable aggregates drop isFromSortAggregate.
     injector.injectPostTransform(c => FlushableHashAggregateRule.apply(c.session))
     injector.injectPostTransform(c => HashAggregateIgnoreNullKeysRule.apply(c.session))
     injector.injectPostTransform(_ => CollectLimitTransformerRule())

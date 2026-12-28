@@ -529,6 +529,11 @@ object VeloxBackendSettings extends BackendSettingsApi {
             case _: Lag =>
             case _: Lead =>
             case ae: AggregateExpression =>
+              // Spark 4.2+ allows FILTER on window aggregates. The native window conversion does
+              // not pass the FILTER to Velox, so fall back rather than ignore it.
+              if (ae.filter.isDefined) {
+                allSupported = false
+              }
               // Velox only supports count() and count(T) signatures for the window count
               // function. Spark's count(c1, c2, ...) (counts rows where ALL arguments are
               // non-null) is normally rewritten to single-arg form by RewriteMultiChildrenCount.
@@ -616,6 +621,8 @@ object VeloxBackendSettings extends BackendSettingsApi {
   override def supportColumnarArrowUdf(): Boolean = true
 
   override def needPreComputeRangeFrameBoundary(): Boolean = true
+
+  override def guardFilteredAggregateInputs(): Boolean = true
 
   override def supportIcebergEqualityDeleteRead(): Boolean = false
 

@@ -241,8 +241,7 @@ arrow::Status VeloxSortShuffleWriter::insertRows(
     // Hash each serialized row into the checksum of its partition.
     for (auto i = 0; i < size; ++i) {
       auto row = offset + i;
-      updateRowBasedChecksum(
-          row2Partition_[row], static_cast<int64_t>(XXH64(currentPage_ + offsets[i], rowSize_[row], 0)));
+      updateRowBasedChecksum(row2Partition_[row], XXH64(currentPage_ + offsets[i], rowSize_[row], 0));
     }
   }
   return arrow::Status::OK();

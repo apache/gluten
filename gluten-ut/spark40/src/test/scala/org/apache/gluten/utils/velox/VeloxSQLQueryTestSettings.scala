@@ -251,10 +251,10 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "nonansi/parse-schema-string.sql",
     // "nonansi/string-functions.sql",
     // "nonansi/timestamp.sql",
-    "nonansi/try_aggregates.sql"
+    "nonansi/try_aggregates.sql",
     // "nonansi/try_arithmetic.sql",
     // "nonansi/try_datetime_functions.sql",
-    // "nonansi/try_element_at.sql"
+    "nonansi/try_element_at.sql"
   )
 
   val OVERWRITE_SQL_QUERY_LIST: Set[String] = Set(
