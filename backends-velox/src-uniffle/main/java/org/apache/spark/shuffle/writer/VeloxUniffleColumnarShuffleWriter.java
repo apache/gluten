@@ -175,7 +175,8 @@ public class VeloxUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K,
                     diskWriteBufferSize,
                     (int) (long) sparkConf.get(package$.MODULE$.SHUFFLE_SORT_INIT_BUFFER_SIZE()),
                     (boolean) sparkConf.get(package$.MODULE$.SHUFFLE_SORT_USE_RADIXSORT()),
-                    partitionWriterHandle);
+                    partitionWriterHandle,
+                    false);
           } else {
             nativeShuffleWriter =
                 shuffleWriterJniWrapper.createHashShuffleWriter(

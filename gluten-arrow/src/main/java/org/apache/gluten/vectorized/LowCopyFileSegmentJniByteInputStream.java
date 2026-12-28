@@ -18,6 +18,7 @@ package org.apache.gluten.vectorized;
 
 import org.apache.gluten.exception.GlutenException;
 
+import com.google.common.annotations.VisibleForTesting;
 import io.netty.util.internal.PlatformDependent;
 import org.apache.spark.network.util.LimitedInputStream;
 
@@ -27,7 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
+import java.nio.channels.ReadableByteChannel;
 
 /**
  * This implementation is targeted to optimize against Spark's {@link
@@ -50,13 +51,21 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
   }
 
   private final InputStream in;
-  private final FileChannel channel;
+  private final ReadableByteChannel channel;
+
+  private final int maxChunkSize;
 
   private long bytesRead = 0L;
   private long left;
 
   public LowCopyFileSegmentJniByteInputStream(InputStream in) {
+    this(in, Integer.MAX_VALUE);
+  }
+
+  @VisibleForTesting
+  LowCopyFileSegmentJniByteInputStream(InputStream in, int maxChunkSize) {
     this.in = in; // to prevent underlying netty buffer from being collected by GC
+    this.maxChunkSize = maxChunkSize;
     final InputStream unwrapped = JniByteInputStreams.unwrapSparkInputStream(in);
     final LimitedInputStream lin = (LimitedInputStream) unwrapped;
     try {
@@ -71,6 +80,15 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
       throw new GlutenException(e);
     }
     channel = fin.getChannel();
+  }
+
+  @VisibleForTesting
+  LowCopyFileSegmentJniByteInputStream(
+      InputStream in, ReadableByteChannel channel, long left, int maxChunkSize) {
+    this.in = in;
+    this.channel = channel;
+    this.left = left;
+    this.maxChunkSize = maxChunkSize;
   }
 
   public static boolean isSupported(InputStream in) {
@@ -93,22 +111,26 @@ public class LowCopyFileSegmentJniByteInputStream implements JniByteInputStream 
   @Override
   public long read(long destAddress, long maxSize) {
     long bytesToRead = Math.min(left, maxSize);
-    int bytesToRead32 = Math.toIntExact(bytesToRead);
-    if (bytesToRead32 == 0) {
-      return 0;
-    }
-    ByteBuffer direct = PlatformDependent.directBuffer(destAddress, bytesToRead32);
+    long totalRead = 0L;
     try {
-      int bytes = channel.read(direct);
-      if (bytes == -1) {
-        return 0;
+      // A ByteBuffer cannot address more than 2 GiB, so larger reads are done in chunks.
+      while (totalRead < bytesToRead) {
+        int chunk = (int) Math.min(bytesToRead - totalRead, maxChunkSize);
+        ByteBuffer direct = PlatformDependent.directBuffer(destAddress + totalRead, chunk);
+        // A read can return fewer bytes than requested before the data ends, e.g. Linux reads at
+        // most 0x7ffff000 bytes at a time, so keep reading until the end of the data.
+        int bytes = channel.read(direct);
+        if (bytes <= 0) {
+          break;
+        }
+        totalRead += bytes;
       }
-      bytesRead += bytes;
-      left -= bytes;
-      return bytes;
     } catch (IOException e) {
       throw new GlutenException(e);
     }
+    bytesRead += totalRead;
+    left -= totalRead;
+    return totalRead;
   }
 
   @Override

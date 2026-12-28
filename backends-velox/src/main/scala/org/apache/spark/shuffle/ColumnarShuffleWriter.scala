@@ -60,7 +60,7 @@ class ColumnarShuffleWriter[K, V](
 
   private val blockManager = SparkEnv.get.blockManager
 
-  private val rowBasedChecksumEnabled: Boolean = GlutenMapStatusUtil.isRowBasedChecksumEnabled
+  private val rowBasedChecksumEnabled: Boolean = dep.rowBasedChecksumEnabled
 
   // Are we in the process of stopping? Because map tasks can call stop() with success = true
   // and then call stop() with success = false if they get an exception, we want to make sure
@@ -172,7 +172,8 @@ class ColumnarShuffleWriter[K, V](
               conf.get(SHUFFLE_DISK_WRITE_BUFFER_SIZE).toInt,
               conf.get(SHUFFLE_SORT_INIT_BUFFER_SIZE).toInt,
               conf.get(SHUFFLE_SORT_USE_RADIXSORT),
-              partitionWriterHandle
+              partitionWriterHandle,
+              rowBasedChecksumEnabled
             )
           } else {
             shuffleWriterJniWrapper.createHashShuffleWriter(

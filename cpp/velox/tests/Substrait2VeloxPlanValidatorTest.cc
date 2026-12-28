@@ -164,6 +164,77 @@ TEST_F(Substrait2VeloxPlanValidatorTest, aggregateMaskMustBeTopLevelField) {
   EXPECT_FALSE(validatePlan(nestedPlan));
 }
 
+TEST_F(Substrait2VeloxPlanValidatorTest, windowBoundEncoding) {
+  using BoundsType = ::substrait::Expression_WindowFunction_BoundsType;
+  constexpr auto kRows = ::substrait::Expression_WindowFunction_BoundsType_BOUNDS_TYPE_ROWS;
+  constexpr auto kRange = ::substrait::Expression_WindowFunction_BoundsType_BOUNDS_TYPE_RANGE;
+  const auto makePlan = [](BoundsType boundsType) {
+    ::substrait::Plan plan;
+    auto* extension = plan.add_extensions()->mutable_extension_function();
+    extension->set_function_anchor(1);
+    extension->set_name("sum:opt_i64");
+
+    auto* window = plan.add_relations()->mutable_rel()->mutable_window();
+    ::substrait::Type inputType;
+    inputType.mutable_struct_()->add_names("value");
+    inputType.mutable_struct_()->add_types()->mutable_i64();
+    window->mutable_advanced_extension()->mutable_enhancement()->PackFrom(inputType);
+    auto* function = window->add_window_functions();
+    function->set_function_reference(1);
+    function->mutable_output_type()->mutable_i64();
+    function->set_bounds_type(boundsType);
+    function->add_arguments()
+        ->mutable_value()
+        ->mutable_selection()
+        ->mutable_direct_reference()
+        ->mutable_struct_field()
+        ->set_field(0);
+    function->mutable_lower_bound()->mutable_unbounded();
+    function->mutable_upper_bound()->mutable_current_row();
+    return plan;
+  };
+
+  const auto setField = [](::substrait::Expression* expression, int32_t field) {
+    expression->mutable_selection()->mutable_direct_reference()->mutable_struct_field()->set_field(field);
+  };
+  for (const auto boundsType : {kRows, kRange}) {
+    auto plan = makePlan(boundsType);
+    ASSERT_TRUE(validatePlan(plan));
+    for (const bool upper : {false, true}) {
+      for (const bool following : {false, true}) {
+        SCOPED_TRACE(
+            fmt::format("boundsType={}, upper={}, following={}", static_cast<int>(boundsType), upper, following));
+        auto* function = plan.mutable_relations(0)->mutable_rel()->mutable_window()->mutable_window_functions(0);
+        auto* bound = upper ? function->mutable_upper_bound() : function->mutable_lower_bound();
+        const auto checkOffset = [&](auto* offset) {
+          EXPECT_FALSE(validatePlan(plan));
+          offset->set_offset(1);
+          EXPECT_EQ(validatePlan(plan), boundsType == kRows);
+          setField(offset->mutable_ref(), 0);
+          EXPECT_EQ(validatePlan(plan), boundsType == kRange);
+          offset->mutable_ref()->Clear();
+          EXPECT_FALSE(validatePlan(plan));
+          setField(offset->mutable_ref(), 1);
+          EXPECT_FALSE(validatePlan(plan));
+          offset->mutable_ref()->mutable_selection()->clear_direct_reference();
+          EXPECT_FALSE(validatePlan(plan));
+        };
+        if (following) {
+          checkOffset(bound->mutable_following());
+        } else {
+          checkOffset(bound->mutable_preceding());
+        }
+        bound->Clear();
+        EXPECT_FALSE(validatePlan(plan));
+        bound->mutable_unbounded();
+        EXPECT_TRUE(validatePlan(plan));
+        bound->mutable_current_row();
+        EXPECT_TRUE(validatePlan(plan));
+      }
+    }
+  }
+}
+
 TEST_F(Substrait2VeloxPlanValidatorTest, castFromUnknown) {
   const auto validateCast = [&](const RowTypePtr& inputType,
                                 const std::function<void(::substrait::Expression*)>& setInput,

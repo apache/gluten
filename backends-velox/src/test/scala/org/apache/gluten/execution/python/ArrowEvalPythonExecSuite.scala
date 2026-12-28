@@ -183,6 +183,14 @@ class ArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
     }
   }
 
+  test("arrow_udf test: partitions with no input") {
+    // The second partition (ids 50 to 99) is empty after the filter.
+    val base = spark.range(0, 100, 1, 2).filter("id < 50")
+    val df = base.withColumn("p_id", pyarrowTestUDFLong(base("id")))
+    checkAnswer(df, (0 until 50).map(i => Row(i.toLong, i.toLong)))
+    checkSparkPlan[ColumnarArrowEvalPythonExec](df)
+  }
+
   private def newTestArrowBatchedPythonUDF(
       name: String,
       returnType: Option[DataType] = None): UserDefinedPythonFunction = {

@@ -16,6 +16,7 @@
  */
 
 #include "RowConstructorWithNull.h"
+#include "velox/expression/RowConstructor.h"
 #include "velox/expression/VectorFunction.h"
 
 namespace gluten {
@@ -59,6 +60,10 @@ facebook::velox::exec::VectorFunctionMetadata RowConstructorWithNullCallToSpecia
   const auto metadata = facebook::velox::exec::getVectorFunctionMetadata(rowFunctionName);
   VELOX_CHECK(metadata.has_value(), "Vector function is not registered: {}", rowFunctionName);
   return metadata.value();
+}
+
+facebook::velox::exec::SpecialFormSignatures RowConstructorWithNullCallToSpecialForm::signatures() const {
+  return facebook::velox::exec::RowConstructorCallToSpecialForm{}.signatures();
 }
 
 } // namespace gluten

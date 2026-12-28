@@ -26,6 +26,8 @@ import org.apache.spark.sql.catalyst.optimizer.{ConstantFolding, NullPropagation
 import org.apache.spark.sql.execution.{FilterExec, ProjectExec}
 import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.functions.udf
+import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.util.SparkVersionUtil
 
 import java.io.File
 
@@ -181,6 +183,11 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
   }
 
   test("lambda expression with nullable arrays uses partial project") {
+    // Since Spark 4.3, vanilla Spark reads null array elements of off-heap dictionary vectors and
+    // can fail while computing the expected answer (see ScalarFunctionsValidateSuite).
+    val columnVectorOffHeap =
+      if (SparkVersionUtil.gteSpark43) "false"
+      else spark.conf.get(SQLConf.COLUMN_VECTOR_OFFHEAP_ENABLED.key)
     withTable("partial_project_arrays") {
       sql("""CREATE TABLE partial_project_arrays
             |(id BIGINT, items ARRAY<BIGINT>, extra BIGINT) USING PARQUET""".stripMargin)
@@ -191,7 +198,9 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
         nativeValidation =>
           withSQLConf(
             GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true",
-            GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> nativeValidation) {
+            GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> nativeValidation,
+            SQLConf.COLUMN_VECTOR_OFFHEAP_ENABLED.key -> columnVectorOffHeap
+          ) {
             runQueryAndCompare("""SELECT plus_one(id),
                                  |       transform(items, x -> x + 1) AS native_items,
                                  |       transform(items, x -> plus_one(x)) AS jvm_items,
@@ -210,7 +219,9 @@ class UDFPartialProjectSuite extends WholeStageTransformerSuite {
 
       withSQLConf(
         GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "true",
-        GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> "true") {
+        GlutenConfig.NATIVE_VALIDATION_ENABLED.key -> "true",
+        SQLConf.COLUMN_VECTOR_OFFHEAP_ENABLED.key -> columnVectorOffHeap
+      ) {
         // A non-literal sequence step is rejected by Velox, so the entire transform falls back.
         runQueryAndCompare("""SELECT size(transform(items, x -> sequence(1L, 10L, x))), hash(extra)
                              |FROM partial_project_arrays""".stripMargin) {

@@ -16,12 +16,13 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.ProjectExecTransformer
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
+import org.apache.gluten.exception.GlutenNativeException
+import org.apache.gluten.execution.{ProjectExecTransformer, VeloxResizeBatchesExec}
 
-import org.apache.spark.SparkConf
-import org.apache.spark.SparkException
+import org.apache.spark.{SparkConf, SparkException, SparkThrowable}
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.util.SparkVersionUtil
 
 class ArithmeticAnsiValidateSuite extends FunctionsValidateSuite {
 
@@ -35,6 +36,19 @@ class ArithmeticAnsiValidateSuite extends FunctionsValidateSuite {
 
   private val maxDecimal = "CAST(%s AS DECIMAL(38,0))".format("9" * 38)
   private val minDecimal = "CAST(-%s AS DECIMAL(38,0))".format("9" * 38)
+
+  // Spark 4.0+ passes a user-facing Spark error from a task to the caller as it is, while earlier
+  // versions wrap it in a SparkException, so look for the error in the cause chain.
+  private def divideByZeroError(e: Throwable): ArithmeticException with SparkThrowable = {
+    val sparkError = Iterator
+      .iterate[Throwable](e)(_.getCause)
+      .takeWhile(_ != null)
+      .collectFirst { case t: ArithmeticException with SparkThrowable => t }
+    assert(sparkError.isDefined, e)
+    assert(sparkError.get.getMessage.startsWith("[DIVIDE_BY_ZERO]"), e)
+    assert(sparkError.get.getSqlState == "22012")
+    sparkError.get
+  }
 
   // Reads `columns` from a table and evaluates `expr` on them, so the arithmetic runs in Velox.
   // With ANSI mode on, the overflow throws Velox's `error`. With ANSI mode off, the result
@@ -86,8 +100,49 @@ class ArithmeticAnsiValidateSuite extends FunctionsValidateSuite {
       checkGlutenPlan[ProjectExecTransformer]
     }
     // Spark 3.4+ throws exception for division by zero in ANSI mode
-    intercept[SparkException] {
-      sql("SELECT 1 / 0").collect()
+    divideByZeroError(intercept[Exception](sql("SELECT 1 / 0").collect()))
+  }
+
+  test("divide by zero throws Spark DIVIDE_BY_ZERO error") {
+    withTempPath {
+      path =>
+        sql("SELECT 1 AS a, 0 AS b").write.parquet(path.getCanonicalPath)
+        withTempView("div_tab") {
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("div_tab")
+          val df = sql("SELECT a / b FROM div_tab")
+          checkGlutenPlan[ProjectExecTransformer](df)
+          val sparkError = divideByZeroError(intercept[Exception](df.collect()))
+          // The native error is kept as the cause.
+          assert(sparkError.getCause.getMessage.contains("division by zero"))
+        }
+    }
+  }
+
+  test("divide by zero before a shuffle throws Spark DIVIDE_BY_ZERO error") {
+    withTempPath {
+      path =>
+        sql("SELECT 1 AS a, 0 AS b").write.parquet(path.getCanonicalPath)
+        withTempView("div_tab") {
+          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("div_tab")
+          withSQLConf(
+            SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+            VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "true") {
+            val df = sql("SELECT a / b AS c FROM div_tab DISTRIBUTE BY c")
+            // The batch resizer before the shuffle reads the divide's output through a nested
+            // native iterator, which translates the error before it reaches the resizer.
+            val resizers = df.queryExecution.executedPlan.collect {
+              case r: VeloxResizeBatchesExec => r
+            }
+            assert(resizers.size == 1, df.queryExecution.executedPlan)
+            assert(resizers.head.child.find(_.isInstanceOf[ProjectExecTransformer]).isDefined)
+            val e = intercept[Exception](df.collect())
+            if (SparkVersionUtil.gteSpark40) {
+              assert(e.isInstanceOf[ArithmeticException with SparkThrowable], e)
+            }
+            val sparkError = divideByZeroError(e)
+            assert(sparkError.getCause.isInstanceOf[GlutenNativeException], sparkError.getCause)
+          }
+        }
     }
   }
 
@@ -201,8 +256,7 @@ class ArithmeticAnsiValidateSuite extends FunctionsValidateSuite {
             function =>
               val df = sql(s"SELECT $function(CAST(a / z AS INT), 1) FROM try_tab")
               checkGlutenPlan[ProjectExecTransformer](df)
-              val e = intercept[SparkException](df.collect())
-              assert(e.getMessage.contains("division by zero"), e.getMessage)
+              divideByZeroError(intercept[Exception](df.collect()))
           }
         }
     }

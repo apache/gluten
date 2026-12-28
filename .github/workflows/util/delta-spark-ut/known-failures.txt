@@ -30,8 +30,6 @@ org.apache.spark.sql.delta.CloneTableSQLWithCatalogOwnedBatch1Suite#shallow clon
 org.apache.spark.sql.delta.CloneTableSQLWithCatalogOwnedBatch2Suite#shallow clone across file systems
 org.apache.spark.sql.delta.CloneTableScalaDeletionVectorSuite#shallow clone across file systems
 org.apache.spark.sql.delta.CloneTableScalaSuite#shallow clone across file systems
-org.apache.spark.sql.delta.ConvertToDeltaSQLSuite#CONVERT keeps NaN rows for finite-threshold predicate (NaN-excluding writer)
-org.apache.spark.sql.delta.ConvertToDeltaScalaSuite#CONVERT keeps NaN rows for finite-threshold predicate (NaN-excluding writer)
 org.apache.spark.sql.delta.DeltaInsertIntoDataFrameByPathSuite#insertInto: timestamp partition values with different precisions
 org.apache.spark.sql.delta.DeltaInsertIntoDataFrameSuite#insertInto: timestamp partition values with different precisions
 org.apache.spark.sql.delta.DeltaInsertIntoSQLByPathSuite#insertInto: timestamp partition values with different precisions
@@ -131,8 +129,6 @@ org.apache.spark.sql.delta.optimize.OptimizeMetricsSuite#optimize ZOrderBy opera
 org.apache.spark.sql.delta.perf.OptimizeGeneratedColumnSuite#end-to-end test of behaviors of write/read null on partition column
 org.apache.spark.sql.delta.perf.OptimizeGeneratedColumnSuite#five digits year in a date_format yyyy-MM partition column
 org.apache.spark.sql.delta.perf.OptimizeGeneratedColumnSuite#five digits year in a date_format yyyy-MM-dd-HH partition column
-org.apache.spark.sql.delta.rowid.RowIdSuite#Filter by base Row IDs
-org.apache.spark.sql.delta.rowid.RowIdSuite#Filter by base Row IDs in subquery
 org.apache.spark.sql.delta.rowid.RowIdSuite#No dictionary filtering on _metadata.row_id
 org.apache.spark.sql.delta.rowid.RowIdSuite#missing base row ids and default row commit versions
 org.apache.spark.sql.delta.rowid.RowIdSuite#row ids can be read back

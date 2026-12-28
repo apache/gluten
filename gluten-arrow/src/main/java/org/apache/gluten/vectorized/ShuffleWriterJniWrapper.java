@@ -54,7 +54,8 @@ public class ShuffleWriterJniWrapper implements RuntimeAware {
       int diskWriteBufferSize,
       int initialSortBufferSize,
       boolean useRadixSort,
-      long partitionWriterHandle);
+      long partitionWriterHandle,
+      boolean rowBasedChecksumEnabled);
 
   public native long createRssSortShuffleWriter(
       int numPartitions,

@@ -22,7 +22,7 @@ import org.apache.gluten.execution._
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.aggregate._
 import org.apache.spark.sql.catalyst.rules.Rule
-import org.apache.spark.sql.execution.{SortExec, SparkPlan}
+import org.apache.spark.sql.execution.{ProjectExec, SortExec, SparkPlan}
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.types.{DataType, DoubleType, FloatType}
 
@@ -154,6 +154,10 @@ case class FlushableHashAggregateRule(session: SparkSession) extends Rule[SparkP
 
   private def asAggregate(plan: SparkPlan): Option[HashAggregateExecTransformer] = plan match {
     case agg: HashAggregateExecTransformer => Some(agg)
+    // A multi-argument COUNT DISTINCT can project its combined null check before counting.
+    case project: ProjectExecTransformer => asAggregate(project.child)
+    case project: ProjectExec => asAggregate(project.child)
+    case project: ColumnarPartialProjectExec => asAggregate(project.child)
     // A sort-based distinct-partial aggregate reads its child through a local sort.
     case sort: SortExecTransformer if !sort.global => asAggregate(sort.child)
     case sort: SortExec if !sort.global => asAggregate(sort.child)

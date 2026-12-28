@@ -184,6 +184,7 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "transform.sql",
     "try-string-functions.sql",
     "try_aggregates.sql",
+    "try_element_at.sql",
     "typeCoercion/native/arrayJoin.sql",
     "typeCoercion/native/binaryComparison.sql",
     "typeCoercion/native/booleanEquality.sql",
@@ -279,8 +280,6 @@ object VeloxSQLQueryTestSettings extends SQLQueryTestSettings {
     "subquery/in-subquery/in-null-semantics.sql",
     // Removed some result mismatch cases.
     "try_datetime_functions.sql",
-    // Overwrite exception message.
-    "try_element_at.sql",
     // Overwrite exception message.
     "url-functions.sql",
     // Removed failed query. Adjust the output order for some queries.

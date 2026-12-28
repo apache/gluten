@@ -50,7 +50,7 @@ void VeloxParquetDataSource::init(const std::unordered_map<std::string, std::str
 }
 
 void VeloxParquetDataSource::inspectSchema(struct ArrowSchema* out) {
-  velox::dwio::common::ReaderOptions readerOptions(pool_.get());
+  velox::dwio::common::ReaderOptions readerOptions(pool_.get(), nullptr);
   auto format = velox::dwio::common::FileFormat::PARQUET;
   readerOptions.setFileFormat(format);
 

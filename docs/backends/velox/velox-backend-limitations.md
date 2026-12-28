@@ -43,7 +43,14 @@ Gluten only support the partitioned table scan when the file path contain the pa
 In certain cases, Gluten result may be different from Vanilla spark.
 
 #### JSON functions
-Velox only supports double quotes surrounded strings, not single quotes, in JSON data. If single quotes are used, gluten will produce incorrect result.
+Spark parses JSON with Jackson, which accepts some input that is not standard JSON: strings in single quotes
+(`{'a':'b'}`) and unescaped control characters, such as a raw newline, inside strings. Velox parses JSON with
+simdjson, which accepts only standard JSON. To match Spark, Velox rewrites the input before parsing it:
+`get_json_object`, `json_tuple` and `from_json` convert single-quoted strings, and `get_json_object` and `json_tuple`
+also escape control characters and ignore text after the root JSON value.
+
+`json_array_length` and `json_object_keys` don't rewrite the input. For JSON that uses single quotes, they return
+NULL where Spark returns a result.
 
 Velox doesn't support [*] in path when get_json_object function is called and returns null instead.
 

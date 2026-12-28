@@ -38,6 +38,8 @@ class RowConstructorWithNullCallToSpecialForm : public facebook::velox::exec::Fu
 
   facebook::velox::exec::VectorFunctionMetadata metadata() const override;
 
+  facebook::velox::exec::SpecialFormSignatures signatures() const override;
+
   static constexpr const char* kRowConstructorWithNull = "row_constructor_with_null";
   static constexpr const char* kRowConstructorWithAllNull = "row_constructor_with_all_null";
 

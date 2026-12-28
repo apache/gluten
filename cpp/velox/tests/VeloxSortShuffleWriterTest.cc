@@ -61,6 +61,22 @@ class VeloxSortShuffleWriterTest : public VeloxShuffleWriterTestBase, public tes
     tearDownVeloxBackend();
   }
 
+  // Writes the batches with a hash-partitioned sort shuffle writer and returns its row-based checksums.
+  std::vector<int64_t>
+  rowBasedChecksums(uint32_t numPartitions, const std::vector<RowVectorPtr>& batches, bool rowBasedChecksumEnabled) {
+    auto writeOptions = std::make_shared<SortShuffleWriterOptions>();
+    writeOptions->partitioning = Partitioning::kHash;
+    writeOptions->rowBasedChecksumEnabled = rowBasedChecksumEnabled;
+    auto shuffleWriter = createShuffleWriter(numPartitions, writeOptions, std::make_shared<FakeBufferRssClient>());
+    for (const auto& batch : batches) {
+      auto status = shuffleWriter->write(std::make_shared<VeloxColumnarBatch>(batch), ShuffleWriter::kMinMemLimit);
+      EXPECT_TRUE(status.ok()) << status.ToString();
+    }
+    auto status = shuffleWriter->stop();
+    EXPECT_TRUE(status.ok()) << status.ToString();
+    return shuffleWriter->rowBasedChecksums();
+  }
+
   std::shared_ptr<VeloxShuffleWriter> createShuffleWriter(
       uint32_t numPartitions,
       std::shared_ptr<SortShuffleWriterOptions> writeOptions,
@@ -129,6 +145,44 @@ TEST_F(VeloxSortShuffleWriterTest, rollsOverPageBeforeCompactRowOffsetOverflows)
 
   ASSERT_TRUE(shuffleWriter->stop().ok());
   EXPECT_EQ(2, rssClient->getReceiveTimes());
+}
+
+TEST_F(VeloxSortShuffleWriterTest, rowBasedChecksum) {
+  // The first column is the partition id.
+  auto input = makeRowVector({
+      makeFlatVector<int32_t>({0, 1, 0, 1, 0, 1}),
+      makeFlatVector<int64_t>({1, 2, 3, 4, 5, 6}),
+      makeNullableFlatVector<StringView>({"a", std::nullopt, "c", "a string that is not inlined", "e", "f"}),
+  });
+  auto checksums = rowBasedChecksums(2, {input}, true);
+  ASSERT_EQ(2, checksums.size());
+  EXPECT_NE(0, checksums[0]);
+  EXPECT_NE(0, checksums[1]);
+
+  // The same rows in another order and in two batches.
+  auto reordered1 = makeRowVector({
+      makeFlatVector<int32_t>({1, 0, 1}),
+      makeFlatVector<int64_t>({6, 5, 4}),
+      makeNullableFlatVector<StringView>({"f", "e", "a string that is not inlined"}),
+  });
+  auto reordered2 = makeRowVector({
+      makeFlatVector<int32_t>({0, 1, 0}),
+      makeFlatVector<int64_t>({3, 2, 1}),
+      makeNullableFlatVector<StringView>({"c", std::nullopt, "a"}),
+  });
+  EXPECT_EQ(checksums, rowBasedChecksums(2, {reordered1, reordered2}, true));
+
+  // A different value in partition 1 changes only its checksum.
+  auto changed = makeRowVector({
+      makeFlatVector<int32_t>({0, 1, 0, 1, 0, 1}),
+      makeFlatVector<int64_t>({1, 2, 3, 4, 5, 7}),
+      makeNullableFlatVector<StringView>({"a", std::nullopt, "c", "a string that is not inlined", "e", "f"}),
+  });
+  auto changedChecksums = rowBasedChecksums(2, {changed}, true);
+  EXPECT_EQ(checksums[0], changedChecksums[0]);
+  EXPECT_NE(checksums[1], changedChecksums[1]);
+
+  EXPECT_TRUE(rowBasedChecksums(2, {input}, false).empty());
 }
 
 } // namespace gluten

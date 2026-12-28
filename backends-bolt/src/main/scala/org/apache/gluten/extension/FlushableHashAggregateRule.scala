@@ -46,6 +46,7 @@ case class FlushableHashAggregateRule(session: SparkSession) extends Rule[SparkP
           List(
             replaceEligibleAggregates(s.child) {
               agg =>
+                // EliminateLocalSort has already used isFromSortAggregate, so we can drop it.
                 FlushableHashAggregateExecTransformer(
                   agg.requiredChildDistributionExpressions,
                   agg.groupingExpressions,

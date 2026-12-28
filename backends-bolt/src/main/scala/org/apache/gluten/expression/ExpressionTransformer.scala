@@ -86,13 +86,13 @@ case class BoltHashExpressionTransformer(
 
   override def doTransform(context: SubstraitContext): ExpressionNode = {
     // As of Spark 3.3, there are 3 kinds of HashExpression.
-    // HiveHash is not supported in native backend and will fail native validation.
     val (seedNode, seedType) = original match {
       case XxHash64(_, seed) =>
         (ExpressionBuilder.makeLongLiteral(seed), LongType)
       case Murmur3Hash(_, seed) =>
         (ExpressionBuilder.makeIntLiteral(seed), IntegerType)
       case HiveHash(_) =>
+        // Bolt supports HiveHash with a fixed initial hash of 0.
         (ExpressionBuilder.makeIntLiteral(0), IntegerType)
     }
     val nodes = new JArrayList[ExpressionNode]()

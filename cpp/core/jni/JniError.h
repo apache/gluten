@@ -58,8 +58,9 @@ class JniExceptionUnwrapperRegistration final {
 // A backend's description of one of its native errors. When a JNI method throws, JNI_METHOD_END calls
 // handleJniException. If a registered provider (see JniExceptionMetadataRegistration) describes the exception,
 // handleJniException throws an org.apache.gluten.exception.GlutenNativeException whose getFunctionName(),
-// getReason() and getMessage() return these fields. Java code, such as an iterator's translateException, uses
-// them to choose the exception users see. The strings should be UTF-8; they reach Java unchanged, including NULs.
+// getReason(), getMessage() and getErrorCondition() return these fields. Java code, such as an iterator's
+// translateException, uses them to choose the exception users see. The strings should be UTF-8; they reach Java
+// unchanged, including NULs.
 struct JniExceptionMetadata {
   // The backend's name for the function that failed, such as "cast", or empty if unknown. It can differ
   // from the name of the Spark expression.
@@ -68,6 +69,8 @@ struct JniExceptionMetadata {
   std::string reason;
   // The full native diagnostic.
   std::string diagnostic;
+  // The Spark error condition of the error, such as "DIVIDE_BY_ZERO", or empty if it has none.
+  std::string errorCondition;
 };
 
 using ExceptionMetadataProvider = std::optional<JniExceptionMetadata> (*)(const std::exception&);

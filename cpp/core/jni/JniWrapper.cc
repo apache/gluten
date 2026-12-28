@@ -266,7 +266,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_memory_NativeMemoryManagerJniWrap
   auto backendType = jStringToCString(env, jBackendType);
   auto safeArray = getByteArrayElementsSafe(env, sessionConf);
   auto sparkConf = parseConfMap(env, safeArray.elems(), safeArray.length());
-  std::unique_ptr<AllocationListener> listener = std::make_unique<SparkAllocationListener>(vm, jListener);
+  std::unique_ptr<AllocationListener> listener = createJniAllocationListener(backendType, vm, jListener);
   bool backtrace = sparkConf.at(kBacktraceAllocation) == "true";
   if (backtrace) {
     listener = std::make_unique<BacktraceAllocationListener>(std::move(listener));
@@ -902,7 +902,8 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_ShuffleWriterJniWrappe
     jint diskWriteBufferSize,
     jint initialSortBufferSize,
     jboolean useRadixSort,
-    jlong partitionWriterHandle) {
+    jlong partitionWriterHandle,
+    jboolean rowBasedChecksumEnabled) {
   JNI_METHOD_START
   const auto ctx = getRuntime(env, wrapper);
 
@@ -918,6 +919,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_ShuffleWriterJniWrappe
       initialSortBufferSize,
       diskWriteBufferSize,
       static_cast<bool>(useRadixSort));
+  shuffleWriterOptions->rowBasedChecksumEnabled = rowBasedChecksumEnabled;
 
   return ctx->saveObject(ctx->createShuffleWriter(numPartitions, partitionWriter, shuffleWriterOptions));
   JNI_METHOD_END(kInvalidObjectHandle)
@@ -1073,6 +1075,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_ShuffleReaderJniWrappe
     jstring compressionType,
     jstring compressionBackend,
     jint batchSize,
+    jlong preferredBatchBytes,
     jlong readerBufferSize,
     jlong deserializerBufferSize,
     jboolean enableHashShuffleReaderStreamMerge,
@@ -1089,6 +1092,7 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_vectorized_ShuffleReaderJniWrappe
     options->codecBackend = getCodecBackend(env, compressionBackend);
   }
   options->batchSize = batchSize;
+  options->preferredBatchBytes = preferredBatchBytes;
   options->readerBufferSize = readerBufferSize;
   options->deserializerBufferSize = deserializerBufferSize;
   options->enableHashShuffleReaderStreamMerge = enableHashShuffleReaderStreamMerge;

@@ -17,15 +17,10 @@
 package org.apache.spark.shuffle
 
 import org.apache.spark.scheduler.MapStatus
-import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.storage.BlockManagerId
 
 object GlutenMapStatusUtil {
-  def isRowBasedChecksumEnabled: Boolean = {
-    val sqlConf = SQLConf.get
-    sqlConf.shuffleOrderIndependentChecksumEnabled ||
-    sqlConf.shuffleChecksumMismatchFullRetryEnabled
-  }
+  def checksumValue(status: MapStatus): Long = status.checksumValue
 
   def createMapStatus(
       loc: BlockManagerId,

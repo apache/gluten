@@ -20,10 +20,11 @@ import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.expression.ExpressionConverter
 import org.apache.gluten.metrics.MetricsUpdater
 import org.apache.gluten.substrait.SubstraitContext
+import org.apache.gluten.substrait.expression.{ExpressionBuilder, ExpressionNode}
 import org.apache.gluten.substrait.rel.{RelBuilder, RelNode}
 
 import org.apache.spark.internal.Logging
-import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, LessThan, Literal, Rand}
+import org.apache.spark.sql.catalyst.expressions.{And, Attribute, AttributeReference, Expression, GreaterThanOrEqual, LessThan, Literal, Rand}
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types.DoubleType
 
@@ -32,15 +33,20 @@ import scala.collection.JavaConverters._
 /**
  * SampleExec supports two sampling methods: with replacement and without replacement. This
  * transformer currently supports only sampling without replacement. For sampling without
- * replacement, sampleExec uses `seed + partitionId` as the seed for each partition. The `upperBound
- * \- lowerBound` value is used as the fraction, and the XORShiftRandom number generator is
- * employed. Each row undergoes a Bernoulli trial, and if the generated random number falls within
- * the range [lowerBound, upperBound), the row is included; otherwise, it is skipped.
+ * replacement, sampleExec uses `seed + partitionId` as the seed for each partition and the
+ * XORShiftRandom number generator. Each row undergoes a Bernoulli trial, and the row is included if
+ * the generated random number falls within the range [lowerBound, upperBound), otherwise it is
+ * skipped.
  *
- * This transformer converts sampleExec to a Substrait Filter relation, achieving a similar sampling
- * effect through the filter op with rand sampling expression. Specifically, the `upperBound -
- * lowerBound` value is used as the fraction, and the node be translated to `filter(rand(seed +
- * partitionId) < fraction)` for random sampling.
+ * This transformer converts sampleExec to Substrait relations that keep the same rows:
+ *
+ *   - A sample that starts at 0 (`df.sample`, `TABLESAMPLE`, the first piece of `randomSplit`) is a
+ *     Filter relation `rand(seed) < upperBound`, which is `rand(seed) < upperBound - lowerBound`.
+ *   - A sample that starts above 0 (the second and later pieces of `Dataset.randomSplit`) needs the
+ *     same random number to be compared with both bounds. `rand(seed)` can not be written twice in
+ *     one predicate because every occurrence draws its own value, so the number is first appended
+ *     to the rows by a Project relation, then a Filter relation keeps
+ *     `lowerBound <= r < upperBound` and a last Project relation drops the appended column.
  */
 case class SampleExecTransformer(
     lowerBound: Double,
@@ -52,6 +58,13 @@ case class SampleExecTransformer(
   with Logging {
   def fraction: Double = upperBound - lowerBound
 
+  // The sample starts above 0, so a single comparison with the random number is not enough.
+  private def needsRandomColumn: Boolean = lowerBound != 0.0d
+
+  // TODO: Once Spark 3.5 is no longer supported, this can become
+  //   Between(Rand(seed), Literal(lowerBound), Literal(Math.nextDown(upperBound)))
+  // when Gluten and Velox support `Between` and evaluate `rand(seed)` once per row.
+  // `Between` does not exist in Spark 3.5.
   def condition: Expression = {
     val randExpr: Expression = Rand(seed)
     val sampleRateExpr: Expression = Literal(fraction, DoubleType)
@@ -88,6 +101,63 @@ case class SampleExecTransformer(
     )
   }
 
+  /**
+   * Builds `Project(input columns, rand(seed)) -> Filter(lowerBound <= r < upperBound) ->
+   * Project(input columns)`. All relations are registered under the same operator id so that the
+   * native metrics of the three relations are merged into the metrics of this node.
+   */
+  private def getRangeRelNode(
+      context: SubstraitContext,
+      originalInputAttributes: Seq[Attribute],
+      operatorId: Long,
+      input: RelNode,
+      validation: Boolean): RelNode = {
+    val randAttr = AttributeReference("sample_rand", DoubleType, nullable = false)()
+    val attributesWithRand = originalInputAttributes :+ randAttr
+
+    // 1. Append the random number to the input columns.
+    val selectInputs: Seq[ExpressionNode] =
+      originalInputAttributes.indices.map(i => ExpressionBuilder.makeSelection(i))
+    val randNode = ExpressionConverter
+      .replaceWithExpressionTransformer(Rand(seed), originalInputAttributes)
+      .doTransform(context)
+    val withRand = RelBuilder.makeProjectRel(
+      originalInputAttributes.asJava,
+      input,
+      (selectInputs :+ randNode).asJava,
+      context,
+      operatorId,
+      validation)
+
+    // 2. Keep the rows whose random number is in [lowerBound, upperBound).
+    val rangeCond: Expression = And(
+      GreaterThanOrEqual(randAttr, Literal(lowerBound, DoubleType)),
+      LessThan(randAttr, Literal(upperBound, DoubleType)))
+    val filtered =
+      getRelNode(context, rangeCond, attributesWithRand, operatorId, withRand, validation)
+
+    // 3. Drop the random column. The rows keep the original columns, in the original order.
+    RelBuilder.makeProjectRel(
+      attributesWithRand.asJava,
+      filtered,
+      selectInputs.asJava,
+      context,
+      operatorId,
+      validation)
+  }
+
+  private def relNode(
+      context: SubstraitContext,
+      operatorId: Long,
+      input: RelNode,
+      validation: Boolean): RelNode = {
+    if (needsRandomColumn) {
+      getRangeRelNode(context, child.output, operatorId, input, validation)
+    } else {
+      getRelNode(context, condition, child.output, operatorId, input, validation)
+    }
+  }
+
   override protected def doValidateInternal(): ValidationResult = {
     if (withReplacement) {
       return ValidationResult.failed(
@@ -97,18 +167,16 @@ case class SampleExecTransformer(
     val substraitContext = new SubstraitContext
     val operatorId = substraitContext.nextOperatorId((this.nodeName))
     // Firstly, need to check if the Substrait plan for this operator can be successfully generated.
-    val relNode =
-      getRelNode(substraitContext, condition, child.output, operatorId, null, validation = true)
+    val rel = relNode(substraitContext, operatorId, null, validation = true)
     // Then, validate the generated plan in native engine.
-    doNativeValidation(substraitContext, relNode)
+    doNativeValidation(substraitContext, rel)
   }
 
   override protected def doTransform(context: SubstraitContext): TransformContext = {
     val childCtx = child.asInstanceOf[TransformSupport].transform(context)
     val operatorId = context.nextOperatorId(this.nodeName)
-    val currRel =
-      getRelNode(context, condition, child.output, operatorId, childCtx.root, validation = false)
-    assert(currRel != null, "Filter rel should be valid.")
+    val currRel = relNode(context, operatorId, childCtx.root, validation = false)
+    assert(currRel != null, "Sample rel should be valid.")
     TransformContext(output, currRel)
   }
 
