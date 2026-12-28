@@ -19,7 +19,8 @@ package org.apache.gluten.extension
 import org.apache.gluten.component.{clearAllForTesting, Component}
 import org.apache.gluten.extension.injector.Injector
 
-import org.apache.spark.sql.SparkSessionExtensions
+import org.apache.spark.{SparkConf, SparkContext}
+import org.apache.spark.sql.{SparkSession, SparkSessionExtensions}
 
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
@@ -48,6 +49,53 @@ class GlutenSessionExtensionsSuite extends AnyFunSuite with BeforeAndAfterAll {
         assert(e.getMessage.contains(GlutenSessionExtensions.GLUTEN_SESSION_EXTENSION_NAME))
     }
   }
+
+  test("session creation through spark.sql.extensions fails on a class loading error") {
+    val error = new NoClassDefFoundError("org/apache/spark/sql/execution/MissingClass")
+    clearAllForTesting()
+    new FailingComponent(error).ensureRegistered()
+    withSparkContext {
+      val e = intercept[IllegalStateException] {
+        newSessionBuilder().getOrCreate()
+      }
+      assert(e.getCause eq error)
+      assert(SparkSession.getActiveSession.isEmpty)
+      assert(SparkSession.getDefaultSession.isEmpty)
+    }
+  }
+
+  test("session creation through spark.sql.extensions succeeds with a healthy component") {
+    clearAllForTesting()
+    val component = new HealthyComponent()
+    component.ensureRegistered()
+    withSparkContext {
+      val spark = newSessionBuilder().getOrCreate()
+      assert(component.injected)
+      assert(spark.sql("SELECT 1").collect().head.getInt(0) == 1)
+    }
+  }
+
+  private def sparkConf: SparkConf =
+    new SparkConf()
+      .setMaster("local[1]")
+      .setAppName(getClass.getSimpleName)
+      .set("spark.ui.enabled", "false")
+      .set("spark.sql.extensions", GlutenSessionExtensions.GLUTEN_SESSION_EXTENSION_NAME)
+
+  private def newSessionBuilder(): SparkSession.Builder =
+    SparkSession.builder().config(sparkConf)
+
+  // The builder reuses the active SparkContext, which is created before the extensions are applied
+  // and so remains after a failed getOrCreate(). Owning it here lets each test stop it.
+  private def withSparkContext(body: => Unit): Unit = {
+    val sc = SparkContext.getOrCreate(sparkConf)
+    try body
+    finally {
+      SparkSession.getActiveSession.foreach(_ => SparkSession.clearActiveSession())
+      SparkSession.getDefaultSession.foreach(_ => SparkSession.clearDefaultSession())
+      sc.stop()
+    }
+  }
 }
 
 object GlutenSessionExtensionsSuite {
@@ -55,5 +103,12 @@ object GlutenSessionExtensionsSuite {
     override def name(): String = "failing-component"
     override def dependencies(): Seq[Class[_ <: Component]] = Nil
     override def injectRules(injector: Injector): Unit = throw error
+  }
+
+  private class HealthyComponent extends Component {
+    @volatile var injected: Boolean = false
+    override def name(): String = "healthy-component"
+    override def dependencies(): Seq[Class[_ <: Component]] = Nil
+    override def injectRules(injector: Injector): Unit = injected = true
   }
 }
