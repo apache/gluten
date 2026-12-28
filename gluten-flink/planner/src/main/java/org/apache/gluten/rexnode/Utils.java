@@ -22,6 +22,7 @@ import io.github.zhztheplayer.velox4j.expression.InputTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
 import io.github.zhztheplayer.velox4j.join.JoinType;
 import io.github.zhztheplayer.velox4j.serializable.ISerializableRegistry;
+import io.github.zhztheplayer.velox4j.stateful.StateKeySpec;
 import io.github.zhztheplayer.velox4j.type.BooleanType;
 import io.github.zhztheplayer.velox4j.variant.VariantRegistry;
 
@@ -105,6 +106,14 @@ public class Utils {
     return fieldAccessTypedExprs;
   }
 
+  /** Preserve the order of every equality key used for hash exchange and null filtering. */
+  public static StateKeySpec joinStateKeySpec(
+      io.github.zhztheplayer.velox4j.type.RowType inputType, int[] joinKeys) {
+    List<Integer> channels = Arrays.stream(joinKeys).boxed().collect(Collectors.toList());
+    return new StateKeySpec(
+        channels, channels.stream().map(inputType.getChildren()::get).collect(Collectors.toList()));
+  }
+
   public static io.github.zhztheplayer.velox4j.type.RowType substituteSameName(
       io.github.zhztheplayer.velox4j.type.RowType leftInputType,
       io.github.zhztheplayer.velox4j.type.RowType rightInputType,
@@ -131,20 +140,43 @@ public class Utils {
     return rightInputType;
   }
 
+  /**
+   * Builds the equi-key conjunction with Flink's filterNullKeys semantics per key position:
+   * filterNulls[i] == false marks a null-safe position (null matches null) and is expressed as
+   * equalnullsafe(l, r) - the null-safe equal the production function set registers
+   * (velox/functions/sparksql/registration/RegisterComparison.cpp, spark's {@code <=>}); the
+   * default filterNulls[i] == true keeps equalto (null never matches). The array is Flink's
+   * JoinSpec#getFilterNulls verbatim.
+   */
   public static TypedExpr generateJoinEqualCondition(
-      List<FieldAccessTypedExpr> leftKeys, List<FieldAccessTypedExpr> rightKeys) {
+      List<FieldAccessTypedExpr> leftKeys,
+      List<FieldAccessTypedExpr> rightKeys,
+      boolean[] filterNulls) {
     checkArgument(leftKeys.size() == rightKeys.size());
+    checkArgument(filterNulls == null || filterNulls.length == leftKeys.size());
     if (leftKeys.isEmpty()) {
       return null;
     }
     List<TypedExpr> equals =
         IntStream.range(0, leftKeys.size())
             .mapToObj(
-                i ->
-                    new CallTypedExpr(
-                        new BooleanType(), List.of(leftKeys.get(i), rightKeys.get(i)), "equalto"))
+                i -> {
+                  if (filterNulls != null && !filterNulls[i]) {
+                    return new CallTypedExpr(
+                        new BooleanType(),
+                        List.of(leftKeys.get(i), rightKeys.get(i)),
+                        "equalnullsafe");
+                  }
+                  return new CallTypedExpr(
+                      new BooleanType(), List.of(leftKeys.get(i), rightKeys.get(i)), "equalto");
+                })
             .collect(Collectors.toList());
     return new CallTypedExpr(new BooleanType(), equals, "and");
+  }
+
+  public static TypedExpr generateJoinEqualCondition(
+      List<FieldAccessTypedExpr> leftKeys, List<FieldAccessTypedExpr> rightKeys) {
+    return generateJoinEqualCondition(leftKeys, rightKeys, null);
   }
 
   public static List<FieldAccessTypedExpr> generateFieldAccesses(

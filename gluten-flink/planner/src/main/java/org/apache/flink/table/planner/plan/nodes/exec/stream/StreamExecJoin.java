@@ -20,6 +20,9 @@ import org.apache.gluten.rexnode.RexConversionContext;
 import org.apache.gluten.rexnode.RexNodeConverter;
 import org.apache.gluten.rexnode.Utils;
 import org.apache.gluten.streaming.api.operators.GlutenTwoInputOperatorFactory;
+import org.apache.gluten.streaming.runtime.partitioner.GlutenKeyGroupStreamPartitioner;
+import org.apache.gluten.table.runtime.keyselector.GlutenKeySelector;
+import org.apache.gluten.table.runtime.operators.GlutenOneInputOperator;
 import org.apache.gluten.table.runtime.operators.GlutenTwoInputOperator;
 import org.apache.gluten.util.LogicalTypeConverter;
 import org.apache.gluten.util.PlanNodeIdGenerator;
@@ -27,23 +30,27 @@ import org.apache.gluten.util.PlanNodeIdGenerator;
 import io.github.zhztheplayer.velox4j.connector.ExternalStreamTableHandle;
 import io.github.zhztheplayer.velox4j.expression.CallTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
+import io.github.zhztheplayer.velox4j.expression.InputTypedExpr;
 import io.github.zhztheplayer.velox4j.expression.TypedExpr;
 import io.github.zhztheplayer.velox4j.plan.EmptyNode;
-import io.github.zhztheplayer.velox4j.plan.HashPartitionFunctionSpec;
 import io.github.zhztheplayer.velox4j.plan.NestedLoopJoinNode;
-import io.github.zhztheplayer.velox4j.plan.PartitionFunctionSpec;
 import io.github.zhztheplayer.velox4j.plan.PlanNode;
+import io.github.zhztheplayer.velox4j.plan.ProjectNode;
 import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
 import io.github.zhztheplayer.velox4j.plan.StreamJoinNode;
 import io.github.zhztheplayer.velox4j.plan.TableScanNode;
+import io.github.zhztheplayer.velox4j.stateful.StateKeySpec;
 import io.github.zhztheplayer.velox4j.type.BooleanType;
 
 import org.apache.flink.FlinkVersion;
 import org.apache.flink.api.dag.Transformation;
 import org.apache.flink.configuration.ReadableConfig;
+import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
 import org.apache.flink.streaming.api.operators.StreamOperator;
 import org.apache.flink.streaming.api.operators.TwoInputStreamOperator;
+import org.apache.flink.streaming.api.transformations.PartitionTransformation;
 import org.apache.flink.streaming.api.transformations.TwoInputTransformation;
+import org.apache.flink.streaming.runtime.partitioner.StreamPartitioner;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.planner.delegation.PlannerBase;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;
@@ -56,6 +63,7 @@ import org.apache.flink.table.planner.plan.nodes.exec.SingleTransformationTransl
 import org.apache.flink.table.planner.plan.nodes.exec.StateMetadata;
 import org.apache.flink.table.planner.plan.nodes.exec.spec.JoinSpec;
 import org.apache.flink.table.planner.plan.nodes.exec.utils.ExecNodeUtil;
+import org.apache.flink.table.planner.plan.nodes.exec.utils.TransformationMetadata;
 import org.apache.flink.table.planner.plan.utils.JoinUtil;
 import org.apache.flink.table.planner.plan.utils.KeySelectorUtil;
 import org.apache.flink.table.planner.plan.utils.MinibatchUtil;
@@ -77,10 +85,9 @@ import org.apache.calcite.rex.RexNode;
 
 import javax.annotation.Nullable;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
@@ -181,6 +188,10 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
         (Transformation<RowData>) leftInputEdge.translateToPlan(planner);
     final Transformation<RowData> rightTransform =
         (Transformation<RowData>) rightInputEdge.translateToPlan(planner);
+    // Gluten-specific: effective join inputs, possibly wrapped in a pass-through gluten
+    // operator (see the gluten branch below) so both input edges carry StatefulRecord.
+    Transformation<RowData> effLeftTransform = leftTransform;
+    Transformation<RowData> effRightTransform = rightTransform;
 
     final RowType leftType = (RowType) leftInputEdge.getOutputType();
     final RowType rightType = (RowType) rightInputEdge.getOutputType();
@@ -246,6 +257,12 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
                 MinibatchUtil.createMiniBatchCoTrigger(config));
       } else {
         // --- Begin Gluten-specific code changes ---
+        checkArgument(joinType == FlinkJoinType.INNER, "StreamJoin supports only INNER");
+        checkArgument(leftJoinKey.length > 0, "Native StreamJoin requires an equality key");
+        // The native join retains both sides without expiring idle state.
+        checkArgument(
+            leftStateRetentionTime == 0 && rightStateRetentionTime == 0,
+            "Native StreamJoin does not support state TTL. Disable TTL on both inputs.");
         io.github.zhztheplayer.velox4j.type.RowType leftInputType =
             (io.github.zhztheplayer.velox4j.type.RowType)
                 LogicalTypeConverter.toVLType(leftInputEdge.getOutputType());
@@ -256,11 +273,13 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
             (io.github.zhztheplayer.velox4j.type.RowType)
                 LogicalTypeConverter.toVLType(getOutputType());
         rightInputType = Utils.substituteSameName(leftInputType, rightInputType, outputType);
+        // A unique key of one input cannot replace any of the join predicates.
         List<FieldAccessTypedExpr> leftKeys =
-            Utils.analyzeJoinKeys(leftInputType, leftJoinKey, leftUpsertKeys);
+            Utils.analyzeJoinKeys(leftInputType, leftJoinKey, List.of());
         List<FieldAccessTypedExpr> rightKeys =
-            Utils.analyzeJoinKeys(rightInputType, rightJoinKey, rightUpsertKeys);
-        TypedExpr joinCondition = Utils.generateJoinEqualCondition(leftKeys, rightKeys);
+            Utils.analyzeJoinKeys(rightInputType, rightJoinKey, List.of());
+        TypedExpr joinCondition =
+            Utils.generateJoinEqualCondition(leftKeys, rightKeys, joinSpec.getFilterNulls());
         RexNode condition = joinSpec.getNonEquiCondition().orElse(null);
         if (condition != null) {
           RexConversionContext conversionContext = new RexConversionContext(outputType.getNames());
@@ -283,14 +302,13 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
                 rightInputType,
                 new ExternalStreamTableHandle("connector-external-stream"),
                 List.of());
-        List<Integer> leftKeyIndexes =
-            Arrays.stream(leftJoinKey).boxed().collect(Collectors.toList());
-        List<Integer> rightKeyIndexes =
-            Arrays.stream(rightJoinKey).boxed().collect(Collectors.toList());
-        PartitionFunctionSpec leftPartFuncSpec =
-            new HashPartitionFunctionSpec(leftInputType, leftKeyIndexes);
-        PartitionFunctionSpec rightPartFuncSpec =
-            new HashPartitionFunctionSpec(rightInputType, rightKeyIndexes);
+        StateKeySpec leftKeyedStateSpec = Utils.joinStateKeySpec(leftInputType, leftJoinKey);
+        StateKeySpec rightKeyedStateSpec = Utils.joinStateKeySpec(rightInputType, rightJoinKey);
+        boolean[] filterNulls = joinSpec.getFilterNulls();
+        List<Boolean> filterNullKeys = new ArrayList<>(filterNulls.length);
+        for (boolean filterNull : filterNulls) {
+          filterNullKeys.add(filterNull);
+        }
         NestedLoopJoinNode probeNode =
             new NestedLoopJoinNode(
                 PlanNodeIdGenerator.newId(),
@@ -304,11 +322,11 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
                 PlanNodeIdGenerator.newId(),
                 leftInput,
                 rightInput,
-                leftPartFuncSpec,
-                rightPartFuncSpec,
                 probeNode,
                 outputType,
-                1024);
+                leftKeyedStateSpec,
+                rightKeyedStateSpec,
+                filterNullKeys);
         operator =
             new GlutenTwoInputOperator(
                 new StatefulPlanNode(join.getId(), join),
@@ -320,6 +338,32 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
                 RowData.class,
                 RowData.class,
                 "StreamExecJoin");
+        // Both key generators must route to the join width, even when a
+        // bounded source (or only one side of the join) runs at parallelism 1.
+        int joinParallelism = planner.getExecEnv().getParallelism();
+        if (joinParallelism <= 0) {
+          joinParallelism =
+              Math.max(
+                  1, Math.max(leftTransform.getParallelism(), rightTransform.getParallelism()));
+        }
+        effLeftTransform =
+            prepareJoinInput(
+                effLeftTransform,
+                leftInputType,
+                leftJoinKey,
+                leftInputEdge,
+                planner,
+                joinParallelism,
+                "left");
+        effRightTransform =
+            prepareJoinInput(
+                effRightTransform,
+                rightInputType,
+                rightJoinKey,
+                rightInputEdge,
+                planner,
+                joinParallelism,
+                "right");
         // --- End Gluten-specific code changes ---
       }
     }
@@ -329,13 +373,13 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
     if (operator instanceof GlutenTwoInputOperator) {
       transform =
           ExecNodeUtil.createTwoInputTransformation(
-              leftTransform,
-              rightTransform,
+              effLeftTransform,
+              effRightTransform,
               createTransformationMeta(JOIN_TRANSFORMATION, config),
               new GlutenTwoInputOperatorFactory<RowData, RowData, RowData>(
                   (StreamOperator<RowData>) operator),
               InternalTypeInfo.of(returnType),
-              leftTransform.getParallelism(),
+              effLeftTransform.getParallelism(),
               0L,
               false);
     } else {
@@ -350,15 +394,102 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
               false);
     }
 
-    // set KeyType and Selector for state
-    RowDataKeySelector leftSelect =
-        KeySelectorUtil.getRowDataSelector(
-            planner.getFlinkContext().getClassLoader(), leftJoinKey, leftTypeInfo);
-    RowDataKeySelector rightSelect =
-        KeySelectorUtil.getRowDataSelector(
-            planner.getFlinkContext().getClassLoader(), rightJoinKey, rightTypeInfo);
-    transform.setStateKeySelectors(leftSelect, rightSelect);
-    transform.setStateKeyType(leftSelect.getProducedType());
+    // Set KeyType and Selector for state. Native path only: its operator reads the
+    // transformation's current key for state scoping, so the selectors are functionally
+    // required there. The gluten path runs keyed state inside velox (StateKeySpec
+    // channels), and Flink-side selectors would only force an unnecessary key-by.
+    if (!(operator instanceof GlutenTwoInputOperator)) {
+      RowDataKeySelector leftSelect =
+          KeySelectorUtil.getRowDataSelector(
+              planner.getFlinkContext().getClassLoader(), leftJoinKey, leftTypeInfo);
+      RowDataKeySelector rightSelect =
+          KeySelectorUtil.getRowDataSelector(
+              planner.getFlinkContext().getClassLoader(), rightJoinKey, rightTypeInfo);
+      transform.setStateKeySelectors(leftSelect, rightSelect);
+      transform.setStateKeyType(leftSelect.getProducedType());
+    }
     return transform;
+  }
+
+  /** Keep an existing compatible hash exchange or rebuild it for the downstream join. */
+  @SuppressWarnings("unchecked")
+  private static Transformation<RowData> prepareJoinInput(
+      Transformation<RowData> input,
+      io.github.zhztheplayer.velox4j.type.RowType vlInputType,
+      int[] joinKeys,
+      ExecEdge inputEdge,
+      PlannerBase planner,
+      int parallelism,
+      String side) {
+    Transformation<RowData> upstream = input;
+    if (input instanceof PartitionTransformation) {
+      PartitionTransformation<?> exchange = (PartitionTransformation<?>) input;
+      upstream = (Transformation<RowData>) exchange.getInputs().get(0);
+      if (exchange.getPartitioner() instanceof GlutenKeyGroupStreamPartitioner) {
+        if (exchange.getParallelism() == parallelism) {
+          return input;
+        }
+        // StreamExecExchange encoded the old width inside StreamPartitionNode.
+        // Replacing only the Flink partitioner would still send rows to the old channels.
+        upstream = (Transformation<RowData>) upstream.getInputs().get(0);
+      }
+    }
+    Transformation<RowData> wrapped =
+        StreamExecExchange.isGlutenProduced(upstream)
+            ? upstream
+            : wrapWithGlutenPassThrough(upstream, vlInputType, side);
+    int maxParallelism = StreamExecExchange.resolveKeyGroupCount(planner, parallelism);
+    Transformation<RowData> keyGenerator =
+        StreamExecExchange.buildExchangeKeyGenerator(
+            wrapped, inputEdge, joinKeys, maxParallelism, parallelism);
+    // Raw partitioner type mirrors StreamExecExchange: GlutenKeyGroupStreamPartitioner
+    // selects the channel from the velox-computed key inside each StatefulRecord.
+    StreamPartitioner glutenPartitioner =
+        new GlutenKeyGroupStreamPartitioner(new GlutenKeySelector(), maxParallelism);
+    PartitionTransformation<RowData> keyed =
+        new PartitionTransformation<>(keyGenerator, glutenPartitioner);
+    keyed.setParallelism(parallelism);
+    keyed.setOutputType(InternalTypeInfo.of(inputEdge.getOutputType()));
+    return keyed;
+  }
+
+  /**
+   * Wraps a RowData-producing input of the gluten join in a pass-through gluten operator (an
+   * identity project over an empty placeholder, the same plan form StreamExecCalc emits) so the
+   * join input edge carries StatefulRecord regardless of whether the source side has a pushed-down
+   * filter. The placeholder matters: a TableScanNode child would translate to a stateful source
+   * operator, which forbids addInput - this wrapper must consume records pushed from upstream.
+   */
+  private static Transformation<RowData> wrapWithGlutenPassThrough(
+      Transformation<RowData> input,
+      io.github.zhztheplayer.velox4j.type.RowType inputType,
+      String side) {
+    List<TypedExpr> identityProjections = new ArrayList<>(inputType.getNames().size());
+    for (String name : inputType.getNames()) {
+      identityProjections.add(FieldAccessTypedExpr.create(new InputTypedExpr(inputType), name));
+    }
+    PlanNode project =
+        new ProjectNode(
+            PlanNodeIdGenerator.newId(),
+            List.of(new EmptyNode(inputType)),
+            inputType.getNames(),
+            identityProjections);
+    OneInputStreamOperator wrapOperator =
+        new GlutenOneInputOperator(
+            new StatefulPlanNode(project.getId(), project),
+            PlanNodeIdGenerator.newId(),
+            inputType,
+            Map.of(project.getId(), inputType),
+            RowData.class,
+            RowData.class,
+            "StreamExecJoinInputWrapper-" + side);
+    return ExecNodeUtil.createOneInputTransformation(
+        input,
+        new TransformationMetadata(
+            "gluten-join-input-wrap", "Gluten join input wrapper (" + side + ")"),
+        wrapOperator,
+        input.getOutputType(),
+        input.getParallelism(),
+        false);
   }
 }

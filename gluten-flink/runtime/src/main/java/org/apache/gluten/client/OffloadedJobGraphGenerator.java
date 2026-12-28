@@ -287,8 +287,6 @@ public class OffloadedJobGraphGenerator {
     // ProcessingTimeService for Flink AbstractStreamOperator. GlutenTwoInputOperator uses
     // GlutenAbstractStreamOperator so it needs the Gluten-specific factory.
     offloadedOpConfig.setStreamOperatorFactory(new GlutenTwoInputOperatorFactory<>(newTwoInputOp));
-    offloadedOpConfig.setStatePartitioner(0, new GlutenKeySelector());
-    offloadedOpConfig.setStatePartitioner(1, new GlutenKeySelector());
     if (supportsVectorOutput) {
       setOffloadedOutputSerializer(offloadedOpConfig, sourceOperator);
     }

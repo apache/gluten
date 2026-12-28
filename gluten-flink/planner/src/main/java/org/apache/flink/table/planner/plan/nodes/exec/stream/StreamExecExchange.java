@@ -16,7 +16,9 @@
  */
 package org.apache.flink.table.planner.plan.nodes.exec.stream;
 
+import org.apache.gluten.streaming.api.operators.GlutenOneInputOperatorFactory;
 import org.apache.gluten.streaming.api.operators.GlutenOperator;
+import org.apache.gluten.streaming.api.operators.GlutenTwoInputOperatorFactory;
 import org.apache.gluten.streaming.runtime.partitioner.GlutenKeyGroupStreamPartitioner;
 import org.apache.gluten.table.runtime.keyselector.GlutenKeySelector;
 import org.apache.gluten.table.runtime.operators.GlutenOneInputOperator;
@@ -38,8 +40,11 @@ import org.apache.flink.api.java.functions.KeySelector;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.runtime.state.KeyGroupRangeAssignment;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
+import org.apache.flink.streaming.api.operators.SimpleOperatorFactory;
+import org.apache.flink.streaming.api.operators.StreamOperatorFactory;
 import org.apache.flink.streaming.api.transformations.OneInputTransformation;
 import org.apache.flink.streaming.api.transformations.PartitionTransformation;
+import org.apache.flink.streaming.api.transformations.TwoInputTransformation;
 import org.apache.flink.streaming.runtime.partitioner.GlobalPartitioner;
 import org.apache.flink.streaming.runtime.partitioner.KeyGroupStreamPartitioner;
 import org.apache.flink.streaming.runtime.partitioner.StreamPartitioner;
@@ -140,12 +145,11 @@ public class StreamExecExchange extends CommonExecExchange implements StreamExec
                 planner.getFlinkContext().getClassLoader(), keys, inputType);
         // --- Begin Gluten-specific code changes ---
         // The gluten exchange optimization below only applies when the input is
-        // already a gluten operator wrapped in a OneInputTransformation; other
-        // shapes (e.g. a SourceTransformation feeding the hash exchange in a
-        // plain GROUP BY) must take the vanilla Flink fallback instead of
+        // produced by a gluten operator (vector output, one- or two-input);
+        // other shapes (e.g. a SourceTransformation feeding the hash exchange
+        // in a plain GROUP BY) must take the vanilla Flink fallback instead of
         // failing with a ClassCastException.
-        if (inputTransform instanceof OneInputTransformation
-            && ((OneInputTransformation) inputTransform).getOperator() instanceof GlutenOperator) {
+        if (isGlutenProduced(inputTransform)) {
           // TODO: velox's parallelism need to be set here, as some nodes need it.
           // should set it when operator init.
           parallelism = inputTransform.getParallelism();
@@ -155,50 +159,11 @@ public class StreamExecExchange extends CommonExecExchange implements StreamExec
           // else the scheduler default derived from the parallelism. Resolve
           // the same value so records are routed to the subtask that owns
           // their key groups.
-          int maxParallelism = planner.getExecEnv().getConfig().getMaxParallelism();
-          if (maxParallelism <= 0) {
-            maxParallelism = KeyGroupRangeAssignment.computeDefaultMaxParallelism(parallelism);
-          }
+          int maxParallelism = resolveKeyGroupCount(planner, parallelism);
           keySelector = new GlutenKeySelector();
-          final ExecEdge inputEdge = getInputEdges().get(0);
-          io.github.zhztheplayer.velox4j.type.RowType glutenInputType =
-              (io.github.zhztheplayer.velox4j.type.RowType)
-                  LogicalTypeConverter.toVLType(inputEdge.getOutputType());
-          io.github.zhztheplayer.velox4j.type.RowType outputType =
-              (io.github.zhztheplayer.velox4j.type.RowType)
-                  LogicalTypeConverter.toVLType(getOutputType());
-          String id = PlanNodeIdGenerator.newId();
-          List<Integer> keyIndexes = Arrays.stream(keys).boxed().collect(Collectors.toList());
-          // Keyed shuffle routes by key group (the same value the state
-          // backend derives key groups with), so each subtask receives
-          // exactly the key groups its state owns.
-          PartitionFunctionSpec partitionFunctionSpec =
-              new KeyGroupPartitionFunctionSpec(glutenInputType, keyIndexes, maxParallelism);
-          PlanNode localPartition =
-              new LocalPartitionNode(
-                  id,
-                  List.of(new EmptyNode(outputType)),
-                  "REPARTITION",
-                  false,
-                  partitionFunctionSpec);
-          PlanNode exchange = new StreamPartitionNode(id, localPartition, parallelism);
-          final OneInputStreamOperator exchangeKeyGenerator =
-              new GlutenOneInputOperator(
-                  new StatefulPlanNode(id, exchange),
-                  id,
-                  glutenInputType,
-                  Map.of(id, outputType),
-                  RowData.class,
-                  RowData.class,
-                  "StreamExecExchange");
           inputTransform =
-              ExecNodeUtil.createOneInputTransformation(
-                  inputTransform,
-                  new TransformationMetadata("exchange-hash", "Gluten exchange hash"),
-                  exchangeKeyGenerator,
-                  inputTransform.getOutputType(),
-                  parallelism,
-                  false);
+              buildExchangeKeyGenerator(
+                  inputTransform, getInputEdges().get(0), keys, maxParallelism, parallelism);
           partitioner = new GlutenKeyGroupStreamPartitioner(keySelector, maxParallelism);
         } else {
           parallelism = ExecutionConfig.PARALLELISM_DEFAULT;
@@ -217,5 +182,103 @@ public class StreamExecExchange extends CommonExecExchange implements StreamExec
     transformation.setParallelism(parallelism);
     transformation.setOutputType(InternalTypeInfo.of(getOutputType()));
     return transformation;
+  }
+
+  /**
+   * Returns whether the transformation, looking through partition exchanges, is produced by a
+   * gluten operator, i.e. its runtime output is StatefulRecord rather than plain RowData. Covers
+   * one-input and two-input chains, bare gluten operators and factory wrappers (the offloaded join
+   * wraps its operator in a factory). Shared with StreamExecJoin, which must apply the same shape
+   * detection to its join inputs.
+   *
+   * <p>Detection reads {@code getOperatorFactory()} only: {@code getOperator()} is a Flink
+   * {@code @VisibleForTesting} helper that unconditionally casts the factory to {@code
+   * SimpleOperatorFactory} and throws {@code ClassCastException} on gluten factory wrappers (the
+   * exact q23 e2e failure: an exchange translated above an offloaded join whose transformation
+   * holds a {@code GlutenTwoInputOperatorFactory}).
+   */
+  public static boolean isGlutenProduced(Transformation<?> transformation) {
+    Transformation<?> upstream = transformation;
+    while (upstream instanceof PartitionTransformation) {
+      upstream = ((PartitionTransformation<?>) upstream).getInputs().get(0);
+    }
+    StreamOperatorFactory<?> factory = null;
+    if (upstream instanceof OneInputTransformation) {
+      factory = ((OneInputTransformation<?, ?>) upstream).getOperatorFactory();
+    } else if (upstream instanceof TwoInputTransformation) {
+      factory = ((TwoInputTransformation<?, ?, ?>) upstream).getOperatorFactory();
+    }
+    if (factory instanceof GlutenOneInputOperatorFactory
+        || factory instanceof GlutenTwoInputOperatorFactory) {
+      return true;
+    }
+    // ExecNodeUtil.createOneInputTransformation wraps plain operators in a
+    // SimpleOperatorFactory: unwrap it so chains built on gluten one-input operators
+    // (e.g. the exchange key generator feeding a third-level keyed exchange) still count.
+    return factory instanceof SimpleOperatorFactory
+        && ((SimpleOperatorFactory<?>) factory).getOperator() instanceof GlutenOperator;
+  }
+
+  /**
+   * Resolves the key-group count the gluten exchange routes by: the job-wide value from the
+   * ExecutionConfig if set, else the scheduler default derived from the parallelism. Exposed so
+   * every gluten keyed exchange feeding one operator derives the same value.
+   */
+  public static int resolveKeyGroupCount(PlannerBase planner, int parallelism) {
+    int maxParallelism = planner.getExecEnv().getConfig().getMaxParallelism();
+    if (maxParallelism <= 0) {
+      maxParallelism = KeyGroupRangeAssignment.computeDefaultMaxParallelism(parallelism);
+    }
+    return maxParallelism;
+  }
+
+  /**
+   * Wraps {@code input} in the gluten exchange key generator: a pass-through velox plan
+   * (LocalPartition REPARTITION + StreamPartition over a key-group partition function) that
+   * annotates every StatefulRecord with its native key, which {@link
+   * GlutenKeyGroupStreamPartitioner} then routes by. StreamExecJoin reuses this to rebuild the
+   * exchange of a bare join input: mixing the vanilla Flink key-group hash on one join side with
+   * the velox one on the other silently routes the two sides of a single join key to different
+   * subtasks, and the join never sees the pair.
+   */
+  public static Transformation<RowData> buildExchangeKeyGenerator(
+      Transformation<RowData> input,
+      ExecEdge inputEdge,
+      int[] keys,
+      int maxParallelism,
+      int parallelism) {
+    io.github.zhztheplayer.velox4j.type.RowType glutenInputType =
+        (io.github.zhztheplayer.velox4j.type.RowType)
+            LogicalTypeConverter.toVLType(inputEdge.getOutputType());
+    io.github.zhztheplayer.velox4j.type.RowType outputType =
+        (io.github.zhztheplayer.velox4j.type.RowType)
+            LogicalTypeConverter.toVLType(inputEdge.getOutputType());
+    String id = PlanNodeIdGenerator.newId();
+    List<Integer> keyIndexes = Arrays.stream(keys).boxed().collect(Collectors.toList());
+    // Keyed shuffle routes by key group (the same value the state
+    // backend derives key groups with), so each subtask receives
+    // exactly the key groups its state owns.
+    PartitionFunctionSpec partitionFunctionSpec =
+        new KeyGroupPartitionFunctionSpec(glutenInputType, keyIndexes, maxParallelism);
+    PlanNode localPartition =
+        new LocalPartitionNode(
+            id, List.of(new EmptyNode(outputType)), "REPARTITION", false, partitionFunctionSpec);
+    PlanNode exchange = new StreamPartitionNode(id, localPartition, parallelism);
+    final OneInputStreamOperator exchangeKeyGenerator =
+        new GlutenOneInputOperator(
+            new StatefulPlanNode(id, exchange),
+            id,
+            glutenInputType,
+            Map.of(id, outputType),
+            RowData.class,
+            RowData.class,
+            "StreamExecExchange");
+    return ExecNodeUtil.createOneInputTransformation(
+        input,
+        new TransformationMetadata("exchange-hash", "Gluten exchange hash"),
+        exchangeKeyGenerator,
+        input.getOutputType(),
+        parallelism,
+        false);
   }
 }
