@@ -104,20 +104,22 @@ class VeloxColumnarCacheSuite extends VeloxWholeStageTransformerSuite with Adapt
         assert(plan.isInstanceOf[AdaptiveSparkPlanExec], plan.toString)
         val adaptive = plan.asInstanceOf[AdaptiveSparkPlanExec]
         assert(adaptive.isFinalPlan, plan.toString)
+        // Spark 3.5 introduced the AQE cache query stage.
         if (isSparkVersionGE("3.5")) {
-          def hasCacheQueryStage(plan: SparkPlan): Boolean = plan.exists {
-            case stage: QueryStageExec =>
-              stage.plan.isInstanceOf[InMemoryTableScanExec] || hasCacheQueryStage(stage.plan)
-            case _ => false
-          }
-          assert(hasCacheQueryStage(adaptive.executedPlan), plan.toString)
+          assert(
+            find(adaptive.executedPlan) {
+              case stage: QueryStageExec => stage.plan.isInstanceOf[InMemoryTableScanExec]
+              case _ => false
+            }.isDefined,
+            plan.toString)
         }
         val reasons = result.fallbackSummary().fallbackNodeToReason.flatMap(_.toSeq)
         assert(
           reasons.exists {
             case (node, reason) =>
               node.contains("InMemoryTableScan") &&
-              reason == "The cached schema exceeds spark.sql.codegen.maxFields=100"
+              reason == ("InMemoryTableScan does not support columnar output; " +
+                "the cached schema exceeds the current spark.sql.codegen.maxFields=100")
           },
           reasons.mkString("; ")
         )

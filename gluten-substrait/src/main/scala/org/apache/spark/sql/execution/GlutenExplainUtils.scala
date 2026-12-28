@@ -38,6 +38,7 @@ import java.util.Collections.newSetFromMap
 
 import scala.collection.mutable
 import scala.collection.mutable.{ArrayBuffer, BitSet}
+import scala.util.Try
 
 // This file is copied from Spark `ExplainUtils` and changes:
 // 1. add function `collectFallbackNodes`
@@ -125,19 +126,27 @@ object GlutenExplainUtils extends AdaptiveSparkPlanHelper {
   private[execution] def cacheFallbackReason(scan: InMemoryTableScanExec): String =
     fallbackReason(
       scan, {
-        val serializer = scan.relation.cacheBuilder.serializer.getClass.getName
+        val serializer = scan.relation.cacheBuilder.serializer
+        val serializerName = serializer.getClass.getName
         if (scan.supportsColumnar) {
-          s"Cache serializer $serializer does not provide Gluten columnar batches"
+          s"Cache serializer $serializerName does not provide Gluten columnar batches"
         } else {
-          // Match the checks in Spark's InMemoryTableScanExec, using the full cached schema.
-          val conf = SQLConf.get
+          // Spark stores the result of the checks, not the cause. The settings may have changed.
+          val conf = scan.conf
+          val schema = scan.relation.schema
+          val prefix = "InMemoryTableScan does not support columnar output"
           if (!conf.cacheVectorizedReaderEnabled) {
-            s"${SQLConf.CACHE_VECTORIZED_READER_ENABLED.key} is false"
-          } else if (WholeStageCodegenExec.isTooManyFields(conf, scan.relation.schema)) {
-            s"The cached schema exceeds ${SQLConf.WHOLESTAGE_MAX_NUM_FIELDS.key}=" +
-              s"${conf.wholeStageMaxNumFields}"
+            s"$prefix; current ${SQLConf.CACHE_VECTORIZED_READER_ENABLED.key} is false"
+          } else if (WholeStageCodegenExec.isTooManyFields(conf, schema)) {
+            s"$prefix; the cached schema exceeds the current " +
+              s"${SQLConf.WHOLESTAGE_MAX_NUM_FIELDS.key}=${conf.wholeStageMaxNumFields}"
+          } else if (
+            Try(SQLConf.withExistingConf(conf)(serializer.supportsColumnarOutput(schema)))
+              .toOption.contains(false)
+          ) {
+            s"$prefix; cache serializer $serializerName currently rejects the cached schema"
           } else {
-            s"Cache serializer $serializer does not support columnar output for the cached schema"
+            prefix
           }
         }
       }

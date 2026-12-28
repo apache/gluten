@@ -85,7 +85,21 @@ class VeloxCacheFallbackReasonSuite extends AnyFunSuite {
         assert(scan.output.size == 1)
         assert(!scan.supportsColumnar)
         assert(classifications(scan) ==
-          ((Seq("The cached schema exceeds spark.sql.codegen.maxFields=100"), 0)))
+          ((
+            Seq("InMemoryTableScan does not support columnar output; " +
+              "the cached schema exceeds the current spark.sql.codegen.maxFields=100"),
+            0)))
+    }
+  }
+
+  test("raising the field limit after planning does not implicate the serializer") {
+    withCacheConf {
+      conf =>
+        val scan = cacheScan(101)
+        conf.setConfString("spark.sql.codegen.maxFields", "101")
+        assert(!scan.supportsColumnar)
+        assert(classifications(scan) ==
+          ((Seq("InMemoryTableScan does not support columnar output"), 0)))
     }
   }
 
@@ -106,7 +120,10 @@ class VeloxCacheFallbackReasonSuite extends AnyFunSuite {
         val scan = cacheScan(1)
         assert(!scan.supportsColumnar)
         assert(classifications(scan) ==
-          ((Seq("spark.sql.inMemoryColumnarStorage.enableVectorizedReader is false"), 0)))
+          ((
+            Seq("InMemoryTableScan does not support columnar output; " +
+              "current spark.sql.inMemoryColumnarStorage.enableVectorizedReader is false"),
+            0)))
     }
   }
 
@@ -116,8 +133,8 @@ class VeloxCacheFallbackReasonSuite extends AnyFunSuite {
         val serializer = mock(classOf[CachedBatchSerializer])
         val scan = cacheScan(1, serializer)
         assert(!scan.supportsColumnar)
-        val expected = s"Cache serializer ${serializer.getClass.getName} " +
-          "does not support columnar output for the cached schema"
+        val expected = "InMemoryTableScan does not support columnar output; " +
+          s"cache serializer ${serializer.getClass.getName} currently rejects the cached schema"
         assert(classifications(scan) == ((Seq(expected), 0)))
     }
   }
