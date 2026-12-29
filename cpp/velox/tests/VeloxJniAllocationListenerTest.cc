@@ -246,14 +246,38 @@ TEST_F(VeloxJniAllocationListenerTest, pendingOptionalReservationFailurePrevents
   checkInputPull(64, &jni.secondary);
   EXPECT_EQ(jni.createdGlobalRefs, refsBefore);
 
-  // Leave free capacity to roll back, then fail capture of unreserve rather than reserve.
+  // Leave free capacity so the failed reservation must call unreserve.
+  for (bool failRollbackCapture : {false, true}) {
+    SCOPED_TRACE(failRollbackCapture);
+    allocate(manager, 64);
+    const auto capacity = manager.getAggregateMemoryPool()->capacity();
+    calls.clear();
+    unreserveError = &jni.fallback;
+    failCaptureOf = failRollbackCapture ? unreserveError : nullptr;
+    checkInputPull(capacity + 1, &jni.original);
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls.back(), -capacity);
+  }
+}
+
+TEST_F(VeloxJniAllocationListenerTest, successfulRollbackAllowsOptionalReservationRetry) {
+  VeloxMemoryManager manager(kVeloxBackendKind, taskListener(), backendConf());
+  auto pool = manager.getLeafMemoryPool();
   allocate(manager, 64);
   const auto capacity = manager.getAggregateMemoryPool()->capacity();
   calls.clear();
-  unreserveError = failCaptureOf = &jni.fallback;
-  checkInputPull(capacity + 1, &jni.original);
-  ASSERT_EQ(calls.size(), 2u);
-  EXPECT_EQ(calls.back(), -capacity);
+  reserveError = &jni.original;
+  EXPECT_TRUE(atJniBoundary(jni.env(), [&] {
+    EXPECT_FALSE(pool->maybeReserve(capacity + 1));
+    EXPECT_EQ(jni.pending, nullptr);
+    EXPECT_EQ(javaBytes, 0);
+    EXPECT_TRUE(pool->maybeReserve(64));
+    pool->release();
+  }));
+  EXPECT_EQ(jni.pending, nullptr);
+  ASSERT_EQ(calls.size(), 3u);
+  EXPECT_EQ(calls[1], -capacity);
+  EXPECT_GT(calls.back(), 0);
 }
 
 TEST_F(VeloxJniAllocationListenerTest, rollbackPreservesCapturedAndPendingJavaFailures) {

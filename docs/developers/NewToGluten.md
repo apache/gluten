@@ -109,8 +109,8 @@ thread, `checkException` restores the original throwable before local-reference
 cleanup unless a newer Java exception is pending. Without such an entry, it clears
 pending JNI state before propagating the native failure so an attached worker can
 be reused. Successfully captured carriers remain transferable across threads.
-Successful carrier propagation keeps JNI clear until the return boundary restores
-the throwable.
+Normally, JNI stays clear until the return boundary restores the captured
+throwable.
 Do not replace this carrier with an exception constructed from `what()`.
 
 Same-object preservation applies at the JNI return boundary. Public iterator
@@ -194,9 +194,11 @@ pending. Velox plan and expression validation propagate Java reservation failure
 instead of treating the plan or expression as unsupported. For a repayment,
 the listener clears the pending throwable for `unreserve` and
 restores it for Java. If rollback also fails, the original reservation error
-takes precedence when it was captured or is still pending. If capturing the
-rollback error leaves a Java exception pending, Gluten restores the captured
-reservation error before `maybeReserve` can discard its C++ carrier.
+takes precedence when it was captured or is still pending. In a guarded JNI
+entry, Gluten restores the captured `reserve` error when `unreserve` throws,
+even if JNI captured both errors. This keeps `maybeReserve` from hiding the
+failure. If JNI captured the `reserve` error and rollback succeeds,
+`maybeReserve` can return `false` without blocking a retry.
 On a native worker without a JNI return boundary, a failed capture leaves
 no pending throwable, so a subsequent rollback failure can surface instead.
 A preallocated system-error wrapper retains an already-captured throwable if

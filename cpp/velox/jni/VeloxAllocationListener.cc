@@ -118,13 +118,14 @@ void rollbackVeloxReservation(AllocationListener& listener, int64_t reclaimedByt
   repayPreservingPending(env, pending, [&] {
     try {
       listener.allocationChanged(-reclaimedBytes);
+      return;
     } catch (const std::exception& rollbackError) {
       RAW_LOG(WARNING, "Unreserve failed after a Java reservation error: %s", rollbackError.what());
     } catch (...) {
       RAW_LOG(WARNING, "Unreserve threw a non-standard exception after a Java reservation error");
     }
-    if (!pending && env && env->ExceptionCheck()) {
-      // maybeReserve can swallow the C++ rethrow. Leave the original reservation error pending instead.
+    if (!pending && env) {
+      // Restore the reservation error even if both were captured: maybeReserve can swallow the C++ rethrow.
       env->ExceptionClear();
       handleJniException(env, error);
     }
