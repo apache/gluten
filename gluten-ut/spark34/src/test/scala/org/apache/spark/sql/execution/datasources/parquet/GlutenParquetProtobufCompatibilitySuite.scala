@@ -16,13 +16,8 @@
  */
 package org.apache.spark.sql.execution.datasources.parquet
 
-import org.apache.spark.sql.{DataFrame, GlutenSQLTestsBaseTrait}
+import org.apache.spark.sql.GlutenSQLTestsBaseTrait
 
 class GlutenParquetProtobufCompatibilitySuite
   extends ParquetProtobufCompatibilitySuite
-  with GlutenSQLTestsBaseTrait {
-  override protected def readResourceParquetFile(name: String): DataFrame = {
-    spark.read.parquet(
-      getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + name)
-  }
-}
+  with GlutenSQLTestsBaseTrait

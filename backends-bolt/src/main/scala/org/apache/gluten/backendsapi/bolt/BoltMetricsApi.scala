@@ -421,7 +421,10 @@ class BoltMetricsApi extends MetricsApi with Logging {
       "flattenTime" -> SQLMetrics.createNanoTimingMetric(
         sparkContext,
         "totaltime to flatten vector"),
-      "useRowBased" -> SQLMetrics.createMetric(sparkContext, "number of tasks use Rowbased shuffle")
+      "useRowBased" -> SQLMetrics.createMetric(
+        sparkContext,
+        "number of tasks use Rowbased shuffle"),
+      "useCellShuffle" -> SQLMetrics.createMetric(sparkContext, "number of tasks use Cell shuffle")
     )
     shuffleWriterType match {
       case HashShuffleWriterType =>

@@ -14,20 +14,27 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.spark.sql.hive.execution
+package org.apache.gluten.execution
 
-import org.apache.spark.SparkFunSuite
+import org.apache.spark.sql.connector.write.{BatchWrite, Write}
+import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.execution.datasources.v2.AppendDataExec
 
-import java.nio.file.Path
+case class VeloxLanceAppendDataExec(
+    query: SparkPlan,
+    refreshCache: () => Unit,
+    write: Write,
+    override val batchWrite: BatchWrite)
+  extends VeloxLanceWriteExec {
+  override protected def withNewChildInternal(newChild: SparkPlan): VeloxLanceAppendDataExec =
+    copy(query = newChild)
+}
 
-/** Shared helpers for resolving workspace-backed Hive test resources. */
-trait GlutenHiveResourcePathSupport {
-  this: SparkFunSuite =>
-
-  protected lazy val hiveTestResourceDir: Path =
-    getWorkspaceFilePath("sql", "hive", "src", "test", "resources")
-
-  final protected def hiveResourcePath(relativePath: String): Path = {
-    GlutenTestHiveTables.hiveResourcePath(hiveTestResourceDir, relativePath)
-  }
+object VeloxLanceAppendDataExec {
+  def apply(original: AppendDataExec): VeloxLanceAppendDataExec =
+    VeloxLanceAppendDataExec(
+      original.query,
+      original.refreshCache,
+      original.write,
+      LanceWriteExec.batchWriteOf(original))
 }

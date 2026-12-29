@@ -18,9 +18,4 @@ package org.apache.spark.sql
 
 class GlutenApproximatePercentileQuerySuite
   extends ApproximatePercentileQuerySuite
-  with GlutenSQLTestsTrait {
-
-  override def testFile(fileName: String): String = {
-    Thread.currentThread().getContextClassLoader.getResource(fileName).toString
-  }
-}
+  with GlutenSQLTestsTrait

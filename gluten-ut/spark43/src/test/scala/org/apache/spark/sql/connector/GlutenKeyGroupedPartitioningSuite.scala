@@ -101,7 +101,7 @@ class GlutenKeyGroupedPartitioningSuite
           case s: ShuffleExchangeExec => s
           case s: ColumnarShuffleExchangeExec => s
         })
-  }
+  }.toSet.toSeq
 
   override protected def collectGroupPartitions(plan: SparkPlan): Seq[GroupPartitionsExec] = {
     // here we skip collecting group partitions operators that are not associated with SMJ
