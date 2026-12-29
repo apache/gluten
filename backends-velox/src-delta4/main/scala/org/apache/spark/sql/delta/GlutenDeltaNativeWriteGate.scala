@@ -152,9 +152,6 @@ object GlutenDeltaNativeWriteGate {
     partitionColumns.collectFirst {
       case column if column.dataType == FloatType || column.dataType == DoubleType =>
         s"${column.dataType.sql} partition columns are not supported by the native Delta writer"
-      // PartitionIdGenerator needs millisecond precision even when the file omits partition keys.
-      case column if column.dataType == TimestampType =>
-        "TIMESTAMP partition columns are not supported by the native Delta writer"
     }
 
   private def unsupportedOption(options: Map[String, String]): Option[String] =

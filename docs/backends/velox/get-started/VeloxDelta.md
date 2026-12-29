@@ -164,22 +164,20 @@ On Spark 3.5, native write sends column-mapped tables, including UniForm tables,
 On Spark 4.x, native Delta write writes what Delta Lake's own writer would write: the same rows, schema, Parquet physical types, field IDs and partition columns, honoring the compression codec, `maxRecordsPerFile`, Parquet version and encryption. Row group and page sizes, encodings and other Parquet tuning are Velox's own. Settings are read where Delta Lake's writer reads them: the session, the writer options, and the job's Hadoop configuration, which includes the table properties. Writes the Velox writer cannot match fall back to Delta Lake's writer. These are:
 
 - `FLOAT` and `DOUBLE` partition columns, which the native partition splitter does not support;
-- `TIMESTAMP` partition columns, whether or not written into the data files. The native partition
-  splitter cannot represent sub-millisecond values, so all TIMESTAMP partition writes
-  conservatively fall back, including those whose values happen to have millisecond precision;
 - column mapping (`name` or `id`), and other columns with `parquet.field.id` metadata, since
   Delta Lake writes Parquet field IDs;
-- timestamps, unless `spark.sql.parquet.outputTimestampType` (and the writer option or table
-  property of the same name, if set) is `TIMESTAMP_MICROS`; Spark's default is `INT96`;
+- `TIMESTAMP` columns stored in the files, unless `spark.sql.parquet.outputTimestampType` (and the
+  writer option or table property of the same name, if set) is `TIMESTAMP_MICROS`; Spark's default
+  is `INT96`;
 - `VOID` columns;
 - compression codecs other than `uncompressed`, `snappy`, `gzip`, `lz4` and `zstd`;
 - `maxRecordsPerFile` (option or session conf) on unpartitioned tables;
 - Parquet format version 2 (`delta.parquet.format.version` 2.12.0 or later, or
   `parquet.writer.version=v2`);
 - Parquet encryption (`parquet.crypto.factory.class`);
-- a `spark.sql.parquet.datetimeRebaseModeInWrite` other than `CORRECTED` with date or timestamp
-  columns, and `spark.sql.parquet.writeLegacyFormat` with array or map columns, or set as a table
-  property to a value other than the session's;
+- a `spark.sql.parquet.datetimeRebaseModeInWrite` other than `CORRECTED` with `DATE` or `TIMESTAMP`
+  columns in the files, and `spark.sql.parquet.writeLegacyFormat` with array or map columns, or set
+  as a table property to a value other than the session's;
 - concurrent output writers (`spark.sql.maxConcurrentOutputFileWriters`) on partitioned tables;
 - tables on a filesystem the Velox writer does not open: anything but local, HDFS, S3 (`s3`,
   `s3a`, `oss`, `cos`, `cosn`), GCS and ABFS, for example `viewfs` or `wasbs`, and HDFS, S3, GCS
@@ -196,6 +194,11 @@ still exclude partition columns, and readers continue to obtain partition values
 metadata. Enabling the feature does not rewrite older files. Column mapping and Iceberg compatibility
 still fall back as described above.
 
+The partition splitter groups `TIMESTAMP` and `TIMESTAMP_NTZ` keys by integer microseconds.
+It retains the original timestamps for the partition paths and, when materialized, the Parquet
+columns. The timestamp encoding and calendar checks above apply to a partition key only if
+it is stored in the file.
+
 `TIMESTAMP_NTZ` data is written natively as Parquet `INT64` microseconds with
 `isAdjustedToUTC=false`, including fields inside structs, arrays and map keys or values.
 The writer uses the same NTZ logical type as row conversion and native shuffle reads.
@@ -207,8 +210,7 @@ statistics; a supported null check does not enable unrelated NTZ expressions in 
 NTZ-only files do not depend on `spark.sql.parquet.outputTimestampType` or datetime rebasing.
 Mixed schemas still follow the ordinary `TIMESTAMP` and `DATE` checks above. For files with
 these calendar-sensitive types, the footer identifies the Spark version so that Spark readers
-recognize the corrected calendar regardless of their rebase policy for unmarked files. Partitioned
-writes still require `delta.writePartitionColumnsToParquet=false`, and setting
+recognize the corrected calendar regardless of their rebase policy for unmarked files. Setting
 `spark.gluten.sql.columnar.backend.velox.enableTimestampNtzValidation=true` still rejects NTZ
 native writes. This writer support does not change NTZ literal conversion or reading older
 `DATE` files after widening a column to NTZ.
@@ -423,7 +425,7 @@ The Read column applies to Spark 3.4 to 4.1. On all of them, Gluten's tests read
 | CHAR, VARCHAR | Offload | Offload | | Stored as STRING. Delta checks the length on the JVM before the native write. Both statuses are from code. Reads return correct results (seen on 4.1). |
 | BINARY | Offload | Offload | Not tested | The read status is from code. One Delta Lake test writes a table with only a BINARY column, checks its file statistics and runs a DELETE that filters on that column (seen on 4.1). |
 | DATE | Offload | Offload | Offload | |
-| TIMESTAMP | Offload, ResultMismatch for sub-millisecond partition values (seen on 4.1) | Offload on Spark 3.5. On Spark 4.x only with `spark.sql.parquet.outputTimestampType=TIMESTAMP_MICROS`; otherwise the write falls back (from code). | Offload on Spark 3.5, Exception for sub-millisecond values. Fallback on Spark 4.x. | On Spark 4.x, TIMESTAMP partition columns fall back regardless of materialization or actual value precision. Timestamp data columns still follow the encoding checks. See [Known problems](#known-problems). |
+| TIMESTAMP | Offload, ResultMismatch for sub-millisecond partition values (seen on 4.1) | Offload on Spark 3.5. On Spark 4.x only with `spark.sql.parquet.outputTimestampType=TIMESTAMP_MICROS`; otherwise the write falls back (from code). | Offload, including microsecond keys. | On Spark 4.x, materialized keys follow the same encoding and calendar checks as data columns. Native partition reading is unchanged; see [Known problems](#known-problems). |
 | TIMESTAMP_NTZ | PartialOffload | Offload, including nested and mixed TIMESTAMP/NTZ schemas. | Offload, including microsecond keys. | Filters, sorts, joins and other operators whose input or output includes a TIMESTAMP_NTZ column fall back, even when they do not use that column. Scans, aggregates, shuffles and some projections can run in Velox. A scan whose pushed filter has a TIMESTAMP_NTZ literal falls back (from code). Gluten's tests check on Spark 3.4 to 4.1 that a scan of the column runs in Velox, and that a filter on the column and a sort on another column cause a fallback. The other operator rules are from code. NTZ type validation still opts out of native writing. |
 | STRUCT, ARRAY, MAP | Offload | Offload | | |
 | VARIANT | Fallback | Fallback | | Spark 4.x. Shredded variant reads fall back too. Both statuses are from code. |

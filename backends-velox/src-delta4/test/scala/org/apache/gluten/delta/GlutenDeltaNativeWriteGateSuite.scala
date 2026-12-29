@@ -99,16 +99,33 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
   }
 
   test("unsupported partition key types fall back with or without materialization") {
-    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
-      for (dataType <- Seq(FloatType, DoubleType, TimestampType); materialize <- Seq(false, true)) {
-        val column = AttributeReference("part", dataType)()
-        val reason = unsupported(
-          deltaOptions(writePartitionColumns = materialize),
-          plainSchema.add(column.name, dataType),
-          partitioned = true,
-          partitionColumns = Seq(column))
-        assert(reason.contains(
-          s"${dataType.sql} partition columns are not supported by the native Delta writer"))
+    for (dataType <- Seq(FloatType, DoubleType); materialize <- Seq(false, true)) {
+      val column = AttributeReference("part", dataType)()
+      val reason = unsupported(
+        deltaOptions(writePartitionColumns = materialize),
+        plainSchema.add(column.name, dataType),
+        partitioned = true,
+        partitionColumns = Seq(column))
+      assert(reason.contains(
+        s"${dataType.sql} partition columns are not supported by the native Delta writer"))
+    }
+  }
+
+  test("timestamp encoding checks only apply to partition keys stored in the file") {
+    val part = AttributeReference("part", TimestampType)()
+    val schema = plainSchema.add(part.name, TimestampType)
+    for ((encoding, mode) <- Seq(("INT96", "CORRECTED"), ("TIMESTAMP_MICROS", "LEGACY"))) {
+      withSQLConf(
+        SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> encoding,
+        SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> mode) {
+        for (materialize <- Seq(false, true)) {
+          val reason = unsupported(
+            deltaOptions(writePartitionColumns = materialize),
+            schema,
+            partitioned = true,
+            partitionColumns = Seq(part))
+          assert(reason.isDefined == materialize, s"$encoding, $mode, $materialize: $reason")
+        }
       }
     }
   }
