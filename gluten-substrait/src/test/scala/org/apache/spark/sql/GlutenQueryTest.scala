@@ -21,11 +21,11 @@ package org.apache.spark.sql
  *   1. We need to modify the way org.apache.spark.sql.CHQueryTest#compare compares double
  */
 import org.apache.gluten.backendsapi.BackendsApiManager
-import org.apache.gluten.execution.{GlutenPlan, TransformSupport, WholeStageTransformer}
+import org.apache.gluten.execution.{BasicScanExecTransformer, GlutenPlan, TransformSupport, WholeStageTransformer}
 import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.{SPARK_VERSION_SHORT, SparkConf}
-import org.apache.spark.sql.catalyst.expressions.Attribute
+import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression, Upper}
 import org.apache.spark.sql.catalyst.plans.logical._
 import org.apache.spark.sql.catalyst.util._
 import org.apache.spark.sql.classic.ClassicConversions._
@@ -418,6 +418,38 @@ abstract class GlutenQueryTest extends QueryTest with AdaptiveSparkPlanHelper {
   def checkSparkPlan[T <: SparkPlan](df: DataFrame)(implicit tag: ClassTag[T]): Unit = {
     val executedPlan = getExecutedPlan(df)
     assert(executedPlan.exists(plan => tag.runtimeClass.isInstance(plan)))
+  }
+
+  /**
+   * Check that no native operator evaluates `Upper` (including the data filters a native scan
+   * evaluates), while some operator in the plan still does, i.e. the expression was kept and runs
+   * in Spark (or in ColumnarPartialProjectExec on the JVM) rather than being dropped. This checks
+   * the property that matters instead of the plan shape: an operator may legitimately stay native
+   * when it only consumes a computed attribute, e.g. an aggregate or window over a key that
+   * `PullOutPreProject` moved into a child projection.
+   */
+  def checkNoNativeUpper(df: DataFrame): Unit = {
+    def hasUpper(exprs: Seq[Expression]): Boolean =
+      exprs.exists(_.find(_.isInstanceOf[Upper]).isDefined)
+    val allNodes = getExecutedPlan(df).flatMap(_.collect { case p => p })
+    val nativeOffenders = allNodes.filter {
+      // A scan only evaluates the filters it sends to native execution; `expressions` would also
+      // include the original data filters that the blacklist has removed from `filterExprs()`.
+      case s: BasicScanExecTransformer => hasUpper(s.filterExprs())
+      case t: TransformSupport => hasUpper(t.expressions)
+      case _ => false
+    }
+    assert(
+      nativeOffenders.isEmpty,
+      s"Expect no native operator to evaluate Upper, but found " +
+        s"${nativeOffenders.map(_.nodeName).mkString(", ")} in executedPlan:\n" +
+        s"${allNodes.headOption.getOrElse("")}"
+    )
+    assert(
+      allNodes.exists(p => hasUpper(p.expressions)),
+      s"Expect Upper to still be evaluated by some operator, but none found in " +
+        s"executedPlan:\n${allNodes.headOption.getOrElse("")}"
+    )
   }
 
   /**

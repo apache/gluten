@@ -115,6 +115,24 @@ class GlutenExpressionMappingSuite
     }
   }
 
+  test("GLUTEN-14117: test blacklisting upper") {
+    // The native upper of some backends (e.g. Velox) can return a different value than Spark for
+    // non-ASCII input, so users can keep it in Spark through the blacklist. The assertions only
+    // look at the plan, so they hold for every backend, not just Velox.
+    assert(ExpressionMappings.expressionsMap.values.toSet.contains("upper"))
+
+    withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "upper") {
+      assert(!ExpressionMappings.expressionsMap.values.toSet.contains("upper"))
+
+      withTable("t") {
+        spark.sql("CREATE TABLE t USING PARQUET AS SELECT 'abc' as c")
+        val df = spark.sql("SELECT upper(c) FROM t")
+        df.collect()
+        checkNoNativeUpper(df)
+      }
+    }
+  }
+
   test("GLUTEN-7213: Check fallback reason with CheckOverflowInTableInsert") {
     withTable("t1", "t2") {
       sql("create table t1 (a float) using parquet")

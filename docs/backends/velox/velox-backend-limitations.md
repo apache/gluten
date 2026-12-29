@@ -54,6 +54,27 @@ NULL where Spark returns a result.
 
 Velox doesn't support [*] in path when get_json_object function is called and returns null instead.
 
+#### Case conversion functions
+`upper` in Velox maps each code point to one code point, while Spark uses the full Unicode case mapping, which can
+turn one code point into several. For non-ASCII input the results can differ. For example, Spark's
+`upper('straße')` is `STRASSE`, but Velox gives `STRAẞE`. The wrong value can also change which rows a filter keeps,
+how rows are grouped, or which rows a join matches. `initcap` has the same problem.
+
+This is a Velox issue ([velox#20208](https://github.com/velox-foundation/velox/issues/20208)), fixed for `upper` and
+`initcap` by [velox#20217](https://github.com/facebookincubator/velox/pull/20217). The fix is not in Gluten 1.8, and
+it reaches Gluten only after a Velox upgrade that includes it. It also does not cover every character: letters whose
+capital form was added after Unicode 13 still differ.
+
+Until then, if your data may contain such characters, add the functions to the expression blacklist, so that they run
+in Spark:
+```
+spark.gluten.expression.blacklist=upper,initcap
+```
+The blacklist doesn't look at the data, so this also applies to ASCII-only data.
+
+`lower` is not affected by this: Velox's Spark `lower` already handles `İ` and the Greek final sigma the way Spark
+does. Letters whose capital form was added after Unicode 13 may still differ; this has not been checked.
+
 #### Parquet read conf
 The native scan can't skip corrupt files. When Spark would skip them, file source and Hive table scans fall back to Spark: when `spark.sql.files.ignoreCorruptFiles` or the `ignoreCorruptFiles` read option is true, or, for Hive tables before Spark 4.0, `spark.files.ignoreCorruptFiles`. This applies to every such scan, also when no file is corrupt, so setting it session-wide moves these scans to Spark. `spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled=false` keeps them native, where a corrupt file fails the query.
 Gluten ignores `spark.sql.parquet.datetimeRebaseModeInRead`, it only returns what write in parquet file. It does not consider the difference between legacy
