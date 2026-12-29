@@ -35,6 +35,7 @@ import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.*;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -482,6 +483,10 @@ class VarCharVectorWriter extends BaseVectorWriter<VarCharVector, byte[]> {
 
 class TimestampVectorWriter extends BaseVectorWriter<TimeStampVector, Long> {
   private final long ticksPerSecond;
+  // The declared precision of the column: Flink's binary row and array layouts
+  // encode a timestamp by it (compact epoch millis up to 3, a nanos-plus-pointer
+  // form above), so the value must be read at it, not at a fixed precision.
+  private final int precision;
 
   public TimestampVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
     super(vector);
@@ -490,16 +495,17 @@ class TimestampVectorWriter extends BaseVectorWriter<TimeStampVector, Long> {
         unit == TimeUnit.NANOSECOND
             ? 1_000_000_000L
             : unit == TimeUnit.MICROSECOND ? 1_000_000L : 1_000L;
+    this.precision = ((TimestampType) fieldType).getPrecision();
   }
 
   @Override
   protected Long getValue(RowData rowData, int fieldIndex) {
-    return toTicks(rowData.getTimestamp(fieldIndex, 9));
+    return toTicks(rowData.getTimestamp(fieldIndex, precision));
   }
 
   @Override
   protected Long getValue(ArrayData arrayData, int index) {
-    return toTicks(arrayData.getTimestamp(index, 9));
+    return toTicks(arrayData.getTimestamp(index, precision));
   }
 
   @Override
@@ -508,9 +514,20 @@ class TimestampVectorWriter extends BaseVectorWriter<TimeStampVector, Long> {
   }
 
   private long toTicks(TimestampData timestamp) {
-    return Math.addExact(
-        Math.multiplyExact(timestamp.getMillisecond(), ticksPerSecond / 1_000L),
-        timestamp.getNanoOfMillisecond() / (1_000_000_000L / ticksPerSecond));
+    long millisecond = timestamp.getMillisecond();
+    long fraction = timestamp.getNanoOfMillisecond() / (1_000_000_000L / ticksPerSecond);
+    try {
+      return Math.addExact(Math.multiplyExact(millisecond, ticksPerSecond / 1_000L), fraction);
+    } catch (ArithmeticException e) {
+      // The multiply can overflow before the fraction is added: a timestamp at
+      // the negative nanosecond boundary fits once its fraction is added, but
+      // the plain product does not. Compose the total exactly; longValueExact
+      // keeps rejecting the values out of the unit's range as before.
+      return BigInteger.valueOf(millisecond)
+          .multiply(BigInteger.valueOf(ticksPerSecond / 1_000L))
+          .add(BigInteger.valueOf(fraction))
+          .longValueExact();
+    }
   }
 }
 

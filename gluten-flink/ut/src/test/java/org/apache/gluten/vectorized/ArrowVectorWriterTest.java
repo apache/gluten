@@ -26,6 +26,8 @@ import org.apache.flink.table.data.MapData;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
 import org.apache.flink.table.data.TimestampData;
+import org.apache.flink.table.runtime.typeutils.ArrayDataSerializer;
+import org.apache.flink.table.runtime.typeutils.RowDataSerializer;
 import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
@@ -69,9 +71,15 @@ public class ArrowVectorWriterTest {
 
   // Writes `value` as the only row of a column of `type` and reads it back from the vector.
   private Object writeAndRead(LogicalType type, Object value) {
+    return writeAndRead(GenericRowData.of(value), type, 0);
+  }
+
+  // Writes one field of an existing row (e.g. a binary row) into a column of
+  // `type` and reads it back from the vector.
+  private Object writeAndRead(RowData row, LogicalType type, int fieldIndex) {
     ArrowVectorWriter writer =
         ArrowVectorWriter.create("c", LogicalTypeConverter.toVLType(type), allocator);
-    writer.write(0, GenericRowData.of(value));
+    writer.write(fieldIndex, row);
     writer.finish();
     try (FieldVector vector = writer.getVector()) {
       return ArrowVectorAccessor.create(vector).get(0);
@@ -235,5 +243,53 @@ public class ArrowVectorWriterTest {
       assertThat(timestamp.getMillisecond()).isEqualTo(millis);
       assertThat(timestamp.getNanoOfMillisecond()).isZero();
     }
+  }
+
+  @Test
+  public void testBinaryRowTimestampAtTheDeclaredPrecision() {
+    // A binary row encodes a timestamp by its declared precision (compact
+    // epoch millis up to 3, a nanos-plus-pointer form above), so the writer
+    // must read at that precision; a fixed one decodes garbage.
+    TimestampData ts3 = TimestampData.fromEpochMillis(1704170096123L);
+    TimestampData ts6 = TimestampData.fromEpochMillis(1704170096123L, 456_000);
+    RowDataSerializer serializer =
+        new RowDataSerializer(new TimestampType(3), new TimestampType(6));
+    RowData binaryRow = serializer.toBinaryRow(GenericRowData.of(ts3, ts6));
+
+    assertThat(writeAndRead(binaryRow, new TimestampType(3), 0)).isEqualTo(ts3);
+    assertThat(writeAndRead(binaryRow, new TimestampType(6), 1)).isEqualTo(ts6);
+  }
+
+  @Test
+  public void testBinaryArrayTimestampAtTheDeclaredPrecision() {
+    TimestampData ts3 = TimestampData.fromEpochMillis(1704170096123L);
+    TimestampData ts6 = TimestampData.fromEpochMillis(1704170096123L, 456_000);
+    ArrayDataSerializer serializer = new ArrayDataSerializer(new TimestampType(3));
+    ArrayData binaryArray =
+        serializer.toBinaryArray(new GenericArrayData(new Object[] {ts3, null}));
+
+    ArrayData array = (ArrayData) writeAndRead(new ArrayType(new TimestampType(3)), binaryArray);
+    assertThat(array.getTimestamp(0, 3)).isEqualTo(ts3);
+    assertThat(array.isNullAt(1)).isTrue();
+
+    serializer = new ArrayDataSerializer(new TimestampType(6));
+    binaryArray = serializer.toBinaryArray(new GenericArrayData(new Object[] {ts6, null}));
+    array = (ArrayData) writeAndRead(new ArrayType(new TimestampType(6)), binaryArray);
+    assertThat(array.getTimestamp(0, 6)).isEqualTo(ts6);
+  }
+
+  @Test
+  public void testTimestampNanosecondLowerBoundRoundTrips() {
+    // The last nanoseconds before Long.MIN_VALUE: the product with the unit
+    // factor overflows first, so the total must be composed exactly. One step
+    // below is out of the nanosecond range and stays rejected.
+    TimestampData min = TimestampData.fromEpochMillis(-9223372036855L, 224192);
+    TimestampData minPlusOne = TimestampData.fromEpochMillis(-9223372036855L, 224193);
+    assertThat(writeAndRead(new TimestampType(9), min)).isEqualTo(min);
+    assertThat(writeAndRead(new TimestampType(9), minPlusOne)).isEqualTo(minPlusOne);
+
+    TimestampData below = TimestampData.fromEpochMillis(-9223372036855L, 224191);
+    assertThatThrownBy(() -> writeAndRead(new TimestampType(9), below))
+        .isInstanceOf(ArithmeticException.class);
   }
 }

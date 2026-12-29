@@ -550,9 +550,11 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
                     .next())
         .hasStackTraceContaining("Cannot parse");
 
-    // The routes carry the Flink type precision: CAST(LTZ AS VARCHAR) keeps trailing zeros up to
-    // the source precision and LTZ(0) drops the fraction, like Flink's CAST. Plain TIMESTAMP_LTZ
-    // is precision 6.
+    // Explicit casts to both precisions: the columns carry instants conforming
+    // to their declared precisions, and the strings follow Flink's CAST
+    // (DateTimeUtils.formatTimestamp): the fraction keeps trailing zeros up to
+    // the declared precision and drops them beyond it — LTZ(0) prints no
+    // fraction, a plain TIMESTAMP_LTZ is precision 6.
     createSimpleBoundedValuesTable(
         "tblLtzPrecision",
         "a int, c6 Timestamp_LTZ NULL, c0 Timestamp_LTZ(0) NULL",
@@ -561,10 +563,8 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
                 1,
                 LocalDateTime.parse("1970-01-01 00:00:00", formatter)
                     .toInstant(ZoneOffset.UTC)
-                    .plusNanos(123_456_789L),
-                LocalDateTime.parse("1970-01-01 00:00:00", formatter)
-                    .toInstant(ZoneOffset.UTC)
-                    .plusNanos(123_456_789L))));
+                    .plusNanos(123_456_000L),
+                LocalDateTime.parse("1970-01-01 00:00:01", formatter).toInstant(ZoneOffset.UTC))));
     // CAST(VARCHAR AS LTZ(0)) truncates to seconds, seen by widening the result back to LTZ(6).
     createSimpleBoundedValuesTable(
         "tblStrToLtzPrecision",
@@ -574,11 +574,9 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
     runAndCheck(
         "select CAST(c6 AS VARCHAR) from tblLtzPrecision",
         Arrays.asList("+I[1970-01-01 08:00:00.123456]"));
-    // Flink's CAST to a string keeps the stored digits, at least the precision's:
-    // the column carries 123456789 nanos, of which the Arrow bridge keeps the microseconds.
     runAndCheck(
         "select CAST(c0 AS VARCHAR) from tblLtzPrecision",
-        Arrays.asList("+I[1970-01-01 08:00:00.123456]"));
+        Arrays.asList("+I[1970-01-01 08:00:01]"));
     runAndCheck(
         "select CAST(CAST(CAST(s AS TIMESTAMP_LTZ(0)) AS TIMESTAMP_LTZ(6)) AS VARCHAR) from tblStrToLtzPrecision",
         Arrays.asList("+I[1970-01-01 08:00:00.000000]"));
