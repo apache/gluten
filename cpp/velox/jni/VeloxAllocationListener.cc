@@ -120,7 +120,8 @@ void rollbackVeloxReservation(AllocationListener& listener, int64_t reclaimedByt
       listener.allocationChanged(-reclaimedBytes);
       return;
     } catch (const std::exception& rollbackError) {
-      RAW_LOG(WARNING, "Unreserve failed after a Java reservation error: %s", rollbackError.what());
+      // what() includes the Java stack trace. RAW_LOG drops a message that overflows its 3000-byte buffer.
+      RAW_LOG(WARNING, "Unreserve failed after a Java reservation error: %.2000s", rollbackError.what());
     } catch (...) {
       RAW_LOG(WARNING, "Unreserve threw a non-standard exception after a Java reservation error");
     }

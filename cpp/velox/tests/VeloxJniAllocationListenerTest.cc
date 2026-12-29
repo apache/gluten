@@ -310,6 +310,19 @@ TEST_F(VeloxJniAllocationListenerTest, nativeRollbackPrecedenceIsUnchanged) {
   EXPECT_THROW(rollbackVeloxReservation(native, 64, std::runtime_error("native reserve failed")), std::logic_error);
 }
 
+TEST_F(VeloxJniAllocationListenerTest, rollbackFailureLogKeepsTheStartOfALongMessage) {
+  struct NativeListener final : AllocationListener {
+    void allocationChanged(int64_t) override {
+      // Captured Java exceptions are this long because what() includes the stack trace.
+      throw std::runtime_error("unreserve failed" + std::string(4096, '.'));
+    }
+  } native;
+  testing::internal::CaptureStderr();
+  rollbackVeloxReservation(native, 64, JavaException(jni.env(), &jni.original));
+  const auto log = testing::internal::GetCapturedStderr();
+  EXPECT_NE(log.find("Unreserve failed after a Java reservation error: unreserve failed"), std::string::npos) << log;
+}
+
 TEST_F(VeloxJniAllocationListenerTest, ordinaryShrinkRepaysWhileACaptureErrorIsPending) {
   for (bool failUnreserve : {false, true}) {
     SCOPED_TRACE(failUnreserve);
