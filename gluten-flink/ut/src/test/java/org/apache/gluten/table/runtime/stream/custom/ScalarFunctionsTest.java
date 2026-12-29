@@ -595,7 +595,7 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
         Arrays.asList("+I[2024-11-03 07:30:00.000]"));
 
     // A fixed-offset session zone with minutes is applied with its minutes: the instant
-    // 1970-01-01T00:00:00Z is 1969-12-31 16:00:00 at GMT-08:30.
+    // 1970-01-01T00:00:00Z is 1969-12-31 15:30:00 at GMT-08:30 (00:00 less 8h30m).
     createSimpleBoundedValuesTable(
         "tblLtzGmtMinutes",
         "a int, c Timestamp_LTZ(3) NULL",
@@ -606,7 +606,7 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
     tEnv().getConfig().setLocalTimeZone(ZoneId.of("GMT-08:30"));
     runAndCheck(
         "select CAST(c AS VARCHAR) from tblLtzGmtMinutes",
-        Arrays.asList("+I[1969-12-31 16:00:00.000]"));
+        Arrays.asList("+I[1969-12-31 15:30:00.000]"));
   }
 
   @Test

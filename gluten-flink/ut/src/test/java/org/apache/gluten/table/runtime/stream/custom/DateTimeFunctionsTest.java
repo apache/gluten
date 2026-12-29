@@ -157,11 +157,13 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
             Row.of(1789120800.9d, new BigDecimal("1789120800.90")),
             Row.of(253402300800d, new BigDecimal("253402300800.00")));
     createSimpleBoundedValuesTable("tblLtzSec", "d double, p decimal(20,2)", secRows);
-    // Seconds: Flink truncates the seconds toward zero for the double as for
-    // the decimal; the second row exceeds the epoch domain on both.
+    // Seconds: Flink keeps the double's fraction through the (long)(v * 1000)
+    // cast while the decimal truncates toward zero (setScale(0, DOWN)) — the
+    // pinned velox mirrors both Java semantics; the second row exceeds the
+    // epoch domain on both.
     runAndCheck(
         "select to_timestamp_ltz(d, 0) as ts1, to_timestamp_ltz(p, 0) as ts2 from tblLtzSec",
-        Arrays.asList("+I[2026-09-11T10:00:00Z, 2026-09-11T10:00:00Z]", "+I[null, null]"));
+        Arrays.asList("+I[2026-09-11T10:00:00.900Z, 2026-09-11T10:00:00Z]", "+I[null, null]"));
 
     List<Row> milliRows =
         Arrays.asList(
