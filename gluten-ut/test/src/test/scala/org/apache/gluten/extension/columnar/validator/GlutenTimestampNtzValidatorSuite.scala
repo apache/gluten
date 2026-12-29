@@ -24,7 +24,7 @@ import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.expressions.aggregate.Sum
 import org.apache.spark.sql.catalyst.util.GenericArrayData
 import org.apache.spark.sql.connector.catalog.SupportsPartitionManagement
-import org.apache.spark.sql.execution.{FilterExec, LeafExecNode, ProjectExec, SparkPlan}
+import org.apache.spark.sql.execution.{FilterExec, GenerateExec, LeafExecNode, ProjectExec, SparkPlan}
 import org.apache.spark.sql.execution.datasources.v2.DropPartitionExec
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.types._
@@ -98,6 +98,45 @@ class GlutenTimestampNtzValidatorSuite extends SparkFunSuite {
         assert(
           validator(supportsNtz = false, enableValidation = enableValidation).validate(plan) ==
             Validator.Failed("Project has TimestampNTZType in expressions"))
+      }
+    }
+  }
+
+  test("json_tuple can carry NTZ but cannot use it as generator input or output") {
+    val ts = AttributeReference("ts", TimestampNTZType)()
+    val payload = AttributeReference("payload", StringType)()
+    val child = InputPlan(Seq(ts, payload))
+    val out = AttributeReference("field", StringType)()
+
+    def raw(json: Expression): GenerateExec =
+      GenerateExec(JsonTuple(Seq(json, Literal("field"))), Seq(ts), false, Seq(out), child)
+
+    def rewritten(json: Expression): GenerateExec = {
+      val values = Alias(
+        CreateArray(Seq(CreateStruct(Seq(GetJsonObject(json, Literal("$.field")))))),
+        "json_tuple_input")()
+      val generator = JsonTupleExplode(values.toAttribute)
+      val output = AttributeReference("field", generator.elementSchema.fields.head.dataType)()
+      GenerateExec(
+        generator,
+        Seq(ts),
+        false,
+        Seq(output),
+        ProjectExec(child.output :+ values, child))
+    }
+
+    for {
+      supportsNtz <- Seq(false, true)
+      enableValidation <- Seq(false, true)
+    } {
+      val check = validator(supportsNtz, enableValidation)
+      val allowed = supportsNtz && !enableValidation
+      Seq(raw(payload), rewritten(payload)).foreach {
+        plan => assert((check.validate(plan) == Validator.Passed) == allowed)
+      }
+      val cast = Cast(ts, StringType)
+      Seq(raw(cast), rewritten(cast), raw(payload).copy(generatorOutput = Seq(ts))).foreach {
+        plan => assert(check.validate(plan) != Validator.Passed)
       }
     }
   }
