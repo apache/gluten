@@ -597,8 +597,17 @@ TEST_F(VeloxShuffleReaderTest, MergesManySmallMixedPagesWithUnalignedBooleansAnd
         ints[r] = p * 10 + r;
         bools[r] = ((p + r) % 2 == 0);
         // Mix inlined (<=12B) and non-inlined (>12B) strings.
-        strings[r] =
-            (r % 2 == 0) ? ("s" + std::to_string(p)) : (longPrefix + std::to_string(p) + "_" + std::to_string(r));
+        if (r % 2 == 0) {
+          std::string val = "s";
+          val.append(std::to_string(p));
+          strings[r] = std::move(val);
+        } else {
+          std::string val = longPrefix;
+          val.append(std::to_string(p));
+          val.push_back('_');
+          val.append(std::to_string(r));
+          strings[r] = std::move(val);
+        }
       }
     }
     auto rv = makeRowVector(
