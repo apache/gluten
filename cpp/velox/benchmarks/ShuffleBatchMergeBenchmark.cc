@@ -15,21 +15,33 @@
  * limitations under the License.
  */
 
-// Compares the two ways of coalescing shuffle batches into fewer, larger batches:
+// Compares ways of coalescing the hash shuffle payloads of one reader stream into one larger batch:
 //
-//   - Pre-materialization merge (reader side, InMemoryPayload::merge(payloads, pool)): concatenate the
-//     compressed/uncompressed shuffle payload buffers, then materialize one RowVector out of the merged
-//     payload.
-//   - Post-materialization merge (batch resizer, VeloxBatchResizer with copyRanges enabled): materialize
-//     every payload into its own RowVector, then concatenate the RowVectors with BaseVector::copyRanges.
+//   - Pre-materialization merge, single pass (proposed, InMemoryPayload::merge(payloads, pool)): concatenate
+//     the raw payload buffers of all payloads at once, then materialize one RowVector out of the merged
+//     payload. Not used by the shuffle reader yet.
+//   - Pre-materialization merge, incremental (current reader stream merge, enabled by
+//     spark.gluten.sql.columnar.backend.velox.hashShuffle.reader.streamMerge.enabled, default false): merge
+//     one payload at a time into the accumulated payload with InMemoryPayload::merge(source, append, pool),
+//     then materialize the merged payload.
+//   - Post-materialization merge (VeloxResizeBatchesExec on shuffle output, enabled by
+//     spark.gluten.sql.columnar.backend.velox.resizeBatches.shuffleOutput, default false): materialize every
+//     payload into its own RowVector, then let VeloxBatchResizer (copyRanges enabled, the default)
+//     concatenate the RowVectors.
 //
-// Both models start from the same raw payload set and end with the same number of materialized rows, so
-// their totals are directly comparable. Payload construction is excluded from the timing. The merge-only
-// models attribute the time to the merge step alone.
+// In production the shuffle reader and VeloxBatchResizer run in different Gluten runtimes and therefore use
+// different Velox leaf pools. FlatVector<StringView>::copyRanges only shares the source string buffers when
+// source and target live in the same pool; otherwise it copies every non-inlined string. The post-
+// materialization model therefore materializes into a reader pool and resizes into a separate resizer
+// pool. The SharedPool variant keeps the original single-pool model as an ablation.
 //
-// Payload memory is allocated through a peak-tracking Arrow pool, Velox vector memory through the leaf
-// pool of the benchmark memory manager. The reported peak byte counters include the input payloads,
-// which are alive when the merge allocates its output.
+// All models start from the same raw payload set and end with one batch holding all rows, so their totals
+// are directly comparable. Payload construction is excluded from the timing. The merge-only models
+// attribute the time to the merge step alone.
+//
+// Payload memory is allocated through a peak-tracking Arrow pool, Velox vector memory through leaf pools of
+// the benchmark memory manager. The reported peak byte counters include the input payloads, which are
+// alive when the merge allocates its output.
 //
 // Build: ./dev/builddeps-veloxbe.sh --build_tests=ON --build_benchmarks=ON
 // Run:   ./cpp/build/velox/benchmarks/shuffle_batch_merge_benchmark --benchmark_repetitions=5 \
@@ -382,9 +394,16 @@ void reportThroughput(benchmark::State& state, int64_t rows, int64_t bytes) {
   state.SetBytesProcessed(iterations * bytes);
 }
 
-void reportPeaks(benchmark::State& state, const PeakTrackingMemoryPool& arrowPool, memory::MemoryPool* veloxPool) {
+void reportPeaks(
+    benchmark::State& state,
+    const PeakTrackingMemoryPool& arrowPool,
+    memory::MemoryPool* veloxPool,
+    memory::MemoryPool* resizerPool = nullptr) {
   state.counters["arrow_peak_bytes"] = static_cast<double>(arrowPool.max_memory());
   state.counters["velox_peak_bytes"] = static_cast<double>(veloxPool->peakBytes());
+  if (resizerPool != nullptr && resizerPool != veloxPool) {
+    state.counters["velox_resizer_peak_bytes"] = static_cast<double>(resizerPool->peakBytes());
+  }
 }
 
 // Pre-materialization merge only: concatenates the raw payload buffers of all payloads.
@@ -459,6 +478,32 @@ void BM_CurrentIncrementalMergeOnly(benchmark::State& state, PayloadScenario sce
   reportPeaks(state, arrowPool, veloxPool.get());
 }
 
+// Current reader merge path, end to end: incremental merge, then materialize the merged payload once.
+void BM_CurrentIncrementalMergeAndMaterialize(benchmark::State& state, PayloadScenario scenario) {
+  const BenchmarkFixture fixture(scenario);
+  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
+  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkIncrementalMergeMaterialize");
+  int64_t rows = 0;
+
+  for (auto _ : state) {
+    state.PauseTiming();
+    auto payloads = fixture.makePayloads(&arrowPool);
+    state.ResumeTiming();
+
+    auto merged = std::move(payloads[0]);
+    for (size_t i = 1; i < payloads.size(); ++i) {
+      GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(std::move(merged), std::move(payloads[i]), &arrowPool));
+    }
+    auto batch = makeColumnarBatchFromPayload(fixture.rowType, std::move(merged), veloxPool.get());
+    rows += batch->numRows();
+    benchmark::DoNotOptimize(batch);
+  }
+
+  benchmark::DoNotOptimize(rows);
+  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
+  reportPeaks(state, arrowPool, veloxPool.get());
+}
+
 // Post-materialization merge, materialize only: every payload becomes its own RowVector.
 void BM_PostMaterializationMaterializeOnly(benchmark::State& state, PayloadScenario scenario) {
   const BenchmarkFixture fixture(scenario);
@@ -486,12 +531,19 @@ void BM_PostMaterializationMaterializeOnly(benchmark::State& state, PayloadScena
 }
 
 // Post-materialization merge, end to end: materialize every payload, then let VeloxBatchResizer concatenate
-// the RowVectors with copyRanges.
-void BM_PostMaterializationCopyRanges(benchmark::State& state, PayloadScenario scenario) {
+// the RowVectors with copyRanges. With sharedPool = false (production layout) the payloads are materialized
+// into a reader pool and the resizer allocates its output from a separate pool. With sharedPool = true both
+// use one pool, which lets FlatVector<StringView>::copyRanges share string buffers instead of copying them.
+void runPostMaterializationCopyRanges(benchmark::State& state, const PayloadScenario& scenario, bool sharedPool) {
   const BenchmarkFixture fixture(scenario);
   PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkPostCopyRanges");
+  auto readerPool = memory::memoryManager()->addLeafPool(
+      sharedPool ? "ShuffleBatchMergeBenchmarkPostCopyRangesShared" : "ShuffleBatchMergeBenchmarkPostCopyRangesReader");
+  auto resizerPool =
+      sharedPool ? readerPool : memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkPostCopyRangesResizer");
+  VeloxBatchResizeStats stats;
   int64_t rows = 0;
+  int64_t outputBatches = 0;
 
   for (auto _ : state) {
     state.PauseTiming();
@@ -501,33 +553,55 @@ void BM_PostMaterializationCopyRanges(benchmark::State& state, PayloadScenario s
     std::vector<std::shared_ptr<ColumnarBatch>> batches;
     batches.reserve(payloads.size());
     for (auto& payload : payloads) {
-      batches.push_back(makeColumnarBatchFromPayload(fixture.rowType, std::move(payload), veloxPool.get()));
+      batches.push_back(makeColumnarBatchFromPayload(fixture.rowType, std::move(payload), readerPool.get()));
     }
 
     VeloxBatchResizer resizer(
-        veloxPool.get(),
+        resizerPool.get(),
         static_cast<int32_t>(fixture.totalRows),
         std::numeric_limits<int32_t>::max(),
         kPreferredBatchBytes,
         std::make_unique<ColumnarBatchArray>(std::move(batches)),
-        true);
+        true,
+        &stats);
     while (auto out = resizer.next()) {
       rows += out->numRows();
+      ++outputBatches;
       benchmark::DoNotOptimize(out);
     }
   }
 
   benchmark::DoNotOptimize(rows);
+  const auto iterations = static_cast<int64_t>(state.iterations());
+  if (stats.copyRangesFallbackBatches != 0 || stats.copyRangesBatches != iterations * scenario.inputBatches ||
+      outputBatches != iterations) {
+    state.SkipWithError("VeloxBatchResizer did not take the copyRanges fast path for every input batch");
+    return;
+  }
+  state.counters["copy_ranges_batches"] =
+      benchmark::Counter(static_cast<double>(stats.copyRangesBatches), benchmark::Counter::kAvgIterations);
+  state.counters["copy_ranges_fallback_batches"] =
+      benchmark::Counter(static_cast<double>(stats.copyRangesFallbackBatches), benchmark::Counter::kAvgIterations);
   reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, veloxPool.get());
+  reportPeaks(state, arrowPool, readerPool.get(), resizerPool.get());
+}
+
+void BM_PostMaterializationCopyRanges(benchmark::State& state, PayloadScenario scenario) {
+  runPostMaterializationCopyRanges(state, scenario, false);
+}
+
+void BM_PostMaterializationCopyRangesSharedPool(benchmark::State& state, PayloadScenario scenario) {
+  runPostMaterializationCopyRanges(state, scenario, true);
 }
 
 #define REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(name, scenario)                \
   BENCHMARK_CAPTURE(BM_PreMaterializationMergeOnly, name, scenario);           \
   BENCHMARK_CAPTURE(BM_PreMaterializationMergeAndMaterialize, name, scenario); \
   BENCHMARK_CAPTURE(BM_CurrentIncrementalMergeOnly, name, scenario);           \
+  BENCHMARK_CAPTURE(BM_CurrentIncrementalMergeAndMaterialize, name, scenario); \
   BENCHMARK_CAPTURE(BM_PostMaterializationMaterializeOnly, name, scenario);    \
-  BENCHMARK_CAPTURE(BM_PostMaterializationCopyRanges, name, scenario)
+  BENCHMARK_CAPTURE(BM_PostMaterializationCopyRanges, name, scenario);         \
+  BENCHMARK_CAPTURE(BM_PostMaterializationCopyRangesSharedPool, name, scenario)
 
 REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Mixed_64x64, kMixed64x64);
 REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Mixed_16x256, kMixed16x256);
