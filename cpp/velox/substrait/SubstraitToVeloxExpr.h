@@ -50,21 +50,25 @@ class SubstraitVeloxExprConverter {
       const ::substrait::Expression::FieldReference& substraitField,
       const RowTypePtr& inputType);
 
-  /// Convert Substrait ScalarFunction into Velox Expression.
+  /// Convert Substrait ScalarFunction into Velox Expression. 'tag' is the tag of the result, see
+  /// core::ITypedExpr::tag().
   core::TypedExprPtr toVeloxExpr(
       const ::substrait::Expression::ScalarFunction& substraitFunc,
-      const RowTypePtr& inputType);
+      const RowTypePtr& inputType,
+      const std::string& tag = {});
 
   /// Convert Substrait SingularOrList into Velox Expression.
   core::TypedExprPtr toVeloxExpr(
       const ::substrait::Expression::SingularOrList& singularOrList,
       const RowTypePtr& inputType);
 
-  /// Convert Substrait CastExpression to Velox Expression.
-  core::TypedExprPtr toVeloxExpr(const ::substrait::Expression::Cast& castExpr, const RowTypePtr& inputType);
+  /// Convert Substrait CastExpression to Velox Expression. 'tag' is the tag of the result, see core::ITypedExpr::tag().
+  core::TypedExprPtr
+  toVeloxExpr(const ::substrait::Expression::Cast& castExpr, const RowTypePtr& inputType, const std::string& tag = {});
 
   /// Create expression for extract.
-  static core::TypedExprPtr toExtractExpr(const std::vector<core::TypedExprPtr>& params, const TypePtr& outputType);
+  static core::TypedExprPtr
+  toExtractExpr(const std::vector<core::TypedExprPtr>& params, const TypePtr& outputType, const std::string& tag = {});
 
   /// Used to convert Substrait Literal into Velox Expression.
   std::shared_ptr<const core::ConstantTypedExpr> toVeloxExpr(const ::substrait::Expression::Literal& substraitLit);
@@ -86,7 +90,8 @@ class SubstraitVeloxExprConverter {
   /// Create expression for lambda.
   std::shared_ptr<const core::ITypedExpr> toLambdaExpr(
       const ::substrait::Expression::ScalarFunction& substraitFunc,
-      const RowTypePtr& inputType);
+      const RowTypePtr& inputType,
+      const std::string& tag = {});
 
  private:
   /// Convert list literal to ArrayVector.
