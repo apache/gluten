@@ -24,7 +24,7 @@ import org.apache.gluten.execution.GlutenPlan
 import org.apache.spark.{SparkConf, SparkEnv, SparkException}
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, ConstantFolding, NullPropagation}
-import org.apache.spark.sql.execution.{ColumnarToRowExec, ReusedSubqueryExec, SubqueryExec}
+import org.apache.spark.sql.execution.{ColumnarToRowExec, ProjectExec, ReusedSubqueryExec, SubqueryExec}
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.functions.{col, rand, when}
 import org.apache.spark.sql.internal.SQLConf
@@ -2076,25 +2076,28 @@ class GlutenClickHouseTPCHSaltNullParquetSuite
           "(-2147483649.0, cast(-2147483649.0 as float)), " +
           "(2147483647.0, cast(2147483520.0 as float)), " +
           "(-2147483648.0, cast(-2147483648.0 as float)), (2.9, cast(2.9 as float)), " +
+          "(127.9, 127.9F), (128.0, 128.0F), (128.9, 128.9F), " +
+          "(-128.9, -128.9F), (-129.0, -129.0F), " +
+          "(32767.9, 32767.9F), (32768.0, 32768.0F), (32768.9, 32768.9F), " +
+          "(-32768.9, -32768.9F), (-32769.0, -32769.0F), " +
           "(-2.9, cast(-2.9 as float)), (-0.0, cast(-0.0 as float)), " +
           "(9223372036854775808.0, cast(9223372036854775808.0 as float)), (null, null)"
       spark.sql(tbl_create_sql)
       spark.sql(tbl_insert_sql)
-      val intSql =
-        "select a, b, cast(a as int), cast(b as int), cast(a as bigint), cast(b as bigint) " +
-          "from test_tbl_14119"
-      compareResultsAgainstVanillaSpark(
-        intSql,
-        true,
-        df => checkGlutenPlan[ProjectExecTransformer](df))
-      val narrowSql =
-        "select a, b, cast(a as tinyint), cast(a as smallint), cast(b as tinyint), " +
-          "cast(b as smallint) from test_tbl_14119 " +
-          "where a between -128 and 127 and b between -128 and 127"
-      compareResultsAgainstVanillaSpark(
-        narrowSql,
-        true,
-        df => checkGlutenPlan[ProjectExecTransformer](df))
+      withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+        compareResultsAgainstVanillaSpark(
+          "select a, b, cast(a as tinyint), cast(b as tinyint), " +
+            "cast(a as smallint), cast(b as smallint), cast(a as int), cast(b as int), " +
+            "cast(a as bigint), cast(b as bigint) from test_tbl_14119",
+          true,
+          df => checkGlutenPlan[ProjectExecTransformer](df)
+        )
+        compareResultsAgainstVanillaSpark(
+          "select a, b, try_cast(a as int), try_cast(b as tinyint) from test_tbl_14119",
+          true,
+          df => checkSparkPlan[ProjectExec](df),
+          noFallBack = false)
+      }
     }
   }
 
