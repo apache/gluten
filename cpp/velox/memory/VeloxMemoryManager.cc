@@ -66,24 +66,26 @@ T getConfig(
   return defaultValue;
 }
 
+uint64_t toCapacityBytes(const std::string& value) {
+  auto result = velox::config::tryToCapacity(value, velox::config::CapacityUnit::BYTE);
+  VELOX_USER_CHECK(result.hasValue(), "{}: {}", result.error().message(), value);
+  return result.value();
+}
+
 /// We assume in a single Spark task. No thread-safety should be guaranteed.
 class ListenableArbitrator : public velox::memory::MemoryArbitrator {
  public:
   ListenableArbitrator(const Config& config, AllocationListener* listener)
       : MemoryArbitrator(config),
         listener_(listener),
-        memoryPoolInitialCapacity_(velox::config::toCapacity(
-            getConfig<std::string>(
-                config.extraConfigs,
-                kMemoryPoolInitialCapacity,
-                std::to_string(kDefaultMemoryPoolInitialCapacity)),
-            velox::config::CapacityUnit::BYTE)),
-        memoryPoolTransferCapacity_(velox::config::toCapacity(
-            getConfig<std::string>(
-                config.extraConfigs,
-                kMemoryPoolTransferCapacity,
-                std::to_string(kDefaultMemoryPoolTransferCapacity)),
-            velox::config::CapacityUnit::BYTE)),
+        memoryPoolInitialCapacity_(toCapacityBytes(getConfig<std::string>(
+            config.extraConfigs,
+            kMemoryPoolInitialCapacity,
+            std::to_string(kDefaultMemoryPoolInitialCapacity)))),
+        memoryPoolTransferCapacity_(toCapacityBytes(getConfig<std::string>(
+            config.extraConfigs,
+            kMemoryPoolTransferCapacity,
+            std::to_string(kDefaultMemoryPoolTransferCapacity)))),
         memoryReclaimMaxWaitMs_(
             std::chrono::duration_cast<std::chrono::milliseconds>(velox::config::toDuration(getConfig<std::string>(
                                                                       config.extraConfigs,
