@@ -166,6 +166,7 @@ TEST(PayloadTest, batchMergeBuffersArePaddedAndMatchData) {
   }
 
   auto merged = InMemoryPayload::merge(payloads, pool).ValueOrDie();
+  EXPECT_TRUE(payloads.empty());
   ASSERT_EQ(merged->numRows(), kNumPayloads * kNumRows);
   std::vector<std::shared_ptr<arrow::Buffer>> mergedBuffers;
   for (uint32_t i = 0; i < merged->numBuffers(); ++i) {
@@ -181,6 +182,18 @@ TEST(PayloadTest, batchMergeBuffersArePaddedAndMatchData) {
     EXPECT_EQ(std::memcmp(mergedBuffers[1]->data() + offset, expected->data(), expected->size()), 0);
     offset += expected->size();
   }
+}
+
+TEST(PayloadTest, batchMergeSinglePayloadConsumesInput) {
+  auto* pool = arrow::default_memory_pool();
+  auto buffers = roundTrip(makeBuffers(21), Payload::kUncompressed, nullptr);
+  std::vector<std::unique_ptr<InMemoryPayload>> payloads;
+  payloads.push_back(std::make_unique<InMemoryPayload>(kNumRows, &kIsValidityBuffer, nullptr, buffers));
+
+  auto merged = InMemoryPayload::merge(payloads, pool).ValueOrDie();
+  EXPECT_TRUE(payloads.empty());
+  ASSERT_EQ(merged->numRows(), kNumRows);
+  EXPECT_EQ(merged->readBufferAt(1).ValueOrDie()->data(), buffers[1]->data());
 }
 
 TEST(PayloadTest, copiedBuffersArePadded) {

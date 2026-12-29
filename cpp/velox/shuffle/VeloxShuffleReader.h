@@ -106,7 +106,7 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
 
   std::shared_ptr<arrow::io::InputStream> in_{nullptr};
 
-  std::unique_ptr<InMemoryPayload> merged_{nullptr};
+  std::unique_ptr<InMemoryPayload> pending_{nullptr};
   bool reachedEos_{false};
   bool blockTypeResolved_{false};
 

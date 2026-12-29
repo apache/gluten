@@ -511,15 +511,20 @@ arrow::Result<std::unique_ptr<InMemoryPayload>> InMemoryPayload::merge(
     arrow::MemoryPool* pool) {
   ARROW_RETURN_IF(payloads.empty(), arrow::Status::Invalid("Cannot merge empty payloads."));
   if (payloads.size() == 1) {
-    return std::move(payloads[0]);
+    ARROW_RETURN_IF(payloads[0] == nullptr, arrow::Status::Invalid("Cannot merge null payload."));
+    auto result = std::move(payloads[0]);
+    payloads.clear();
+    return result;
   }
 
+  ARROW_RETURN_IF(payloads[0] == nullptr, arrow::Status::Invalid("Cannot merge null payload."));
   auto isValidityBuffer = payloads[0]->isValidityBuffer();
   auto schema = payloads[0]->schema();
   const auto* bufferTypes = payloads[0]->bufferTypes_;
   auto numBuffers = payloads[0]->numBuffers();
   uint32_t mergedRows = 0;
   for (const auto& payload : payloads) {
+    ARROW_RETURN_IF(payload == nullptr, arrow::Status::Invalid("Cannot merge null payload."));
     GLUTEN_DCHECK(payload->mergeable(), "Cannot merge payloads.");
     ARROW_RETURN_IF(
         payload->numBuffers() != numBuffers, arrow::Status::Invalid("Number of merging buffers doesn't match."));
@@ -552,6 +557,7 @@ arrow::Result<std::unique_ptr<InMemoryPayload>> InMemoryPayload::merge(
             arrow::bit_util::SetBitsTo(buffer->mutable_data(), rowOffset, rows, true);
           } else {
             arrow::internal::CopyBitmap(colBuffers[j]->data(), 0, rows, buffer->mutable_data(), rowOffset);
+            colBuffers[j].reset();
           }
           rowOffset += rows;
         }
@@ -570,6 +576,7 @@ arrow::Result<std::unique_ptr<InMemoryPayload>> InMemoryPayload::merge(
             memcpy(dst, colBuffers[j]->data(), colBuffers[j]->size());
             dst += colBuffers[j]->size();
           }
+          colBuffers[j].reset();
         }
         merged[i] = std::move(buffer);
       }

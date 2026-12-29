@@ -15,38 +15,39 @@
  * limitations under the License.
  */
 
-// Compares ways of coalescing the hash shuffle payloads of one reader stream into one larger batch:
+// Compares ways of coalescing hash shuffle reader payloads into fewer, larger batches.
 //
-//   - Pre-materialization merge, single pass (proposed, InMemoryPayload::merge(payloads, pool)): concatenate
-//     the raw payload buffers of all payloads at once, then materialize one RowVector out of the merged
-//     payload. Not used by the shuffle reader yet.
-//   - Pre-materialization merge, incremental (current reader stream merge, enabled by
-//     spark.gluten.sql.columnar.backend.velox.hashShuffle.reader.streamMerge.enabled, default false): merge
-//     one payload at a time into the accumulated payload with InMemoryPayload::merge(source, append, pool),
-//     then materialize the merged payload.
-//   - Post-materialization merge (VeloxResizeBatchesExec on shuffle output, enabled by
-//     spark.gluten.sql.columnar.backend.velox.resizeBatches.shuffleOutput, default false): materialize every
-//     payload into its own RowVector, then let VeloxBatchResizer (copyRanges enabled, the default)
-//     concatenate the RowVectors.
+// Pre-materialization (raw payload buffers are concatenated, then one RowVector is materialized):
+//   - SinglePass: current reader stream merge (hashShuffle.reader.streamMerge.enabled, default false), which
+//     buffers the payloads of a batch and concatenates them in one pass via InMemoryPayload::merge(payloads, pool).
+//   - Incremental: previous reader stream merge, which appended one payload at a time via
+//     InMemoryPayload::merge(source, append, pool). The accumulated buffers only grew to the required size, so
+//     every append could reallocate and copy them.
+//   - GeometricIncremental: alternative incremental merge whose accumulated buffers grow at least 2x.
 //
-// In production the shuffle reader and VeloxBatchResizer run in different Gluten runtimes and therefore use
-// different Velox leaf pools. FlatVector<StringView>::copyRanges only shares the source string buffers when
-// source and target live in the same pool; otherwise it copies every non-inlined string. The post-
-// materialization model therefore materializes into a reader pool and resizes into a separate resizer
-// pool. The SharedPool variant keeps the original single-pool model as an ablation.
+// Post-materialization (VeloxResizeBatchesExec on shuffle output, resizeBatches.shuffleOutput, default false):
+//   - PerPayloadMaterializeAndResize: every payload is materialized into its own RowVector, then
+//     VeloxBatchResizer (copyRanges enabled, the default) concatenates them. In production the shuffle reader
+//     and the resizer run in different Gluten runtimes and use different Velox leaf pools, so
+//     FlatVector<StringView>::copyRanges copies non-inlined strings. The SharedPool variant uses one pool,
+//     which lets copyRanges share string buffers instead (ablation only).
 //
-// All models start from the same raw payload set and end with one batch holding all rows, so their totals
-// are directly comparable. Payload construction is excluded from the timing. The merge-only models
-// attribute the time to the merge step alone.
+// Multi-stream scenarios model both options enabled together: payloads are merged within each stream first,
+// then the resizer coalesces the per-stream batches with production defaults (min 1024, max 4096 rows).
 //
-// Payload memory is allocated through a peak-tracking Arrow pool, Velox vector memory through leaf pools of
-// the benchmark memory manager. The reported peak byte counters include the input payloads, which are
-// alive when the merge allocates its output.
+// ReaderDeserializeZstd is a reference: deserializing and ZSTD-decompressing the same payloads one by one, a
+// cost every model pays before merging. The synthetic payloads compress very well, so it is a lower bound.
+//
+// Payload memory is allocated through Gluten's ArrowMemoryPool (the production allocator, whose reallocation
+// allocates a new block and copies), wrapped to record the peak including reallocation copies. Velox vector
+// memory is allocated from leaf pools of the benchmark memory manager. Payload construction is excluded from
+// the timing. Peak byte counters include the input payloads.
 //
 // Build: ./dev/builddeps-veloxbe.sh --build_tests=ON --build_benchmarks=ON
 // Run:   ./cpp/build/velox/benchmarks/shuffle_batch_merge_benchmark --benchmark_repetitions=5 \
 //          --benchmark_report_aggregates_only=true
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <limits>
@@ -55,15 +56,22 @@
 #include <utility>
 #include <vector>
 
+#include <arrow/buffer.h>
+#include <arrow/io/memory.h>
 #include <arrow/memory_pool.h>
 #include <arrow/util/bit_util.h>
+#include <arrow/util/bitmap_ops.h>
+#include <arrow/util/compression.h>
 #include <benchmark/benchmark.h>
 
+#include "memory/AllocationListener.h"
+#include "memory/ArrowMemoryPool.h"
 #include "memory/ColumnarBatchIterator.h"
 #include "memory/VeloxColumnarBatch.h"
 #include "shuffle/Payload.h"
 #include "shuffle/Utils.h"
 #include "shuffle/VeloxShuffleReader.h"
+#include "utils/Compression.h"
 #include "utils/Exception.h"
 #include "utils/VeloxBatchResizer.h"
 
@@ -77,6 +85,9 @@ namespace gluten {
 namespace {
 
 constexpr int64_t kPreferredBatchBytes = 10LL * 1024 * 1024;
+// Production defaults of VeloxResizeBatchesExec for spark.gluten.sql.columnar.maxBatchSize = 4096.
+constexpr int32_t kProductionResizeMinRows = 1024;
+constexpr int32_t kProductionResizeMaxRows = 4096;
 
 enum class PayloadKind {
   kMixed,
@@ -86,26 +97,36 @@ enum class PayloadKind {
 };
 
 struct PayloadScenario {
-  int32_t inputBatches;
-  int32_t rowsPerBatch;
+  int32_t numStreams;
+  int32_t payloadsPerStream;
+  int32_t rowsPerPayload;
   PayloadKind kind;
-  int32_t fixedWidthColumns;
+  // Number of BIGINT columns for kFixedWidth, BOOLEAN columns for kBoolHeavy.
+  int32_t columns;
   int32_t stringBytes;
-  int32_t boolColumns;
   bool nullable;
 };
 
-constexpr PayloadScenario kMixed64x64{64, 64, PayloadKind::kMixed, 0, 16, 1, true};
-constexpr PayloadScenario kMixed16x256{16, 256, PayloadKind::kMixed, 0, 16, 1, true};
-constexpr PayloadScenario kMixed256x16{256, 16, PayloadKind::kMixed, 0, 16, 1, true};
-constexpr PayloadScenario kFixed2_64x64{64, 64, PayloadKind::kFixedWidth, 2, 0, 0, false};
-constexpr PayloadScenario kFixed16_64x64{64, 64, PayloadKind::kFixedWidth, 16, 0, 0, false};
-constexpr PayloadScenario kLongString_64x64{64, 64, PayloadKind::kStringOnly, 0, 64, 0, false};
-constexpr PayloadScenario kBoolHeavy_64x64{64, 64, PayloadKind::kBoolHeavy, 0, 0, 8, false};
+// Single stream: all models end with one batch holding all rows.
+constexpr PayloadScenario kMixed_64x64{1, 64, 64, PayloadKind::kMixed, 0, 16, true};
+constexpr PayloadScenario kMixed_16x256{1, 16, 256, PayloadKind::kMixed, 0, 16, true};
+constexpr PayloadScenario kMixed_256x16{1, 256, 16, PayloadKind::kMixed, 0, 16, true};
+constexpr PayloadScenario kMixed_1024x4{1, 1024, 4, PayloadKind::kMixed, 0, 16, true};
+constexpr PayloadScenario kFixed2_64x64{1, 64, 64, PayloadKind::kFixedWidth, 2, 0, false};
+constexpr PayloadScenario kFixed16_64x64{1, 64, 64, PayloadKind::kFixedWidth, 16, 0, false};
+constexpr PayloadScenario kWide64Nullable_64x64{1, 64, 64, PayloadKind::kFixedWidth, 64, 0, true};
+constexpr PayloadScenario kString64B_64x64{1, 64, 64, PayloadKind::kStringOnly, 0, 64, false};
+constexpr PayloadScenario kString1KB_64x64{1, 64, 64, PayloadKind::kStringOnly, 0, 1024, false};
+constexpr PayloadScenario kBool8_64x64{1, 64, 64, PayloadKind::kBoolHeavy, 8, 0, false};
 
-// Binds the payload buffer layout to the corresponding Velox type, following the shuffle payload
-// layout the Velox shuffle reader deserializes: for every scalar column a (possibly null) bitmap
-// followed by the values buffer(s).
+// Multiple streams, e.g. one per reduce partition read by a task.
+constexpr PayloadScenario kMixed_4Streams_64x64{4, 64, 64, PayloadKind::kMixed, 0, 16, true};
+constexpr PayloadScenario kMixed_16Streams_8x64{16, 8, 64, PayloadKind::kMixed, 0, 16, true};
+constexpr PayloadScenario kMixed_64Streams_4x16{64, 4, 16, PayloadKind::kMixed, 0, 16, true};
+
+// Binds the payload buffer layout to the corresponding Velox type, following the shuffle payload layout the
+// Velox shuffle reader deserializes: for every scalar column a (possibly null) bitmap followed by the values
+// buffer(s).
 enum class RawBufferKind {
   kNulls,
   kInt32Values,
@@ -138,8 +159,8 @@ std::vector<RawBufferSpec> makeRawBufferSpecs(const PayloadScenario& scenario) {
       specs.push_back({RawBufferKind::kStringChars, 3, true});
       break;
     case PayloadKind::kFixedWidth:
-      for (int32_t column = 0; column < scenario.fixedWidthColumns; ++column) {
-        addColumn(RawBufferKind::kInt64Values, column, false);
+      for (int32_t column = 0; column < scenario.columns; ++column) {
+        addColumn(RawBufferKind::kInt64Values, column, scenario.nullable);
       }
       break;
     case PayloadKind::kStringOnly:
@@ -148,7 +169,7 @@ std::vector<RawBufferSpec> makeRawBufferSpecs(const PayloadScenario& scenario) {
       specs.push_back({RawBufferKind::kStringChars, 0, true});
       break;
     case PayloadKind::kBoolHeavy:
-      for (int32_t column = 0; column < scenario.boolColumns; ++column) {
+      for (int32_t column = 0; column < scenario.columns; ++column) {
         addColumn(RawBufferKind::kBoolValues, column, false);
       }
       break;
@@ -172,20 +193,20 @@ RowTypePtr makeRowType(const PayloadScenario& scenario) {
       types = {INTEGER(), BIGINT(), BOOLEAN(), VARCHAR()};
       break;
     case PayloadKind::kFixedWidth:
-      types.assign(scenario.fixedWidthColumns, BIGINT());
+      types.assign(scenario.columns, BIGINT());
       break;
     case PayloadKind::kStringOnly:
       types = {VARCHAR()};
       break;
     case PayloadKind::kBoolHeavy:
-      types.assign(scenario.boolColumns, BOOLEAN());
+      types.assign(scenario.columns, BOOLEAN());
       break;
   }
   return ROW(std::move(types));
 }
 
 int64_t payloadBytes(const PayloadScenario& scenario, const std::vector<RawBufferSpec>& specs) {
-  const auto rows = scenario.rowsPerBatch;
+  const auto rows = scenario.rowsPerPayload;
   int64_t bytes = 0;
   for (const auto& spec : specs) {
     if (!spec.allocated) {
@@ -211,10 +232,13 @@ int64_t payloadBytes(const PayloadScenario& scenario, const std::vector<RawBuffe
   return bytes;
 }
 
-// Wraps an Arrow memory pool and records the peak number of bytes held by it.
+// Delegates to Gluten's ArrowMemoryPool, the allocator behind the shuffle reader's Arrow pool, and records the
+// peak number of bytes held. Its reallocation allocates a new block, copies and frees the old one, so the old
+// and new blocks are both counted while a reallocation is in progress.
 class PeakTrackingMemoryPool final : public arrow::MemoryPool {
  public:
-  explicit PeakTrackingMemoryPool(arrow::MemoryPool* delegate) : delegate_(delegate) {}
+  PeakTrackingMemoryPool()
+      : listener_(AllocationListener::noop()), delegate_(std::make_unique<ArrowMemoryPool>(listener_.get())) {}
 
   using arrow::MemoryPool::Allocate;
   using arrow::MemoryPool::Free;
@@ -222,19 +246,22 @@ class PeakTrackingMemoryPool final : public arrow::MemoryPool {
 
   arrow::Status Allocate(int64_t size, int64_t alignment, uint8_t** out) override {
     ARROW_RETURN_NOT_OK(delegate_->Allocate(size, alignment, out));
-    UpdateBytes(size);
+    updateBytes(size);
     return arrow::Status::OK();
   }
 
   arrow::Status Reallocate(int64_t oldSize, int64_t newSize, int64_t alignment, uint8_t** ptr) override {
+    if (newSize > oldSize) {
+      updatePeak(bytes_.load() + newSize);
+    }
     ARROW_RETURN_NOT_OK(delegate_->Reallocate(oldSize, newSize, alignment, ptr));
-    UpdateBytes(newSize - oldSize);
+    updateBytes(newSize - oldSize);
     return arrow::Status::OK();
   }
 
   void Free(uint8_t* buffer, int64_t size, int64_t alignment) override {
     delegate_->Free(buffer, size, alignment);
-    UpdateBytes(-size);
+    updateBytes(-size);
   }
 
   int64_t bytes_allocated() const override {
@@ -258,14 +285,18 @@ class PeakTrackingMemoryPool final : public arrow::MemoryPool {
   }
 
  private:
-  void UpdateBytes(int64_t diff) {
-    const int64_t current = bytes_.fetch_add(diff) + diff;
+  void updateBytes(int64_t diff) {
+    updatePeak(bytes_.fetch_add(diff) + diff);
+  }
+
+  void updatePeak(int64_t current) {
     int64_t peak = peakBytes_.load();
     while (current > peak && !peakBytes_.compare_exchange_weak(peak, current)) {
     }
   }
 
-  arrow::MemoryPool* delegate_;
+  std::unique_ptr<AllocationListener> listener_;
+  std::unique_ptr<ArrowMemoryPool> delegate_;
   std::atomic<int64_t> bytes_{0};
   std::atomic<int64_t> peakBytes_{0};
 };
@@ -280,8 +311,8 @@ std::unique_ptr<InMemoryPayload> makePayload(
     const PayloadScenario& scenario,
     const std::vector<RawBufferSpec>& specs,
     const std::vector<bool>& isValidityBuffer,
-    int32_t batchIndex) {
-  const auto rows = scenario.rowsPerBatch;
+    int32_t payloadIndex) {
+  const auto rows = scenario.rowsPerPayload;
   std::vector<std::shared_ptr<arrow::Buffer>> buffers;
   buffers.reserve(specs.size());
   for (const auto& spec : specs) {
@@ -306,7 +337,7 @@ std::unique_ptr<InMemoryPayload> makePayload(
         auto buffer = allocateRawBuffer(pool, static_cast<int64_t>(rows) * sizeof(int32_t));
         auto* values = reinterpret_cast<int32_t*>(buffer->mutable_data());
         for (int32_t row = 0; row < rows; ++row) {
-          values[row] = batchIndex * rows + row + spec.column;
+          values[row] = payloadIndex * rows + row + spec.column;
         }
         buffers.push_back(std::move(buffer));
       } break;
@@ -314,7 +345,7 @@ std::unique_ptr<InMemoryPayload> makePayload(
         auto buffer = allocateRawBuffer(pool, static_cast<int64_t>(rows) * sizeof(int64_t));
         auto* values = reinterpret_cast<int64_t*>(buffer->mutable_data());
         for (int32_t row = 0; row < rows; ++row) {
-          values[row] = static_cast<int64_t>(batchIndex) * rows + row + spec.column;
+          values[row] = static_cast<int64_t>(payloadIndex) * rows + row + spec.column;
         }
         buffers.push_back(std::move(buffer));
       } break;
@@ -322,7 +353,7 @@ std::unique_ptr<InMemoryPayload> makePayload(
         auto buffer = allocateRawBuffer(pool, arrow::bit_util::BytesForBits(rows));
         auto* data = buffer->mutable_data();
         for (int32_t row = 0; row < rows; ++row) {
-          arrow::bit_util::SetBitTo(data, row, (batchIndex * rows + row + spec.column) % 2 == 0);
+          arrow::bit_util::SetBitTo(data, row, (payloadIndex * rows + row + spec.column) % 2 == 0);
         }
         buffers.push_back(std::move(buffer));
       } break;
@@ -337,12 +368,91 @@ std::unique_ptr<InMemoryPayload> makePayload(
       case RawBufferKind::kStringChars: {
         const auto size = static_cast<int64_t>(rows) * scenario.stringBytes;
         auto buffer = allocateRawBuffer(pool, size);
-        std::memset(buffer->mutable_data(), 'x', size);
+        auto* chars = buffer->mutable_data();
+        for (int64_t i = 0; i < size; ++i) {
+          chars[i] = static_cast<uint8_t>('a' + (payloadIndex * 31 + i * 7) % 26);
+        }
         buffers.push_back(std::move(buffer));
       } break;
     }
   }
   return std::make_unique<InMemoryPayload>(rows, &isValidityBuffer, nullptr, std::move(buffers));
+}
+
+// Prototype of InMemoryPayload::merge(source, append, pool) whose accumulated buffers grow at least 2x, so that
+// appending N payloads copies the accumulated data O(log N) instead of O(N) times.
+arrow::Status growWithPadding(arrow::ResizableBuffer& buffer, int64_t size) {
+  const int64_t required = size + kSimdPadding;
+  if (required > buffer.capacity()) {
+    RETURN_NOT_OK(buffer.Reserve(std::max(required, 2 * buffer.capacity())));
+  }
+  RETURN_NOT_OK(buffer.Resize(size, /*shrink_to_fit=*/false));
+  buffer.ZeroPadding();
+  return arrow::Status::OK();
+}
+
+arrow::Result<std::unique_ptr<InMemoryPayload>> mergeWithGeometricGrowth(
+    std::unique_ptr<InMemoryPayload> source,
+    std::unique_ptr<InMemoryPayload> append,
+    arrow::MemoryPool* pool) {
+  const auto sourceRows = source->numRows();
+  const auto appendRows = append->numRows();
+  const auto mergedRows = sourceRows + appendRows;
+  const auto* isValidityBuffer = source->isValidityBuffer();
+  const auto numBuffers = append->numBuffers();
+  ARROW_RETURN_IF(
+      numBuffers != source->numBuffers(), arrow::Status::Invalid("Number of merging buffers doesn't match."));
+
+  std::vector<std::shared_ptr<arrow::Buffer>> merged(numBuffers);
+  for (uint32_t i = 0; i < numBuffers; ++i) {
+    ARROW_ASSIGN_OR_RAISE(auto sourceBuffer, source->readBufferAt(i));
+    ARROW_ASSIGN_OR_RAISE(auto appendBuffer, append->readBufferAt(i));
+    if (isValidityBuffer->at(i)) {
+      if (!sourceBuffer) {
+        if (!appendBuffer) {
+          merged[i] = nullptr;
+        } else {
+          ARROW_ASSIGN_OR_RAISE(auto buffer, allocatePaddedBuffer(arrow::bit_util::BytesForBits(mergedRows), pool));
+          arrow::bit_util::SetBitsTo(buffer->mutable_data(), 0, sourceRows, true);
+          arrow::internal::CopyBitmap(appendBuffer->data(), 0, appendRows, buffer->mutable_data(), sourceRows);
+          merged[i] = std::move(buffer);
+        }
+      } else {
+        const auto sourceBufferSize = sourceBuffer->size();
+        const auto mergedBytes = arrow::bit_util::BytesForBits(mergedRows);
+        auto resizable = std::dynamic_pointer_cast<arrow::ResizableBuffer>(sourceBuffer);
+        if (resizable) {
+          RETURN_NOT_OK(growWithPadding(*resizable, mergedBytes));
+        } else {
+          ARROW_ASSIGN_OR_RAISE(resizable, allocatePaddedBuffer(mergedBytes, pool));
+          memcpy(resizable->mutable_data(), sourceBuffer->data(), sourceBufferSize);
+        }
+        if (!appendBuffer) {
+          arrow::bit_util::SetBitsTo(resizable->mutable_data(), sourceRows, appendRows, true);
+        } else {
+          arrow::internal::CopyBitmap(appendBuffer->data(), 0, appendRows, resizable->mutable_data(), sourceRows);
+        }
+        merged[i] = std::move(resizable);
+      }
+    } else {
+      if (appendBuffer->size() == 0) {
+        merged[i] = std::move(sourceBuffer);
+      } else {
+        const auto sourceBufferSize = sourceBuffer->size();
+        const auto mergedSize = sourceBufferSize + appendBuffer->size();
+        auto resizable = std::dynamic_pointer_cast<arrow::ResizableBuffer>(sourceBuffer);
+        if (resizable) {
+          RETURN_NOT_OK(growWithPadding(*resizable, mergedSize));
+        } else {
+          ARROW_ASSIGN_OR_RAISE(resizable, allocatePaddedBuffer(mergedSize, pool));
+          memcpy(resizable->mutable_data(), sourceBuffer->data(), sourceBufferSize);
+        }
+        memcpy(resizable->mutable_data() + sourceBufferSize, appendBuffer->data(), appendBuffer->size());
+        merged[i] = std::move(resizable);
+      }
+    }
+  }
+  return std::make_unique<InMemoryPayload>(mergedRows, isValidityBuffer, source->schema(), std::move(merged));
 }
 
 class ColumnarBatchArray final : public ColumnarBatchIterator {
@@ -353,13 +463,15 @@ class ColumnarBatchArray final : public ColumnarBatchIterator {
     if (cursor_ >= batches_.size()) {
       return nullptr;
     }
-    return batches_[cursor_++];
+    return std::move(batches_[cursor_++]);
   }
 
  private:
   std::vector<std::shared_ptr<ColumnarBatch>> batches_;
   size_t cursor_{0};
 };
+
+using Stream = std::vector<std::unique_ptr<InMemoryPayload>>;
 
 // Immutable per-scenario metadata shared by the benchmark models.
 struct BenchmarkFixture {
@@ -368,250 +480,303 @@ struct BenchmarkFixture {
         rowType(makeRowType(in)),
         specs(makeRawBufferSpecs(in)),
         isValidityBuffer(makeIsValidityBuffer(specs)),
-        totalRows(static_cast<int64_t>(in.inputBatches) * in.rowsPerBatch),
-        inputBytes(static_cast<int64_t>(in.inputBatches) * payloadBytes(in, specs)) {}
+        totalPayloads(static_cast<int64_t>(in.numStreams) * in.payloadsPerStream),
+        totalRows(totalPayloads * in.rowsPerPayload),
+        inputBytes(totalPayloads * payloadBytes(in, specs)) {}
 
-  std::vector<std::unique_ptr<InMemoryPayload>> makePayloads(arrow::MemoryPool* pool) const {
-    std::vector<std::unique_ptr<InMemoryPayload>> payloads;
-    payloads.reserve(scenario.inputBatches);
-    for (int32_t batch = 0; batch < scenario.inputBatches; ++batch) {
-      payloads.push_back(makePayload(pool, scenario, specs, isValidityBuffer, batch));
+  std::vector<Stream> makeStreams(arrow::MemoryPool* pool) const {
+    std::vector<Stream> streams(scenario.numStreams);
+    int32_t payloadIndex = 0;
+    for (auto& stream : streams) {
+      stream.reserve(scenario.payloadsPerStream);
+      for (int32_t i = 0; i < scenario.payloadsPerStream; ++i) {
+        stream.push_back(makePayload(pool, scenario, specs, isValidityBuffer, payloadIndex++));
+      }
     }
-    return payloads;
+    return streams;
   }
 
   PayloadScenario scenario;
   RowTypePtr rowType;
   std::vector<RawBufferSpec> specs;
   std::vector<bool> isValidityBuffer;
+  int64_t totalPayloads;
   int64_t totalRows;
   int64_t inputBytes;
 };
 
-void reportThroughput(benchmark::State& state, int64_t rows, int64_t bytes) {
-  const auto iterations = static_cast<int64_t>(state.iterations());
-  state.SetItemsProcessed(iterations * rows);
-  state.SetBytesProcessed(iterations * bytes);
+struct ModelContext {
+  const BenchmarkFixture& fixture;
+  arrow::MemoryPool* arrowPool;
+  memory::MemoryPool* readerPool;
+  memory::MemoryPool* resizerPool;
+  VeloxBatchResizeStats* stats;
+  int32_t resizeMinRows;
+  int32_t resizeMaxRows;
+};
+
+// A model consumes all streams and returns the number of output batches; 'rows' accumulates output rows.
+using Model = int64_t (*)(std::vector<Stream>& streams, const ModelContext& ctx, int64_t& rows);
+
+std::shared_ptr<ColumnarBatch> materialize(const ModelContext& ctx, std::unique_ptr<InMemoryPayload> payload) {
+  return makeColumnarBatchFromPayload(ctx.fixture.rowType, std::move(payload), ctx.readerPool);
 }
 
-void reportPeaks(
+std::unique_ptr<InMemoryPayload> singlePassMerge(Stream& stream, const ModelContext& ctx) {
+  std::unique_ptr<InMemoryPayload> merged;
+  GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(stream, ctx.arrowPool));
+  return merged;
+}
+
+std::unique_ptr<InMemoryPayload> incrementalMerge(Stream& stream, const ModelContext& ctx) {
+  auto merged = std::move(stream[0]);
+  for (size_t i = 1; i < stream.size(); ++i) {
+    GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(std::move(merged), std::move(stream[i]), ctx.arrowPool));
+  }
+  return merged;
+}
+
+std::unique_ptr<InMemoryPayload> geometricIncrementalMerge(Stream& stream, const ModelContext& ctx) {
+  auto merged = std::move(stream[0]);
+  for (size_t i = 1; i < stream.size(); ++i) {
+    GLUTEN_ASSIGN_OR_THROW(merged, mergeWithGeometricGrowth(std::move(merged), std::move(stream[i]), ctx.arrowPool));
+  }
+  return merged;
+}
+
+template <std::unique_ptr<InMemoryPayload> (*Merge)(Stream&, const ModelContext&)>
+int64_t mergeOnly(std::vector<Stream>& streams, const ModelContext& ctx, int64_t& rows) {
+  for (auto& stream : streams) {
+    auto merged = Merge(stream, ctx);
+    rows += merged->numRows();
+    benchmark::DoNotOptimize(merged);
+  }
+  return static_cast<int64_t>(streams.size());
+}
+
+template <std::unique_ptr<InMemoryPayload> (*Merge)(Stream&, const ModelContext&)>
+int64_t mergeAndMaterialize(std::vector<Stream>& streams, const ModelContext& ctx, int64_t& rows) {
+  for (auto& stream : streams) {
+    auto batch = materialize(ctx, Merge(stream, ctx));
+    rows += batch->numRows();
+    benchmark::DoNotOptimize(batch);
+  }
+  return static_cast<int64_t>(streams.size());
+}
+
+int64_t resizeBatches(std::vector<std::shared_ptr<ColumnarBatch>> batches, const ModelContext& ctx, int64_t& rows) {
+  VeloxBatchResizer resizer(
+      ctx.resizerPool,
+      ctx.resizeMinRows,
+      ctx.resizeMaxRows,
+      kPreferredBatchBytes,
+      std::make_unique<ColumnarBatchArray>(std::move(batches)),
+      true,
+      ctx.stats);
+  int64_t outputBatches = 0;
+  while (auto out = resizer.next()) {
+    rows += out->numRows();
+    ++outputBatches;
+    benchmark::DoNotOptimize(out);
+  }
+  return outputBatches;
+}
+
+int64_t perPayloadMaterialize(std::vector<Stream>& streams, const ModelContext& ctx, int64_t& rows) {
+  std::vector<std::shared_ptr<ColumnarBatch>> batches;
+  batches.reserve(ctx.fixture.totalPayloads);
+  for (auto& stream : streams) {
+    for (auto& payload : stream) {
+      batches.push_back(materialize(ctx, std::move(payload)));
+      rows += batches.back()->numRows();
+    }
+  }
+  benchmark::DoNotOptimize(batches);
+  return static_cast<int64_t>(batches.size());
+}
+
+int64_t perPayloadMaterializeAndResize(std::vector<Stream>& streams, const ModelContext& ctx, int64_t& rows) {
+  std::vector<std::shared_ptr<ColumnarBatch>> batches;
+  batches.reserve(ctx.fixture.totalPayloads);
+  for (auto& stream : streams) {
+    for (auto& payload : stream) {
+      batches.push_back(materialize(ctx, std::move(payload)));
+    }
+  }
+  return resizeBatches(std::move(batches), ctx, rows);
+}
+
+template <std::unique_ptr<InMemoryPayload> (*Merge)(Stream&, const ModelContext&)>
+int64_t streamMergeThenResize(std::vector<Stream>& streams, const ModelContext& ctx, int64_t& rows) {
+  std::vector<std::shared_ptr<ColumnarBatch>> batches;
+  batches.reserve(streams.size());
+  for (auto& stream : streams) {
+    batches.push_back(materialize(ctx, Merge(stream, ctx)));
+  }
+  return resizeBatches(std::move(batches), ctx, rows);
+}
+
+std::shared_ptr<memory::MemoryPool> addLeafPool(const char* prefix) {
+  static std::atomic<int64_t> id{0};
+  return memory::memoryManager()->addLeafPool(std::string(prefix) + std::to_string(id++));
+}
+
+void reportCommon(
     benchmark::State& state,
+    const BenchmarkFixture& fixture,
     const PeakTrackingMemoryPool& arrowPool,
-    memory::MemoryPool* veloxPool,
-    memory::MemoryPool* resizerPool = nullptr) {
+    memory::MemoryPool* readerPool,
+    memory::MemoryPool* resizerPool,
+    int64_t outputBatches) {
+  const auto iterations = static_cast<int64_t>(state.iterations());
+  state.SetItemsProcessed(iterations * fixture.totalRows);
+  state.SetBytesProcessed(iterations * fixture.inputBytes);
+  state.counters["output_batches"] =
+      benchmark::Counter(static_cast<double>(outputBatches), benchmark::Counter::kAvgIterations);
   state.counters["arrow_peak_bytes"] = static_cast<double>(arrowPool.max_memory());
-  state.counters["velox_peak_bytes"] = static_cast<double>(veloxPool->peakBytes());
-  if (resizerPool != nullptr && resizerPool != veloxPool) {
+  state.counters["velox_peak_bytes"] = static_cast<double>(readerPool->peakBytes());
+  if (resizerPool != nullptr && resizerPool != readerPool) {
     state.counters["velox_resizer_peak_bytes"] = static_cast<double>(resizerPool->peakBytes());
   }
 }
 
-// Pre-materialization merge only: concatenates the raw payload buffers of all payloads.
-void BM_PreMaterializationMergeOnly(benchmark::State& state, PayloadScenario scenario) {
+void runModel(benchmark::State& state, const PayloadScenario& scenario, Model model, bool sharedPool) {
   const BenchmarkFixture fixture(scenario);
-  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkPreMergeOnly");
-  int64_t rows = 0;
-
-  for (auto _ : state) {
-    state.PauseTiming();
-    auto payloads = fixture.makePayloads(&arrowPool);
-    state.ResumeTiming();
-
-    std::unique_ptr<InMemoryPayload> merged;
-    GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(payloads, &arrowPool));
-    rows += merged->numRows();
-    benchmark::DoNotOptimize(merged);
-  }
-
-  benchmark::DoNotOptimize(rows);
-  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, veloxPool.get());
-}
-
-// Pre-materialization merge, end to end: merge the payloads, then materialize the merged payload once.
-void BM_PreMaterializationMergeAndMaterialize(benchmark::State& state, PayloadScenario scenario) {
-  const BenchmarkFixture fixture(scenario);
-  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkPreMerge");
-  int64_t rows = 0;
-
-  for (auto _ : state) {
-    state.PauseTiming();
-    auto payloads = fixture.makePayloads(&arrowPool);
-    state.ResumeTiming();
-
-    std::unique_ptr<InMemoryPayload> merged;
-    GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(payloads, &arrowPool));
-    auto batch = makeColumnarBatchFromPayload(fixture.rowType, std::move(merged), veloxPool.get());
-    rows += batch->numRows();
-    benchmark::DoNotOptimize(batch);
-  }
-
-  benchmark::DoNotOptimize(rows);
-  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, veloxPool.get());
-}
-
-// Current reader merge path: repeatedly merge one payload into the accumulated payload.
-void BM_CurrentIncrementalMergeOnly(benchmark::State& state, PayloadScenario scenario) {
-  const BenchmarkFixture fixture(scenario);
-  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkIncrementalMerge");
-  int64_t rows = 0;
-
-  for (auto _ : state) {
-    state.PauseTiming();
-    auto payloads = fixture.makePayloads(&arrowPool);
-    state.ResumeTiming();
-
-    auto merged = std::move(payloads[0]);
-    for (size_t i = 1; i < payloads.size(); ++i) {
-      GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(std::move(merged), std::move(payloads[i]), &arrowPool));
-    }
-    rows += merged->numRows();
-    benchmark::DoNotOptimize(merged);
-  }
-
-  benchmark::DoNotOptimize(rows);
-  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, veloxPool.get());
-}
-
-// Current reader merge path, end to end: incremental merge, then materialize the merged payload once.
-void BM_CurrentIncrementalMergeAndMaterialize(benchmark::State& state, PayloadScenario scenario) {
-  const BenchmarkFixture fixture(scenario);
-  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkIncrementalMergeMaterialize");
-  int64_t rows = 0;
-
-  for (auto _ : state) {
-    state.PauseTiming();
-    auto payloads = fixture.makePayloads(&arrowPool);
-    state.ResumeTiming();
-
-    auto merged = std::move(payloads[0]);
-    for (size_t i = 1; i < payloads.size(); ++i) {
-      GLUTEN_ASSIGN_OR_THROW(merged, InMemoryPayload::merge(std::move(merged), std::move(payloads[i]), &arrowPool));
-    }
-    auto batch = makeColumnarBatchFromPayload(fixture.rowType, std::move(merged), veloxPool.get());
-    rows += batch->numRows();
-    benchmark::DoNotOptimize(batch);
-  }
-
-  benchmark::DoNotOptimize(rows);
-  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, veloxPool.get());
-}
-
-// Post-materialization merge, materialize only: every payload becomes its own RowVector.
-void BM_PostMaterializationMaterializeOnly(benchmark::State& state, PayloadScenario scenario) {
-  const BenchmarkFixture fixture(scenario);
-  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto veloxPool = memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkPostMaterialize");
-  int64_t rows = 0;
-
-  for (auto _ : state) {
-    state.PauseTiming();
-    auto payloads = fixture.makePayloads(&arrowPool);
-    state.ResumeTiming();
-
-    std::vector<std::shared_ptr<ColumnarBatch>> batches;
-    batches.reserve(payloads.size());
-    for (auto& payload : payloads) {
-      batches.push_back(makeColumnarBatchFromPayload(fixture.rowType, std::move(payload), veloxPool.get()));
-      rows += batches.back()->numRows();
-    }
-    benchmark::DoNotOptimize(batches);
-  }
-
-  benchmark::DoNotOptimize(rows);
-  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, veloxPool.get());
-}
-
-// Post-materialization merge, end to end: materialize every payload, then let VeloxBatchResizer concatenate
-// the RowVectors with copyRanges. With sharedPool = false (production layout) the payloads are materialized
-// into a reader pool and the resizer allocates its output from a separate pool. With sharedPool = true both
-// use one pool, which lets FlatVector<StringView>::copyRanges share string buffers instead of copying them.
-void runPostMaterializationCopyRanges(benchmark::State& state, const PayloadScenario& scenario, bool sharedPool) {
-  const BenchmarkFixture fixture(scenario);
-  PeakTrackingMemoryPool arrowPool(arrow::default_memory_pool());
-  auto readerPool = memory::memoryManager()->addLeafPool(
-      sharedPool ? "ShuffleBatchMergeBenchmarkPostCopyRangesShared" : "ShuffleBatchMergeBenchmarkPostCopyRangesReader");
-  auto resizerPool =
-      sharedPool ? readerPool : memory::memoryManager()->addLeafPool("ShuffleBatchMergeBenchmarkPostCopyRangesResizer");
+  PeakTrackingMemoryPool arrowPool;
+  auto readerPool = addLeafPool("ShuffleBatchMergeBenchmarkReader");
+  auto resizerPool = sharedPool ? readerPool : addLeafPool("ShuffleBatchMergeBenchmarkResizer");
   VeloxBatchResizeStats stats;
+  // A single stream is coalesced into exactly one batch so that all models are directly comparable. Multiple
+  // streams use the production resize range.
+  const bool singleStream = scenario.numStreams == 1;
+  const ModelContext ctx{
+      fixture,
+      &arrowPool,
+      readerPool.get(),
+      resizerPool.get(),
+      &stats,
+      singleStream ? static_cast<int32_t>(fixture.totalRows) : kProductionResizeMinRows,
+      singleStream ? std::numeric_limits<int32_t>::max() : kProductionResizeMaxRows};
   int64_t rows = 0;
   int64_t outputBatches = 0;
 
   for (auto _ : state) {
     state.PauseTiming();
-    auto payloads = fixture.makePayloads(&arrowPool);
+    auto streams = fixture.makeStreams(&arrowPool);
     state.ResumeTiming();
 
-    std::vector<std::shared_ptr<ColumnarBatch>> batches;
-    batches.reserve(payloads.size());
-    for (auto& payload : payloads) {
-      batches.push_back(makeColumnarBatchFromPayload(fixture.rowType, std::move(payload), readerPool.get()));
-    }
+    outputBatches += model(streams, ctx, rows);
+  }
 
-    VeloxBatchResizer resizer(
-        resizerPool.get(),
-        static_cast<int32_t>(fixture.totalRows),
-        std::numeric_limits<int32_t>::max(),
-        kPreferredBatchBytes,
-        std::make_unique<ColumnarBatchArray>(std::move(batches)),
-        true,
-        &stats);
-    while (auto out = resizer.next()) {
-      rows += out->numRows();
-      ++outputBatches;
-      benchmark::DoNotOptimize(out);
+  benchmark::DoNotOptimize(rows);
+  const auto iterations = static_cast<int64_t>(state.iterations());
+  if (rows != iterations * fixture.totalRows) {
+    state.SkipWithError("Unexpected number of output rows");
+    return;
+  }
+  if (stats.copyRangesFallbackBatches != 0) {
+    state.SkipWithError("VeloxBatchResizer fell back from the copyRanges fast path");
+    return;
+  }
+  reportCommon(state, fixture, arrowPool, readerPool.get(), resizerPool.get(), outputBatches);
+}
+
+#define DEFINE_MODEL_BENCHMARK(name, model, sharedPool) \
+  void BM_##name(benchmark::State& state, PayloadScenario scenario) { runModel(state, scenario, model, sharedPool); }
+
+DEFINE_MODEL_BENCHMARK(SinglePassMerge, mergeOnly<singlePassMerge>, false)
+DEFINE_MODEL_BENCHMARK(SinglePassMergeAndMaterialize, mergeAndMaterialize<singlePassMerge>, false)
+DEFINE_MODEL_BENCHMARK(IncrementalMerge, mergeOnly<incrementalMerge>, false)
+DEFINE_MODEL_BENCHMARK(IncrementalMergeAndMaterialize, mergeAndMaterialize<incrementalMerge>, false)
+DEFINE_MODEL_BENCHMARK(GeometricIncrementalMerge, mergeOnly<geometricIncrementalMerge>, false)
+DEFINE_MODEL_BENCHMARK(GeometricIncrementalMergeAndMaterialize, mergeAndMaterialize<geometricIncrementalMerge>, false)
+DEFINE_MODEL_BENCHMARK(PerPayloadMaterialize, perPayloadMaterialize, false)
+DEFINE_MODEL_BENCHMARK(PerPayloadMaterializeAndResize, perPayloadMaterializeAndResize, false)
+DEFINE_MODEL_BENCHMARK(PerPayloadMaterializeAndResizeSharedPool, perPayloadMaterializeAndResize, true)
+DEFINE_MODEL_BENCHMARK(IncrementalStreamMergeThenResize, streamMergeThenResize<incrementalMerge>, false)
+DEFINE_MODEL_BENCHMARK(SinglePassStreamMergeThenResize, streamMergeThenResize<singlePassMerge>, false)
+DEFINE_MODEL_BENCHMARK(GeometricStreamMergeThenResize, streamMergeThenResize<geometricIncrementalMerge>, false)
+
+#undef DEFINE_MODEL_BENCHMARK
+
+// Reference: deserialize and ZSTD-decompress every payload one by one, as the hash shuffle reader does before
+// any merge.
+void BM_ReaderDeserializeZstd(benchmark::State& state, PayloadScenario scenario) {
+  const BenchmarkFixture fixture(scenario);
+  PeakTrackingMemoryPool arrowPool;
+  std::shared_ptr<arrow::util::Codec> codec = createCompressionCodec(arrow::Compression::ZSTD, CodecBackend::NONE);
+
+  std::shared_ptr<arrow::Buffer> serialized;
+  {
+    GLUTEN_ASSIGN_OR_THROW(auto out, arrow::io::BufferOutputStream::Create(1 << 20, &arrowPool));
+    auto streams = fixture.makeStreams(&arrowPool);
+    for (auto& stream : streams) {
+      for (auto& payload : stream) {
+        GLUTEN_ASSIGN_OR_THROW(auto block, payload->toBlockPayload(Payload::kCompressed, &arrowPool, codec.get()));
+        GLUTEN_THROW_NOT_OK(block->serialize(out.get()));
+      }
+    }
+    GLUTEN_ASSIGN_OR_THROW(serialized, out->Finish());
+  }
+
+  int64_t rows = 0;
+  for (auto _ : state) {
+    arrow::io::BufferReader reader(serialized);
+    for (int64_t i = 0; i < fixture.totalPayloads; ++i) {
+      uint32_t numRows = 0;
+      int64_t deserializeTime = 0;
+      int64_t decompressTime = 0;
+      GLUTEN_ASSIGN_OR_THROW(
+          auto buffers,
+          BlockPayload::deserialize(&reader, codec, &arrowPool, numRows, deserializeTime, decompressTime));
+      rows += numRows;
+      benchmark::DoNotOptimize(buffers);
     }
   }
 
   benchmark::DoNotOptimize(rows);
   const auto iterations = static_cast<int64_t>(state.iterations());
-  if (stats.copyRangesFallbackBatches != 0 || stats.copyRangesBatches != iterations * scenario.inputBatches ||
-      outputBatches != iterations) {
-    state.SkipWithError("VeloxBatchResizer did not take the copyRanges fast path for every input batch");
-    return;
-  }
-  state.counters["copy_ranges_batches"] =
-      benchmark::Counter(static_cast<double>(stats.copyRangesBatches), benchmark::Counter::kAvgIterations);
-  state.counters["copy_ranges_fallback_batches"] =
-      benchmark::Counter(static_cast<double>(stats.copyRangesFallbackBatches), benchmark::Counter::kAvgIterations);
-  reportThroughput(state, fixture.totalRows, fixture.inputBytes);
-  reportPeaks(state, arrowPool, readerPool.get(), resizerPool.get());
+  state.SetItemsProcessed(iterations * fixture.totalRows);
+  state.SetBytesProcessed(iterations * fixture.inputBytes);
+  state.counters["compressed_bytes"] = static_cast<double>(serialized->size());
 }
 
-void BM_PostMaterializationCopyRanges(benchmark::State& state, PayloadScenario scenario) {
-  runPostMaterializationCopyRanges(state, scenario, false);
-}
+#define REGISTER_SINGLE_STREAM_BENCHMARKS(name, scenario)                         \
+  BENCHMARK_CAPTURE(BM_SinglePassMerge, name, scenario);                          \
+  BENCHMARK_CAPTURE(BM_SinglePassMergeAndMaterialize, name, scenario);            \
+  BENCHMARK_CAPTURE(BM_IncrementalMerge, name, scenario);                         \
+  BENCHMARK_CAPTURE(BM_IncrementalMergeAndMaterialize, name, scenario);           \
+  BENCHMARK_CAPTURE(BM_GeometricIncrementalMerge, name, scenario);                \
+  BENCHMARK_CAPTURE(BM_GeometricIncrementalMergeAndMaterialize, name, scenario);  \
+  BENCHMARK_CAPTURE(BM_PerPayloadMaterialize, name, scenario);                    \
+  BENCHMARK_CAPTURE(BM_PerPayloadMaterializeAndResize, name, scenario);           \
+  BENCHMARK_CAPTURE(BM_PerPayloadMaterializeAndResizeSharedPool, name, scenario); \
+  BENCHMARK_CAPTURE(BM_ReaderDeserializeZstd, name, scenario)
 
-void BM_PostMaterializationCopyRangesSharedPool(benchmark::State& state, PayloadScenario scenario) {
-  runPostMaterializationCopyRanges(state, scenario, true);
-}
+#define REGISTER_MULTI_STREAM_BENCHMARKS(name, scenario)                  \
+  BENCHMARK_CAPTURE(BM_PerPayloadMaterializeAndResize, name, scenario);   \
+  BENCHMARK_CAPTURE(BM_IncrementalStreamMergeThenResize, name, scenario); \
+  BENCHMARK_CAPTURE(BM_SinglePassStreamMergeThenResize, name, scenario);  \
+  BENCHMARK_CAPTURE(BM_GeometricStreamMergeThenResize, name, scenario);   \
+  BENCHMARK_CAPTURE(BM_ReaderDeserializeZstd, name, scenario)
 
-#define REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(name, scenario)                \
-  BENCHMARK_CAPTURE(BM_PreMaterializationMergeOnly, name, scenario);           \
-  BENCHMARK_CAPTURE(BM_PreMaterializationMergeAndMaterialize, name, scenario); \
-  BENCHMARK_CAPTURE(BM_CurrentIncrementalMergeOnly, name, scenario);           \
-  BENCHMARK_CAPTURE(BM_CurrentIncrementalMergeAndMaterialize, name, scenario); \
-  BENCHMARK_CAPTURE(BM_PostMaterializationMaterializeOnly, name, scenario);    \
-  BENCHMARK_CAPTURE(BM_PostMaterializationCopyRanges, name, scenario);         \
-  BENCHMARK_CAPTURE(BM_PostMaterializationCopyRangesSharedPool, name, scenario)
+REGISTER_SINGLE_STREAM_BENCHMARKS(Mixed_64x64, kMixed_64x64);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Mixed_16x256, kMixed_16x256);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Mixed_256x16, kMixed_256x16);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Mixed_1024x4, kMixed_1024x4);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Fixed2_64x64, kFixed2_64x64);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Fixed16_64x64, kFixed16_64x64);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Wide64Nullable_64x64, kWide64Nullable_64x64);
+REGISTER_SINGLE_STREAM_BENCHMARKS(String64B_64x64, kString64B_64x64);
+REGISTER_SINGLE_STREAM_BENCHMARKS(String1KB_64x64, kString1KB_64x64);
+REGISTER_SINGLE_STREAM_BENCHMARKS(Bool8_64x64, kBool8_64x64);
 
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Mixed_64x64, kMixed64x64);
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Mixed_16x256, kMixed16x256);
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Mixed_256x16, kMixed256x16);
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Fixed2_64x64, kFixed2_64x64);
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(Fixed16_64x64, kFixed16_64x64);
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(LongString_64x64, kLongString_64x64);
-REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS(BoolHeavy_64x64, kBoolHeavy_64x64);
+REGISTER_MULTI_STREAM_BENCHMARKS(Mixed_4Streams_64x64, kMixed_4Streams_64x64);
+REGISTER_MULTI_STREAM_BENCHMARKS(Mixed_16Streams_8x64, kMixed_16Streams_8x64);
+REGISTER_MULTI_STREAM_BENCHMARKS(Mixed_64Streams_4x16, kMixed_64Streams_4x16);
 
-#undef REGISTER_SHUFFLE_BATCH_MERGE_BENCHMARKS
+#undef REGISTER_SINGLE_STREAM_BENCHMARKS
+#undef REGISTER_MULTI_STREAM_BENCHMARKS
 
 } // namespace
 } // namespace gluten
