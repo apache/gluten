@@ -16,6 +16,8 @@
  */
 #pragma once
 
+#include <cmath>
+#include <limits>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
@@ -98,13 +100,33 @@ public:
              F int_max,
              const DB::PaddedPODArray<F> & src_data,
              DB::PaddedPODArray<T> & data,
-             DB::PaddedPODArray<UInt8> & null_map_data,
+             DB::PaddedPODArray<UInt8> & /*null_map_data*/,
              size_t rows) /// NOLINT
             {
+                /// Spark non-ANSI semantics: NaN -> 0, out of range (including +-Inf) -> saturate.
+                /// int_min/int_max are the exact power-of-two limits: -2^(bits-1) and 2^(bits-1).
                 for (size_t i = 0; i < rows; ++i)
                 {
-                    null_map_data[i] = !isFinite(src_data[i]);
-                    data[i] = static_cast<T>(std::fmax(int_min, std::fmin(int_max, src_data[i])));
+                    F v = src_data[i];
+                    if (isNaN(v))
+                        data[i] = 0;
+                    else if constexpr (sizeof(T) <= 2)
+                    {
+                        /// Spark saturates out-of-range fractional values to Int32 first, then narrows to T,
+                        /// so tinyint/smallint overflow wraps (e.g. 128.0 -> -128) instead of saturating.
+                        if (v >= static_cast<F>(std::numeric_limits<Int32>::max()))
+                            data[i] = static_cast<T>(std::numeric_limits<Int32>::max());
+                        else if (v <= static_cast<F>(std::numeric_limits<Int32>::min()))
+                            data[i] = static_cast<T>(std::numeric_limits<Int32>::min());
+                        else
+                            data[i] = static_cast<T>(static_cast<Int32>(v));
+                    }
+                    else if (v >= int_max)
+                        data[i] = std::numeric_limits<T>::max();
+                    else if (v <= int_min)
+                        data[i] = std::numeric_limits<T>::min();
+                    else
+                        data[i] = static_cast<T>(v);
                 }
             }))
 
@@ -141,9 +163,10 @@ public:
 
         size_t rows = src_vec->size();
         const auto & src_data = src_vec->getData();
-        const auto int_min = static_cast<F>(std::numeric_limits<T>::min());
-        const auto int_max = static_cast<F>(std::numeric_limits<T>::max());
-        vector(int_min, int_max, src_data, data, null_map_data, rows);
+        /// Do not use static_cast<F>(std::numeric_limits<T>::max()) here: e.g. static_cast<Float32>(INT32_MAX)
+        /// rounds up to 2^31 and converting that back to Int32 is undefined behavior.
+        const auto limit = std::ldexp(F(1), sizeof(T) * 8 - 1);
+        vector(-limit, limit, src_data, data, null_map_data, rows);
     }
 
 #if USE_EMBEDDED_COMPILER
@@ -168,14 +191,43 @@ public:
         auto * int_type = toNativeType(b, removeNullable(result_type));
         llvm::Type * float_type = src_value->getType();
 
-        llvm::Value * is_nan = b.CreateFCmpUNO(src_value, src_value);
-        llvm::Value * is_inf = b.CreateOr(
-            b.CreateFCmpOEQ(src_value, llvm::ConstantFP::getInfinity(float_type, false)),
-            b.CreateFCmpOEQ(src_value, llvm::ConstantFP::getInfinity(float_type, true)));
+        const auto limit = std::ldexp(1.0, sizeof(T) * 8 - 1);
+        auto f_min = llvm::ConstantFP::get(float_type, -limit);
+        auto f_max = llvm::ConstantFP::get(float_type, limit);
+        auto zero_value = llvm::ConstantInt::get(int_type, 0);
+        auto max_value = llvm::ConstantInt::get(int_type, static_cast<UInt64>(std::numeric_limits<T>::max()));
+        auto min_value = llvm::ConstantInt::get(int_type, static_cast<UInt64>(std::numeric_limits<T>::min()));
 
         bool is_signed = std::is_signed_v<T>;
-        llvm::Value * result_value = is_signed_v<T> ? b.CreateFPToSI(src_value, int_type) : b.CreateFPToUI(src_value, int_type);
-        llvm::Value * result_is_null = b.CreateOr(is_nan, is_inf);
+        /// Keep Spark's non-ANSI semantics: NaN -> 0, out of range (including +-Inf) -> saturate.
+        /// Only values inside the range are passed to FPToSI/FPToUI, out-of-range input is UB for these instructions.
+        llvm::Value * result_value;
+        if constexpr (sizeof(T) <= 2)
+        {
+            /// tinyint/smallint: saturate to Int32 range first, then wrap to the narrow integer type.
+            auto * int32_type = b.getInt32Ty();
+            auto i32_max = llvm::ConstantFP::get(float_type, static_cast<double>(std::numeric_limits<Int32>::max()));
+            auto i32_min = llvm::ConstantFP::get(float_type, static_cast<double>(std::numeric_limits<Int32>::min()));
+            auto * clamped32 = b.CreateSelect(
+                b.CreateFCmpOGE(src_value, i32_max),
+                llvm::ConstantInt::get(int32_type, std::numeric_limits<Int32>::max()),
+                b.CreateSelect(
+                    b.CreateFCmpOLE(src_value, i32_min),
+                    llvm::ConstantInt::get(int32_type, std::numeric_limits<Int32>::min()),
+                    b.CreateFPToSI(src_value, int32_type)));
+            result_value = b.CreateSelect(b.CreateFCmpUNO(src_value, src_value), zero_value, b.CreateTrunc(clamped32, int_type));
+        }
+        else
+        {
+            llvm::Value * in_range = b.CreateAnd(b.CreateFCmpOLT(src_value, f_max), b.CreateFCmpOGT(src_value, f_min));
+            llvm::Value * converted = is_signed_v<T> ? b.CreateFPToSI(src_value, int_type) : b.CreateFPToUI(src_value, int_type);
+            llvm::Value * saturated = b.CreateSelect(
+                b.CreateFCmpOGE(src_value, f_max), max_value, b.CreateSelect(b.CreateFCmpOLE(src_value, f_min), min_value, converted));
+            result_value
+                = b.CreateSelect(b.CreateFCmpUNO(src_value, src_value), zero_value, b.CreateSelect(in_range, converted, saturated));
+        }
+        /// NULL input is propagated by the nullable default implementation, not by this function.
+        llvm::Value * result_is_null = llvm::ConstantInt::get(b.getInt1Ty(), false);
 
         auto * nullable_structure_type = toNativeType(b, result_type);
         auto * nullable_structure_value = llvm::Constant::getNullValue(nullable_structure_type);

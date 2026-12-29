@@ -2065,6 +2065,39 @@ class GlutenClickHouseTPCHSaltNullParquetSuite
     }
   }
 
+  test("GLUTEN-14119: Float to int cast of non-finite and out-of-range values") {
+    withTable("test_tbl_14119") {
+      val tbl_create_sql = "create table test_tbl_14119(a double, b float) using parquet"
+      val tbl_insert_sql =
+        "insert into test_tbl_14119 values " +
+          "(double('NaN'), float('NaN')), (double('Infinity'), float('Infinity')), " +
+          "(double('-Infinity'), float('-Infinity')), (1e20, cast(1e20 as float)), " +
+          "(-1e20, cast(-1e20 as float)), (2147483648.0, cast(2147483648.0 as float)), " +
+          "(-2147483649.0, cast(-2147483649.0 as float)), " +
+          "(2147483647.0, cast(2147483520.0 as float)), " +
+          "(-2147483648.0, cast(-2147483648.0 as float)), (2.9, cast(2.9 as float)), " +
+          "(-2.9, cast(-2.9 as float)), (-0.0, cast(-0.0 as float)), " +
+          "(9223372036854775808.0, cast(9223372036854775808.0 as float)), (null, null)"
+      spark.sql(tbl_create_sql)
+      spark.sql(tbl_insert_sql)
+      val intSql =
+        "select a, b, cast(a as int), cast(b as int), cast(a as bigint), cast(b as bigint) " +
+          "from test_tbl_14119"
+      compareResultsAgainstVanillaSpark(
+        intSql,
+        true,
+        df => checkGlutenPlan[ProjectExecTransformer](df))
+      val narrowSql =
+        "select a, b, cast(a as tinyint), cast(a as smallint), cast(b as tinyint), " +
+          "cast(b as smallint) from test_tbl_14119 " +
+          "where a between -128 and 127 and b between -128 and 127"
+      compareResultsAgainstVanillaSpark(
+        narrowSql,
+        true,
+        df => checkGlutenPlan[ProjectExecTransformer](df))
+    }
+  }
+
   test("GLUTEN-3289: Fix convert float to string") {
     withTable("test_tbl_3289") {
       val tbl_create_sql = "create table test_tbl_3289(id bigint, a float) using parquet"
