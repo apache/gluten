@@ -33,6 +33,8 @@ import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
+import org.apache.arrow.vector.TimeStampMilliTZVector;
+import org.apache.arrow.vector.TimeStampMilliVector;
 import org.apache.arrow.vector.TimeStampNanoTZVector;
 import org.apache.arrow.vector.TimeStampNanoVector;
 import org.apache.arrow.vector.TimeStampVector;
@@ -71,6 +73,9 @@ public abstract class ArrowVectorAccessor {
           Map.entry(StructVector.class, vector -> new StructVectorAccessor(vector)),
           Map.entry(ListVector.class, vector -> new ListVectorAccessor(vector)),
           Map.entry(DateDayVector.class, vector -> new DateDayVectorAccessor(vector)),
+          Map.entry(TimeStampMilliVector.class, vector -> new TimeStampMilliVectorAccessor(vector)),
+          Map.entry(
+              TimeStampMilliTZVector.class, vector -> new TimeStampMilliVectorAccessor(vector)),
           Map.entry(TimeStampMicroVector.class, vector -> new TimeStampMicroVectorAccessor(vector)),
           Map.entry(
               TimeStampMicroTZVector.class, vector -> new TimeStampMicroVectorAccessor(vector)),
@@ -300,6 +305,21 @@ class MapVectorAccessor extends BaseArrowVectorAccessor<MapVector> {
       mapEntries.put(key, value);
     }
     return new GenericMapData(mapEntries);
+  }
+}
+
+// The finest int64 unit every timestamp of a batch fits in decides the Arrow
+// unit velox4j exports: milliseconds carry the timestamps beyond the
+// microsecond range (292,470 years around 1970), without their fraction.
+class TimeStampMilliVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
+
+  public TimeStampMilliVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  public Object getImpl(int rowIndex) {
+    return TimestampData.fromEpochMillis(typedVector.get(rowIndex), 0);
   }
 }
 

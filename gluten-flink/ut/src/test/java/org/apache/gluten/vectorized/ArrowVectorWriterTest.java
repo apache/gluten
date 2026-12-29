@@ -38,6 +38,7 @@ import org.apache.flink.table.types.logical.VarCharType;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.TimeStampMilliVector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -219,5 +220,20 @@ public class ArrowVectorWriterTest {
     TimestampData far = TimestampData.fromEpochMillis(10_000_000_000_000L);
     assertThatThrownBy(() -> writeAndRead(new TimestampType(9), far))
         .isInstanceOf(ArithmeticException.class);
+  }
+
+  // velox4j exports a batch in the finest int64 unit its timestamps fit in;
+  // the timestamps beyond the microsecond range arrive as milliseconds.
+  @Test
+  void testTimestampMilliUnitIsRead() {
+    final long millis = 9_223_372_036_854_775L;
+    try (TimeStampMilliVector vector = new TimeStampMilliVector("c", allocator)) {
+      vector.allocateNew(1);
+      vector.setSafe(0, millis);
+      vector.setValueCount(1);
+      TimestampData timestamp = (TimestampData) ArrowVectorAccessor.create(vector).get(0);
+      assertThat(timestamp.getMillisecond()).isEqualTo(millis);
+      assertThat(timestamp.getNanoOfMillisecond()).isZero();
+    }
   }
 }
