@@ -177,16 +177,13 @@ std::shared_ptr<core::ConstantTypedExpr> constructConstantVector(
       type, variant(gluten::SubstraitParser::getLiteralValue<T>(substraitLit)));
 }
 
-core::FieldAccessTypedExprPtr makeFieldAccessExpr(
-    const std::string& name,
-    const TypePtr& type,
-    core::FieldAccessTypedExprPtr input,
-    const std::string& tag = {}) {
+core::FieldAccessTypedExprPtr
+makeFieldAccessExpr(const std::string& name, const TypePtr& type, core::FieldAccessTypedExprPtr input) {
   if (input) {
-    return std::make_shared<core::FieldAccessTypedExpr>(type, input, name, tag);
+    return std::make_shared<core::FieldAccessTypedExpr>(type, input, name);
   }
 
-  return std::make_shared<core::FieldAccessTypedExpr>(type, name, tag);
+  return std::make_shared<core::FieldAccessTypedExpr>(type, name);
 }
 
 core::TypedExprPtr
@@ -403,7 +400,8 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     return toLambdaExpr(substraitFunc, inputType, tag);
   }
   if (veloxFunction == "namedlambdavariable") {
-    return makeFieldAccessExpr(substraitFunc.arguments(0).value().literal().string(), outputType, nullptr, tag);
+    return std::make_shared<core::FieldAccessTypedExpr>(
+        outputType, substraitFunc.arguments(0).value().literal().string(), tag);
   }
   if (veloxFunction == "extract") {
     return toExtractExpr(std::move(params), outputType, tag);

@@ -130,6 +130,7 @@ TEST(SubstraitVeloxExprConverterTest, queryContextIdBecomesExpressionTag) {
     ::substrait::Expression expression;
     auto* lambda = expression.mutable_scalar_function();
     lambda->set_function_reference(2);
+    lambda->mutable_output_type()->mutable_i32();
     *lambda->add_arguments()->mutable_value() = variable;
     *lambda->add_arguments()->mutable_value() = variable;
     expectTag(expression, "lambda");
