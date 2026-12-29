@@ -816,6 +816,64 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
         })
   }
 
+  test("broadcast join keeps its filter above non-deterministic expressions") {
+    // A filter on the join keys pushed into the scan would run rand() and
+    // monotonically_increasing_id() on fewer rows than Spark does, changing their values, and
+    // `rand(42) < 0.5` would keep different rows.
+    withTempPath {
+      dir =>
+        val big = new java.io.File(dir, "big").getCanonicalPath
+        val small = new java.io.File(dir, "small").getCanonicalPath
+        // One file, so both engines number its rows in the same partition.
+        spark.range(0, 100000, 1, 1).write.parquet(big)
+        spark.range(0, 10, 1, 1).selectExpr("id * 9973 + 17 AS id").write.parquet(small)
+        withTempView("big", "small") {
+          spark.read.parquet(big).createOrReplaceTempView("big")
+          spark.read.parquet(small).createOrReplaceTempView("small")
+          withSQLConf("spark.sql.autoBroadcastJoinThreshold" -> "10MB") {
+            // The last two are deterministic controls: there the scan takes the join's filter.
+            Seq(
+              "SELECT id, monotonically_increasing_id() AS m FROM big" -> false,
+              "SELECT id, rand(42) AS r FROM big" -> false,
+              "SELECT id FROM big WHERE rand(42) < 0.5" -> false,
+              "SELECT id, id * 2 AS r FROM big" -> true,
+              "SELECT id FROM big WHERE id % 3 < 2" -> true
+            ).foreach {
+              case (subquery, deterministic) =>
+                runQueryAndCompare(s"SELECT b.* FROM ($subquery) b JOIN small s ON b.id = s.id") {
+                  df =>
+                    val joins = getExecutedPlan(df).collect {
+                      case j: BroadcastHashJoinExecTransformer => j
+                    }
+                    assert(joins.size == 1, df.queryExecution.executedPlan)
+                    // The probe side down to the scan must stay native and in the join's stage,
+                    // else the expression runs before the join and no filter can reach the scan.
+                    val (path, rest) = Iterator
+                      .iterate(joins.head.streamedPlan)(_.children.headOption.orNull)
+                      .takeWhile(_ != null)
+                      .toList
+                      .span(!_.isInstanceOf[BasicScanExecTransformer])
+                    assert(
+                      rest.nonEmpty && path.forall(
+                        p =>
+                          p.isInstanceOf[TransformSupport] && p.children.size == 1 &&
+                            !p.isInstanceOf[InputIteratorTransformer] &&
+                            !p.isInstanceOf[WholeStageTransformer]),
+                      df.queryExecution.executedPlan
+                    )
+                    val scan = rest.head.asInstanceOf[BasicScanExecTransformer]
+                    // A filter evaluated inside the scan counts as part of the probe pipeline.
+                    val exprs = path.flatMap(_.expressions) ++ scan.filterExprs()
+                    assert(exprs.forall(_.deterministic) == deterministic, exprs)
+                    val accepted = scan.metrics("numDynamicFiltersAccepted").value
+                    assert((accepted > 0) == deterministic, s"filters accepted: $accepted")
+                }
+            }
+          }
+        }
+    }
+  }
+
   test("Broadcast over maxBroadcastTableSize fails with Spark's error condition") {
     withSQLConf("spark.sql.maxBroadcastTableSize" -> "100") {
       val df = spark.range(1000).toDF()

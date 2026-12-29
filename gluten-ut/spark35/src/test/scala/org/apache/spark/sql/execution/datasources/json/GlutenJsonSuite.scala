@@ -28,13 +28,7 @@ import org.scalatest.exceptions.TestFailedException
 
 import java.sql.{Date, Timestamp}
 
-class GlutenJsonSuite extends JsonSuite with GlutenSQLTestsBaseTrait {
-
-  /** Returns full path to the given file in the resource folder */
-  override protected def testFile(fileName: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + fileName
-  }
-}
+class GlutenJsonSuite extends JsonSuite with GlutenSQLTestsBaseTrait
 
 class GlutenJsonV1Suite extends GlutenJsonSuite with GlutenSQLTestsBaseTrait {
   override def sparkConf: SparkConf =
