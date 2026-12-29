@@ -993,10 +993,111 @@ VeloxRssSortShuffleReaderDeserializer::~VeloxRssSortShuffleReaderDeserializer() 
   }
 }
 
+namespace {
+
+bool supportsCopyRanges(const VectorPtr& vector) {
+  if (vector == nullptr) {
+    return false;
+  }
+
+  if (vector->isFlatEncoding()) {
+    return true;
+  }
+
+  if (vector->encoding() != VectorEncoding::Simple::ROW && vector->encoding() != VectorEncoding::Simple::ARRAY &&
+      vector->encoding() != VectorEncoding::Simple::MAP) {
+    return false;
+  }
+
+  switch (vector->typeKind()) {
+    case TypeKind::ROW: {
+      const auto* row = vector->as<RowVector>();
+      for (const auto& child : row->children()) {
+        if (!supportsCopyRanges(child)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case TypeKind::ARRAY:
+      return supportsCopyRanges(vector->as<ArrayVector>()->elements());
+    case TypeKind::MAP: {
+      const auto* map = vector->as<MapVector>();
+      return supportsCopyRanges(map->mapKeys()) && supportsCopyRanges(map->mapValues());
+    }
+    default:
+      return false;
+  }
+}
+
+// Merges buffered RowVectors into a single RowVector column by column. Processing one column at a time
+// lets each input column be released right after it is copied, keeping peak memory near (batch + largest
+// column) rather than 2x the full batch, while BaseVector::copyRanges avoids RowVector::append's repeated
+// resizes and SelectivityVector/toSourceRow allocations and shares string buffers within the same pool.
+RowVectorPtr
+mergeRowVectorsColumnFirst(std::vector<RowVectorPtr>& pages, const RowTypePtr& rowType, memory::MemoryPool* pool) {
+  if (pages.size() == 1) {
+    auto out = std::move(pages[0]);
+    pages.clear();
+    return out;
+  }
+
+  vector_size_t totalRows = 0;
+  const size_t numCols = rowType->size();
+  bool canMergeColumnFirst = true;
+  for (const auto& page : pages) {
+    totalRows += page->size();
+    if (page->encoding() != VectorEncoding::Simple::ROW || page->mayHaveNulls() || page->childrenSize() != numCols) {
+      canMergeColumnFirst = false;
+    }
+  }
+
+  if (!canMergeColumnFirst) {
+    auto out = RowVector::createEmpty(rowType, pool);
+    out->resize(totalRows);
+    vector_size_t offset = 0;
+    for (auto& page : pages) {
+      const vector_size_t pageSize = page->size();
+      if (pageSize > 0) {
+        out->copy(page.get(), offset, 0, pageSize);
+        offset += pageSize;
+      }
+      page.reset();
+    }
+    pages.clear();
+    return out;
+  }
+
+  std::vector<VectorPtr> outChildren(numCols);
+  for (size_t ch = 0; ch < numCols; ++ch) {
+    auto outChild = BaseVector::create(rowType->childAt(ch), totalRows, pool);
+    vector_size_t offset = 0;
+    for (auto& page : pages) {
+      auto& srcChild = page->childAt(ch);
+      const vector_size_t pageSize = page->size();
+      if (pageSize > 0) {
+        if (supportsCopyRanges(srcChild)) {
+          const BaseVector::CopyRange range{0, offset, pageSize};
+          outChild->copyRanges(srcChild->loadedVector(), folly::Range(&range, 1));
+        } else {
+          outChild->copy(srcChild->loadedVector(), offset, 0, pageSize);
+        }
+        offset += pageSize;
+      }
+      srcChild.reset();
+    }
+    outChildren[ch] = std::move(outChild);
+  }
+  pages.clear();
+  return std::make_shared<RowVector>(pool, rowType, BufferPtr(nullptr), totalRows, std::move(outChildren));
+}
+
+} // namespace
+
 std::shared_ptr<ColumnarBatch> VeloxRssSortShuffleReaderDeserializer::next() {
-  RowVectorPtr rowVector;
+  RowVectorPtr firstPage;
   if (pendingRowVector_ != nullptr) {
-    rowVector = std::move(pendingRowVector_);
+    firstPage = std::move(pendingRowVector_);
   } else {
     if (in_ == nullptr || !in_->hasNext()) {
       do {
@@ -1007,35 +1108,44 @@ std::shared_ptr<ColumnarBatch> VeloxRssSortShuffleReaderDeserializer::next() {
       } while (!in_->hasNext());
     }
     ScopedTimer timer(&deserializeTime_);
-    rowVector = readPage();
+    firstPage = readPage();
   }
 
   const bool enforceBytes = preferredBatchBytes_ >= 0;
   const uint64_t byteLimit = enforceBytes ? static_cast<uint64_t>(preferredBatchBytes_) : 0;
-  uint64_t currentBytes = enforceBytes ? rowVector->estimateFlatSize() : 0;
-  if (rowVector->size() >= batchSize_ || (enforceBytes && currentBytes >= byteLimit)) {
-    return std::make_shared<VeloxColumnarBatch>(std::move(rowVector));
+  uint64_t currentBytes = enforceBytes ? firstPage->estimateFlatSize() : 0;
+  if (firstPage->size() >= batchSize_ || (enforceBytes && currentBytes >= byteLimit)) {
+    return std::make_shared<VeloxColumnarBatch>(std::move(firstPage));
   }
+
+  std::vector<RowVectorPtr> pages;
+  int64_t currentRows = firstPage->size();
+  pages.push_back(std::move(firstPage));
 
   if (in_ != nullptr && in_->hasNext()) {
     ScopedTimer timer(&deserializeTime_);
-    while (rowVector->size() < batchSize_ && (!enforceBytes || currentBytes < byteLimit) && in_->hasNext()) {
+    while (currentRows < batchSize_ && (!enforceBytes || currentBytes < byteLimit) && in_->hasNext()) {
       auto nextPage = readPage();
       const uint64_t nextBytes = enforceBytes ? nextPage->estimateFlatSize() : 0;
-      const bool exceedsRows = static_cast<int64_t>(rowVector->size()) + nextPage->size() > batchSize_;
+      const bool exceedsRows = currentRows + nextPage->size() > batchSize_;
       const bool exceedsBytes = enforceBytes && currentBytes + nextBytes > byteLimit;
-      if (rowVector->size() > 0 && (exceedsRows || exceedsBytes)) {
+      if (currentRows > 0 && (exceedsRows || exceedsBytes)) {
         pendingRowVector_ = std::move(nextPage);
         break;
       }
-      rowVector->append(nextPage.get());
+      currentRows += nextPage->size();
       if (enforceBytes) {
         currentBytes += nextBytes;
       }
+      pages.push_back(std::move(nextPage));
+    }
+    if (pages.size() > 1) {
+      return std::make_shared<VeloxColumnarBatch>(
+          mergeRowVectorsColumnFirst(pages, rowType_, memoryManager_->getLeafMemoryPool().get()));
     }
   }
 
-  return std::make_shared<VeloxColumnarBatch>(std::move(rowVector));
+  return std::make_shared<VeloxColumnarBatch>(std::move(pages[0]));
 }
 
 std::unique_ptr<ColumnarBatchIterator> VeloxRssSortShuffleReaderDeserializer::deserializeStreams() {
