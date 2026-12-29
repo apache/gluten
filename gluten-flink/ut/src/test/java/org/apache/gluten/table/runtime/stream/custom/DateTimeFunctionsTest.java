@@ -102,11 +102,13 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
     createSimpleBoundedValuesTable("tblToTimestamp", "s string", rows);
     runAndCheck(
         "select to_timestamp(s) as ts from tblToTimestamp",
+        // The print sink renders a timestamp like java.time.LocalDateTime.toString():
+        // a zero fraction (and a zero second) is left out, a TIMESTAMP_LTZ ends with Z.
         Arrays.asList(
-            "+I[2026-09-11T10:00:00.000]",
-            "+I[2026-02-28T10:00:00.000]",
+            "+I[2026-09-11T10:00]",
+            "+I[2026-02-28T10:00]",
             "+I[2026-09-11T10:00:00.123]",
-            "+I[2026-09-12T00:00:00.000]",
+            "+I[2026-09-12T00:00]",
             "+I[null]",
             "+I[null]"));
   }
@@ -124,11 +126,7 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
     runAndCheck(
         "select to_timestamp(s, f) as ts from tblToTimestampFmt",
         Arrays.asList(
-            "+I[2026-09-11T10:00:00.000]",
-            "+I[2026-09-11T10:00:00.000]",
-            "+I[null]",
-            "+I[null]",
-            "+I[null]"));
+            "+I[2026-09-11T10:00]", "+I[2026-09-11T10:00]", "+I[null]", "+I[null]", "+I[null]"));
   }
 
   @Test
@@ -145,9 +143,9 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
     runAndCheck(
         "select to_timestamp_ltz(b, p) as ts from tblToTimestampLtz",
         Arrays.asList(
-            "+I[2026-09-11T10:00:00.000]",
-            "+I[1970-01-21T16:58:40.800]",
-            "+I[2026-09-11T10:00:00.000]",
+            "+I[2026-09-11T10:00:00Z]",
+            "+I[1970-01-21T16:58:40.800Z]",
+            "+I[2026-09-11T10:00:00Z]",
             "+I[null]",
             "+I[null]"));
   }
@@ -159,11 +157,11 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
             Row.of(1789120800.9d, new BigDecimal("1789120800.90")),
             Row.of(253402300800d, new BigDecimal("253402300800.00")));
     createSimpleBoundedValuesTable("tblLtzSec", "d double, p decimal(20,2)", secRows);
-    // Seconds: the double keeps its fractional part through *1000, the decimal
-    // truncates toward zero; the second row exceeds the epoch domain on both.
+    // Seconds: Flink truncates the seconds toward zero for the double as for
+    // the decimal; the second row exceeds the epoch domain on both.
     runAndCheck(
         "select to_timestamp_ltz(d, 0) as ts1, to_timestamp_ltz(p, 0) as ts2 from tblLtzSec",
-        Arrays.asList("+I[2026-09-11T10:00:00.900, 2026-09-11T10:00:00.000]", "+I[null, null]"));
+        Arrays.asList("+I[2026-09-11T10:00:00Z, 2026-09-11T10:00:00Z]", "+I[null, null]"));
 
     List<Row> milliRows =
         Arrays.asList(
@@ -172,7 +170,7 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
     createSimpleBoundedValuesTable("tblLtzMilli", "d double, p decimal(20,2)", milliRows);
     runAndCheck(
         "select to_timestamp_ltz(d, 3) as ts1, to_timestamp_ltz(p, 3) as ts2 from tblLtzMilli",
-        Arrays.asList("+I[2026-09-11T10:00:00.900, 2026-09-11T10:00:00.900]", "+I[null, null]"));
+        Arrays.asList("+I[2026-09-11T10:00:00.900Z, 2026-09-11T10:00:00.900Z]", "+I[null, null]"));
   }
 
   @Test
@@ -187,12 +185,12 @@ class DateTimeFunctionsTest extends GlutenStreamingTestBase {
         Arrays.asList("+I[253]", "+I[59]"));
     runAndCheck(
         "select to_timestamp(s, 'MM-dd') as ts from tblDefaultedYear",
-        Arrays.asList("+I[1970-09-11T00:00:00.000]", "+I[null]"));
+        Arrays.asList("+I[1970-09-11T00:00]", "+I[null]"));
     List<Row> timeRows = Arrays.asList(Row.of("10:00:00"));
     createSimpleBoundedValuesTable("tblDefaultedTime", "s string", timeRows);
     runAndCheck(
         "select to_timestamp(s, 'HH:mm:ss') as ts from tblDefaultedTime",
-        Arrays.asList("+I[1970-01-01T10:00:00.000]"));
+        Arrays.asList("+I[1970-01-01T10:00]"));
   }
 
   @Test

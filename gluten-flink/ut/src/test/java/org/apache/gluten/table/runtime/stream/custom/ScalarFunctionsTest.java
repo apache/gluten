@@ -444,8 +444,7 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
     // Project the literal alone: anchors the converted epoch value directly,
     // without the COALESCE + DATE_FORMAT round trip (formatting sensitive).
     String literalQuery = "select TIMESTAMP '2024-03-15 10:15:30' from tblTsLiteral";
-    runAndCheck(
-        literalQuery, Arrays.asList("+I[2024-03-15T10:15:30.000]", "+I[2024-03-15T10:15:30.000]"));
+    runAndCheck(literalQuery, Arrays.asList("+I[2024-03-15T10:15:30]", "+I[2024-03-15T10:15:30]"));
   }
 
   @Test
@@ -575,9 +574,11 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
     runAndCheck(
         "select CAST(c6 AS VARCHAR) from tblLtzPrecision",
         Arrays.asList("+I[1970-01-01 08:00:00.123456]"));
+    // Flink's CAST to a string keeps the stored digits, at least the precision's:
+    // the column carries 123456789 nanos, of which the Arrow bridge keeps the microseconds.
     runAndCheck(
         "select CAST(c0 AS VARCHAR) from tblLtzPrecision",
-        Arrays.asList("+I[1970-01-01 08:00:00]"));
+        Arrays.asList("+I[1970-01-01 08:00:00.123456]"));
     runAndCheck(
         "select CAST(CAST(CAST(s AS TIMESTAMP_LTZ(0)) AS TIMESTAMP_LTZ(6)) AS VARCHAR) from tblStrToLtzPrecision",
         Arrays.asList("+I[1970-01-01 08:00:00.000000]"));
@@ -595,8 +596,8 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
         "select CAST(CAST(s AS TIMESTAMP_LTZ(3)) + INTERVAL '7' HOUR AS VARCHAR) from tblStrToLtzOverlap",
         Arrays.asList("+I[2024-11-03 07:30:00.000]"));
 
-    // velox's zone lookup reads only the hour digits of a fixed-offset id, so a non-zero-minute
-    // offset (GMT-08:30) is rejected on these routes instead of silently becoming GMT-08:00.
+    // A fixed-offset session zone with minutes is applied with its minutes: the instant
+    // 1970-01-01T00:00:00Z is 1969-12-31 16:00:00 at GMT-08:30.
     createSimpleBoundedValuesTable(
         "tblLtzGmtMinutes",
         "a int, c Timestamp_LTZ(3) NULL",
@@ -605,17 +606,9 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
                 1,
                 LocalDateTime.parse("1970-01-01 00:00:00", formatter).toInstant(ZoneOffset.UTC))));
     tEnv().getConfig().setLocalTimeZone(ZoneId.of("GMT-08:30"));
-    assertThatThrownBy(
-            () ->
-                tEnv()
-                    .executeSql("select CAST(c AS VARCHAR) from tblLtzGmtMinutes")
-                    .collect()
-                    .next())
-        .hasStackTraceContaining("non-zero-minute offsets are not supported");
-
-    // Not asserted here: CAST(TIMESTAMP(3) AS VARCHAR) on a no-timezone column is still rendered in
-    // the session zone on the Java side instead of the wall clock — that needs the LTZ type kept
-    // through the plan (apache/gluten #13860), not a planner route.
+    runAndCheck(
+        "select CAST(c AS VARCHAR) from tblLtzGmtMinutes",
+        Arrays.asList("+I[1969-12-31 16:00:00.000]"));
   }
 
   @Test
@@ -635,13 +628,12 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
     tEnv().getConfig().setLocalTimeZone(ZoneId.of("Asia/Shanghai"));
     // The instant 06:15:30Z is 14:15:30 on the wall clock in Shanghai.
     runAndCheck(
-        "select CAST(ltz AS TIMESTAMP) from tblLtzTs",
-        Arrays.asList("+I[2024-03-15T14:15:30.000]"));
+        "select CAST(ltz AS TIMESTAMP) from tblLtzTs", Arrays.asList("+I[2024-03-15T14:15:30]"));
     // The wall clock 06:15:30 in Shanghai denotes the instant 22:15:30Z of the day before;
-    // a TIMESTAMP_LTZ result prints as its UTC wall clock.
+    // a TIMESTAMP_LTZ result prints like java.time.Instant.toString().
     runAndCheck(
         "select CAST(ts AS TIMESTAMP_LTZ) from tblLtzTs",
-        Arrays.asList("+I[2024-03-14T22:15:30.000]"));
+        Arrays.asList("+I[2024-03-14T22:15:30Z]"));
     // Round trips are lossless, and the no-timezone identity cast is untouched. The string form
     // is rendered in the session zone at the target type's precision: a plain TIMESTAMP_LTZ is 6.
     runAndCheck(
@@ -649,20 +641,19 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
         Arrays.asList("+I[2024-03-15 06:15:30.000000]"));
     runAndCheck(
         "select CAST(CAST(ltz AS TIMESTAMP) AS TIMESTAMP_LTZ) from tblLtzTs",
-        Arrays.asList("+I[2024-03-15T06:15:30.000]"));
+        Arrays.asList("+I[2024-03-15T06:15:30Z]"));
     runAndCheck(
-        "select CAST(ts AS TIMESTAMP) from tblLtzTs", Arrays.asList("+I[2024-03-15T06:15:30.000]"));
+        "select CAST(ts AS TIMESTAMP) from tblLtzTs", Arrays.asList("+I[2024-03-15T06:15:30]"));
     runAndCheck("select CAST(ts AS BIGINT) from tblLtzTs", Arrays.asList("+I[1710483330]"));
 
     tEnv().getConfig().setLocalTimeZone(ZoneId.of("America/Los_Angeles"));
     // 06:15:30Z is 23:15:30 on 03-14 in Los Angeles (PDT, -7 since 2024-03-10).
     runAndCheck(
-        "select CAST(ltz AS TIMESTAMP) from tblLtzTs",
-        Arrays.asList("+I[2024-03-14T23:15:30.000]"));
+        "select CAST(ltz AS TIMESTAMP) from tblLtzTs", Arrays.asList("+I[2024-03-14T23:15:30]"));
     // The wall clock 06:15:30 in Los Angeles denotes 13:15:30Z.
     runAndCheck(
         "select CAST(ts AS TIMESTAMP_LTZ) from tblLtzTs",
-        Arrays.asList("+I[2024-03-15T13:15:30.000]"));
+        Arrays.asList("+I[2024-03-15T13:15:30Z]"));
   }
 
   @Test
