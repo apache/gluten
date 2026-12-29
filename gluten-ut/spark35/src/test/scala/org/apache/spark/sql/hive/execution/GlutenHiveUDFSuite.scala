@@ -20,13 +20,4 @@ import org.apache.spark.sql.GlutenTestSetWithSystemPropertyTrait
 import org.apache.spark.tags.SlowHiveTest
 
 @SlowHiveTest
-class GlutenHiveUDFSuite
-  extends HiveUDFSuite
-  with GlutenTestSetWithSystemPropertyTrait
-  with GlutenHiveResourcePathSupport {
-
-  override def beforeAll(): Unit = {
-    super.beforeAll()
-    GlutenTestHiveTables.registerHiveQTestUtilsTables(hiveTestResourceDir)
-  }
-}
+class GlutenHiveUDFSuite extends HiveUDFSuite with GlutenTestSetWithSystemPropertyTrait

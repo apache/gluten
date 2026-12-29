@@ -145,9 +145,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-59887: a broadcast join's layout over a join key is not paired as it is (-p.b)")
     .exclude(
-      "SPARK-55848: Window dedup after SPJ with partial clustering"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-59899: a scan's reported ordering keeps only partition key sort orders past a pruned column"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -175,9 +172,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // SortMergeJoinExec.
     .exclude("SPARK-59279: a planned k-way merge survives a later config change")
     .exclude(
-      "SPARK-58968: no GroupPartitionsExec when a join collection member needs none"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-58974: the collapse skew guard applies regardless of requireAllClusterKeys"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -185,15 +179,6 @@ class VeloxTestSettings extends BackendTestSettings {
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-59057: a shuffle built from a template that collapsed nothing needs no opt-in"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: inner join drops out-of-set rows before the cleared marker is trusted"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59050: SPJ: regrouping a marked layout must not keep the unknown-keyed claim"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "Gluten - SPARK-55848: checkpointed partially-clustered join with dedup"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenLocalScanSuite]
   enableSuite[GlutenMetadataColumnSuite]
@@ -224,9 +209,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-60118: cast string of zero with a large exponent to decimal"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
-      "SPARK-60119: cast string with a huge negative exponent to decimal"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
       "SPARK-60119: cast string with a huge exponent to decimal with negative scale allowed"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
@@ -245,9 +227,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenTryCastSuite]
     .exclude(
       "SPARK-60118: cast string of zero with a large exponent to decimal"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-60119: cast string with a huge negative exponent to decimal"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude(
       "SPARK-60119: cast string with a huge exponent to decimal with negative scale allowed"
@@ -269,14 +248,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // Rewrite in Gluten to replace Seq with Array
     .exclude("Shuffle")
     .excludeGlutenTest("Shuffle")
-    // Rewrite
-    .exclude("MapFromEntries")
-    .exclude(
-      "SPARK-59602: array set operations normalize special floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-59602: array set operations normalize nested floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenConditionalExpressionSuite]
   enableSuite[GlutenConstraintExpressionSuite]
   enableSuite[GlutenDateExpressionsSuite]
@@ -385,11 +356,6 @@ class VeloxTestSettings extends BackendTestSettings {
       "SPARK-58713: overlay position arithmetic is collation-independent"
     ) // GLUTEN-13517 Spark 4.3 UT enablement
     .exclude("overlay for byte array") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("translate") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude("LPAD/RPAD") // GLUTEN-13517 Spark 4.3 UT enablement
-    .exclude(
-      "SPARK-58708: LPAD/RPAD length handling is collation-independent"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenTimeExpressionsSuite]
   enableSuite[GlutenTryEvalSuite]
   // Generated suites for org.apache.spark.sql.catalyst.expressions
@@ -794,8 +760,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenParquetFileFormatV2Suite]
   enableSuite[GlutenParquetV1FilterSuite]
     .exclude("SPARK-51687: filter pushdown - time") // GLUTEN-13517 Spark 4.3 UT enablement
-    // Rewrite.
-    .exclude("SPARK-23852: Broken Parquet push-down for partially-written stats")
     // Exception bebaviour.
     .exclude("SPARK-25207: exception when duplicate fields in case-insensitive mode")
     // Ignore Spark's filter pushdown check.
@@ -810,8 +774,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-38825: in and notIn filters")
   enableSuite[GlutenParquetV2FilterSuite]
     .exclude("SPARK-51687: filter pushdown - time") // GLUTEN-13517 Spark 4.3 UT enablement
-    // Rewrite.
-    .exclude("SPARK-23852: Broken Parquet push-down for partially-written stats")
     // Exception bebaviour.
     .exclude("SPARK-25207: exception when duplicate fields in case-insensitive mode")
     // Ignore Spark's filter pushdown check.
@@ -850,9 +812,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-53535: vectorized reader: missing all struct fields, struct with complex fields")
     .exclude("SPARK-54220: vectorized reader: missing all struct fields, struct with NullType only")
-    .exclude(
-      "DATE -> TimestampNTZ widening end-to-end via vectorized read path"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenParquetV1PartitionDiscoverySuite]
   enableSuite[GlutenParquetV2PartitionDiscoverySuite]
   enableSuite[GlutenParquetProtobufCompatibilitySuite]
@@ -887,14 +846,14 @@ class VeloxTestSettings extends BackendTestSettings {
     // Velox doesn't write file metadata into parquet file.
     .excludeByPrefix("SPARK-33163, SPARK-37705: write the metadata keys")
     .excludeByPrefix("SPARK-33160, SPARK-37705: write the metadata key")
-    // jar path and ignore PARQUET_REBASE_MODE_IN_READ, rewrite some
+    // Velox does not honor PARQUET_REBASE_MODE_IN_READ for these files.
     .excludeByPrefix("SPARK-31159")
     .excludeByPrefix("SPARK-35427")
   enableSuite[GlutenParquetRebaseDatetimeV2Suite]
     // Velox doesn't write file metadata into parquet file.
     .excludeByPrefix("SPARK-33163, SPARK-37705: write the metadata keys")
     .excludeByPrefix("SPARK-33160, SPARK-37705: write the metadata key")
-    // jar path and ignore PARQUET_REBASE_MODE_IN_READ
+    // Velox does not honor PARQUET_REBASE_MODE_IN_READ for these files.
     .excludeByPrefix("SPARK-31159")
     .excludeByPrefix("SPARK-35427")
   enableSuite[GlutenParquetSchemaInferenceSuite]
@@ -909,8 +868,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // Different exceptions between Spark and Velox.
     .exclude("SPARK-45604: schema mismatch failure error on timestamp_ntz to array<timestamp_ntz>")
   enableSuite[GlutenParquetThriftCompatibilitySuite]
-    // Rewrite for file locating.
-    .exclude("Read Parquet file generated by parquet-thrift")
   enableSuite[GlutenParquetTimestampNanosSuite]
     .exclude(
       "SPARK-57102: legacy nanosAsLong reads a foreign TIMESTAMP(NANOS) file as LongType"
@@ -1362,9 +1319,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude(
       "SPARK-54918: array_union normalizes -0.0 to +0.0 - literals"
     ) // GLUTEN-12569 Spark 4.2 UT enablement (CI-confirmed)
-    .exclude(
-      "SPARK-59602: array_distinct normalizes nested floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenDataFrameHintSuite]
   enableSuite[GlutenDataFrameImplicitsSuite]
   enableSuite[GlutenDataFrameJoinSuite]
@@ -1556,8 +1510,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenExpressionsSchemaSuite]
   enableSuite[GlutenExtraStrategiesSuite]
   enableSuite[GlutenFileBasedDataSourceSuite]
-    // test data path is jar path, rewrite
-    .exclude("Option recursiveFileLookup: disable partition inferring")
     // gluten executor exception cannot get in driver, rewrite
     .exclude("Spark native readers should respect spark.sql.caseSensitive - parquet")
     // shuffle_partitions config is different, rewrite
