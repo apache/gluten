@@ -134,4 +134,23 @@ class GlutenSQLCollectTailExecSuite extends WholeStageTransformerSuite {
     verifyTailExec(df, expected, tailCount = 6)
   }
 
+  test("ColumnarCollectTailExec - tail of a cached DataFrame") {
+    // The table cache hands out batches whose columns are lazy vectors, and the tail has to slice
+    // such a batch, so every column has to be loaded before the slice.
+    val df = spark
+      .range(0, 3000, 1, 4)
+      .selectExpr("id", "cast(id % 7 as int) as g", "concat('s', cast(id % 23 as string)) as s")
+    df.cache()
+    try {
+      assert(df.count() == 3000)
+      // Without the cache the tail would not see lazy vectors, so check that it is read.
+      assert(df.queryExecution.executedPlan.toString().contains("InMemoryTableScan"))
+      val expected = (2993L until 3000L).map(i => Row(i, (i % 7).toInt, s"s${i % 23}"))
+      verifyTailExec(df.orderBy("id"), expected, tailCount = 7)
+      verifyTailExec(df, expected, tailCount = 7)
+    } finally {
+      df.unpersist(blocking = true)
+    }
+  }
+
 }
