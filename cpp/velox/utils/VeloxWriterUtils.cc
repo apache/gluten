@@ -17,7 +17,6 @@
 
 #include "utils/VeloxWriterUtils.h"
 
-#include <arrow/type.h>
 #include <boost/algorithm/string.hpp>
 #include <algorithm>
 #include <numeric>
@@ -27,7 +26,6 @@
 #include "config/GlutenConfig.h"
 #include "utils/ConfigExtractor.h"
 #include "utils/Exception.h"
-#include "utils/VeloxArrowUtils.h"
 
 #include "memory/VeloxMemoryManager.h"
 #include "velox/common/compression/Compression.h"
@@ -49,37 +47,6 @@ const int32_t kZSTDDefaultCompressionLevel = 3;
 // Marks the serde parameters of a write planned by Gluten. Other writes through the factory, such as Iceberg
 // writes, must keep Velox's defaults.
 const std::string kGlutenParquetWrite = "gluten.parquet.write";
-
-TypePtr parquetWriteType(const TypePtr& type, const ::arrow::DataType& arrowType) {
-  switch (arrowType.id()) {
-    case ::arrow::Type::TIMESTAMP: {
-      const auto& timestamp = static_cast<const ::arrow::TimestampType&>(arrowType);
-      if (timestamp.timezone().empty()) {
-        return TIMESTAMP_UTC();
-      }
-      return TIMESTAMP();
-    }
-    case ::arrow::Type::STRUCT: {
-      std::vector<TypePtr> children;
-      children.reserve(type->size());
-      for (auto i = 0; i < type->size(); ++i) {
-        children.push_back(parquetWriteType(type->childAt(i), *arrowType.field(i)->type()));
-      }
-      return ROW(asRowType(type)->names(), std::move(children));
-    }
-    case ::arrow::Type::LIST: {
-      const auto& list = static_cast<const ::arrow::ListType&>(arrowType);
-      return ARRAY(parquetWriteType(type->childAt(0), *list.value_type()));
-    }
-    case ::arrow::Type::MAP: {
-      const auto& map = static_cast<const ::arrow::MapType&>(arrowType);
-      return MAP(
-          parquetWriteType(type->childAt(0), *map.key_type()), parquetWriteType(type->childAt(1), *map.item_type()));
-    }
-    default:
-      return type;
-  }
-}
 
 bool hasNullStructs(const VectorPtr& vector) {
   switch (vector->encoding()) {
@@ -329,12 +296,6 @@ std::unordered_map<std::string, std::string> makeParquetWriteSerdeParameters(
   auto serdeParameters = sparkConfs;
   serdeParameters[kGlutenParquetWrite] = "true";
   return serdeParameters;
-}
-
-RowTypePtr makeParquetWriteSchema(const std::shared_ptr<::arrow::Schema>& schema) {
-  // Arrow C++ can drop field metadata on map keys and values. Spark writer schemas
-  // still identify NTZ through the Arrow timestamp's empty timezone.
-  return asRowType(parquetWriteType(fromArrowSchema(schema), *::arrow::struct_(schema->fields())));
 }
 
 RowVectorPtr prepareParquetWriteInput(const RowVectorPtr& input) {

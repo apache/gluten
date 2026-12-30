@@ -20,8 +20,16 @@
 #include <gtest/gtest.h>
 #include <optional>
 
+#include "compute/VeloxBackend.h"
+#include "config/GlutenConfig.h"
+#include "memory/VeloxMemoryManager.h"
+#include "operators/writer/VeloxParquetDataSource.h"
+#include "utils/VeloxArrowUtils.h"
 #include "utils/VeloxWriterUtils.h"
 #include "velox/common/memory/Memory.h"
+#include "velox/common/testutil/TempDirectoryPath.h"
+#include "velox/dwio/parquet/reader/ParquetReader.h"
+#include "velox/dwio/parquet/reader/ParquetTypeWithId.h"
 #include "velox/vector/FlatVector.h"
 #include "velox/vector/arrow/Bridge.h"
 
@@ -32,7 +40,12 @@ namespace gluten {
 class VeloxWriterUtilsTest : public ::testing::Test {
  protected:
   static void SetUpTestCase() {
+    VeloxBackend::create(AllocationListener::noop(), {});
     memory::MemoryManager::testingSetInstance(memory::MemoryManager::Options{});
+  }
+
+  static void TearDownTestCase() {
+    VeloxBackend::get()->tearDown();
   }
 
   std::shared_ptr<memory::MemoryPool> pool_ = memory::memoryManager()->addLeafPool();
@@ -56,18 +69,34 @@ class VeloxWriterUtilsTest : public ::testing::Test {
   }
 };
 
-TEST_F(VeloxWriterUtilsTest, timestampSchemaWithoutFieldMetadata) {
-  const auto ntz = ::arrow::timestamp(::arrow::TimeUnit::MICRO);
-  const auto ltz = ::arrow::timestamp(::arrow::TimeUnit::MICRO, "America/Los_Angeles");
-  const auto pair = ::arrow::struct_({::arrow::field("ntz", ntz), ::arrow::field("ltz", ltz)});
-  const auto schema = ::arrow::schema(
-      {::arrow::field("ntz", ntz),
-       ::arrow::field("ltz", ltz),
-       ::arrow::field("nested", pair),
-       ::arrow::field("items", ::arrow::list(pair)),
-       ::arrow::field("mapping", ::arrow::map(ntz, pair)),
-       ::arrow::field("reverse", ::arrow::map(ltz, ntz)),
-       ::arrow::field("decimal", ::arrow::decimal128(12, 2))});
+TEST_F(VeloxWriterUtilsTest, nativeTimestampSchema) {
+  // Native Arrow export, as used by parquet_write_benchmark, omits the timezone for both types.
+  const auto type = ROW({"ltz", "ntz"}, {TIMESTAMP(), TIMESTAMP_UTC()});
+  auto rows = BaseVector::create<RowVector>(type, 1, pool_.get());
+  for (auto& child : rows->children()) {
+    child->as<FlatVector<Timestamp>>()->set(0, Timestamp::fromMicros(-1));
+  }
+  const auto dir = common::testutil::TempDirectoryPath::create();
+  const auto path = dir->getPath() + "/timestamps.parquet";
+  VeloxParquetDataSource writer(
+      "file:" + path,
+      getDefaultMemoryManager()->getAggregateMemoryPool()->addAggregateChild("writer"),
+      pool_,
+      toArrowSchema(type, pool_.get()));
+  writer.init({{kSessionTimezone, "UTC"}});
+  writer.write(std::make_shared<VeloxColumnarBatch>(rows));
+  writer.close();
+
+  auto input = std::make_unique<dwio::common::BufferedInput>(
+      std::make_shared<dwio::common::ReadFileInputStream>(std::make_shared<LocalReadFile>(path)), *pool_);
+  parquet::ParquetReader reader(std::move(input), dwio::common::ReaderOptions(pool_.get(), nullptr));
+  ASSERT_EQ(reader.numberOfRows(), 1);
+  const auto& schema = static_cast<const parquet::ParquetTypeWithId&>(*reader.typeWithId());
+  EXPECT_TRUE(*schema.parquetChildAt(0).logicalType_.value().TIMESTAMP()->isAdjustedToUTC());
+  EXPECT_FALSE(*schema.parquetChildAt(1).logicalType_.value().TIMESTAMP()->isAdjustedToUTC());
+}
+
+TEST_F(VeloxWriterUtilsTest, timestampSchemaPreservesMapKeyAndValueTags) {
   const auto pairType = ROW({"ntz", "ltz"}, {TIMESTAMP_UTC(), TIMESTAMP()});
   const auto expected =
       ROW({"ntz", "ltz", "nested", "items", "mapping", "reverse", "decimal"},
@@ -78,7 +107,11 @@ TEST_F(VeloxWriterUtilsTest, timestampSchemaWithoutFieldMetadata) {
            MAP(TIMESTAMP_UTC(), pairType),
            MAP(TIMESTAMP(), TIMESTAMP_UTC()),
            DECIMAL(12, 2)});
-  const auto actual = makeParquetWriteSchema(schema);
+  ArrowSchema cSchema;
+  toArrowSchema(expected, pool_.get(), &cSchema);
+  const auto [schema, actual] = importArrowSchema(&cSchema);
+  EXPECT_EQ(cSchema.release, nullptr);
+  ASSERT_EQ(schema->num_fields(), expected->size());
   EXPECT_TRUE(actual->equivalent(*expected)) << actual->toString();
 }
 

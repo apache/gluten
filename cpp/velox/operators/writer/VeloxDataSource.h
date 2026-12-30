@@ -24,6 +24,7 @@
 #include <arrow/type_fwd.h>
 
 #include "memory/ColumnarBatch.h"
+#include "velox/type/Type.h"
 
 namespace gluten {
 
@@ -34,7 +35,9 @@ class VeloxDataSource {
 
   virtual ~VeloxDataSource() = default;
 
-  virtual void init(const std::unordered_map<std::string, std::string>& sparkConfs) {}
+  virtual void init(
+      const std::unordered_map<std::string, std::string>& sparkConfs,
+      facebook::velox::RowTypePtr rowType = nullptr) = 0;
   virtual void inspectSchema(struct ArrowSchema* out) = 0;
   virtual void write(const std::shared_ptr<ColumnarBatch>& cb) {}
   virtual void close() {}

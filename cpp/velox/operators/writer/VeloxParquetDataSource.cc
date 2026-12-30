@@ -121,9 +121,14 @@ void VeloxParquetDataSource::initSink(const std::unordered_map<std::string, std:
   }
 }
 
-void VeloxParquetDataSource::init(const std::unordered_map<std::string, std::string>& sparkConfs) {
+void VeloxParquetDataSource::init(
+    const std::unordered_map<std::string, std::string>& sparkConfs,
+    velox::RowTypePtr rowType) {
   initSink(sparkConfs);
-  auto schema = gluten::makeParquetWriteSchema(schema_);
+  if (!rowType) {
+    // Native Arrow exports can omit the timezone for both TIMESTAMP and TIMESTAMP_UTC.
+    rowType = velox::asRowType(gluten::fromArrowSchema(schema_));
+  }
   const auto writeOption = gluten::makeParquetWriteOption(sparkConfs);
   if (schema_->metadata() && schema_->metadata()->Contains(kSparkVersion)) {
     GLUTEN_ASSIGN_OR_THROW(auto version, schema_->metadata()->Get(kSparkVersion));
@@ -131,7 +136,7 @@ void VeloxParquetDataSource::init(const std::unordered_map<std::string, std::str
     calendarSink_ = sink.get();
     sink_ = std::move(sink);
   }
-  parquetWriter_ = std::make_unique<velox::parquet::Writer>(std::move(sink_), *writeOption, pool_, asRowType(schema));
+  parquetWriter_ = std::make_unique<velox::parquet::Writer>(std::move(sink_), *writeOption, pool_, std::move(rowType));
 }
 
 void VeloxParquetDataSource::inspectSchema(struct ArrowSchema* out) {

@@ -18,6 +18,9 @@
 #include "utils/VeloxArrowUtils.h"
 
 #include <arrow/buffer.h>
+#include <arrow/c/bridge.h>
+#include <arrow/c/helpers.h>
+#include <folly/ScopeGuard.h>
 
 #include "memory/VeloxColumnarBatch.h"
 #include "utils/Common.h"
@@ -37,6 +40,13 @@ std::shared_ptr<arrow::Schema> toArrowSchema(const velox::TypePtr& rowType, face
   toArrowSchema(rowType, pool, &arrowSchema);
   GLUTEN_ASSIGN_OR_THROW(auto outputSchema, arrow::ImportSchema(&arrowSchema));
   return outputSchema;
+}
+
+std::pair<std::shared_ptr<arrow::Schema>, velox::RowTypePtr> importArrowSchema(ArrowSchema* schema) {
+  const auto release = folly::makeGuard([&] { ArrowSchemaRelease(schema); });
+  auto rowType = velox::asRowType(velox::importFromArrow(*schema));
+  GLUTEN_ASSIGN_OR_THROW(auto imported, arrow::ImportSchema(schema));
+  return {std::move(imported), std::move(rowType)};
 }
 
 velox::TypePtr fromArrowSchema(const std::shared_ptr<arrow::Schema>& schema) {

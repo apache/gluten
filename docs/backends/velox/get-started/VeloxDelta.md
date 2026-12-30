@@ -194,16 +194,16 @@ still exclude partition columns, and readers continue to obtain partition values
 metadata. Enabling the feature does not rewrite older files. Column mapping and Iceberg compatibility
 still fall back as described above.
 
-The partition splitter groups `TIMESTAMP` and `TIMESTAMP_NTZ` keys by integer microseconds.
+The partition splitter groups `TIMESTAMP` and `TIMESTAMP_NTZ` keys without losing microsecond precision.
 It retains the original timestamps for the partition paths and, when materialized, the Parquet
 columns. The timestamp encoding and calendar checks above apply to a partition key only if
 it is stored in the file.
 
 `TIMESTAMP_NTZ` data is written natively as Parquet `INT64` microseconds with
 `isAdjustedToUTC=false`, including fields inside structs, arrays and map keys or values.
-The writer uses the same NTZ logical type as row conversion and native shuffle reads.
-When Arrow C++ drops metadata on map keys or values, the writer preserves their NTZ type
-using the Arrow timestamp's empty timezone. Ordinary `TIMESTAMP` fields remain adjusted-to-UTC.
+Like the native shuffle reader, the writer reads the NTZ tags from Spark's Arrow C schema
+before Arrow C++ can drop them on map keys or values. An empty Arrow timezone alone does
+not identify NTZ. Ordinary `TIMESTAMP` fields remain adjusted-to-UTC.
 Direct field access and null checks inside mixed NTZ structs remain eligible for native
 statistics; a supported null check does not enable unrelated NTZ expressions in the same projection.
 NTZ-only files do not depend on `spark.sql.parquet.outputTimestampType` or datetime rebasing.
