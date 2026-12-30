@@ -65,6 +65,7 @@ nav:
     - Troubleshooting: backends/velox/velox-backend-troubleshooting.md
   - Developers:
     - Velox UDF and UDAF: backends/velox/developers/VeloxUDF.md
+    - Velox RPC Functions: backends/velox/developers/VeloxRPC.md
     - Updating the Function Support Docs: backends/velox/developers/UpdateFunctionSupportDocs.md
     - Velox Function Development: backends/velox/developers/velox-function-development-guide.md
     - Velox Backend CI: backends/velox/developers/velox-backend-CI.md

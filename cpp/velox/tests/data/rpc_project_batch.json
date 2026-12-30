@@ -1,0 +1,183 @@
+{
+ "extensions": [
+  {
+   "extensionFunction": {
+    "functionAnchor": 1,
+    "name": "concat:str_str"
+   }
+  }
+ ],
+ "relations": [
+  {
+   "root": {
+    "input": {
+     "rpc": {
+      "functionName": "demo_batch_rpc",
+      "arguments": [
+       {
+        "selection": {
+         "directReference": {
+          "structField": {
+           "field": 1
+          }
+         },
+         "rootReference": {}
+        }
+       }
+      ],
+      "outputType": {
+       "string": {
+        "nullability": "NULLABILITY_NULLABLE"
+       }
+      },
+      "streamingMode": "BATCH",
+      "dispatchBatchSize": 4,
+      "common": {
+       "direct": {}
+      },
+      "input": {
+       "project": {
+        "common": {
+         "emit": {
+          "outputMapping": [
+           0,
+           1
+          ]
+         }
+        },
+        "input": {
+         "read": {
+          "common": {
+           "direct": {}
+          },
+          "baseSchema": {
+           "names": [
+            "c0"
+           ],
+           "struct": {
+            "types": [
+             {
+              "string": {
+               "nullability": "NULLABILITY_NULLABLE"
+              }
+             }
+            ],
+            "nullability": "NULLABILITY_REQUIRED"
+           }
+          },
+          "virtualTable": {
+           "expressions": [
+            {
+             "fields": [
+              {
+               "literal": {
+                "string": "row 0"
+               }
+              },
+              {
+               "literal": {
+                "string": "row 1"
+               }
+              },
+              {
+               "literal": {
+                "string": "row 2"
+               }
+              },
+              {
+               "literal": {
+                "string": "row 3"
+               }
+              },
+              {
+               "literal": {
+                "string": "row 4"
+               }
+              },
+              {
+               "literal": {
+                "string": "row 5"
+               }
+              }
+             ]
+            }
+           ]
+          }
+         }
+        },
+        "expressions": [
+         {
+          "scalarFunction": {
+           "functionReference": 1,
+           "outputType": {
+            "string": {
+             "nullability": "NULLABILITY_NULLABLE"
+            }
+           },
+           "arguments": [
+            {
+             "value": {
+              "literal": {
+               "string": "q "
+              }
+             }
+            },
+            {
+             "value": {
+              "selection": {
+               "directReference": {
+                "structField": {
+                 "field": 0
+                }
+               },
+               "rootReference": {}
+              }
+             }
+            }
+           ]
+          }
+         }
+        ],
+        "advancedExtension": {
+         "enhancement": {
+          "@type": "/substrait.Type",
+          "struct": {
+           "types": [
+            {
+             "string": {
+              "nullability": "NULLABILITY_NULLABLE"
+             }
+            }
+           ],
+           "nullability": "NULLABILITY_NULLABLE"
+          }
+         }
+        }
+       }
+      },
+      "advancedExtension": {
+       "enhancement": {
+        "@type": "/substrait.Type",
+        "struct": {
+         "types": [
+          {
+           "string": {
+            "nullability": "NULLABILITY_NULLABLE"
+           }
+          },
+          {
+           "string": {
+            "nullability": "NULLABILITY_NULLABLE"
+           }
+          }
+         ],
+         "nullability": "NULLABILITY_NULLABLE"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}
