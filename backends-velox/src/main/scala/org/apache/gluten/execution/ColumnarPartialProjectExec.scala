@@ -271,7 +271,9 @@ object ColumnarPartialProjectExec {
     val sparkColumnarBatch = if (childData.numCols() == 0) {
       childData
     } else {
-      ColumnarBatches.load(ArrowBufferAllocators.contextInstance(), childData)
+      // Only read here, and closed by this operator, so its native buffers can be untracked: they
+      // stay reserved by the native batch. Buffers the import allocates in Java are reserved.
+      ColumnarBatches.load(ArrowBufferAllocators.contextUntrackedInstance(), childData)
     }
     c2a += System.currentTimeMillis() - start
 

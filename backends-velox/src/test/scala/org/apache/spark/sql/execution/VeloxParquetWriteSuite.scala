@@ -18,13 +18,17 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.VeloxWholeStageTransformerSuite
+import org.apache.gluten.memory.ArrowAllocatorProbe
 
 import org.apache.spark.SparkConf
+import org.apache.spark.internal.io.FileCommitProtocol
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.execution.datasources.SQLHadoopMapReduceCommitProtocol
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.util.Utils
 
 import org.apache.hadoop.fs.Path
+import org.apache.hadoop.mapreduce.TaskAttemptContext
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.{ColumnChunkMetaData, CompressionCodecName}
 import org.apache.parquet.hadoop.util.HadoopInputFile
@@ -33,6 +37,20 @@ import org.apache.parquet.schema.PrimitiveType
 import java.io.File
 
 import scala.collection.JavaConverters._
+
+/** Records the task's untracked Arrow allocator when a write task commits. */
+class AllocatorProbeCommitProtocol(
+    jobId: String,
+    path: String,
+    dynamicPartitionOverwrite: Boolean = false)
+  extends SQLHadoopMapReduceCommitProtocol(jobId, path, dynamicPartitionOverwrite) {
+
+  override def commitTask(
+      taskContext: TaskAttemptContext): FileCommitProtocol.TaskCommitMessage = {
+    ArrowAllocatorProbe.recordPeak()
+    super.commitTask(taskContext)
+  }
+}
 
 class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteUtils {
 
@@ -379,6 +397,24 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
               spark.read.parquet(f.getCanonicalPath),
               spark.range(0, 100000, 1, 1).selectExpr("id", "cast(id % 100 as int) as v"))
         }
+    }
+  }
+
+  test("native writer loads its metrics batch into the untracked allocator") {
+    // The native write returns its metrics as a batch, which is only read and closed by the write
+    // task, so its buffers must not be reserved in Spark again (GLUTEN-13381).
+    withSQLConf(
+      SQLConf.FILE_COMMIT_PROTOCOL_CLASS.key -> classOf[AllocatorProbeCommitProtocol].getName) {
+      withTempPath {
+        dir =>
+          ArrowAllocatorProbe.reset()
+          checkNativeWrite(
+            s"INSERT OVERWRITE DIRECTORY '${dir.getCanonicalPath}' USING PARQUET SELECT 1 AS id")
+          assert(ArrowAllocatorProbe.calls() > 0)
+          assert(
+            ArrowAllocatorProbe.maxUntrackedBytes() > 0,
+            "The metrics batch should be loaded into the untracked allocator")
+      }
     }
   }
 }
