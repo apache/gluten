@@ -18,14 +18,14 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.events.GlutenPlanFallbackEvent
-import org.apache.gluten.execution.BoltWholeStageTransformerSuite
+import org.apache.gluten.execution.BoltTestBase
 
 import org.apache.spark.SparkConf
 import org.apache.spark.scheduler.{SparkListener, SparkListenerEvent}
 
 import scala.collection.mutable.ArrayBuffer
 
-class BoltExpandSuite extends BoltWholeStageTransformerSuite {
+class BoltExpandSuite extends BoltTestBase {
   override def sparkConf: SparkConf = {
     super.sparkConf
       .set(GlutenConfig.GLUTEN_UI_ENABLED.key, "true")

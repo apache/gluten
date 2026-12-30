@@ -22,7 +22,7 @@ import org.apache.spark.sql.execution.ColumnarShuffleExchangeExec
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.internal.SQLConf
 
-class VeloxRangeShuffleSuite extends VeloxWholeStageTransformerSuite {
+class VeloxRangeShuffleSuite extends VeloxTestBase {
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

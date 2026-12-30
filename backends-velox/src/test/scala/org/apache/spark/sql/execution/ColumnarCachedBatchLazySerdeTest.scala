@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.VeloxWholeStageTransformerSuite
+import org.apache.gluten.execution.VeloxTestBase
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
@@ -32,7 +32,7 @@ import org.apache.spark.sql.functions.col
  *
  * Validates: V3 format write, per-column lazy read, correct results, and V2/V3 read compatibility.
  */
-class ColumnarCachedBatchLazySerdeTest extends VeloxWholeStageTransformerSuite {
+class ColumnarCachedBatchLazySerdeTest extends VeloxTestBase {
   private val N = 500L
   private val P = 4
 

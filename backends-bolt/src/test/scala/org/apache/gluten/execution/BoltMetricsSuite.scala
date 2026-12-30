@@ -28,7 +28,7 @@ import org.apache.spark.sql.execution.exchange.BroadcastExchangeLike
 import org.apache.spark.sql.internal.SQLConf
 
 class BoltMetricsSuite
-  extends BoltWholeStageTransformerSuite
+  extends BoltTestBase
   with AdaptiveSparkPlanHelper
   with TPCHTableSupport {
   override def beforeAll(): Unit = {

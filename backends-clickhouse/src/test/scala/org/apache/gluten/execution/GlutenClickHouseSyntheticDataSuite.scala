@@ -27,7 +27,7 @@ import org.apache.spark.sql.execution.datasources.v2.clickhouse.ClickHouseConfig
 import java.time.LocalDate
 
 class GlutenClickHouseSyntheticDataSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with Logging {
 
   override def beforeAll(): Unit = {

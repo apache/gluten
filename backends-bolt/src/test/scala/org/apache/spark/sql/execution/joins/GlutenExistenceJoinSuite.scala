@@ -16,7 +16,7 @@
  */
 package org.apache.spark.sql.execution.joins
 
-import org.apache.gluten.execution.{BoltBroadcastNestedLoopJoinExecTransformer, BoltWholeStageTransformerSuite}
+import org.apache.gluten.execution.{BoltBroadcastNestedLoopJoinExecTransformer, BoltTestBase}
 
 import org.apache.spark.sql.{Column, DataFrame, Row}
 import org.apache.spark.sql.catalyst.expressions._
@@ -27,7 +27,7 @@ import org.apache.spark.sql.classic.ClassicDataset
 import org.apache.spark.sql.test.SQLTestUtils
 import org.apache.spark.sql.types._
 
-class GlutenExistenceJoinSuite extends BoltWholeStageTransformerSuite with SQLTestUtils {
+class GlutenExistenceJoinSuite extends BoltTestBase with SQLTestUtils {
 
   // TODO: remove this if we can suppress unused import error.
   locally {

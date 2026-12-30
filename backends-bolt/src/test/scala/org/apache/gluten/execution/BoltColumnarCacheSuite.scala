@@ -30,7 +30,7 @@ import org.apache.spark.storage.StorageLevel
 import scala.collection.JavaConverters._
 
 class BoltColumnarCacheSuite
-  extends BoltWholeStageTransformerSuite
+  extends BoltTestBase
   with AdaptiveSparkPlanHelper
   with TPCHTableSupport {
   override def beforeAll(): Unit = {

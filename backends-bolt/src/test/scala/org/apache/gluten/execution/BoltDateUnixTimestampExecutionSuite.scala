@@ -25,7 +25,7 @@ import org.apache.spark.sql.types.{DateType, IntegerType, StructType}
 
 import java.sql.Date
 
-class BoltDateUnixTimestampExecutionSuite extends BoltWholeStageTransformerSuite {
+class BoltDateUnixTimestampExecutionSuite extends BoltTestBase {
   for (
     timezone <- Seq("UTC", "-08:00", "Asia/Shanghai");
     parserPolicy <- Seq("LEGACY", "CORRECTED", "EXCEPTION");

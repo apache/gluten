@@ -21,7 +21,7 @@ import org.apache.gluten.memory.memtarget.DynamicOffHeapSizingMemoryTarget
 
 import org.apache.spark.SparkConf
 
-class DynamicOffHeapSizingSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
+class DynamicOffHeapSizingSuite extends VeloxTestBase with TPCHTableSupport {
   override def beforeAll(): Unit = {
     super.beforeAll()
     createTPCHNotNullTables()

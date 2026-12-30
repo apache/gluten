@@ -27,7 +27,7 @@ import org.apache.spark.sql.internal.SQLConf
 
 @Experimental
 class AutoAdjustStageResourceProfileSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with AdaptiveSparkPlanHelper {
   protected val rootPath: String = getClass.getResource("/").getPath
 

@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution.datasources
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{GlutenClickHouseWholeStageTransformerSuite, GlutenPlan, SortExecTransformer}
+import org.apache.gluten.execution.{ClickHouseTestBase, GlutenPlan, SortExecTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
@@ -25,7 +25,7 @@ import org.apache.spark.sql.delta.{DeltaLog, DeltaOptions}
 import org.apache.spark.sql.execution.{SortExec, SparkPlan}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
 
-class DeltaV1WritesSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class DeltaV1WritesSuite extends ClickHouseTestBase {
 
   import testImplicits._
 

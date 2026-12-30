@@ -17,12 +17,12 @@
 package org.apache.spark.sql.execution.joins
 
 import org.apache.gluten.backendsapi.velox.VeloxListenerApi
-import org.apache.gluten.execution.{BroadcastHashJoinExecTransformer, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{BroadcastHashJoinExecTransformer, VeloxTestBase}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.execution.ColumnarBroadcastExchangeExec
 
-class GlutenParallelBroadcastJoinSuite extends VeloxWholeStageTransformerSuite {
+class GlutenParallelBroadcastJoinSuite extends VeloxTestBase {
 
   override def sparkConf: SparkConf = super.sparkConf
     .set("spark.sql.adaptive.enabled", "false")

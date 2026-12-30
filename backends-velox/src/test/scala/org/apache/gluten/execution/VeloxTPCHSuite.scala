@@ -33,7 +33,7 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 
 abstract class VeloxTPCHTableSupport
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with TPCHTableSupport
   with TPCHQuerySupport {
   protected val rootPath: String = getClass.getResource("/").getPath

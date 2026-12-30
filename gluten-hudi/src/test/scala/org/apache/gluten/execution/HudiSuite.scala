@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 
-abstract class HudiSuite extends WholeStageTransformerSuite {
+abstract class HudiSuite extends GlutenTestBase {
 
   protected val rootPath: String = getClass.getResource("/").getPath
 

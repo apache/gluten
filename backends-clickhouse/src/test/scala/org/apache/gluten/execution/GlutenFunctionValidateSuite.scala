@@ -36,7 +36,7 @@ import java.sql.Date
 
 import scala.reflect.ClassTag
 
-class GlutenFunctionValidateSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenFunctionValidateSuite extends ClickHouseTestBase {
   private var parquetPath: String = _
 
   override protected def sparkConf: SparkConf = {

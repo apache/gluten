@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.expression
 
-import org.apache.gluten.execution.{BoltWholeStageTransformerSuite, ProjectExecTransformer}
+import org.apache.gluten.execution.{BoltTestBase, ProjectExecTransformer}
 
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, Expression}
@@ -24,7 +24,7 @@ import org.apache.spark.sql.catalyst.expressions.GetStructField
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.types.{IntegerType, LongType, StringType, StructField, StructType}
 
-class StructFieldBindSuite extends BoltWholeStageTransformerSuite {
+class StructFieldBindSuite extends BoltTestBase {
   private def bind(expr: Expression, input: Seq[AttributeReference]) =
     ExpressionConverter
       .replaceWithExpressionTransformer(expr, input)

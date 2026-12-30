@@ -25,7 +25,7 @@ import org.apache.spark.sql.catalyst.expressions.{Alias, AttributeReference}
 import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarSubqueryBroadcastExec, InputIteratorTransformer}
 import org.apache.spark.sql.execution.exchange.{BroadcastExchangeExec, ReusedExchangeExec, ValidateRequirements}
 
-class BoltHashJoinSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
+class BoltHashJoinSuite extends BoltTestBase with TPCHTableSupport {
   import testImplicits._
 
   override def beforeAll(): Unit = {

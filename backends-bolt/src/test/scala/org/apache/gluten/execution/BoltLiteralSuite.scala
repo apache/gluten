@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.execution.ProjectExec
 
-class BoltLiteralSuite extends BoltWholeStageTransformerSuite {
+class BoltLiteralSuite extends BoltTestBase {
   override def beforeAll(): Unit = {
     super.beforeAll()
   }

@@ -23,7 +23,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.execution.adaptive.{DisableAdaptiveExecutionSuite, EnableAdaptiveExecutionSuite}
 
-abstract class BaseMergeTwoPhasesHashBaseAggregateSuite extends WholeStageTransformerSuite {
+abstract class BaseMergeTwoPhasesHashBaseAggregateSuite extends GlutenTestBase {
 
   override def beforeAll(): Unit = {
     super.beforeAll()

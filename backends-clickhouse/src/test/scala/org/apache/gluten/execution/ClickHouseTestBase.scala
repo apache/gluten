@@ -42,8 +42,12 @@ trait TestDatabase {
   protected def prepareTestTables(): Unit
 }
 
-class GlutenClickHouseWholeStageTransformerSuite
-  extends WholeStageTransformerSuite
+/**
+ * Base class for ClickHouse backend suites that run queries in a shared Spark session with the
+ * Gluten plugin loaded.
+ */
+abstract class ClickHouseTestBase
+  extends GlutenTestBase
   with TestDatabase
   with Logging {
 

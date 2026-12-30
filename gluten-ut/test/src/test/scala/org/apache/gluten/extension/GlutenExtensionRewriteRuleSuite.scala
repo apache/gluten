@@ -17,12 +17,12 @@
 package org.apache.gluten.extension
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{HashAggregateExecBaseTransformer, ProjectExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{GlutenTestBase, HashAggregateExecBaseTransformer, ProjectExecTransformer}
 import org.apache.gluten.utils.BackendTestUtils
 
 import org.apache.spark.SparkConf
 
-class GlutenExtensionRewriteRuleSuite extends WholeStageTransformerSuite {
+class GlutenExtensionRewriteRuleSuite extends GlutenTestBase {
 
   override def sparkConf: SparkConf = {
     val conf = super.sparkConf

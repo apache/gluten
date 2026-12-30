@@ -24,7 +24,7 @@ import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{BooleanType, StructType}
 
-class VeloxCollationFallbackSuite extends VeloxWholeStageTransformerSuite {
+class VeloxCollationFallbackSuite extends VeloxTestBase {
   Seq("UTF8_LCASE", "UNICODE", "UTF8_BINARY").foreach {
     collation =>
       testWithMinSparkVersion(s"$collation row input with a primitive projection", "4.0") {

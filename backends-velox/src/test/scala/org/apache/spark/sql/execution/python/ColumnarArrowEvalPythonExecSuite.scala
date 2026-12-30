@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution.python
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.WholeStageTransformerSuite
+import org.apache.gluten.execution.GlutenTestBase
 
 import org.apache.spark.api.python.{ColumnarArrowEvalPythonExec, PythonBroadcast, PythonEvalType, PythonUtils, SimplePythonFunction}
 import org.apache.spark.broadcast.Broadcast
@@ -30,7 +30,7 @@ import java.util.Base64
 import scala.sys.process.Process
 
 // Under org.apache.spark because PythonEvalType and SimplePythonFunction are private[spark].
-class ColumnarArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
+class ColumnarArrowEvalPythonExecSuite extends GlutenTestBase {
 
   import IntegratedUDFTestUtils.{pythonExec, pythonVer}
   import testImplicits._

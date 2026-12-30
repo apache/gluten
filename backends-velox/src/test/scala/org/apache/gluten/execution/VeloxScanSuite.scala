@@ -36,7 +36,7 @@ import org.apache.parquet.hadoop.util.HadoopInputFile
 import scala.reflect.ClassTag
 
 class VeloxScanSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with TPCHTableSupport
   with TPCHQuerySupport {
   protected val rootPath: String = getClass.getResource("/").getPath

@@ -22,7 +22,7 @@ import org.apache.spark.SparkConf
 
 /** TPC-H fixture shared by Bolt's table-format suites, matching Velox's default subtype. */
 abstract class BoltTPCHSuite
-  extends BoltWholeStageTransformerSuite
+  extends BoltTestBase
   with TPCHTableSupport
   with TPCHQuerySupport {
   override protected def needCheckFallback: Boolean = true

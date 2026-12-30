@@ -17,13 +17,13 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.VeloxConfig
-import org.apache.gluten.execution.{BasicScanExecTransformer, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{BasicScanExecTransformer, VeloxTestBase}
 
 import org.apache.spark.SparkConf
 
 import java.io.File
 
-class VeloxParquetReadSuite extends VeloxWholeStageTransformerSuite {
+class VeloxParquetReadSuite extends VeloxTestBase {
   private val resourcePath: String = "/parquet-for-read"
 
   override protected def sparkConf: SparkConf = {

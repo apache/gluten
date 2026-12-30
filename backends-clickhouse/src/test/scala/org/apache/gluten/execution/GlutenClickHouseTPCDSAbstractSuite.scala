@@ -35,7 +35,7 @@ import java.util
 import scala.io.Source
 
 abstract class GlutenClickHouseTPCDSAbstractSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with Logging {
   private var _spark: SparkSession = _
 

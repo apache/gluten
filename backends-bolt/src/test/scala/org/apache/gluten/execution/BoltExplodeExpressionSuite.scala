@@ -29,7 +29,7 @@ import java.nio.file.Files
 
 import scala.collection.JavaConverters._
 
-class BoltExplodeExpressionSuite extends WholeStageTransformerSuite {
+class BoltExplodeExpressionSuite extends GlutenTestBase {
   private val fileFormat: String = "parquet"
   private var parquetPath: String = _
   private var explodeDataPath: File = _

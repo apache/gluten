@@ -18,7 +18,7 @@ package org.apache.gluten.sql
 
 import org.apache.gluten.backendsapi.BackendsApiManager
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{FilterExecTransformerBase, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{FilterExecTransformerBase, GlutenTestBase}
 import org.apache.gluten.expression.VeloxBloomFilterMightContain
 import org.apache.gluten.expression.aggregate.VeloxBloomFilterAggregate
 
@@ -48,7 +48,7 @@ import org.apache.spark.sql.internal.SQLConf
  *   - `DataFrame.stat.bloomFilter()`, which must keep Spark-native bytes (the rule is skipped for
  *     it via `CallerInfo.isBloomFilterStatFunction`).
  */
-class GlutenBloomFilterFallbackSuite extends WholeStageTransformerSuite {
+class GlutenBloomFilterFallbackSuite extends GlutenTestBase {
   import testImplicits._
 
   private val funcIdBloomFilterAgg = FunctionIdentifier("bloom_filter_agg")

@@ -17,7 +17,7 @@
 package org.apache.gluten.expression
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, ProjectExecTransformer, SortExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{BasicScanExecTransformer, ColumnarPartialProjectExec, FilterExecTransformerBase, GenerateExecTransformer, GlutenTestBase, ProjectExecTransformer, SortExecTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
@@ -35,7 +35,7 @@ case class MyStruct(a: Long, b: Array[Long])
 
 case class MyStructWithNullValue(a: Option[Long], b: Array[Long])
 
-class UDFPartialProjectSuite extends WholeStageTransformerSuite {
+class UDFPartialProjectSuite extends GlutenTestBase {
   disableFallbackCheck
   private val resourcePath: String = "/tpch-data-parquet"
   private val fileFormat: String = "parquet"

@@ -38,7 +38,7 @@ import scala.collection.JavaConverters
 import scala.collection.JavaConverters._
 
 class MiscOperatorSuite
-  extends BoltWholeStageTransformerSuite
+  extends BoltTestBase
   with AdaptiveSparkPlanHelper
   with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath

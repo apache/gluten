@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution.parquet
 
-import org.apache.gluten.execution.{FileSourceScanExecTransformer, GlutenClickHouseWholeStageTransformerSuite}
+import org.apache.gluten.execution.{ClickHouseTestBase, FileSourceScanExecTransformer}
 import org.apache.gluten.test.GlutenSQLTestUtils
 import org.apache.gluten.utils.UTSystemParameters
 
@@ -33,7 +33,7 @@ case class ParquetData(
     title: Option[String] = None)
 
 class GlutenParquetColumnIndexSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with GlutenSQLTestUtils
   with Logging {
 

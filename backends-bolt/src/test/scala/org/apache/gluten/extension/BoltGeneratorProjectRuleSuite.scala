@@ -17,7 +17,7 @@
 package org.apache.gluten.extension
 
 import org.apache.gluten.config.BoltConfig
-import org.apache.gluten.execution.{BoltWholeStageTransformerSuite, FilterExecTransformer, GenerateExecTransformer, ProjectExecTransformer}
+import org.apache.gluten.execution.{BoltTestBase, FilterExecTransformer, GenerateExecTransformer, ProjectExecTransformer}
 
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.Row
@@ -26,7 +26,7 @@ import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.execution.LeafExecNode
 import org.apache.spark.sql.types.{ArrayType, IntegerType, LongType, MetadataBuilder}
 
-class BoltGeneratorProjectRuleSuite extends BoltWholeStageTransformerSuite {
+class BoltGeneratorProjectRuleSuite extends BoltTestBase {
   private case class InputPlan(attrs: Seq[Attribute]) extends LeafExecNode {
     override def output: Seq[Attribute] = attrs
     override protected def doExecute(): RDD[InternalRow] =

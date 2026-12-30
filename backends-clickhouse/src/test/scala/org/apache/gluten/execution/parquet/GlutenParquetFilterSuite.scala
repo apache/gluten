@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution.parquet
 
-import org.apache.gluten.execution.{FileSourceScanExecTransformer, GlutenClickHouseWholeStageTransformerSuite, TPCHQuerySupport}
+import org.apache.gluten.execution.{ClickHouseTestBase, FileSourceScanExecTransformer, TPCHQuerySupport}
 import org.apache.gluten.test.{GlutenSQLTestUtils, GlutenTPCHBase}
 
 import org.apache.spark.SparkConf
@@ -29,7 +29,7 @@ import org.apache.spark.sql.types.Decimal
 import java.time.LocalDate
 
 class GlutenParquetFilterSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with GlutenSQLTestUtils
   with GlutenTPCHBase
   with TPCHQuerySupport

@@ -30,7 +30,7 @@ import scala.io.Source
  * it, and compare its result with an expected `.out` file or with vanilla Spark. It does not create
  * the tables; use [[TPCHTableSupport]] or set them up yourself.
  */
-trait TPCHQuerySupport extends WholeStageTransformerSuite {
+trait TPCHQuerySupport extends GlutenTestBase {
 
   protected def compareResultStr(sqlNum: String, result: Seq[Row], queriesResults: String): Unit = {
     val resultStr = new StringBuffer()

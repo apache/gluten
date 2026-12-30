@@ -34,7 +34,7 @@ import org.apache.spark.sql.internal.SQLConf
  * profile is always the default one, but the wrapper node itself must be present in the plan tree.
  */
 @Experimental
-class HybridExecutionResourceProfileSuite extends VeloxWholeStageTransformerSuite {
+class HybridExecutionResourceProfileSuite extends VeloxTestBase {
 
   import testImplicits._
 

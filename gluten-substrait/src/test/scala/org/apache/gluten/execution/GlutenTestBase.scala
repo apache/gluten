@@ -23,7 +23,14 @@ import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.test.SharedSparkSession
 
-abstract class WholeStageTransformerSuite
+/**
+ * Base class for Gluten's own suites that run queries in a shared Spark session with the Gluten
+ * plugin loaded. A backend module may add backend-specific setup in its own subclass, such as
+ * `VeloxTestBase`.
+ *
+ * Spark's own suites run with Gluten through the `GlutenTestsTrait` family in gluten-ut instead.
+ */
+abstract class GlutenTestBase
   extends GlutenQueryComparisonTest
   with SharedSparkSession
   with AdaptiveSparkPlanHelper {

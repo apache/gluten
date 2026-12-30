@@ -33,7 +33,7 @@ import org.apache.spark.util.SparkVersionUtil
 import java.sql.Timestamp
 
 abstract class VeloxAggregateFunctionsSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath

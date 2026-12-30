@@ -58,7 +58,7 @@ object ColumnarCollectBatchReleaseSuite {
   }
 }
 
-class ColumnarCollectBatchReleaseSuite extends WholeStageTransformerSuite {
+class ColumnarCollectBatchReleaseSuite extends GlutenTestBase {
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

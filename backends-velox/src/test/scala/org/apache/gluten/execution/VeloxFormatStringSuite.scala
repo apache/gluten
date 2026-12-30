@@ -20,7 +20,7 @@ import org.apache.gluten.test.FallbackUtil
 
 import org.apache.spark.sql.{DataFrame, Row}
 
-class VeloxFormatStringSuite extends VeloxWholeStageTransformerSuite {
+class VeloxFormatStringSuite extends VeloxTestBase {
 
   private def withFormatValues(f: => Unit): Unit = {
     withTempView("format_values") {

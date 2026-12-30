@@ -18,7 +18,7 @@ package org.apache.gluten.execution
 
 import org.apache.gluten.utils.TestExceptionUtils
 
-class GlutenClickHouseNativeExceptionSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickHouseNativeExceptionSuite extends ClickHouseTestBase {
 
   test("native exception caught by jvm") {
     try {

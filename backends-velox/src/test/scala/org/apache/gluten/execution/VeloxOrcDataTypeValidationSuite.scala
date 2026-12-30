@@ -22,7 +22,7 @@ import org.apache.spark.SparkConf
 
 import java.io.File
 
-class VeloxOrcDataTypeValidationSuite extends VeloxWholeStageTransformerSuite {
+class VeloxOrcDataTypeValidationSuite extends VeloxTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
   private val resourcePath: String = "/data-type-validation-data"
   private val fileFormat: String = "orc"

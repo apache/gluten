@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.python
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{OffloadArrowDataExec, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{GlutenTestBase, OffloadArrowDataExec}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, IntegratedUDFTestUtils, Row}
@@ -27,7 +27,7 @@ import org.apache.spark.sql.types.{IntegerType, NullType, StructField, StructTyp
 
 import scala.reflect.ClassTag
 
-class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
+class ArrowEvalPythonUDTFSuite extends GlutenTestBase {
 
   import testImplicits._
 

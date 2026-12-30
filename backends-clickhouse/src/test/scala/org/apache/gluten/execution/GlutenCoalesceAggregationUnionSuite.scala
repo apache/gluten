@@ -26,7 +26,7 @@ import org.apache.spark.sql.types._
 
 import java.nio.file.Files
 
-class GlutenCoalesceAggregationUnionSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenCoalesceAggregationUnionSuite extends ClickHouseTestBase {
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.sql.files.maxPartitionBytes", "1g")

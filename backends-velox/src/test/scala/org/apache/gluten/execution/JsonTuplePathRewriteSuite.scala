@@ -22,7 +22,7 @@ import org.apache.spark.sql.execution.GlutenImplicits._
 import org.apache.spark.sql.functions.json_tuple
 import org.apache.spark.util.SparkVersionUtil
 
-class JsonTuplePathRewriteSuite extends VeloxWholeStageTransformerSuite {
+class JsonTuplePathRewriteSuite extends VeloxTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   import testImplicits._

@@ -17,7 +17,7 @@
 package org.apache.spark.sql
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{ProjectExecTransformer, TransformSupport, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{GlutenTestBase, ProjectExecTransformer, TransformSupport}
 import org.apache.gluten.utils.BackendTestUtils
 
 import org.apache.spark.SparkConf
@@ -30,7 +30,7 @@ import org.apache.spark.sql.types._
 
 import scala.collection.mutable.Buffer
 
-class GlutenExpressionDataTypesValidation extends WholeStageTransformerSuite {
+class GlutenExpressionDataTypesValidation extends GlutenTestBase {
   override protected def sparkConf: SparkConf = {
     val conf = super.sparkConf
       .set("spark.plugins", "org.apache.gluten.GlutenPlugin")

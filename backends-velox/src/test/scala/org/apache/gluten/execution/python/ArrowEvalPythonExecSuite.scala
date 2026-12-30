@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.python
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{LoadArrowDataExec, OffloadArrowDataExec, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{GlutenTestBase, LoadArrowDataExec, OffloadArrowDataExec}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.api.python.ColumnarArrowEvalPythonExec
@@ -27,7 +27,7 @@ import org.apache.spark.sql.functions.{count, max, sum}
 import org.apache.spark.sql.types.{DataType, LongType, StringType}
 import org.apache.spark.util.SparkVersionUtil
 
-class ArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
+class ArrowEvalPythonExecSuite extends GlutenTestBase {
 
   import IntegratedUDFTestUtils._
   import testImplicits.localSeqToDatasetHolder

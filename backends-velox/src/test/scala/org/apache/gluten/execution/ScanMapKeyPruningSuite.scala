@@ -32,7 +32,7 @@ import org.apache.spark.unsafe.types.UTF8String
  * the scan must be left whole. The class comment of ScanMapKeyPruning lists which shapes are
  * supported; the cases here follow that list.
  */
-class ScanMapKeyPruningSuite extends VeloxWholeStageTransformerSuite {
+class ScanMapKeyPruningSuite extends VeloxTestBase {
   override protected def sparkConf: SparkConf = super.sparkConf
     .set("spark.unsafe.exceptionOnMemoryLeak", "true")
 

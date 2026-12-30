@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution.iceberg
 
-import org.apache.gluten.execution.{GlutenClickHouseWholeStageTransformerSuite, IcebergScanTransformer}
+import org.apache.gluten.execution.{ClickHouseTestBase, IcebergScanTransformer}
 
 import org.apache.spark.SparkConf
 
@@ -24,7 +24,7 @@ import org.apache.commons.io.FileUtils
 
 import java.io.File
 
-class ClickHouseIcebergMOREqualityDeletionSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class ClickHouseIcebergMOREqualityDeletionSuite extends ClickHouseTestBase {
 
   protected val ICEBERG_GENERATED_PATH = "junit6640909127060857423"
   protected val ICEBERG_WAREHOUSE = s"/tmp/$ICEBERG_GENERATED_PATH"

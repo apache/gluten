@@ -28,7 +28,7 @@ import org.apache.spark.sql.execution.{LeafExecNode, SortExec, SparkPlan}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.LongType
 
-class VeloxStreamingAggregateOrderingSuite extends VeloxWholeStageTransformerSuite {
+class VeloxStreamingAggregateOrderingSuite extends VeloxTestBase {
   override def beforeAll(): Unit = {
     super.beforeAll()
     spark

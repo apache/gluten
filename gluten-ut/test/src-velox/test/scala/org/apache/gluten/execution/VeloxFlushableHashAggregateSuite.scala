@@ -21,7 +21,7 @@ import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.spark.sql.catalyst.expressions.aggregate.PartialMerge
 import org.apache.spark.sql.internal.SQLConf
 
-class VeloxFlushableHashAggregateSuite extends WholeStageTransformerSuite {
+class VeloxFlushableHashAggregateSuite extends GlutenTestBase {
   Seq("" -> "native projection", "if" -> "partially offloaded projection").foreach {
     case (blacklist, projection) =>
       test(s"Multi-column count distinct with $projection") {

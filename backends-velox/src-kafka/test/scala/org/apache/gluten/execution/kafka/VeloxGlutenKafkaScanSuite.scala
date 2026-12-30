@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution.kafka
 
-import org.apache.gluten.execution.{MicroBatchScanExecTransformer, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{MicroBatchScanExecTransformer, VeloxTestBase}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit
  * Requires ENABLE_KAFKA in the native build and a broker at KAFKA_BOOTSTRAP_SERVERS (default:
  * localhost:9092). Run with the kafka Maven profile.
  */
-class VeloxGlutenKafkaScanSuite extends VeloxWholeStageTransformerSuite {
+class VeloxGlutenKafkaScanSuite extends VeloxTestBase {
   private val kafkaBootstrapServers =
     sys.env.getOrElse("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 

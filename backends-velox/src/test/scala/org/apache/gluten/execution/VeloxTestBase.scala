@@ -16,6 +16,11 @@
  */
 package org.apache.gluten.execution
 
-abstract class VeloxWholeStageTransformerSuite extends WholeStageTransformerSuite {
+/**
+ * Base class for Velox backend suites that run queries in a shared Spark session with the Gluten
+ * plugin loaded. By default it turns off the fallback assertion in `checkDataFrame`; override
+ * `needCheckFallback` to turn it back on.
+ */
+abstract class VeloxTestBase extends GlutenTestBase {
   disableFallbackCheck
 }

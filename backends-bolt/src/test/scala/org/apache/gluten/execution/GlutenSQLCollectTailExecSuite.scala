@@ -23,7 +23,7 @@ import org.apache.spark.sql.util.QueryExecutionListener
 
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
-class GlutenSQLCollectTailExecSuite extends WholeStageTransformerSuite {
+class GlutenSQLCollectTailExecSuite extends GlutenTestBase {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

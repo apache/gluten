@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.VeloxWholeStageTransformerSuite
+import org.apache.gluten.execution.VeloxTestBase
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
@@ -35,7 +35,7 @@ import java.time.Instant
  * rows. Precise prune semantics live in `ColumnarCachedBatchBuildFilterPruneSuite`.
  */
 class ColumnarCachedBatchE2ESuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with AdaptiveSparkPlanHelper {
   override def beforeAll(): Unit = {
     super.beforeAll()

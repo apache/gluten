@@ -17,12 +17,12 @@
 package org.apache.gluten.execution.iceberg
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{GlutenClickHouseWholeStageTransformerSuite, IcebergScanTransformer}
+import org.apache.gluten.execution.{ClickHouseTestBase, IcebergScanTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 
-class ClickHouseIcebergSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class ClickHouseIcebergSuite extends ClickHouseTestBase {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

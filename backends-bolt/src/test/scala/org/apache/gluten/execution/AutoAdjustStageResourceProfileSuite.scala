@@ -26,7 +26,7 @@ import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 
 @Experimental
 class AutoAdjustStageResourceProfileSuite
-  extends BoltWholeStageTransformerSuite
+  extends BoltTestBase
   with AdaptiveSparkPlanHelper {
   protected val rootPath: String = getClass.getResource("/").getPath
 

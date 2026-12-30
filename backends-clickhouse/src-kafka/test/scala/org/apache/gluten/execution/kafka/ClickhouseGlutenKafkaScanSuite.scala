@@ -18,7 +18,7 @@ package org.apache.gluten.execution.kafka
 
 import org.apache.gluten.backendsapi.clickhouse.RuntimeSettings
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.GlutenClickHouseWholeStageTransformerSuite
+import org.apache.gluten.execution.ClickHouseTestBase
 import org.apache.kafka.clients.admin.{AdminClient, AdminClientConfig, NewTopic}
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.execution.datasources.v2.clickhouse.ClickHouseConfig
@@ -30,7 +30,7 @@ import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters._
 
 class ClickhouseGlutenKafkaScanSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with GlutenKafkaScanSuite {
 
   protected val kafkaBootstrapServers: String = "localhost:9092"

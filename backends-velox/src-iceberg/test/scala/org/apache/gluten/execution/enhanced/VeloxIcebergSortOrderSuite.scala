@@ -34,7 +34,7 @@ import org.apache.iceberg.spark.Spark3Util
 import scala.collection.JavaConverters._
 
 @EnhancedFeaturesTest
-class VeloxIcebergSortOrderSuite extends WholeStageTransformerSuite {
+class VeloxIcebergSortOrderSuite extends GlutenTestBase {
 
   override protected def sparkConf: SparkConf = super.sparkConf
     .set("spark.gluten.sql.enable.enhancedFeatures", "true")

@@ -24,7 +24,7 @@ import org.apache.spark.sql.Row
 
 import java.io.File
 
-class VeloxParquetDataTypeValidationSuite extends VeloxWholeStageTransformerSuite {
+class VeloxParquetDataTypeValidationSuite extends VeloxTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
   private val resourcePath: String = "/data-type-validation-data"
   private val fileFormat: String = "parquet"

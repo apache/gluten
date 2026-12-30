@@ -25,7 +25,7 @@ import org.apache.spark.sql.execution.adaptive.{AQEShuffleReadExec, ColumnarAQES
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.internal.SQLConf
 
-class StageExecutionModeSuite extends VeloxWholeStageTransformerSuite {
+class StageExecutionModeSuite extends VeloxTestBase {
   import testImplicits._
 
   private val leftTable = "stage_mode_left"
