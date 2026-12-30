@@ -984,7 +984,7 @@ object BoltConfig extends ConfigRegistry {
       .doc("The memory percent to prefetch.")
       .intConf
       .checkValue(value => value >= 0 && value <= 100, "must be between 0 and 100")
-      .createWithDefault(50)
+      .createWithDefault(30)
 
   val GLUTEN_PRELOAD_ENABLED =
     buildConf(GLUTEN_PRELOAD_ENABLED_CONF)
