@@ -369,6 +369,9 @@ class BoltMetricsApi extends MetricsApi with Logging {
       "numPartitions" -> SQLMetrics.createMetric(sparkContext, "number of partitions"),
       "dataSize" -> SQLMetrics.createSizeMetric(sparkContext, "data size"),
       "bytesSpilled" -> SQLMetrics.createSizeMetric(sparkContext, "shuffle bytes spilled"),
+      "shuffleSpillFiles" -> SQLMetrics.createMetric(
+        sparkContext,
+        "number of shuffle spilled files written"),
       "splitBufferSize" -> SQLMetrics.createSizeMetric(sparkContext, "split buffer size total"),
       "avgReadBatchNumRows" -> SQLMetrics
         .createAverageMetric(sparkContext, "avg read batch num rows"),
@@ -392,6 +395,9 @@ class BoltMetricsApi extends MetricsApi with Logging {
       "totalReadTime" -> SQLMetrics.createNanoTimingMetric(sparkContext, "totaltime read"),
       "mergeTime" -> SQLMetrics.createNanoTimingMetric(sparkContext, "merge time"),
       "shuffleWallTime" -> SQLMetrics.createNanoTimingMetric(sparkContext, "shuffle wall time"),
+      "shuffleTotalWriteTime" -> SQLMetrics.createNanoTimingMetric(
+        sparkContext,
+        "shuffle total write time"),
       "rssWriteTime" -> SQLMetrics.createNanoTimingMetric(sparkContext, "RSS write time"),
       "rssPushTime" -> SQLMetrics.createNanoTimingMetric(sparkContext, "RSS push time"),
       "rssCloseWaitTime" -> SQLMetrics.createNanoTimingMetric(sparkContext, "RSS close wait time"),

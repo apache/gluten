@@ -105,7 +105,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
       getMethodIdOrError(env, shuffleReaderMetricsClass, "setDeserializeTime", "(J)V");
 
   splitResultClass = createGlobalClassReferenceOrError(env, "org/apache/gluten/shuffle/BoltSplitResult");
-  splitResultConstructor = getMethodIdOrError(env, splitResultClass, "<init>", "(JJJJJJJJJJJJJJJJJJ[J[J)V");
+  splitResultConstructor = getMethodIdOrError(env, splitResultClass, "<init>", "(JJJJJJJJJJJJJJJJJJJJ[J[J)V");
 
   DLOG(INFO) << "Loaded Bolt backend.";
 
@@ -1041,6 +1041,7 @@ JNIEXPORT jobject JNICALL Java_org_apache_gluten_shuffle_BoltShuffleWriterJniWra
       shuffleWriter->totalCompressTime(),
       shuffleWriter->totalBytesWritten(),
       shuffleWriter->totalBytesEvicted(),
+      shuffleWriter->totalSpillFiles(),
       shuffleWriter->maxPartitionBufferSize(),
       shuffleWriter->avgPeallocSize(),
       shuffleWriter->useV2(),
@@ -1053,6 +1054,7 @@ JNIEXPORT jobject JNICALL Java_org_apache_gluten_shuffle_BoltShuffleWriterJniWra
       shuffleWriter->totalConvertTime(),
       shuffleWriter->totalFlattenTime(),
       shuffleWriter->totalComputePidTime(),
+      shuffleWriter->peakBytesAllocated(),
       partitionLengthArr,
       rawPartitionLengthArr);
 

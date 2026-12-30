@@ -124,6 +124,7 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     metrics->set_split_time(m.splitTime);
     metrics->set_spill_time(m.totalEvictTime);
     metrics->set_spill_bytes(m.totalBytesEvicted);
+    metrics->set_spill_files(m.totalSpillFiles);
     metrics->set_split_buffer_size(m.maxPartitionBufferSize);
     metrics->set_prealloc_size(m.avgPreallocSize);
     metrics->set_row_vector_mode_compress(m.rowVectorModeCompress);
@@ -140,6 +141,7 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     metrics->set_total_bytes_written(m.totalBytesWritten);
     metrics->set_total_write_time(m.totalWriteTime);
     metrics->set_shuffle_write_time(m.shuffleWriteTime);
+    metrics->set_peak_bytes(m.peakBytes);
     return result;
   }
 
@@ -187,12 +189,21 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     return shuffleWriter_->maxPartitionBufferSize();
   }
 
+  int64_t peakBytesAllocated() const override {
+    // JNI reads this after stop(), when every writer has finalized its metrics.
+    return shuffleWriter_->metrics().peakBytes;
+  }
+
   int64_t totalBytesWritten() const override {
     return shuffleWriter_->totalBytesWritten();
   }
 
   int64_t totalBytesEvicted() const override {
     return shuffleWriter_->totalBytesEvicted();
+  }
+
+  int64_t totalSpillFiles() const override {
+    return shuffleWriter_->totalSpillFiles();
   }
 
   int64_t totalWriteTime() const override {

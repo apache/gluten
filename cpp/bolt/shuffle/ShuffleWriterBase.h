@@ -39,9 +39,13 @@ class ShuffleWriterBase : public Reclaimable {
 
   virtual int64_t maxPartitionBufferSize() const = 0;
 
+  virtual int64_t peakBytesAllocated() const = 0;
+
   virtual int64_t totalBytesWritten() const = 0;
 
   virtual int64_t totalBytesEvicted() const = 0;
+
+  virtual int64_t totalSpillFiles() const = 0;
 
   virtual int64_t totalWriteTime() const = 0;
 

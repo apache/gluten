@@ -40,6 +40,7 @@ import org.apache.spark.shuffle.GlutenShuffleUtils;
 import org.apache.spark.shuffle.RssShuffleHandle;
 import org.apache.spark.shuffle.RssShuffleManager;
 import org.apache.spark.shuffle.RssSparkConfig;
+import org.apache.spark.sql.execution.metric.SQLMetric;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 import org.apache.spark.util.SparkResourceUtil;
 import org.apache.uniffle.client.api.ShuffleWriteClient;
@@ -85,6 +86,13 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
   private long availableOffHeapPerTask() {
     return SparkMemoryUtil.getCurrentAvailableOffHeapMemory()
         / SparkResourceUtil.getTaskSlots(sparkConf);
+  }
+
+  private void addMetric(String key, long value) {
+    Option<SQLMetric> metric = columnarDep.metrics().get(key);
+    if (metric.isDefined()) {
+      metric.get().add(value);
+    }
   }
 
   public BoltUniffleColumnarShuffleWriter(
@@ -176,6 +184,7 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
     }
     // writer already init
     PartitionPusher partitionPusher = new PartitionPusher(this);
+    long totalWriteNanos = 0L;
     while (records.hasNext()) {
       ColumnarBatch cb = (ColumnarBatch) (records.next()._2());
       if (cb.numRows() == 0 || cb.numCols() == 0) {
@@ -209,11 +218,12 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
             ColumnarBatches.getNativeHandle(BackendsApiManager.getBackendName(), cb);
         shuffleWriterJniWrapper.write(
             nativeShuffleWriter, cb.numRows(), columnarBatchHandle, availableOffHeapPerTask());
+        long writeNanos = System.nanoTime() - startTime;
+        totalWriteNanos += writeNanos;
         LOG.debug("jniWrapper.write rows {}", cb.numRows());
-        // this metric replace part of uniffle shuffle write time
-        columnarDep.metrics().get("shuffleWallTime").get().add(System.nanoTime() - startTime);
-        columnarDep.metrics().get("numInputRows").get().add(cb.numRows());
-        columnarDep.metrics().get("inputBatches").get().add(1);
+        addMetric("shuffleTotalWriteTime", writeNanos);
+        addMetric("numInputRows", cb.numRows());
+        addMetric("inputBatches", 1L);
         shuffleWriteMetrics.incRecordsWritten(cb.numRows());
       }
     }
@@ -231,25 +241,22 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
     } catch (IOException e) {
       throw new RssException(e);
     }
-    columnarDep.metrics().get("shuffleWallTime").get().add(System.nanoTime() - startTime);
+    long stopNanos = System.nanoTime() - startTime;
+    totalWriteNanos += stopNanos;
+    addMetric("shuffleTotalWriteTime", stopNanos);
     // AQE needs the uncompressed size, including batches flushed by stop().
-    columnarDep
-        .metrics()
-        .get("dataSize")
-        .get()
-        .add(Arrays.stream(splitResult.getRawPartitionLengths()).sum());
+    addMetric("dataSize", Arrays.stream(splitResult.getRawPartitionLengths()).sum());
     // Bolt's evict time includes compression; the common writer reported push time separately.
     long pushTime =
         Math.max(0L, splitResult.getTotalPushTime() - splitResult.getTotalCompressTime());
-    columnarDep
-        .metrics()
-        .get("splitTime")
-        .get()
-        .add(
-            columnarDep.metrics().get("shuffleWallTime").get().value()
+    long splitWallNanos =
+        Math.max(
+            0L,
+            totalWriteNanos
                 - pushTime
                 - splitResult.getTotalWriteTime()
                 - splitResult.getTotalCompressTime());
+    addMetric("splitTime", splitWallNanos);
 
     // bytesWritten is calculated in uniffle side: WriteBufferManager.createShuffleBlock
     // shuffleWriteMetrics.incBytesWritten(splitResult.getTotalBytesWritten());

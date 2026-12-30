@@ -97,4 +97,37 @@ TEST(BoltShuffleOptionsTest, checksUnsignedDictionaryProbeRange) {
   }
 }
 
+TEST(BoltShuffleOptionsTest, mapsShuffleWriterMetricsToProto) {
+  bytedance::bolt::shuffle::sparksql::ShuffleWriterMetrics metrics;
+  metrics.partitionLengths = {12, 34};
+  metrics.totalInputRowNumber = 100;
+  metrics.totalInputBatches = 4;
+  metrics.splitTime = 111;
+  metrics.totalEvictTime = 222;
+  metrics.totalBytesEvicted = 333;
+  metrics.totalSpillFiles = 5;
+  metrics.totalBytesWritten = 444;
+  metrics.totalWriteTime = 555;
+  metrics.shuffleWriteTime = 666;
+  metrics.peakBytes = 777;
+  metrics.dataSize = 888;
+
+  const auto result = BoltShuffleWriterWrapper::getResultFromMetrics(metrics);
+  ASSERT_EQ(result.partitionlengths_size(), 2);
+  EXPECT_EQ(result.partitionlengths(0), 12);
+  EXPECT_EQ(result.partitionlengths(1), 34);
+  const auto& protoMetrics = result.metrics();
+  EXPECT_EQ(protoMetrics.input_row_number(), 100);
+  EXPECT_EQ(protoMetrics.input_batches(), 4);
+  EXPECT_EQ(protoMetrics.split_time(), 111);
+  EXPECT_EQ(protoMetrics.spill_time(), 222);
+  EXPECT_EQ(protoMetrics.spill_bytes(), 333);
+  EXPECT_EQ(protoMetrics.spill_files(), 5);
+  EXPECT_EQ(protoMetrics.total_bytes_written(), 444);
+  EXPECT_EQ(protoMetrics.total_write_time(), 555);
+  EXPECT_EQ(protoMetrics.shuffle_write_time(), 666);
+  EXPECT_EQ(protoMetrics.peak_bytes(), 777);
+  EXPECT_EQ(protoMetrics.data_size(), 888);
+}
+
 } // namespace gluten
