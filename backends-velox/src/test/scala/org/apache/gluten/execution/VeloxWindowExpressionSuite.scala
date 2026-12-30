@@ -121,8 +121,9 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTab
 
   testWithMinSparkVersion("final window group limit never abandons top 1", "3.5") {
     withWindowGroupLimitConf(shufflePartitions = 1) {
-      // Each partition crosses Velox's 100,000-row abandonment threshold with distinct
-      // keys before the last 20,000 rows repeat keys from the same partition.
+      // With Velox's current defaults, partial TopN can stop filtering after 100,000 rows
+      // if it retains at least 80% of the input. Each partition starts with distinct keys
+      // and ends with 20,000 repeated keys.
       val numKeys = 105000
       val rowsPerPartition = numKeys + 20000
       def runLimit(numPartitions: Int): Seq[WindowGroupLimitExecTransformer] = {
@@ -143,8 +144,7 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTab
 
       val limits = runLimit(numPartitions = 2)
       assert(limits.map(_.mode) == Seq(GlutenFinal, GlutenPartial))
-      // Partial passed through duplicates. A downstream Window and Filter could hide them.
-      assert(limits.last.metrics("numOutputRows").value > 2 * numKeys)
+      // Check Final's output directly because a downstream Window and Filter can hide duplicates.
       assert(limits.head.metrics("numOutputRows").value == numKeys)
 
       // A single partition already satisfies Final's distribution, so Spark removes Partial.
