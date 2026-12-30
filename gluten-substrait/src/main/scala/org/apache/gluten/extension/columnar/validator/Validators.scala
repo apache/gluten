@@ -26,7 +26,7 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.analysis.PartitionSpec
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, MakeTimestamp, Minute, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, Cast, ConvertTimezone, Expression, GetStructField, Hour, IsNotNull, IsNull, JsonTuple, JsonTupleExplode, MakeTimestamp, Minute, Second, TimestampAdd, ToUnixTimestamp, UnixTimestamp, WindowFrame, WindowSpecDefinition}
 import org.apache.spark.sql.catalyst.plans.physical.SinglePartition
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
@@ -298,6 +298,13 @@ object Validators {
         case mt: MapType => containsNTZ(mt.keyType) || containsNTZ(mt.valueType)
         case _ => false
       }
+      def usesNTZ(expr: Expression): Boolean =
+        expr.exists {
+          // Metadata expressions have no data type.
+          case _: WindowSpecDefinition | _: WindowFrame | _: PartitionSpec => false
+          case node => containsNTZ(node.dataType)
+        } || expr.references.exists(a => containsNTZ(a.dataType))
+
       def isNTZ(dataType: DataType): Boolean = dataType == TimestampNTZType
       def isDirectNtzProjection(expression: Expression): Boolean = expression match {
         case alias: Alias => isDirectNtzProjection(alias.child)
@@ -332,6 +339,22 @@ object Validators {
         val isSupportedNtz = plan match {
           case _: HashAggregateExec | _: ObjectHashAggregateExec | _: SortAggregateExec => true
           case _: ShuffleExchangeExec => true
+          case g: GenerateExec
+              if g.requiredChildOutput.exists(a => containsNTZ(a.dataType)) &&
+                !g.generatorOutput.exists(a => containsNTZ(a.dataType)) =>
+            (g.generator, g.child) match {
+              case (json: JsonTuple, _) =>
+                // Some rules validate the original generator before Velox rewrites it.
+                !json.children.exists(usesNTZ)
+              case (JsonTupleExplode(input: Attribute), project: ProjectExec) =>
+                // A string-typed alias can still hide an expression that reads NTZ.
+                !containsNTZ(input.dataType) &&
+                project.projectList.exists {
+                  case alias: Alias if alias.exprId == input.exprId => !usesNTZ(alias.child)
+                  case _ => false
+                }
+              case _ => false
+            }
           case p: ProjectExec =>
             p.projectList.forall {
               expr =>
