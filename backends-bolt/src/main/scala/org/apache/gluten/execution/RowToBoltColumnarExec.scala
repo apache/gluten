@@ -191,11 +191,7 @@ object RowToBoltColumnarExec {
             }
 
             if ((offset + sizeInBytes) > arrowBuf.capacity()) {
-              val bufSize = if (offset + sizeInBytes > columnBatchBytes) {
-                offset + sizeInBytes
-              } else {
-                Math.min((offset + sizeInBytes * 2), columnBatchBytes)
-              }
+              val bufSize = nextBufferSize(offset, sizeInBytes, columnBatchBytes)
               val tmpBuf = arrowAllocator.buffer(bufSize)
               tmpBuf.setBytes(0, arrowBuf, 0, offset)
               arrowBuf.close()
@@ -236,5 +232,18 @@ object RowToBoltColumnarExec {
       }
       .recyclePayload(_.close())
       .create()
+  }
+
+  private[execution] def nextBufferSize(
+      offset: Long,
+      sizeInBytes: Int,
+      columnBatchBytes: Long): Long = {
+    if (offset + sizeInBytes > columnBatchBytes) {
+      // If adding the current row causes the batch size to exceed columnBatchBytes add
+      // just enough space to add the current row.
+      offset + sizeInBytes
+    } else {
+      Math.min((offset + sizeInBytes) * 2, columnBatchBytes)
+    }
   }
 }
