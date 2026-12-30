@@ -86,9 +86,10 @@ class GlutenSessionExtensionsSuite extends AnyFunSuite with BeforeAndAfterAll {
     SparkSession.builder().config(sparkConf)
 
   // The builder reuses the active SparkContext, which is created before the extensions are applied
-  // and so remains after a failed getOrCreate(). Owning it here lets each test stop it.
+  // and so remains after a failed getOrCreate(). Each test creates its own context and stops only
+  // that one; if another context is already running, Spark fails here instead of reusing it.
   private def withSparkContext(body: => Unit): Unit = {
-    val sc = SparkContext.getOrCreate(sparkConf)
+    val sc = new SparkContext(sparkConf)
     try body
     finally {
       SparkSession.getActiveSession.foreach(_ => SparkSession.clearActiveSession())
