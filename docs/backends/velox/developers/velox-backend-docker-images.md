@@ -135,7 +135,7 @@ job then:
 
 `docker_image.yml` runs:
 - **weekly**, on Sundays at 20:00 UTC;
-- **on every push to `main`** that changes `dev/docker/`, `docker_image.yml`,
+- **on every push to `main`** that changes `dev/docker/`, `dev/vcpkg/`, `docker_image.yml`,
   `.github/workflows/util/install-spark-deps.sh` or
   `.github/workflows/util/install-spark-resources.sh`.
 
