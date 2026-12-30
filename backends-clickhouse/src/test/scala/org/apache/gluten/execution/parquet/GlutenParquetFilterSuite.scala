@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution.parquet
 
-import org.apache.gluten.execution.{FileSourceScanExecTransformer, GlutenClickHouseWholeStageTransformerSuite}
+import org.apache.gluten.execution.{FileSourceScanExecTransformer, GlutenClickHouseWholeStageTransformerSuite, TPCHQuerySupport}
 import org.apache.gluten.test.{GlutenSQLTestUtils, GlutenTPCHBase}
 
 import org.apache.spark.SparkConf
@@ -32,6 +32,7 @@ class GlutenParquetFilterSuite
   extends GlutenClickHouseWholeStageTransformerSuite
   with GlutenSQLTestUtils
   with GlutenTPCHBase
+  with TPCHQuerySupport
   with Logging {
 
   private val tpchQueriesResourceFolder: String = resPath + "queries/tpch-queries-ch"

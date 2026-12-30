@@ -152,7 +152,7 @@ trait TPCHBucketTableSource extends TPCHDatabase {
   }
 }
 
-trait withTPCHQuery extends GlutenClickHouseWholeStageTransformerSuite {
+trait withTPCHQuery extends GlutenClickHouseWholeStageTransformerSuite with TPCHQuerySupport {
   private val tpchQueryPath: String = new File(s"$queryPath/tpch-queries-ch").getCanonicalPath
 
   // Reusable empty function to avoid creating a new lambda for each call

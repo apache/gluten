@@ -17,17 +17,11 @@
 package org.apache.gluten.execution
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.utils.Arm
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.test.SharedSparkSession
-import org.apache.spark.sql.types.DoubleType
-
-import java.io.File
-
-import scala.io.Source
 
 abstract class WholeStageTransformerSuite
   extends GlutenQueryComparisonTest
@@ -62,64 +56,6 @@ abstract class WholeStageTransformerSuite
     )
   }
 
-  protected def compareResultStr(sqlNum: String, result: Seq[Row], queriesResults: String): Unit = {
-    val resultStr = new StringBuffer()
-    resultStr.append(result.length).append("\n")
-    result.foreach(r => resultStr.append(r.mkString("|-|")).append("\n"))
-    val queryResultStr =
-      Arm.withResource(Source.fromFile(new File(queriesResults + "/" + sqlNum + ".out"), "UTF-8"))(
-        _.mkString)
-    assert(queryResultStr.equals(resultStr.toString))
-  }
-
-  protected def compareDoubleResult(
-      sqlNum: String,
-      result: Seq[Row],
-      queriesResults: String): Unit =
-    Arm.withResource(Source.fromFile(new File(queriesResults + "/" + sqlNum + ".out"), "UTF-8")) {
-      resource =>
-        val queryResults = resource.getLines()
-        val recordCnt = queryResults.next().toInt
-        assert(result.length == recordCnt)
-        for (row <- result) {
-          assert(queryResults.hasNext)
-          val result = queryResults.next().split("\\|-\\|")
-          var i = 0
-          row.schema.foreach {
-            s =>
-              val isNull = row.isNullAt(i)
-              val v1 = if (s.dataType == DoubleType) row.getDouble(i) else row.get(i)
-              val v2 = result(i)
-
-              assert(isNull == v2.equals("null"))
-              if (!isNull) {
-                if (s.dataType == DoubleType) {
-                  assert(Math.abs(v1.asInstanceOf[Double] - v2.toDouble) < 0.0005)
-                } else {
-                  assert(v1.toString.equals(v2))
-                }
-              }
-              i += 1
-          }
-        }
-    }
-
-  protected def runTPCHQuery(
-      queryNum: Int,
-      tpchQueries: String,
-      queriesResults: String,
-      compareResult: Boolean = true,
-      noFallBack: Boolean = true)(customCheck: DataFrame => Unit): Unit =
-    withDataFrame(tpchSQL(queryNum, tpchQueries)) {
-      df =>
-        if (compareResult) {
-          verifyTPCHResult(df, s"q$queryNum", queriesResults)
-        } else {
-          df.collect()
-        }
-        checkDataFrame(noFallBack, customCheck, df)
-    }
-
   protected def runSql(sql: String, noFallBack: Boolean = true)(
       customCheck: DataFrame => Unit): Seq[Row] = withDataFrame(sql) {
     df =>
@@ -128,37 +64,5 @@ abstract class WholeStageTransformerSuite
       result
   }
 
-  /**
-   * run a query with native engine as well as vanilla spark then compare the result set for
-   * correctness check
-   *
-   * @param queryNum
-   * @param tpchQueries
-   * @param customCheck
-   */
-  protected def compareTPCHQueryAgainstVanillaSpark(
-      queryNum: Int,
-      tpchQueries: String,
-      customCheck: DataFrame => Unit,
-      noFallBack: Boolean = true,
-      compareResult: Boolean = true): Unit =
-    compareDfResultsAgainstVanillaSpark(
-      () => spark.sql(tpchSQL(queryNum, tpchQueries)),
-      compareResult,
-      customCheck,
-      noFallBack)
-
   protected def withDataFrame[R](sql: String)(f: DataFrame => R): R = f(spark.sql(sql))
-
-  protected def tpchSQL(queryNum: Int, tpchQueries: String): String =
-    Arm.withResource(Source.fromFile(new File(s"$tpchQueries/q$queryNum.sql"), "UTF-8"))(_.mkString)
-
-  protected def verifyTPCHResult(df: DataFrame, sqlNum: String, queriesResults: String): Unit = {
-    val result = df.collect()
-    if (df.schema.exists(_.dataType == DoubleType)) {
-      compareDoubleResult(sqlNum, result, queriesResults)
-    } else {
-      compareResultStr(sqlNum, result, queriesResults)
-    }
-  }
 }
