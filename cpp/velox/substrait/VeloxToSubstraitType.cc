@@ -39,6 +39,17 @@ const ::substrait::Type& VeloxToSubstraitTypeConvertor::toSubstraitType(
     substraitType->set_allocated_precision_timestamp(substraitPrecisionTimestamp);
     return *substraitType;
   }
+  // Checked ahead of the TypeKind switch: a short decimal is physically BIGINT and a long one
+  // HUGEINT, so the switch would encode the former as an i64 and reject the latter.
+  if (type->isDecimal()) {
+    const auto [precision, scale] = velox::getDecimalPrecisionScale(*type);
+    auto substraitDecimal = google::protobuf::Arena::CreateMessage<::substrait::Type_Decimal>(&arena);
+    substraitDecimal->set_precision(precision);
+    substraitDecimal->set_scale(scale);
+    substraitDecimal->set_nullability(::substrait::Type_Nullability_NULLABILITY_NULLABLE);
+    substraitType->set_allocated_decimal(substraitDecimal);
+    return *substraitType;
+  }
 
   switch (type->kind()) {
     case velox::TypeKind::BOOLEAN: {
