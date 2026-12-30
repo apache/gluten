@@ -66,7 +66,7 @@ class VeloxDeltaPartitionedBatchSuite extends GlutenQueryTest with SharedSparkSe
   }
 
   for (numRows <- Seq(65536, 65537)) {
-    test(s"split a single batch with $numRows distinct partition keys") {
+    testWithMinSparkVersion(s"split a single batch with $numRows distinct partition keys", "3.5") {
       withBatch(numRows, i => i) {
         batch =>
           var next = 0
@@ -81,7 +81,9 @@ class VeloxDeltaPartitionedBatchSuite extends GlutenQueryTest with SharedSparkSe
     }
   }
 
-  test("a failed stripe write leaves ownership of the original input with the caller") {
+  testWithMinSparkVersion(
+    "a failed stripe write leaves ownership of the original input with the caller",
+    "3.5") {
     withBatch(65537, i => if (i == 0) 0 else 1) {
       batch =>
         val failure = new IllegalStateException("aborted stripe write")
