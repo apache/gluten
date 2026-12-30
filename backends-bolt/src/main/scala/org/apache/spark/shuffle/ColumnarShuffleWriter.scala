@@ -236,17 +236,23 @@ class ColumnarShuffleWriter[K, V](
     // Reuse it for both Spark spill task metrics so the UI shows shuffle spill stats.
     reportTaskSpillMetrics(spillBytes, spillBytes)
     dep.metrics("numInputRows").add(metrics.getInputRowNumber)
-    dep.metrics("inputBatches").add(metrics.getInputBatches)
-    dep.metrics("splitTime").add(metrics.getSplitTime)
-    dep.metrics("spillTime").add(metrics.getSpillTime)
-    dep.metrics("bytesSpilled").add(spillBytes)
-    dep.metrics("splitBufferSize").add(metrics.getSplitBufferSize)
-    dep.metrics("preallocSize").add(metrics.getPreallocSize)
-    dep.metrics("rowVectorModeCompress").add(metrics.getRowVectorModeCompress)
-    dep.metrics("combinedVectorNumber").set(metrics.getCombinedVectorNumber.toDouble)
-    dep.metrics("combineVectorTimes").set(metrics.getCombinedVectorTimes.toDouble)
-    dep.metrics("combineVectorCost").add(metrics.getCombineVectorCost)
-    dep.metrics("computePidTime").add(metrics.getComputePidTime)
+    /*
+    if (reportAllWebUIMetrics) {
+      dep.metrics("inputBatches").add(metrics.getInputBatches)
+      dep
+        .metrics("splitTime")
+        .add(metrics.getSplitTime)
+      dep.metrics("spillTime").add(metrics.getSpillTime)
+      dep.metrics("bytesSpilled").add(metrics.getSpillBytes)
+      dep.metrics("splitBufferSize").add(metrics.getSplitBufferSize)
+      dep.metrics("preallocSize").add(metrics.getPreallocSize)
+      dep.metrics("rowVectorModeCompress").add(metrics.getRowVectorModeCompress)
+      dep.metrics("combinedVectorNumber").set(metrics.getCombinedVectorNumber.toDouble)
+      dep.metrics("combineVectorTimes").set(metrics.getCombinedVectorTimes.toDouble)
+      dep.metrics("combineVectorCost").add(metrics.getCombineVectorCost)
+      dep.metrics("computePidTime").add(metrics.getComputePidTime)
+    }
+     */
     dep.metrics("compressTime").add(metrics.getCompressTime)
     dep.metrics("useV2").add(metrics.getUseV2)
     dep.metrics("convertTime").add(metrics.getConvertTime)
@@ -288,7 +294,6 @@ class ColumnarShuffleWriter[K, V](
       return
     }
 
-    var totalWriteNanos = 0L
     while (records.hasNext) {
       val cb = records.next()._2.asInstanceOf[ColumnarBatch]
       if (cb.numRows == 0 || cb.numCols == 0) {
@@ -319,8 +324,9 @@ class ColumnarShuffleWriter[K, V](
         }
         val startTime = System.nanoTime()
         shuffleWriterJniWrapper.write(nativeShuffleWriter, rows, handle, availableOffHeapPerTask())
-        totalWriteNanos += System.nanoTime() - startTime
+        val splitTime = System.nanoTime() - startTime
         dep.metrics("numInputRows").add(rows)
+        dep.metrics("splitTime").add(splitTime)
         dep.metrics("inputBatches").add(1)
         // This metric is important, AQE use it to decide if EliminateLimit
         writeMetrics.incRecordsWritten(rows)
@@ -332,19 +338,16 @@ class ColumnarShuffleWriter[K, V](
     assert(nativeShuffleWriter != -1L)
     splitResult = shuffleWriterJniWrapper.stop(nativeShuffleWriter)
     closeShuffleWriter()
-    totalWriteNanos += System.nanoTime() - startTime
+    /* TODO report more metrics
     dep
       .metrics("splitTime")
       .add(
-        math.max(
-          0L,
-          totalWriteNanos - splitResult.getTotalSpillTime -
-            splitResult.getTotalWriteTime -
-            splitResult.getTotalCompressTime -
-            splitResult.getConvertTime -
-            splitResult.getFlattenTime -
-            splitResult.getComputePidTime
-        ))
+        System.nanoTime() - startTime - splitResult.getTotalSpillTime -
+          splitResult.getTotalWriteTime -
+          splitResult.getTotalCompressTime -
+          splitResult.getConvertTime -
+          splitResult.getFlattenTime -
+          splitResult.getComputePidTime)
     dep.metrics("spillTime").add(splitResult.getTotalSpillTime)
     dep.metrics("bytesSpilled").add(splitResult.getTotalBytesSpilled)
     dep.metrics("splitBufferSize").add(splitResult.getSplitBufferSize)
@@ -355,6 +358,7 @@ class ColumnarShuffleWriter[K, V](
     dep.metrics("combineVectorCost").add(splitResult.combineVectorCost)
     dep.metrics("computePidTime").add(splitResult.getComputePidTime)
     dep.metrics("compressTime").add(splitResult.getTotalCompressTime)
+     */
     dep.metrics("useV2").add(splitResult.getUseV2Count)
     dep.metrics("convertTime").add(splitResult.getConvertTime)
     dep.metrics("flattenTime").add(splitResult.getFlattenTime)
