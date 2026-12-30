@@ -19,9 +19,17 @@
 
 #pragma once
 
+#include "velox/common/memory/RawVector.h"
 #include "velox/dwio/parquet/writer/Writer.h"
+#include "velox/vector/ComplexVector.h"
 
 namespace gluten {
+
+/// Assigns dense IDs in first-seen order to the projected partition keys of one write batch.
+/// Returns the number of distinct tuples.
+int32_t computePartitionIds(
+    const facebook::velox::RowVectorPtr& keys,
+    facebook::velox::raw_vector<uint64_t>& partitionIds);
 
 class GlutenParquetWriterFactory : public facebook::velox::parquet::ParquetWriterFactory {
  public:

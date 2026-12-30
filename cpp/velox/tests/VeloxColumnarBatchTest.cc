@@ -16,6 +16,7 @@
  */
 
 #include "memory/VeloxColumnarBatch.h"
+#include "utils/VeloxWriterUtils.h"
 #include "velox/vector/arrow/Bridge.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
 
@@ -106,6 +107,50 @@ TEST_F(VeloxColumnarBatchTest, firstNullColumnIndexRowNullsAndTruncatedChildren)
   auto child = makeNullableFlatVector<int64_t>({1, 2, std::nullopt});
   auto truncated = std::make_shared<RowVector>(pool(), ROW({BIGINT()}), nullptr, 2, std::vector<VectorPtr>{child});
   ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(truncated)->firstNullColumnIndex({0}), -1);
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForThreeAndFourCorrelatedKeys) {
+  // 43,690 distinct values plus Hive's 50% reserve and one null ID give exactly 65,536 IDs
+  // per key. The fourth multiplier overflows even though the actual tuples fit.
+  constexpr vector_size_t kDistinct = 43'690;
+  const auto valueAt = [](auto row) { return row % kDistinct; };
+  auto key = makeFlatVector<int32_t>(kDistinct + 2, valueAt);
+  auto last = makeFlatVector<int32_t>(kDistinct + 2, valueAt);
+  last->setNull(kDistinct + 1, true);
+  VeloxColumnarBatch batch(makeRowVector({key, key, key, last}));
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(batch.select(pool(), {0, 1, 2})->getRowVector(), ids), kDistinct);
+  ASSERT_EQ(ids.size(), kDistinct + 2);
+  ASSERT_EQ(ids[kDistinct], 0);
+  ASSERT_EQ(ids[kDistinct + 1], 1);
+
+  ASSERT_EQ(computePartitionIds(batch.getRowVector(), ids), kDistinct + 1);
+  ASSERT_EQ(ids.size(), kDistinct + 2);
+  for (auto row = 0; row < kDistinct; ++row) {
+    ASSERT_EQ(ids[row], row);
+  }
+  ASSERT_EQ(ids[kDistinct], 0);
+  ASSERT_EQ(ids[kDistinct + 1], kDistinct);
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForNullableDictionaryKeys) {
+  auto base = makeNullableFlatVector<int64_t>({std::nullopt, 7});
+  auto key = wrapInDictionary(makeIndices({0, 1, 0, 1, 0, 1}), 6, base);
+  auto other = makeFlatVector<int16_t>({1, 1, 1, 2, 2, 1});
+  auto keys = makeRowVector({key, other});
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(keys, ids), 4);
+  ASSERT_EQ(ids.size(), 6);
+  EXPECT_EQ(std::vector<uint64_t>(ids.data(), ids.data() + ids.size()), (std::vector<uint64_t>{0, 1, 0, 2, 3, 1}));
+
+  // A null row masks the child values, even if they are different.
+  keys->setNull(1, true);
+  keys->setNull(4, true);
+  ASSERT_EQ(computePartitionIds(keys, ids), 4);
+  EXPECT_EQ(ids[1], ids[4]);
+  EXPECT_NE(ids[1], ids[5]);
 }
 
 TEST_F(VeloxColumnarBatchTest, compose) {

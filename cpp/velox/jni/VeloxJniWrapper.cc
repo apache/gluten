@@ -27,8 +27,6 @@
 #include <glog/logging.h>
 #include <jni/JniCommon.h>
 #include <velox/exec/OperatorUtils.h>
-#include <velox/exec/VectorHasher.h>
-#include <velox/vector/VectorMap.h>
 
 #include <exception>
 #include "JniUdf.h"
@@ -49,6 +47,7 @@
 #include "substrait/SubstraitToVeloxPlanValidator.h"
 #include "utils/ObjectStore.h"
 #include "utils/VeloxBatchResizer.h"
+#include "utils/VeloxWriterUtils.h"
 #include "velox/common/base/BloomFilter.h"
 #include "velox/common/file/FileSystems.h"
 #include "velox/common/hyperloglog/HllUtils.h"
@@ -104,33 +103,6 @@ jmethodID blockStripesConstructor;
 
 jclass batchWriteMetricsClass;
 jmethodID batchWriteMetricsConstructor;
-
-int32_t computePartitionIds(const velox::RowVector& keys, velox::raw_vector<velox::vector_size_t>& partitionIds) {
-  constexpr int32_t kMaxPartitions = 65'536;
-  // Keep the Hive writer's restrictions on partition key types.
-  VELOX_USER_CHECK_GT(keys.childrenSize(), 0, "There must be at least one partition key.");
-  for (velox::column_index_t i = 0; i < keys.childrenSize(); ++i) {
-    const auto& type = keys.type()->childAt(i);
-    VELOX_USER_CHECK(
-        velox::exec::VectorHasher(type, i).typeSupportsValueIds(), "Unsupported partition type: {}.", type->toString());
-  }
-
-  // Hive's PartitionIdGenerator encodes the product of the column cardinalities, which can overflow even for
-  // a small batch. Index the actual tuples instead, using Velox's null-safe equality to resolve hash collisions.
-  velox::VectorValueSet distinctKeys;
-  partitionIds.resize(keys.size());
-  for (velox::vector_size_t row = 0; row < keys.size(); ++row) {
-    const auto [first, inserted] = distinctKeys.insert({&keys, row});
-    if (inserted) {
-      const auto id = distinctKeys.size() - 1;
-      VELOX_USER_CHECK_LT(id, kMaxPartitions, "Exceeded limit of {} distinct partitions.", kMaxPartitions);
-      partitionIds[row] = id;
-    } else {
-      partitionIds[row] = partitionIds[first->index];
-    }
-  }
-  return distinctKeys.size();
-}
 } // namespace
 
 #ifdef __cplusplus
@@ -721,8 +693,8 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
   const auto numRows = inputRowVector->size();
 
   const auto partitionKeys = veloxBatch->select(pool.get(), partitionColIndicesVec)->getRowVector();
-  raw_vector<vector_size_t> partitionIds(pool.get());
-  const auto numPartitions = computePartitionIds(*partitionKeys, partitionIds);
+  raw_vector<uint64_t> partitionIds(pool.get());
+  const auto numPartitions = computePartitionIds(partitionKeys, partitionIds);
   GLUTEN_CHECK(partitionIds.size() == numRows, "Mismatched number of partition ids");
 
   std::vector<vector_size_t> partitionSizes(numPartitions);
