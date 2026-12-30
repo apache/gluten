@@ -22,7 +22,8 @@ import org.apache.gluten.utils.PlanUtil
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.execution.{ColumnarToRowExec, SparkPlan}
-import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
+import org.apache.spark.sql.execution.GlutenImplicits._
+import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanExec, AdaptiveSparkPlanHelper, QueryStageExec}
 import org.apache.spark.sql.execution.columnar.{InMemoryTableScanExec, SparkCacheUtil}
 import org.apache.spark.sql.types.{LongType, Metadata, MetadataBuilder, StructType}
 import org.apache.spark.storage.StorageLevel
@@ -84,6 +85,47 @@ class VeloxColumnarCacheSuite extends VeloxWholeStageTransformerSuite with Adapt
       checkColumnarTableCache(df.queryExecution.executedPlan)
     } finally {
       cached.unpersist()
+    }
+  }
+
+  test("fallback summary reports the field limit for a wide cached DataFrame") {
+    withSQLConf(
+      "spark.sql.codegen.maxFields" -> "100",
+      "spark.sql.inMemoryColumnarStorage.enableVectorizedReader" -> "true",
+      "spark.sql.adaptive.enabled" -> "true",
+      "spark.sql.adaptive.forceApply" -> "true"
+    ) {
+      val cached = spark.range(8).selectExpr((0 until 101).map(i => s"id + $i AS c$i"): _*)
+        .cache()
+      try {
+        val result = cached.select("c0")
+        assert(result.collect().toSeq == (0L until 8L).map(Row(_)))
+        val plan = result.queryExecution.executedPlan
+        assert(plan.isInstanceOf[AdaptiveSparkPlanExec], plan.toString)
+        val adaptive = plan.asInstanceOf[AdaptiveSparkPlanExec]
+        assert(adaptive.isFinalPlan, plan.toString)
+        // Spark 3.5 introduced the AQE cache query stage.
+        if (isSparkVersionGE("3.5")) {
+          assert(
+            find(adaptive.executedPlan) {
+              case stage: QueryStageExec => stage.plan.isInstanceOf[InMemoryTableScanExec]
+              case _ => false
+            }.isDefined,
+            plan.toString)
+        }
+        val reasons = result.fallbackSummary().fallbackNodeToReason.flatMap(_.toSeq)
+        assert(
+          reasons.exists {
+            case (node, reason) =>
+              node.contains("InMemoryTableScan") &&
+              reason == ("InMemoryTableScan does not support columnar output; " +
+                "the cached schema exceeds the current spark.sql.codegen.maxFields=100")
+          },
+          reasons.mkString("; ")
+        )
+      } finally {
+        cached.unpersist(blocking = true)
+      }
     }
   }
 

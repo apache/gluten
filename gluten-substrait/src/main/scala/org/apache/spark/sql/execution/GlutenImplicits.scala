@@ -132,7 +132,7 @@ object GlutenImplicits {
           } else {
             GlutenExplainUtils.addFallbackNodeWithReason(
               i,
-              "Columnar table cache is disabled",
+              GlutenExplainUtils.cacheFallbackReason(i),
               fallbackNodeToReason)
           }
           collect(i.relation.cachedPlan)
