@@ -159,7 +159,14 @@ class ColumnarShuffleWriter[K, V](
 
   private var partitionLengths: Array[Long] = _
 
+  private var memoryBytesSpilledByWriter: Long = 0L
+
   private val taskContext: TaskContext = TaskContext.get()
+
+  private def reportTaskSpillMetrics(memoryBytesSpilled: Long, diskBytesSpilled: Long): Unit = {
+    taskContext.taskMetrics().incMemoryBytesSpilled(memoryBytesSpilled)
+    taskContext.taskMetrics().incDiskBytesSpilled(diskBytesSpilled)
+  }
 
   private def availableOffHeapPerTask(): Long = {
     val perTask =
@@ -221,7 +228,13 @@ class ColumnarShuffleWriter[K, V](
     val result =
       ShuffleWriterResult.parseFrom(shuffleWriterJniWrapper.getShuffleWriterResult)
     val metrics = result.getMetrics
+    val spillBytes = metrics.getSpillBytes
     writeMetrics.incRecordsWritten(metrics.getInputRowNumber)
+    writeMetrics.incBytesWritten(metrics.getTotalBytesWritten)
+    writeMetrics.incWriteTime(metrics.getTotalWriteTime)
+    // Bolt whole-stage shuffle writer exposes a single spill byte counter.
+    // Reuse it for both Spark spill task metrics so the UI shows shuffle spill stats.
+    reportTaskSpillMetrics(spillBytes, spillBytes)
     dep.metrics("numInputRows").add(metrics.getInputRowNumber)
     /*
     if (reportAllWebUIMetrics) {
@@ -302,6 +315,7 @@ class ColumnarShuffleWriter[K, V](
                   case Spiller.Phase.SPILL =>
                     logInfo(s"Gluten shuffle writer: Trying to spill $size bytes of data")
                     val spilled = shuffleWriterJniWrapper.reclaim(nativeShuffleWriter, size)
+                    memoryBytesSpilledByWriter += spilled
                     logInfo(s"Gluten shuffle writer: Spilled $spilled / $size bytes of data")
                     spilled
                   case _ => 0L
@@ -353,9 +367,7 @@ class ColumnarShuffleWriter[K, V](
     dep.metrics("useCellShuffle").add(splitResult.getUseCellShuffle)
     writeMetrics.incBytesWritten(splitResult.getTotalBytesWritten)
     writeMetrics.incWriteTime(splitResult.getTotalWriteTime)
-    // TODO report memory bytes spilled
-    taskContext.taskMetrics().incMemoryBytesSpilled(0)
-    taskContext.taskMetrics().incDiskBytesSpilled(splitResult.getTotalBytesSpilled)
+    reportTaskSpillMetrics(memoryBytesSpilledByWriter, splitResult.getTotalBytesSpilled)
     partitionLengths = splitResult.getPartitionLengths
     try {
       shuffleBlockResolver.writeMetadataFileAndCommit(
