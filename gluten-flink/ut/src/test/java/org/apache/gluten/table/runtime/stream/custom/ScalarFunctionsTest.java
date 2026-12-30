@@ -577,6 +577,13 @@ class ScalarFunctionsTest extends GlutenStreamingTestBase {
     runAndCheck(
         "select CAST(c0 AS VARCHAR) from tblLtzPrecision",
         Arrays.asList("+I[1970-01-01 08:00:01]"));
+    // LTZ(6) -> LTZ(0) carries a fractional value into the precision-0 cast:
+    // truncate_timestamp must floor the .123456 to the second, so the string
+    // prints at precision 0 with no fraction (a value that kept its fraction
+    // would print .123 under the formatter's significant-digit rule).
+    runAndCheck(
+        "select CAST(CAST(c6 AS TIMESTAMP_LTZ(0)) AS VARCHAR) from tblLtzPrecision",
+        Arrays.asList("+I[1970-01-01 08:00:00]"));
     runAndCheck(
         "select CAST(CAST(CAST(s AS TIMESTAMP_LTZ(0)) AS TIMESTAMP_LTZ(6)) AS VARCHAR) from tblStrToLtzPrecision",
         Arrays.asList("+I[1970-01-01 08:00:00.000000]"));
