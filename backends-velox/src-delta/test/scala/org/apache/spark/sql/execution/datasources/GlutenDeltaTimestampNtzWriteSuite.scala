@@ -17,7 +17,6 @@
 package org.apache.spark.sql.execution.datasources
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.utils.BackendTestUtils
 
 import org.apache.spark.{SPARK_VERSION_SHORT, SparkConf}
 import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row, SPARK_VERSION_METADATA_KEY}
@@ -176,7 +175,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     }
 
   test("native statistics can project ordinary fields from a mixed NTZ struct") {
-    assume(BackendTestUtils.isVeloxBackendLoaded())
     withTempDir {
       dir =>
         val source = new File(dir, "source").getCanonicalPath
@@ -248,7 +246,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
   }
 
   test("NTZ map keys and values survive a native shuffle before the Delta write") {
-    assume(BackendTestUtils.isVeloxBackendLoaded())
     withTempDir {
       dir =>
         val source = new File(dir, "source").getCanonicalPath
@@ -290,7 +287,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
   }
 
   test("mixed ancient dates and timestamps read correctly under every Spark rebase policy") {
-    assume(BackendTestUtils.isVeloxBackendLoaded())
     withTempDir {
       dir =>
         val path = new File(dir, "native").getCanonicalPath
@@ -336,7 +332,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     nativeInput <- Seq(false, true)
   ) {
     test(s"native NTZ Delta data and statistics: timezone=$timeZone, nativeInput=$nativeInput") {
-      assume(BackendTestUtils.isVeloxBackendLoaded())
       withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> timeZone) {
         withTempDir {
           dir =>
@@ -374,7 +369,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
       Seq(("INT96", "LEGACY"), ("TIMESTAMP_MILLIS", "EXCEPTION"), ("TIMESTAMP_MICROS", "CORRECTED"))
   ) {
     test(s"native NTZ ignores LTZ encoding: $timestampType / $rebaseMode") {
-      assume(BackendTestUtils.isVeloxBackendLoaded())
       withSQLConf(
         SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> timestampType,
         SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> rebaseMode,
@@ -402,7 +396,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     includeNested <- Seq(false, true)
   ) {
     test(s"native NTZ Delta partitioned files: type=$partitionType, nested=$includeNested") {
-      assume(BackendTestUtils.isVeloxBackendLoaded())
       withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
         withTempDir {
           dir =>
