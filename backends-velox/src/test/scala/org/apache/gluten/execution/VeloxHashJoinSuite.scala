@@ -473,20 +473,12 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
             val serializedRelation =
               relations.head.asInstanceOf[SerializedHashTableBroadcastRelation]
             assert(serializedRelation.getSerializedHashTable.sizeInBytes > 0)
-            assert(
-              VeloxBroadcastBuildSideCache.driverSerializedCacheSize() >= 1,
-              s"Expected driver serialized cache to contain entries, got " +
-                s"${VeloxBroadcastBuildSideCache.driverSerializedCacheSize()}"
-            )
         }
-
-        VeloxBroadcastBuildSideCache.cleanAll()
-        assert(VeloxBroadcastBuildSideCache.driverSerializedCacheSize() == 0)
       }
     }
   }
 
-  test("driver-side broadcast hash table build reuses exchange and cache cleanup works") {
+  test("driver-side broadcast hash table build reuses and destroys the shared broadcast") {
     withSQLConf(
       ("spark.sql.autoBroadcastJoinThreshold", "10MB"),
       ("spark.sql.adaptive.enabled", "false"),
@@ -526,24 +518,14 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
               reusedExchanges.nonEmpty,
               "Expected reused broadcast exchange for shared build side")
 
-            val relations = collectBroadcastRelations(df)
-            assert(
-              relations.size == 1,
-              s"Expected one materialized broadcast relation, got ${relations.size}")
-            assert(
-              relations.head.isInstanceOf[SerializedHashTableBroadcastRelation],
-              s"Expected SerializedHashTableBroadcastRelation," +
-                s" got ${relations.head.getClass.getName}"
-            )
-            assert(
-              VeloxBroadcastBuildSideCache.driverSerializedCacheSize() >= 1,
-              s"Expected driver serialized cache to contain entries, got " +
-                s"${VeloxBroadcastBuildSideCache.driverSerializedCacheSize()}"
-            )
+            val broadcasts = broadcastJoins.map(_.columnarInputRDDs.last).collect {
+              case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted
+            }
+            assert(broadcasts.size == 2)
+            assert(broadcasts.map(_.id).distinct.size == 1)
+            broadcastJoins.head.buildPlan.executeBroadcast[BuildSideRelation]().destroy()
+            intercept[SparkException](broadcasts.head.value)
         }
-
-        VeloxBroadcastBuildSideCache.cleanAll()
-        assert(VeloxBroadcastBuildSideCache.driverSerializedCacheSize() == 0)
       }
     }
   }
@@ -692,53 +674,86 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
   }
 
   test("Reuse broadcast exchange with different hash table") {
-    withSQLConf(
-      ("spark.sql.adaptive.enabled", "false")
-    ) {
-      withTable("t1", "t2") {
-        spark
-          .range(100)
-          .selectExpr("id as key", "id as value")
-          .write
-          .saveAsTable("t1")
+    Seq(false, true).foreach {
+      driverSideBuild =>
+        withSQLConf(
+          ("spark.sql.adaptive.enabled", "false"),
+          (VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key, driverSideBuild.toString)
+        ) {
+          withTable("t1", "t2") {
+            spark
+              .range(100)
+              .selectExpr("id as key", "id as value")
+              .write
+              .saveAsTable("t1")
 
-        spark
-          .range(100)
-          .selectExpr("id % 7 as key", "id as value")
-          .write
-          .saveAsTable("t2")
+            spark
+              .range(100)
+              .selectExpr("id % 7 as key", "id as value")
+              .write
+              .saveAsTable("t2")
 
-        val query = """
-          SELECT /*+ BROADCAST(t2) */ t1.key, t1.value
-          FROM t1
-          LEFT SEMI JOIN t2 ON t1.key = t2.key
-          UNION ALL
-          SELECT /*+ BROADCAST(t2) */ t1.key, t1.value
-          from t1
-          JOIN t2 on t1.key = t2.key
-        """
+            val query = """
+              SELECT /*+ BROADCAST(t2) */ t1.key, t1.value
+              FROM t1
+              LEFT SEMI JOIN t2 ON t1.key = t2.key
+              UNION ALL
+              SELECT /*+ BROADCAST(t2) */ t1.key, t1.value
+              from t1
+              JOIN t2 on t1.key = t2.key
+            """
 
-        runQueryAndCompare(query) {
-          df =>
-            // Check that columnar broadcast exchange is reused.
-            val plan = df.queryExecution.executedPlan
-            assert(collect(plan) { case b: ColumnarBroadcastExchangeExec => b }.size == 1)
-            assert(collect(plan) {
-              case r @ ReusedExchangeExec(_, _: ColumnarBroadcastExchangeExec) => r
-            }.size == 1)
+            runQueryAndCompare(query) {
+              df =>
+                // Check that columnar broadcast exchange is reused.
+                val plan = df.queryExecution.executedPlan
+                val exchanges = collect(plan) { case b: ColumnarBroadcastExchangeExec => b }
+                assert(exchanges.size == 1, plan)
+                assert(collect(plan) {
+                  case r @ ReusedExchangeExec(_, _: ColumnarBroadcastExchangeExec) => r
+                }.size == 1)
+                if (driverSideBuild) {
+                  val joins = collect(plan) { case j: BroadcastHashJoinExecTransformer => j }
+                  assert(joins.size == 2, plan)
+                  val broadcasts = joins.map(_.columnarInputRDDs.last).collect {
+                    case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted
+                  }
+                  val broadcastIds = broadcasts.map(_.id)
+                  assert(
+                    broadcastIds.distinct.size == 2,
+                    s"Expected two distinct broadcast IDs, got $broadcastIds")
+                  val exchangeBroadcast = exchanges.head.executeBroadcast[BuildSideRelation]()
+                  assert(broadcastIds.contains(exchangeBroadcast.id))
+                  val buffers = broadcasts.map {
+                    broadcast =>
+                      broadcast.value match {
+                        case relation: SerializedHashTableBroadcastRelation =>
+                          relation.serializedHashTable.serializedData
+                        case other => fail(s"Expected a serialized relation, got ${other.getClass}")
+                      }
+                  }
+                  assert(buffers.forall(_.size() > 0))
+                  exchangeBroadcast.destroy()
+                  broadcasts.foreach(broadcast => intercept[SparkException](broadcast.value))
+                  assert(buffers.forall(_.size() == 0))
+                }
+            }
+          }
         }
-      }
     }
   }
 
   test("Do not reuse broadcast exchange for different null aware flag") {
-    Seq("true", "false").foreach {
-      enableBroadcastBuildOncePerExecutor =>
+    Seq((false, false), (true, false), (true, true)).foreach {
+      case (buildOncePerExecutor, driverSideBuild) =>
         withSQLConf(
           ("spark.sql.adaptive.enabled", "false"),
           (
             VeloxConfig.VELOX_BROADCAST_BUILD_HASHTABLE_ONCE_PER_EXECUTOR.key,
-            enableBroadcastBuildOncePerExecutor)
+            buildOncePerExecutor.toString),
+          (
+            VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key,
+            driverSideBuild.toString)
         ) {
           withTable("t1", "t2") {
             spark
@@ -774,6 +789,20 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
                 }
                 assert(modes.size == 2)
                 assert(modes.exists(_.isNullAware) && modes.exists(!_.isNullAware))
+                if (driverSideBuild) {
+                  val nullAwareJoins = collect(plan) {
+                    case join: BroadcastHashJoinExecTransformer if join.isNullAwareAntiJoin => join
+                  }
+                  assert(nullAwareJoins.size == 1, plan)
+                  val join = nullAwareJoins.head
+                  val exchangeBroadcast = join.buildPlan.executeBroadcast[BuildSideRelation]()
+                  val joinBroadcastId = join.columnarInputRDDs.last match {
+                    case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted.id
+                    case other =>
+                      fail(s"Expected a serialized broadcast RDD, got ${other.getClass.getName}")
+                  }
+                  assert(joinBroadcastId == exchangeBroadcast.id)
+                }
             }
           }
         }
@@ -816,6 +845,64 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
         })
   }
 
+  test("broadcast join keeps its filter above non-deterministic expressions") {
+    // A filter on the join keys pushed into the scan would run rand() and
+    // monotonically_increasing_id() on fewer rows than Spark does, changing their values, and
+    // `rand(42) < 0.5` would keep different rows.
+    withTempPath {
+      dir =>
+        val big = new java.io.File(dir, "big").getCanonicalPath
+        val small = new java.io.File(dir, "small").getCanonicalPath
+        // One file, so both engines number its rows in the same partition.
+        spark.range(0, 100000, 1, 1).write.parquet(big)
+        spark.range(0, 10, 1, 1).selectExpr("id * 9973 + 17 AS id").write.parquet(small)
+        withTempView("big", "small") {
+          spark.read.parquet(big).createOrReplaceTempView("big")
+          spark.read.parquet(small).createOrReplaceTempView("small")
+          withSQLConf("spark.sql.autoBroadcastJoinThreshold" -> "10MB") {
+            // The last two are deterministic controls: there the scan takes the join's filter.
+            Seq(
+              "SELECT id, monotonically_increasing_id() AS m FROM big" -> false,
+              "SELECT id, rand(42) AS r FROM big" -> false,
+              "SELECT id FROM big WHERE rand(42) < 0.5" -> false,
+              "SELECT id, id * 2 AS r FROM big" -> true,
+              "SELECT id FROM big WHERE id % 3 < 2" -> true
+            ).foreach {
+              case (subquery, deterministic) =>
+                runQueryAndCompare(s"SELECT b.* FROM ($subquery) b JOIN small s ON b.id = s.id") {
+                  df =>
+                    val joins = getExecutedPlan(df).collect {
+                      case j: BroadcastHashJoinExecTransformer => j
+                    }
+                    assert(joins.size == 1, df.queryExecution.executedPlan)
+                    // The probe side down to the scan must stay native and in the join's stage,
+                    // else the expression runs before the join and no filter can reach the scan.
+                    val (path, rest) = Iterator
+                      .iterate(joins.head.streamedPlan)(_.children.headOption.orNull)
+                      .takeWhile(_ != null)
+                      .toList
+                      .span(!_.isInstanceOf[BasicScanExecTransformer])
+                    assert(
+                      rest.nonEmpty && path.forall(
+                        p =>
+                          p.isInstanceOf[TransformSupport] && p.children.size == 1 &&
+                            !p.isInstanceOf[InputIteratorTransformer] &&
+                            !p.isInstanceOf[WholeStageTransformer]),
+                      df.queryExecution.executedPlan
+                    )
+                    val scan = rest.head.asInstanceOf[BasicScanExecTransformer]
+                    // A filter evaluated inside the scan counts as part of the probe pipeline.
+                    val exprs = path.flatMap(_.expressions) ++ scan.filterExprs()
+                    assert(exprs.forall(_.deterministic) == deterministic, exprs)
+                    val accepted = scan.metrics("numDynamicFiltersAccepted").value
+                    assert((accepted > 0) == deterministic, s"filters accepted: $accepted")
+                }
+            }
+          }
+        }
+    }
+  }
+
   test("Broadcast over maxBroadcastTableSize fails with Spark's error condition") {
     withSQLConf("spark.sql.maxBroadcastTableSize" -> "100") {
       val df = spark.range(1000).toDF()
@@ -830,64 +917,86 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
     // With a bigint probe key, the build key is cast(build.k as bigint), which the broadcast
     // exchange adds to the build side as a column. The hash table is then built with the columns
     // named as in the broadcast relation, not as in the join that reuses the exchange.
-    Seq("int", "bigint").foreach {
-      probeKeyType =>
-        val probeKey: Int => Any = k => if (probeKeyType == "int") k else k.toLong
-        withTempView("probe", "build") {
-          withTempPath {
-            dir =>
-              Seq((1, 5), (2, 1), (3, 7), (4, 2), (5, 9), (6, 0), (7, 4))
-                .toDF("k", "x")
-                .selectExpr(s"cast(k as $probeKeyType) k", "x")
-                .write
-                .parquet(s"$dir/probe")
-              Seq[(Int, Option[Int])](
-                (1, Some(3)),
-                (1, None),
-                (2, None),
-                (3, Some(8)),
-                (4, Some(1)),
-                (5, None),
-                (8, Some(2)))
-                .toDF("k", "y")
-                .write
-                .parquet(s"$dir/build")
-              spark.read.parquet(s"$dir/probe").createOrReplaceTempView("probe")
-              spark.read.parquet(s"$dir/build").createOrReplaceTempView("build")
-              // This anti join's filter is null-intolerant, so its hash table leaves out the build
-              // rows whose y is null. The other join's filter is true for them, so it needs them.
-              val nullDropping =
-                "SELECT 'a' t, k, x FROM probe WHERE NOT EXISTS " +
-                  "(SELECT 1 FROM build WHERE probe.k = build.k AND probe.x > build.y)"
-              val nullDroppingRows = Seq((2, 1), (3, 7), (5, 9), (6, 0), (7, 4))
-              Seq(
-                "NOT EXISTS" -> Seq((3, 7), (6, 0), (7, 4)),
-                "EXISTS" -> Seq((1, 5), (2, 1), (4, 2), (5, 9))
-              ).foreach {
-                case (predicate, rows) =>
-                  val nullKeeping =
-                    s"SELECT 'b' t, k, x FROM probe WHERE $predicate (SELECT 1 FROM build " +
-                      "WHERE probe.k = build.k AND (probe.x > build.y OR build.y IS NULL))"
-                  val expected = nullDroppingRows.map { case (k, x) => Row("a", probeKey(k), x) } ++
-                    rows.map { case (k, x) => Row("b", probeKey(k), x) }
-                  // Which join builds the shared hash table first depends on the order they run.
-                  Seq(
-                    s"$nullDropping UNION ALL $nullKeeping",
-                    s"$nullKeeping UNION ALL $nullDropping")
-                    .foreach {
-                      query =>
-                        val df = spark.sql(query)
-                        checkAnswer(df, expected)
-                        val plan = df.queryExecution.executedPlan
-                        assert(
-                          collect(plan) { case j: BroadcastHashJoinExecTransformer => j }.size == 2,
-                          plan)
-                        assert(
-                          collectWithSubqueries(plan) { case r: ReusedExchangeExec => r }.nonEmpty,
-                          s"Expected the joins to share one broadcast: $query")
+    Seq(false, true).foreach {
+      driverSideBuild =>
+        Seq("int", "bigint").foreach {
+          probeKeyType =>
+            withSQLConf(
+              ("spark.sql.ansi.enabled", "false"),
+              (
+                VeloxConfig.VELOX_DRIVER_SIDE_BROADCAST_HASH_TABLE_BUILD.key,
+                driverSideBuild.toString)
+            ) {
+              val probeKey: Int => Any = k => if (probeKeyType == "int") k else k.toLong
+              withTempView("probe", "build") {
+                withTempPath {
+                  dir =>
+                    Seq((1, 5), (2, 1), (3, 7), (4, 2), (5, 9), (6, 0), (7, 4))
+                      .toDF("k", "x")
+                      .selectExpr(s"cast(k as $probeKeyType) k", "x")
+                      .write
+                      .parquet(s"$dir/probe")
+                    Seq[(Int, Option[Int])](
+                      (1, Some(3)),
+                      (1, None),
+                      (2, None),
+                      (3, Some(8)),
+                      (4, Some(1)),
+                      (5, None),
+                      (8, Some(2)))
+                      .toDF("k", "y")
+                      .write
+                      .parquet(s"$dir/build")
+                    spark.read.parquet(s"$dir/probe").createOrReplaceTempView("probe")
+                    spark.read.parquet(s"$dir/build").createOrReplaceTempView("build")
+                    // This anti join's null-intolerant filter drops build rows whose y is null.
+                    // The other join's filter is true for those rows, so it needs them.
+                    val nullDropping =
+                      "SELECT 'a' t, k, x FROM probe WHERE NOT EXISTS " +
+                        "(SELECT 1 FROM build WHERE probe.k = build.k AND probe.x > build.y)"
+                    val nullDroppingRows = Seq((2, 1), (3, 7), (5, 9), (6, 0), (7, 4))
+                    Seq(
+                      "NOT EXISTS" -> Seq((3, 7), (6, 0), (7, 4)),
+                      "EXISTS" -> Seq((1, 5), (2, 1), (4, 2), (5, 9))
+                    ).foreach {
+                      case (predicate, rows) =>
+                        val nullKeeping =
+                          s"SELECT 'b' t, k, x FROM probe WHERE $predicate (SELECT 1 FROM build " +
+                            "WHERE probe.k = build.k AND (probe.x > build.y OR build.y IS NULL))"
+                        val expected =
+                          nullDroppingRows.map { case (k, x) => Row("a", probeKey(k), x) } ++
+                            rows.map { case (k, x) => Row("b", probeKey(k), x) }
+                        // Join order determines which join builds the shared hash table first.
+                        Seq(
+                          s"$nullDropping UNION ALL $nullKeeping",
+                          s"$nullKeeping UNION ALL $nullDropping")
+                          .foreach {
+                            query =>
+                              val df = spark.sql(query)
+                              checkAnswer(df, expected)
+                              val plan = df.queryExecution.executedPlan
+                              val joins = collect(plan) {
+                                case j: BroadcastHashJoinExecTransformer => j
+                              }
+                              assert(joins.size == 2, plan)
+                              assert(
+                                collectWithSubqueries(plan) {
+                                  case r: ReusedExchangeExec => r
+                                }.nonEmpty,
+                                s"Expected the joins to share one broadcast: $query")
+                              if (driverSideBuild) {
+                                val broadcastIds = joins.map(_.columnarInputRDDs.last).collect {
+                                  case rdd: VeloxSerializedBroadcastRDD => rdd.broadcasted.id
+                                }
+                                assert(
+                                  broadcastIds.distinct.size == 2,
+                                  s"Expected two distinct broadcast IDs, got $broadcastIds")
+                              }
+                          }
                     }
+                }
               }
-          }
+            }
         }
     }
   }

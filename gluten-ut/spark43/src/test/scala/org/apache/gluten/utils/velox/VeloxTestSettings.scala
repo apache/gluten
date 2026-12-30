@@ -248,8 +248,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // Rewrite in Gluten to replace Seq with Array
     .exclude("Shuffle")
     .excludeGlutenTest("Shuffle")
-    // Rewrite
-    .exclude("MapFromEntries")
   enableSuite[GlutenConditionalExpressionSuite]
   enableSuite[GlutenConstraintExpressionSuite]
   enableSuite[GlutenDateExpressionsSuite]
@@ -436,9 +434,6 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenGroupBasedUpdateTableSuite]
     // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
-    // A nested native pipeline wraps NOT_NULL_ASSERT_VIOLATION in a GlutenException.
-    // Rewritten in GlutenUpdateTableSuiteBase.
-    .exclude("update with constraint violation and transactional checks")
   enableSuite[GlutenMergeIntoDataFrameSuite]
   enableSuite[GlutenProcedureSuite]
   enableSuite[GlutenPushablePredicateSuite]
@@ -1719,15 +1714,9 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenDeltaBasedUpdateAsDeleteAndInsertTableSuite]
     // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
-    // A nested native pipeline wraps NOT_NULL_ASSERT_VIOLATION in a GlutenException.
-    // Rewritten in GlutenUpdateTableSuiteBase.
-    .exclude("update with constraint violation and transactional checks")
   enableSuite[GlutenDeltaBasedUpdateTableSuite]
     // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
-    // A nested native pipeline wraps NOT_NULL_ASSERT_VIOLATION in a GlutenException.
-    // Rewritten in GlutenUpdateTableSuiteBase.
-    .exclude("update with constraint violation and transactional checks")
   enableSuite[GlutenGroupBasedMergeIntoTableSuite]
     // Replaced by Gluten versions that handle wrapped exceptions
     .excludeByPrefix("merge cardinality check with")
