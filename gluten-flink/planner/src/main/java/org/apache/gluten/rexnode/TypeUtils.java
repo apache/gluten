@@ -64,9 +64,10 @@ public class TypeUtils {
 
   // Matches the scalar signatures registered under the velox flinksql
   // namespace: booleans, numerics, strings, dates, timestamps and decimals.
-  // BINARY, ARRAY, MAP and ROW have no flinksql registration and are
-  // rejected at the converter level so conversion fails at planning time
-  // instead of failing at runtime.
+  // Only ScalarOnlyRexCallConverter (IFNULL) consults this check: other
+  // binary-typed calls are gated by the allowlist and CAST guards in
+  // RexNodeConverter, and ARRAY, MAP and ROW by the LogicalTypeConverter
+  // mapping, so unsupported shapes fail at planning instead of at runtime.
   public static boolean isScalarType(Type type) {
     return type instanceof BooleanType
         || isNumericType(type)

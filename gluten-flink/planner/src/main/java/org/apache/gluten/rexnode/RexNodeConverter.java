@@ -40,6 +40,7 @@ import io.github.zhztheplayer.velox4j.variant.Variant;
 
 import org.apache.flink.calcite.shaded.com.google.common.collect.Range;
 import org.apache.flink.table.planner.calcite.FlinkTypeFactory;
+import org.apache.flink.table.types.logical.VarBinaryType;
 import org.apache.flink.util.Preconditions;
 
 import org.apache.calcite.rel.type.RelDataType;
@@ -50,12 +51,12 @@ import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.type.SqlTypeFamily;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.NlsString;
 import org.apache.calcite.util.TimeString;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -92,6 +93,24 @@ public class RexNodeConverter {
           + " semantics; other TIME expressions (arithmetic, EXTRACT, CAST to or"
           + " away from TIME across other types, CASE, ...) lose TIME semantics"
           + " on the INTEGER carrier and are rejected.";
+
+  // Binary-typed calls outside this set are rejected at planning: flinksql
+  // registers VARBINARY signatures for the hash family only, so anything
+  // else would fail at runtime on an unresolved velox signature.
+  private static final Set<String> BINARY_ALLOWLIST =
+      Set.of(
+          "MD5",
+          "SHA1",
+          "SHA2",
+          "SHA224",
+          "SHA256",
+          "SHA384",
+          "SHA512",
+          "CAST",
+          "CASE",
+          "COALESCE",
+          "IS NULL",
+          "IS NOT NULL");
 
   /**
    * Rejects a RexCall that would silently integer-ize TIME semantics. Rules: the LOCALTIME /
@@ -166,6 +185,87 @@ public class RexNodeConverter {
     return false;
   }
 
+  private static void maybeRejectBinaryTypedCall(RexCall rexCall) {
+    String operatorName = rexCall.getOperator().getName();
+    if (hasBinaryOperandOrResult(rexCall) && !BINARY_ALLOWLIST.contains(operatorName)) {
+      throw new RuntimeException(
+          "Operator '"
+              + operatorName
+              + "' is not supported for binary-typed operands or results. Offending node: "
+              + rexCall);
+    }
+  }
+
+  private static boolean hasBinaryOperandOrResult(RexCall rexCall) {
+    return containsBinary(rexCall.getType())
+        || rexCall.getOperands().stream().anyMatch(o -> containsBinary(o.getType()));
+  }
+
+  // Binary casts velox cannot reproduce are rejected: bytes-to-string (Flink
+  // decodes UTF-8 with U+FFFD, velox keeps raw bytes) and length-bounded
+  // targets (Flink truncates or zero-pads to n, velox has no bounded binary).
+  // CAST AS BYTES keeps identical bytes and stays offloaded. Flink applies a
+  // nested cast element by element, so the checks look inside ARRAY, MAP and
+  // ROW rather than at the outermost type only.
+  private static void maybeRejectBinaryCast(RexCall rexCall, RexNode operand) {
+    RelDataType source = operand.getType();
+    RelDataType target = rexCall.getType();
+    if (containsBinary(source) && containsFamily(target, SqlTypeFamily.CHARACTER)) {
+      throw unsupportedCast(rexCall, "a binary-typed operand to a string type");
+    }
+    if (containsBoundedBinary(target)) {
+      throw unsupportedCast(rexCall, "an operand to a length-bounded binary type");
+    }
+  }
+
+  private static RuntimeException unsupportedCast(RexCall rexCall, String what) {
+    return new RuntimeException(
+        "Operator '"
+            + rexCall.getOperator().getName()
+            + "' casts "
+            + what
+            + ", which is not supported. Offending node: "
+            + rexCall);
+  }
+
+  private static boolean containsBinary(RelDataType type) {
+    return containsFamily(type, SqlTypeFamily.BINARY);
+  }
+
+  /**
+   * Whether the type, or a component of it inside ARRAY / MULTISET / MAP / ROW, is in the family.
+   */
+  private static boolean containsFamily(RelDataType type, SqlTypeFamily family) {
+    SqlTypeName kind = type.getSqlTypeName();
+    if (kind == SqlTypeName.ARRAY || kind == SqlTypeName.MULTISET) {
+      return containsFamily(type.getComponentType(), family);
+    }
+    if (kind == SqlTypeName.MAP) {
+      return containsFamily(type.getKeyType(), family)
+          || containsFamily(type.getValueType(), family);
+    }
+    if (type.isStruct()) {
+      return type.getFieldList().stream().anyMatch(f -> containsFamily(f.getType(), family));
+    }
+    return kind.getFamily() == family;
+  }
+
+  /** Whether the type holds a BINARY-family component whose length is below MAX_LENGTH. */
+  private static boolean containsBoundedBinary(RelDataType type) {
+    SqlTypeName kind = type.getSqlTypeName();
+    if (kind == SqlTypeName.ARRAY || kind == SqlTypeName.MULTISET) {
+      return containsBoundedBinary(type.getComponentType());
+    }
+    if (kind == SqlTypeName.MAP) {
+      return containsBoundedBinary(type.getKeyType()) || containsBoundedBinary(type.getValueType());
+    }
+    if (type.isStruct()) {
+      return type.getFieldList().stream().anyMatch(f -> containsBoundedBinary(f.getType()));
+    }
+    return kind.getFamily() == SqlTypeFamily.BINARY
+        && type.getPrecision() != VarBinaryType.MAX_LENGTH;
+  }
+
   public static TypedExpr toTypedExpr(RexNode rexNode, RexConversionContext context) {
     if (rexNode instanceof RexLiteral) {
       RexLiteral literal = (RexLiteral) rexNode;
@@ -173,6 +273,7 @@ public class RexNodeConverter {
     } else if (rexNode instanceof RexCall) {
       RexCall rexCall = (RexCall) rexNode;
       maybeRejectTimeTypedCall(rexCall);
+      maybeRejectBinaryTypedCall(rexCall);
       if (rexCall.getOperator().getKind() == SqlKind.CAST && rexCall.getOperands().size() == 1) {
         RexNode operand = rexCall.getOperands().get(0);
         // An identity cast (types equal ignoring only nullability, e.g. around folded
@@ -180,6 +281,7 @@ public class RexNodeConverter {
         if (isSameTypeIgnoringNullability(rexCall.getType(), operand.getType())) {
           return toTypedExpr(operand, context);
         }
+        maybeRejectBinaryCast(rexCall, operand);
       }
       RexCallConverter converter = RexCallConverterFactory.getConverter(rexCall, context);
       return converter.toTypedExpr(rexCall, context);
@@ -270,7 +372,7 @@ public class RexNodeConverter {
       case FLOAT:
       case VARCHAR:
       case CHAR:
-      case BINARY:
+      case VARBINARY:
       case DECIMAL:
       case DATE:
       case INTERVAL_SECOND:
@@ -310,9 +412,10 @@ public class RexNodeConverter {
       case CHAR:
         // For CHAR, we convert it to VARCHAR
         return new VarCharValue(literal.getValueAs(String.class));
-      case BINARY:
-        return VarBinaryValue.create(
-            literal.getValue().toString().getBytes(StandardCharsets.UTF_8));
+        // No BINARY case: BINARY(n) literals never reach here (rejected at
+        // toType; constant X'..' expressions fold ahead of conversion).
+      case VARBINARY:
+        return VarBinaryValue.create(literal.getValueAs(byte[].class));
       case DECIMAL:
         BigDecimal bigDecimal = literal.getValueAs(BigDecimal.class);
         if (bigDecimal.precision() <= 18) {
