@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package gluten;
+
+option java_package = "org.apache.gluten.proto";
+option java_multiple_files = true;
+
+// Metadata for native Spark Python UDF evaluation, carried in
+// ProjectRel.advanced_extension.enhancement. When it is present, the native
+// planner builds a Velox core::PythonCallNode from the ProjectRel instead of a
+// ProjectNode: the project's pass-through selections become the node's source
+// columns and the udfs below become its Python calls, whose result columns are
+// appended after the source columns (matching Spark's BatchEvalPythonExec, whose
+// output is child.output ++ resultAttrs).
+//
+// The Velox operator runs each UDF in a per-driver Python worker process started
+// in 'environment_uri'; see velox/exec/python/README.md for the worker protocol
+// and the Velox-to-Python value mapping. Only plain (non-vectorized) Python UDFs
+// are carried here; Arrow/Pandas UDFs use a different path.
+message PythonUdfExtension {
+  // A single plain (SQL_BATCHED) Python UDF.
+  message PythonUdf {
+    // The UDF's name, used in Velox error messages. Not required to be unique.
+    string name = 1;
+
+    // PySpark PythonUDF.command: a pickle of the (function, return type) tuple
+    // written by PySpark's bundled cloudpickle. Passed to the worker unchanged,
+    // which is why no Python runs on the JVM side.
+    bytes command = 2;
+
+    // Whether the UDF returns the same result for the same input. Equal calls of
+    // deterministic UDFs are evaluated once by the Velox operator.
+    bool deterministic = 3;
+
+    // The UDF's result type, as a serialized substrait.Type message. Kept as
+    // bytes so this file need not import substrait/type.proto; the native side
+    // parses it back into a substrait::Type and converts it to a Velox type.
+    bytes result_type = 4;
+
+    // Positions, in the project's source (child) output, of the UDF's arguments,
+    // one per argument in call order. Each argument must be a source column:
+    // pre-projection pulls out any non-trivial argument expression into a child
+    // ProjectRel before this node, so the native call reads plain field accesses.
+    repeated int32 arg_indices = 5;
+  }
+
+  // URI of the Python environment the workers run in, e.g.
+  // file:///usr/bin/python3. Resolved natively by the environment resolver
+  // registered for its scheme (file:// by default).
+  string environment_uri = 1;
+
+  // The Python major.minor version the UDFs were pickled with, e.g. "3.12". The
+  // environment's interpreter must run the same version.
+  string python_version = 2;
+
+  // Spark PythonEvalType of the udfs. Only SQL_BATCHED_UDF (100) is supported.
+  int32 eval_type = 3;
+
+  // The udfs in output order. Their result columns are appended, in this order,
+  // after the source columns in the node's output.
+  repeated PythonUdf udfs = 4;
+}

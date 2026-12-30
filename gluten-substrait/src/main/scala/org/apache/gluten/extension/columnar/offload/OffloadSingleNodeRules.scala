@@ -284,7 +284,10 @@ object OffloadOthers {
             child)
         case plan: BatchEvalPythonExec =>
           val child = plan.child
-          EvalPythonExecTransformer(plan.udfs, plan.resultAttrs, child)
+          BackendsApiManager.getSparkPlanExecApiInstance.genBatchEvalPythonExecTransformer(
+            plan.udfs,
+            plan.resultAttrs,
+            child)
         case plan: ArrowEvalPythonExec =>
           val child = plan.child
           // For ArrowEvalPythonExec, CH supports it through EvalPythonExecTransformer while

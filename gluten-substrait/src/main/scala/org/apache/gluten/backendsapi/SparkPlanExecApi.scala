@@ -41,7 +41,7 @@ import org.apache.spark.sql.execution.datasources.FileFormat
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.{BuildSideRelation, SortMergeJoinExec}
 import org.apache.spark.sql.execution.metric.SQLMetric
-import org.apache.spark.sql.execution.python.ArrowEvalPythonExec
+import org.apache.spark.sql.execution.python.{ArrowEvalPythonExec, BatchEvalPythonExec, EvalPythonExecTransformer}
 import org.apache.spark.sql.execution.window._
 import org.apache.spark.sql.hive.HiveUDFTransformer
 import org.apache.spark.sql.internal.SQLConf
@@ -538,6 +538,18 @@ trait SparkPlanExecApi {
    */
   def createColumnarArrowEvalPythonUDTFExec(plan: SparkPlan): SparkPlan = plan
 
+  /**
+   * Transform a BatchEvalPythonExec (plain, non-vectorized Python UDFs). The default builds a
+   * ProjectRel-based EvalPythonExecTransformer, which only offloads UDFs mapped through UDFMappings
+   * and otherwise falls back. The Velox backend overrides this to evaluate plain Python UDFs
+   * natively through the Velox PythonCall operator when that is enabled.
+   */
+  def genBatchEvalPythonExecTransformer(
+      udfs: Seq[PythonUDF],
+      resultAttrs: Seq[Attribute],
+      child: SparkPlan): SparkPlan =
+    EvalPythonExecTransformer(udfs, resultAttrs, child)
+
   def genGetStructFieldTransformer(
       substraitExprName: String,
       childTransformer: ExpressionTransformer,
@@ -660,6 +672,9 @@ trait SparkPlanExecApi {
 
   def genPreProjectForArrowEvalPythonExec(arrowEvalPythonExec: ArrowEvalPythonExec): SparkPlan =
     arrowEvalPythonExec
+
+  def genPreProjectForBatchEvalPythonExec(batchEvalPythonExec: BatchEvalPythonExec): SparkPlan =
+    batchEvalPythonExec
 
   def maybeCollapseTakeOrderedAndProject(
       plan: SparkPlan,
