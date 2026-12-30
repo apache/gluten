@@ -245,7 +245,10 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     }
   }
 
-  test("NTZ map keys and values survive a native shuffle before the Delta write") {
+  // Spark 3.4 uses Delta 2.4, which has no native Delta writer.
+  testWithMinSparkVersion(
+    "NTZ map keys and values survive a native shuffle before the Delta write",
+    "3.5") {
     withTempDir {
       dir =>
         val source = new File(dir, "source").getCanonicalPath
@@ -286,7 +289,9 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     }
   }
 
-  test("mixed ancient dates and timestamps read correctly under every Spark rebase policy") {
+  testWithMinSparkVersion(
+    "mixed ancient dates and timestamps read correctly under every Spark rebase policy",
+    "3.5") {
     withTempDir {
       dir =>
         val path = new File(dir, "native").getCanonicalPath
@@ -331,7 +336,9 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     timeZone <- Seq("UTC", "America/Los_Angeles", "Asia/Kathmandu");
     nativeInput <- Seq(false, true)
   ) {
-    test(s"native NTZ Delta data and statistics: timezone=$timeZone, nativeInput=$nativeInput") {
+    testWithMinSparkVersion(
+      s"native NTZ Delta data and statistics: timezone=$timeZone, nativeInput=$nativeInput",
+      "3.5") {
       withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> timeZone) {
         withTempDir {
           dir =>
@@ -368,7 +375,9 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     (timestampType, rebaseMode) <-
       Seq(("INT96", "LEGACY"), ("TIMESTAMP_MILLIS", "EXCEPTION"), ("TIMESTAMP_MICROS", "CORRECTED"))
   ) {
-    test(s"native NTZ ignores LTZ encoding: $timestampType / $rebaseMode") {
+    testWithMinSparkVersion(
+      s"native NTZ ignores LTZ encoding: $timestampType / $rebaseMode",
+      "3.5") {
       withSQLConf(
         SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> timestampType,
         SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> rebaseMode,
@@ -395,7 +404,9 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     partitionType <- Seq(IntegerType, TimestampNTZType, TimestampType);
     includeNested <- Seq(false, true)
   ) {
-    test(s"native NTZ Delta partitioned files: type=$partitionType, nested=$includeNested") {
+    testWithMinSparkVersion(
+      s"native NTZ Delta partitioned files: type=$partitionType, nested=$includeNested",
+      "3.5") {
       withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
         withTempDir {
           dir =>
