@@ -444,11 +444,46 @@ object VeloxBackendSettings extends BackendSettingsApi {
       }
     }
 
+    def validateDatetimeRebaseMode(): Option[String] = {
+      // Hive SerDe writes don't use Spark's Parquet rebase configs.
+      if (!format.isInstanceOf[ParquetFileFormat]) {
+        return None
+      }
+      def hasType(dt: DataType, target: DataType): Boolean = dt match {
+        case st: StructType => st.fields.exists(f => hasType(f.dataType, target))
+        case at: ArrayType => hasType(at.elementType, target)
+        case mt: MapType => hasType(mt.keyType, target) || hasType(mt.valueType, target)
+        case other => other == target
+      }
+      def schemaHas(target: DataType): Boolean = fields.exists(f => hasType(f.dataType, target))
+      // The native writer neither rebases values to the hybrid Julian calendar nor writes the
+      // legacy datetime footer keys, so a LEGACY rebase mode that vanilla Spark would apply to
+      // this schema must be handled by vanilla Spark.
+      val int96Output =
+        SQLConf.get.parquetOutputTimestampType == SQLConf.ParquetOutputTimestampType.INT96
+      val legacyConfs = Seq(
+        SQLConf.PARQUET_REBASE_MODE_IN_WRITE ->
+          (schemaHas(DateType) || (!int96Output && schemaHas(TimestampType))),
+        SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE -> (int96Output && schemaHas(TimestampType))
+      ).collect {
+        case (conf, affected)
+            if affected && SQLConf.get.getConf(conf).toString.equalsIgnoreCase("LEGACY") =>
+          conf.key
+      }
+      if (legacyConfs.nonEmpty) {
+        Some(
+          s"Unsupported native write: LEGACY datetime rebase mode (${legacyConfs.mkString(", ")}).")
+      } else {
+        None
+      }
+    }
+
     validateFileFormat()
       .orElse(validateCompressionCodec())
       .orElse(validateFieldMetadata())
       .orElse(validateDataTypes())
       .orElse(validateWriteFilesOptions())
+      .orElse(validateDatetimeRebaseMode())
       .orElse(validateBucketSpec()) match {
       case Some(reason) => ValidationResult.failed(reason)
       case _ => ValidationResult.succeeded

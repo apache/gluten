@@ -136,6 +136,58 @@ class VeloxParquetWriteSuite extends VeloxWholeStageTransformerSuite with WriteU
       }
   }
 
+  test("fall back native write with LEGACY datetime rebase mode") {
+    // (rebase config set to LEGACY, query that vanilla Spark rebases, footer key it writes,
+    // query that the config does not affect)
+    Seq(
+      (
+        SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key,
+        "SELECT date'1000-01-01' AS d",
+        "org.apache.spark.legacyDateTime",
+        "SELECT timestamp'1000-01-01 10:00:00' AS ts"),
+      (
+        SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE.key,
+        "SELECT timestamp'1000-01-01 10:00:00' AS ts",
+        "org.apache.spark.legacyINT96",
+        "SELECT date'1000-01-01' AS d")
+    ).foreach {
+      case (rebaseConf, query, footerKey, unaffectedQuery) =>
+        withSQLConf(
+          rebaseConf -> "LEGACY",
+          SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "INT96") {
+          withTempPath {
+            f =>
+              val path = f.getCanonicalPath
+              checkNativeWrite(
+                s"INSERT OVERWRITE DIRECTORY '$path' USING PARQUET $query",
+                expectNative = false)
+              val parquetFiles = f.list((_, name) => name.endsWith(".parquet"))
+              assert(parquetFiles.nonEmpty)
+              parquetFiles.foreach {
+                file =>
+                  val in = HadoopInputFile.fromPath(
+                    new Path(path, file),
+                    spark.sessionState.newHadoopConf())
+                  Utils.tryWithResource(ParquetFileReader.open(in)) {
+                    reader =>
+                      assert(
+                        reader.getFooter.getFileMetaData.getKeyValueMetaData
+                          .containsKey(footerKey))
+                  }
+              }
+          }
+          Seq("SELECT 1 AS i", unaffectedQuery).foreach {
+            q =>
+              withTempPath {
+                f =>
+                  checkNativeWrite(
+                    s"INSERT OVERWRITE DIRECTORY '${f.getCanonicalPath}' USING PARQUET $q")
+              }
+          }
+        }
+    }
+  }
+
   test("test write parquet with compression codec") {
     // compression codec details see `VeloxParquetDatasource.cc`
     Seq("snappy", "gzip", "zstd", "lz4", "none", "uncompressed")
