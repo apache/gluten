@@ -456,7 +456,9 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
           case hash: HashExpression[_] if hash.children.isEmpty => Literal(hash.seed, hash.dataType)
         }
         val project =
-          ProjectExecTransformer(Alias(hashExpr, "hash_partition_key")() +: child.output, child)
+          ProjectExecTransformer(
+            Alias(HashPartitionId(hashExpr, hp), "hash_partition_key")() +: child.output,
+            child)
         if (hashExpr.resolved && project.doValidate().ok()) {
           ColumnarShuffleExchangeExec(shuffle, project, child.output)
         } else {
@@ -1488,6 +1490,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       Sig[AssertNotNull](ExpressionNames.ASSERT_NOT_NULL),
       Sig[IncrementMetricCall](ExpressionNames.INCREMENT_METRIC),
       Sig[MonotonicallyIncreasingID](ExpressionNames.MONOTONICALLY_INCREASING_ID),
+      Sig[HashPartitionId]("hash_partition_id"),
       // For test purpose.
       Sig[VeloxDummyExpression](VeloxDummyExpression.VELOX_DUMMY_EXPRESSION)
     )
@@ -1914,6 +1917,17 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
 }
 
 object VeloxSparkPlanExecApi {
+  private case class HashPartitionId(child: Expression, partitioning: HashPartitioning)
+    extends TaggingExpression {
+    override def toString: String = partitioning.toString
+
+    // Keep the original partitioning description out of plan comparisons.
+    override lazy val canonicalized: Expression = child.canonicalized
+
+    override protected def withNewChildInternal(newChild: Expression): HashPartitionId =
+      copy(child = newChild)
+  }
+
   // A new VeloxSparkPlanExecApi is created per call to Backend.sparkPlanExecApi(), so state that
   // must be shared across calls lives here.
   private val warnedBroadcastBuildOncePerExecutorIgnored = new AtomicBoolean(false)

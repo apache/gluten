@@ -1297,9 +1297,6 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("map_zip_with function - map of primitive types")
     // Overridden: asserts vanilla WholeStageCodegenExec, which Gluten replaces.
     .exclude("array_join with nullable nullReplacement under whole-stage codegen")
-    .exclude(
-      "SPARK-59602: array_distinct normalizes nested floating-point values"
-    ) // GLUTEN-13517 Spark 4.3 UT enablement
   enableSuite[GlutenDataFrameHintSuite]
   enableSuite[GlutenDataFrameImplicitsSuite]
   enableSuite[GlutenDataFrameJoinSuite]

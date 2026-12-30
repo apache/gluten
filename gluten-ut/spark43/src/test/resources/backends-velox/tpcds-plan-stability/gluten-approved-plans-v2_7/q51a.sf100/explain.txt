@@ -133,7 +133,7 @@ Aggregate Attributes [1]: [sum#8]
 Results [3]: [ws_item_sk#1, d_date#6, sum#9]
 
 (9) ProjectExecTransformer
-Output [4]: [pmod(collation_aware_hash(ws_item_sk#1, d_date#6, 42), 1) AS hash_partition_key#10, ws_item_sk#1, d_date#6, sum#9]
+Output [4]: [hashpartitioning(ws_item_sk#1, d_date#6, 1) AS hash_partition_key#10, ws_item_sk#1, d_date#6, sum#9]
 Input [3]: [ws_item_sk#1, d_date#6, sum#9]
 
 (10) WholeStageCodegenTransformer (3)
@@ -161,7 +161,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ws_sales_price#2))#11]
 Results [3]: [ws_item_sk#1, d_date#6, sum(UnscaledValue(ws_sales_price#2))#11]
 
 (16) ProjectExecTransformer
-Output [5]: [pmod(collation_aware_hash(ws_item_sk#1, 42), 1) AS hash_partition_key#12, ws_item_sk#1 AS item_sk#13, d_date#6, MakeDecimal(sum(UnscaledValue(ws_sales_price#2))#11,17,2) AS sumws#14, ws_item_sk#1]
+Output [5]: [hashpartitioning(ws_item_sk#1, 1) AS hash_partition_key#12, ws_item_sk#1 AS item_sk#13, d_date#6, MakeDecimal(sum(UnscaledValue(ws_sales_price#2))#11,17,2) AS sumws#14, ws_item_sk#1]
 Input [3]: [ws_item_sk#1, d_date#6, sum(UnscaledValue(ws_sales_price#2))#11]
 
 (17) WholeStageCodegenTransformer (4)
@@ -190,7 +190,7 @@ Input [4]: [item_sk#13, d_date#6, sumws#14, ws_item_sk#1]
 Arguments: [row_number() windowspecdefinition(ws_item_sk#1, d_date#6 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rk#15], [ws_item_sk#1], [d_date#6 ASC NULLS FIRST]
 
 (24) ProjectExecTransformer
-Output [5]: [pmod(collation_aware_hash(item_sk#13, 42), 1) AS hash_partition_key#16, item_sk#13, d_date#6, sumws#14, rk#15]
+Output [5]: [hashpartitioning(item_sk#13, 1) AS hash_partition_key#16, item_sk#13, d_date#6, sumws#14, rk#15]
 Input [5]: [item_sk#13, d_date#6, sumws#14, ws_item_sk#1, rk#15]
 
 (25) WholeStageCodegenTransformer (5)
@@ -228,7 +228,7 @@ Input [4]: [item_sk#17, d_date#18, sumws#19, ws_item_sk#20]
 Arguments: [row_number() windowspecdefinition(ws_item_sk#20, d_date#18 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rk#21], [ws_item_sk#20], [d_date#18 ASC NULLS FIRST]
 
 (35) ProjectExecTransformer
-Output [4]: [pmod(collation_aware_hash(item_sk#17, 42), 1) AS hash_partition_key#22, item_sk#17, sumws#19, rk#21]
+Output [4]: [hashpartitioning(item_sk#17, 1) AS hash_partition_key#22, item_sk#17, sumws#19, rk#21]
 Input [5]: [item_sk#17, d_date#18, sumws#19, ws_item_sk#20, rk#21]
 
 (36) WholeStageCodegenTransformer (10)
@@ -266,7 +266,7 @@ Aggregate Attributes [1]: [sum(sumws#19)#23]
 Results [4]: [item_sk#13, d_date#6, sumws#14, sum(sumws#19)#23]
 
 (44) ProjectExecTransformer
-Output [4]: [pmod(collation_aware_hash(item_sk#13, d_date#6, 42), 1) AS hash_partition_key#24, item_sk#13, d_date#6, sum(sumws#19)#23 AS cume_sales#25]
+Output [4]: [hashpartitioning(item_sk#13, d_date#6, 1) AS hash_partition_key#24, item_sk#13, d_date#6, sum(sumws#19)#23 AS cume_sales#25]
 Input [4]: [item_sk#13, d_date#6, sumws#14, sum(sumws#19)#23]
 
 (45) WholeStageCodegenTransformer (11)
@@ -325,7 +325,7 @@ Aggregate Attributes [1]: [sum#32]
 Results [3]: [ss_item_sk#26, d_date#30, sum#33]
 
 (58) ProjectExecTransformer
-Output [4]: [pmod(collation_aware_hash(ss_item_sk#26, d_date#30, 42), 1) AS hash_partition_key#34, ss_item_sk#26, d_date#30, sum#33]
+Output [4]: [hashpartitioning(ss_item_sk#26, d_date#30, 1) AS hash_partition_key#34, ss_item_sk#26, d_date#30, sum#33]
 Input [3]: [ss_item_sk#26, d_date#30, sum#33]
 
 (59) WholeStageCodegenTransformer (14)
@@ -353,7 +353,7 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_sales_price#27))#35]
 Results [3]: [ss_item_sk#26, d_date#30, sum(UnscaledValue(ss_sales_price#27))#35]
 
 (65) ProjectExecTransformer
-Output [5]: [pmod(collation_aware_hash(ss_item_sk#26, 42), 1) AS hash_partition_key#36, ss_item_sk#26 AS item_sk#37, d_date#30, MakeDecimal(sum(UnscaledValue(ss_sales_price#27))#35,17,2) AS sumss#38, ss_item_sk#26]
+Output [5]: [hashpartitioning(ss_item_sk#26, 1) AS hash_partition_key#36, ss_item_sk#26 AS item_sk#37, d_date#30, MakeDecimal(sum(UnscaledValue(ss_sales_price#27))#35,17,2) AS sumss#38, ss_item_sk#26]
 Input [3]: [ss_item_sk#26, d_date#30, sum(UnscaledValue(ss_sales_price#27))#35]
 
 (66) WholeStageCodegenTransformer (15)
@@ -382,7 +382,7 @@ Input [4]: [item_sk#37, d_date#30, sumss#38, ss_item_sk#26]
 Arguments: [row_number() windowspecdefinition(ss_item_sk#26, d_date#30 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rk#39], [ss_item_sk#26], [d_date#30 ASC NULLS FIRST]
 
 (73) ProjectExecTransformer
-Output [5]: [pmod(collation_aware_hash(item_sk#37, 42), 1) AS hash_partition_key#40, item_sk#37, d_date#30, sumss#38, rk#39]
+Output [5]: [hashpartitioning(item_sk#37, 1) AS hash_partition_key#40, item_sk#37, d_date#30, sumss#38, rk#39]
 Input [5]: [item_sk#37, d_date#30, sumss#38, ss_item_sk#26, rk#39]
 
 (74) WholeStageCodegenTransformer (16)
@@ -420,7 +420,7 @@ Input [4]: [item_sk#41, d_date#42, sumss#43, ss_item_sk#44]
 Arguments: [row_number() windowspecdefinition(ss_item_sk#44, d_date#42 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rk#45], [ss_item_sk#44], [d_date#42 ASC NULLS FIRST]
 
 (84) ProjectExecTransformer
-Output [4]: [pmod(collation_aware_hash(item_sk#41, 42), 1) AS hash_partition_key#46, item_sk#41, sumss#43, rk#45]
+Output [4]: [hashpartitioning(item_sk#41, 1) AS hash_partition_key#46, item_sk#41, sumss#43, rk#45]
 Input [5]: [item_sk#41, d_date#42, sumss#43, ss_item_sk#44, rk#45]
 
 (85) WholeStageCodegenTransformer (21)
@@ -458,7 +458,7 @@ Aggregate Attributes [1]: [sum(sumss#43)#47]
 Results [4]: [item_sk#37, d_date#30, sumss#38, sum(sumss#43)#47]
 
 (93) ProjectExecTransformer
-Output [4]: [pmod(collation_aware_hash(item_sk#37, d_date#30, 42), 1) AS hash_partition_key#48, item_sk#37, d_date#30, sum(sumss#43)#47 AS cume_sales#49]
+Output [4]: [hashpartitioning(item_sk#37, d_date#30, 1) AS hash_partition_key#48, item_sk#37, d_date#30, sum(sumss#43)#47 AS cume_sales#49]
 Input [4]: [item_sk#37, d_date#30, sumss#38, sum(sumss#43)#47]
 
 (94) WholeStageCodegenTransformer (22)
@@ -489,33 +489,33 @@ Input [6]: [item_sk#13, d_date#6, cume_sales#25, item_sk#37, d_date#30, cume_sal
 Arguments: isnotnull(CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#37 END)
 
 (101) ProjectExecTransformer
-Output [5]: [pmod(collation_aware_hash(CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#37 END, 42), 1) AS hash_partition_key#50, CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#37 END AS item_sk#51, CASE WHEN isnotnull(d_date#6) THEN d_date#6 ELSE d_date#30 END AS d_date#52, cume_sales#25 AS web_sales#53, cume_sales#49 AS store_sales#54]
+Output [5]: [hashpartitioning(item_sk#50, 1) AS hash_partition_key#51, CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#37 END AS item_sk#50, CASE WHEN isnotnull(d_date#6) THEN d_date#6 ELSE d_date#30 END AS d_date#52, cume_sales#25 AS web_sales#53, cume_sales#49 AS store_sales#54]
 Input [6]: [item_sk#13, d_date#6, cume_sales#25, item_sk#37, d_date#30, cume_sales#49]
 
 (102) WholeStageCodegenTransformer (23)
-Input [5]: [hash_partition_key#50, item_sk#51, d_date#52, web_sales#53, store_sales#54]
+Input [5]: [hash_partition_key#51, item_sk#50, d_date#52, web_sales#53, store_sales#54]
 Arguments: false
 
 (103) VeloxResizeBatches
-Input [5]: [hash_partition_key#50, item_sk#51, d_date#52, web_sales#53, store_sales#54]
+Input [5]: [hash_partition_key#51, item_sk#50, d_date#52, web_sales#53, store_sales#54]
 
 (104) ColumnarExchange
-Input [5]: [hash_partition_key#50, item_sk#51, d_date#52, web_sales#53, store_sales#54]
-Arguments: hashpartitioning(item_sk#51, 1), ENSURE_REQUIREMENTS, [item_sk#51, d_date#52, web_sales#53, store_sales#54], [plan_id=11], [shuffle_writer_type=hash]
+Input [5]: [hash_partition_key#51, item_sk#50, d_date#52, web_sales#53, store_sales#54]
+Arguments: hashpartitioning(item_sk#50, 1), ENSURE_REQUIREMENTS, [item_sk#50, d_date#52, web_sales#53, store_sales#54], [plan_id=11], [shuffle_writer_type=hash]
 
 (105) InputAdapter
-Input [4]: [item_sk#51, d_date#52, web_sales#53, store_sales#54]
+Input [4]: [item_sk#50, d_date#52, web_sales#53, store_sales#54]
 
 (106) InputIteratorTransformer
-Input [4]: [item_sk#51, d_date#52, web_sales#53, store_sales#54]
+Input [4]: [item_sk#50, d_date#52, web_sales#53, store_sales#54]
 
 (107) SortExecTransformer
-Input [4]: [item_sk#51, d_date#52, web_sales#53, store_sales#54]
-Arguments: [item_sk#51 ASC NULLS FIRST, d_date#52 ASC NULLS FIRST], false, 0
+Input [4]: [item_sk#50, d_date#52, web_sales#53, store_sales#54]
+Arguments: [item_sk#50 ASC NULLS FIRST, d_date#52 ASC NULLS FIRST], false, 0
 
 (108) WindowExecTransformer
-Input [4]: [item_sk#51, d_date#52, web_sales#53, store_sales#54]
-Arguments: [row_number() windowspecdefinition(item_sk#51, d_date#52 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rk#55], [item_sk#51], [d_date#52 ASC NULLS FIRST]
+Input [4]: [item_sk#50, d_date#52, web_sales#53, store_sales#54]
+Arguments: [row_number() windowspecdefinition(item_sk#50, d_date#52 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rk#55], [item_sk#50], [d_date#52 ASC NULLS FIRST]
 
 (109) ReusedExchange [Reuses operator id: 104]
 Output [4]: [item_sk#56, d_date#57, web_sales#58, store_sales#59]
@@ -539,36 +539,36 @@ Output [4]: [item_sk#56, web_sales#58, store_sales#59, rk#60]
 Input [5]: [item_sk#56, d_date#57, web_sales#58, store_sales#59, rk#60]
 
 (115) ShuffledHashJoinExecTransformer
-Left keys [1]: [item_sk#51]
+Left keys [1]: [item_sk#50]
 Right keys [1]: [item_sk#56]
 Join type: Inner
 Join condition: (rk#55 >= rk#60)
 
 (116) ProjectExecTransformer
-Output [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_sales#58, store_sales#59]
-Input [9]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, rk#55, item_sk#56, web_sales#58, store_sales#59, rk#60]
+Output [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_sales#58, store_sales#59]
+Input [9]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, rk#55, item_sk#56, web_sales#58, store_sales#59, rk#60]
 
 (117) RegularHashAggregateExecTransformer
-Input [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_sales#58, store_sales#59]
-Keys [4]: [item_sk#51, d_date#52, web_sales#53, store_sales#54]
+Input [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_sales#58, store_sales#59]
+Keys [4]: [item_sk#50, d_date#52, web_sales#53, store_sales#54]
 Functions [2]: [max(web_sales#58), max(store_sales#59)]
 Aggregate Attributes [2]: [max(web_sales#58)#61, max(store_sales#59)#62]
-Results [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, max(web_sales#58)#61 AS web_cumulative#63, max(store_sales#59)#62 AS store_cumulative#64]
+Results [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, max(web_sales#58)#61 AS web_cumulative#63, max(store_sales#59)#62 AS store_cumulative#64]
 
 (118) FilterExecTransformer
-Input [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
+Input [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
 Arguments: ((isnotnull(web_cumulative#63) AND isnotnull(store_cumulative#64)) AND (web_cumulative#63 > store_cumulative#64))
 
 (119) WholeStageCodegenTransformer (47)
-Input [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
+Input [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
 Arguments: false
 
 (120) TakeOrderedAndProjectExecTransformer
-Input [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
-Arguments: 100, [item_sk#51 ASC NULLS FIRST, d_date#52 ASC NULLS FIRST], [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64], 0
+Input [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
+Arguments: 100, [item_sk#50 ASC NULLS FIRST, d_date#52 ASC NULLS FIRST], [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64], 0
 
 (121) VeloxColumnarToRow
-Input [6]: [item_sk#51, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
+Input [6]: [item_sk#50, d_date#52, web_sales#53, store_sales#54, web_cumulative#63, store_cumulative#64]
 
 ===== Subqueries =====
 

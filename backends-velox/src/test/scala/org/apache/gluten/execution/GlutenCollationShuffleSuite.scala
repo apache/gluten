@@ -19,6 +19,8 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.GlutenConfig
 
 import org.apache.spark.SparkConf
+import org.apache.spark.sql.catalyst.expressions.Alias
+import org.apache.spark.sql.catalyst.plans.physical.HashPartitioning
 import org.apache.spark.sql.execution.{ColumnarShuffleExchangeExec, ProjectExec}
 import org.apache.spark.sql.execution.exchange.ShuffleExchangeExec
 import org.apache.spark.sql.execution.joins.SortMergeJoinExec
@@ -49,6 +51,13 @@ class GlutenCollationShuffleSuite extends VeloxWholeStageTransformerSuite {
           .getOrElse(fail(plan.treeString))
         assert(exchange.child.output.head.name == "hash_partition_key", plan.treeString)
         assert(!exchange.child.exists(_.isInstanceOf[ProjectExec]), plan.treeString)
+        val partitioning = exchange.outputPartitioning.asInstanceOf[HashPartitioning]
+        val partitionId = exchange.child
+          .collect { case project: ProjectExecTransformer => project.projectList }
+          .flatten
+          .collectFirst { case a: Alias if a.name == "hash_partition_key" => a.child }
+          .getOrElse(fail(plan.treeString))
+        assert(partitionId.semanticEquals(partitioning.partitionIdExpression))
     }
   }
 
