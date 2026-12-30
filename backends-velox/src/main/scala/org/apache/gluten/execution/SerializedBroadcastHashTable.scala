@@ -19,7 +19,6 @@ package org.apache.gluten.execution
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.vectorized.HashJoinBuilder
 
-import org.apache.spark.sql.execution.joins.BuildSideRelation
 import org.apache.spark.sql.execution.unsafe.JniUnsafeByteBuffer
 import org.apache.spark.sql.execution.unsafe.UnsafeByteArray
 
@@ -35,11 +34,10 @@ class SerializedBroadcastHashTable(
     var ignoreNullKeys: Boolean,
     var joinHasNullKeys: Boolean,
     var bloomFilterBlocksByteSize: Long,
-    var hashProbeDynamicFiltersProduced: Long,
-    var buildSideRelation: BuildSideRelation)
+    var hashProbeDynamicFiltersProduced: Long)
   extends Externalizable {
 
-  def this() = this(null, 0, false, false, 0, 0, null) // Required for Externalizable
+  def this() = this(null, 0, false, false, 0, 0) // Required for Externalizable
 
   override def writeExternal(out: ObjectOutput): Unit = {
     out.writeLong(numRows)
@@ -48,7 +46,6 @@ class SerializedBroadcastHashTable(
     out.writeLong(bloomFilterBlocksByteSize)
     out.writeLong(hashProbeDynamicFiltersProduced)
     serializedData.writeExternal(out)
-    out.writeObject(buildSideRelation)
   }
 
   override def readExternal(in: ObjectInput): Unit = {
@@ -60,7 +57,6 @@ class SerializedBroadcastHashTable(
     val data = new UnsafeByteArray()
     data.readExternal(in)
     serializedData = data
-    buildSideRelation = in.readObject().asInstanceOf[BuildSideRelation]
   }
 
   /**
@@ -91,31 +87,26 @@ object SerializedBroadcastHashTable {
       ignoreNullKeys: Boolean,
       joinHasNullKeys: Boolean,
       bloomFilterBlocksByteSize: Long,
-      hashProbeDynamicFiltersProduced: Long,
-      buildSideRelation: BuildSideRelation): SerializedBroadcastHashTable =
+      hashProbeDynamicFiltersProduced: Long): SerializedBroadcastHashTable =
     new SerializedBroadcastHashTable(
       serializedData,
       numRows,
       ignoreNullKeys,
       joinHasNullKeys,
       bloomFilterBlocksByteSize,
-      hashProbeDynamicFiltersProduced,
-      buildSideRelation)
+      hashProbeDynamicFiltersProduced)
 
   /**
    * Build and serialize a hash table on the driver.
    *
    * @param hashTableHandle
    *   Handle to the built hash table
-   * @param buildSideRelation
-   *   The build side relation for metadata
    * @return
    *   Serialized broadcast hash table
    */
   def fromHashTable(
       hashTableHandle: Long,
       cacheKey: String,
-      buildSideRelation: BuildSideRelation,
       numRows: Long): SerializedBroadcastHashTable = {
     try {
       val serializedSize = HashJoinBuilder.serializedHashTableSizeDirect(hashTableHandle)
@@ -146,8 +137,7 @@ object SerializedBroadcastHashTable {
         ignoreNullKeys,
         joinHasNullKeys,
         bloomFilterBlocksByteSize,
-        hashProbeDynamicFiltersProduced,
-        buildSideRelation)
+        hashProbeDynamicFiltersProduced)
     } finally {
       synchronized {
         HashJoinBuilder.clearHashTable(cacheKey, hashTableHandle)

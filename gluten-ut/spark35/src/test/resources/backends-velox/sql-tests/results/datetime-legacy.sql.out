@@ -1398,8 +1398,8 @@ select TIMESTAMP_SECONDS(1230219000123123)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
-Could not convert Timestamp(1230219000123123, 0) to microseconds
+org.apache.gluten.exception.GlutenNativeException
+Datetime operation overflow: create a TIMESTAMP from 1230219000123123L seconds since the epoch
 
 
 -- !query
@@ -1407,8 +1407,8 @@ select TIMESTAMP_SECONDS(-1230219000123123)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
-Could not convert Timestamp(-1230219000123123, 0) to microseconds
+org.apache.gluten.exception.GlutenNativeException
+Datetime operation overflow: create a TIMESTAMP from -1230219000123123L seconds since the epoch
 
 
 -- !query
@@ -1416,8 +1416,8 @@ select TIMESTAMP_MILLIS(92233720368547758)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
-Could not convert Timestamp(92233720368547, 758000000) to microseconds
+org.apache.gluten.exception.GlutenNativeException
+Datetime operation overflow: create a TIMESTAMP from 92233720368547758L milliseconds since the epoch
 
 
 -- !query
@@ -1425,8 +1425,8 @@ select TIMESTAMP_MILLIS(-92233720368547758)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
-Could not convert Timestamp(-92233720368548, 242000000) to microseconds
+org.apache.gluten.exception.GlutenNativeException
+Datetime operation overflow: create a TIMESTAMP from -92233720368547758L milliseconds since the epoch
 
 
 -- !query

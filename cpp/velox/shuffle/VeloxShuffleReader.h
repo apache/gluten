@@ -169,7 +169,8 @@ class VeloxRssSortShuffleReaderDeserializer : public ShuffleReaderDeserializer {
       const facebook::velox::RowTypePtr& rowType,
       int32_t batchSize,
       facebook::velox::common::CompressionKind veloxCompressionType,
-      int64_t& deserializeTime);
+      int64_t& deserializeTime,
+      int64_t preferredBatchBytes = -1);
 
   ~VeloxRssSortShuffleReaderDeserializer() override;
 
@@ -189,12 +190,14 @@ class VeloxRssSortShuffleReaderDeserializer : public ShuffleReaderDeserializer {
   facebook::velox::RowTypePtr rowType_;
   std::vector<facebook::velox::RowVectorPtr> batches_;
   int32_t batchSize_;
+  int64_t preferredBatchBytes_;
   facebook::velox::common::CompressionKind veloxCompressionType_;
   facebook::velox::VectorSerde* const serde_;
   facebook::velox::serializer::presto::PrestoVectorSerde::PrestoOptions serdeOptions_;
   int64_t& deserializeTime_;
   std::shared_ptr<RssSortShuffleReaderInputStream> in_{nullptr};
   std::shared_ptr<arrow::io::InputStream> arrowIn_{nullptr};
+  facebook::velox::RowVectorPtr pendingRowVector_{nullptr};
 
   bool reachedEos_{false};
 };
