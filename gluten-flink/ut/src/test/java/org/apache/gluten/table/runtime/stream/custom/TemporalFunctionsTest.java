@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -149,10 +150,10 @@ class TemporalFunctionsTest extends GlutenStreamingTestBase {
     return line.substring(begin + 1, end).split(", ");
   }
 
-  // The printed TIMESTAMP_LTZ(3) value is the session-zone wall clock; parse
-  // it back to epoch millis.
-  private static long epochOfPrintedTimestamp(String printed, ZoneId sessionTz) {
-    return LocalDateTime.parse(printed).atZone(sessionTz).toInstant().toEpochMilli();
+  // The printed TIMESTAMP_LTZ(3) value is the instant like
+  // java.time.Instant.toString(); parse it back to epoch millis.
+  private static long epochOfPrintedTimestamp(String printed) {
+    return Instant.parse(printed).toEpochMilli();
   }
 
   // The printed TIMESTAMP(3) value is a naive local wall clock; its "epoch"
@@ -196,8 +197,8 @@ class TemporalFunctionsTest extends GlutenStreamingTestBase {
     for (String line : lines) {
       String[] fields = fieldsOf(line);
       assertThat(fields).hasSize(5);
-      long ct = epochOfPrintedTimestamp(fields[1], ZoneId.of("UTC"));
-      long nw = epochOfPrintedTimestamp(fields[2], ZoneId.of("UTC"));
+      long ct = epochOfPrintedTimestamp(fields[1]);
+      long nw = epochOfPrintedTimestamp(fields[2]);
       long lt = epochOfPrintedNaiveTimestamp(fields[3]);
       long localTime = Long.parseLong(fields[4]);
 
@@ -236,10 +237,7 @@ class TemporalFunctionsTest extends GlutenStreamingTestBase {
     for (String line : lines) {
       String[] fields = fieldsOf(line);
       assertThat(fields).hasSize(5);
-      // The print sink renders TIMESTAMP_LTZ(3) on the UTC clock face
-      // regardless of the session zone (known behavior, consistent with
-      // native Flink), so parse it as a naive UTC clock.
-      long ct = epochOfPrintedNaiveTimestamp(fields[1]);
+      long ct = epochOfPrintedTimestamp(fields[1]);
       long lt = epochOfPrintedNaiveTimestamp(fields[3]);
       long localTime = Long.parseLong(fields[4]);
 

@@ -31,11 +31,13 @@ import org.apache.flink.table.data.GenericRowData;
 import org.apache.flink.table.data.MapData;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.data.StringData;
+import org.apache.flink.table.data.TimestampData;
 import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.VarCharType;
 import org.apache.flink.types.RowKind;
 
@@ -151,6 +153,26 @@ public class FlinkRowToVLVectorConvertorTest {
       assertThat(rows.get(0).getRowKind()).isEqualTo(RowKind.INSERT);
       assertThat(rows.get(0).getInt(0)).isEqualTo(42);
       assertThat(rows.get(0).getString(1)).isEqualTo(StringData.fromString("alice"));
+    } finally {
+      rv.close();
+    }
+  }
+
+  @Test
+  public void testTimestampKeepsNanosecondsThroughVelox() {
+    org.apache.flink.table.types.logical.RowType tsFlinkType =
+        RowType.of(new LogicalType[] {new TimestampType(9)}, new String[] {"ts"});
+    io.github.zhztheplayer.velox4j.type.RowType tsVeloxType =
+        (io.github.zhztheplayer.velox4j.type.RowType)
+            org.apache.gluten.util.LogicalTypeConverter.toVLType(tsFlinkType);
+    TimestampData in = TimestampData.fromEpochMillis(1704170096123L, 456789);
+    RowVector rv =
+        FlinkRowToVLVectorConvertor.fromRowData(
+            GenericRowData.of(in), allocator, session, tsVeloxType);
+    try {
+      List<RowData> rows = FlinkRowToVLVectorConvertor.toRowData(rv, allocator, tsVeloxType);
+      assertThat(rows).hasSize(1);
+      assertThat(rows.get(0).getTimestamp(0, 9)).isEqualTo(in);
     } finally {
       rv.close();
     }

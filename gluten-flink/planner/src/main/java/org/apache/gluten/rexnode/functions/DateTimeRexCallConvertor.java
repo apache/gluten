@@ -29,6 +29,7 @@ import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.Type;
 
 import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexNode;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -46,13 +47,16 @@ class TimestampIntervalRexCallConverter extends BaseRexCallConverter {
         callNode.getOperands().stream()
             .map(param -> RexNodeConverter.toType(param.getType()))
             .collect(Collectors.toList());
-    if (operandTypes.get(0) instanceof TimestampType
-        // && TypeUtils.isTimeInterval(operandTypes.get(1)))
-        || // (TypeUtils.isTimeInterval(operandTypes.get(0)) &&
-        operandTypes.get(1) instanceof TimestampType) {
+    List<RexNode> operands = callNode.getOperands();
+    boolean timestampAndInterval =
+        (operandTypes.get(0) instanceof TimestampType
+                && IntervalArithmeticRexCallConverter.isIntervalOperand(operands.get(1)))
+            || (IntervalArithmeticRexCallConverter.isIntervalOperand(operands.get(0))
+                && operandTypes.get(1) instanceof TimestampType);
+    if (timestampAndInterval) {
       return ValidationResult.success();
     } else {
-      return ValidationResult.failure("Parameters are not TimestampType");
+      return ValidationResult.failure("Parameters are not a timestamp and an interval");
     }
   }
 
