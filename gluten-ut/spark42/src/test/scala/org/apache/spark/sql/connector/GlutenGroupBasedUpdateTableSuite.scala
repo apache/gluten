@@ -20,8 +20,17 @@ import org.apache.spark.sql.GlutenSQLTestsTrait
 
 class GlutenGroupBasedUpdateTableSuite
   extends GroupBasedUpdateTableSuite
-  with GlutenSQLTestsTrait
-  with GlutenUpdateTableSuiteBase {
+  with GlutenSQLTestsTrait {
+
+  private def assertNotNullViolation(f: => Unit): Unit = {
+    val exception = intercept[Exception](f)
+    val messages = Iterator
+      .iterate[Throwable](exception)(_.getCause)
+      .takeWhile(_ != null)
+      .flatMap(e => Option(e.getMessage))
+
+    assert(messages.exists(_.contains("Null value appeared in non-nullable field")))
+  }
 
   testGluten("update with NOT NULL checks") {
     createAndInitTable(
