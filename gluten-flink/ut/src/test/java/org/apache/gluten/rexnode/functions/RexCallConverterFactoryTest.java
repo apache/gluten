@@ -210,6 +210,28 @@ public class RexCallConverterFactoryTest {
         .hasMessageContaining("No suitable converter found for: FLOOR");
   }
 
+  /**
+   * PROCTIME() materializes as current_timestamp with a TIMESTAMP result: the plan declares the
+   * proctime column as TIMESTAMP (TIMESTAMP_LTZ) and every typed consumer downstream (the rank
+   * operator copying the column by its declared kind, a windowing descriptor over it) reads it as
+   * such - the former unix_timestamp mapping returned a BIGINT instead.
+   */
+  @Test
+  public void testProctimeMapsToCurrentTimestampWithTimestampResult() {
+    RexCall call = (RexCall) rexBuilder.makeCall(FlinkSqlOperatorTable.PROCTIME);
+    assertThat(call.getType().getSqlTypeName())
+        .isEqualTo(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE);
+    assertThat(call.getOperands()).isEmpty();
+    RexCallConverter converter = RexCallConverterFactory.getConverter(call, context);
+    assertThat(converter).isInstanceOf(DefaultRexCallConverter.class);
+    TypedExpr expr = converter.toTypedExpr(call, context);
+    assertThat(expr).isInstanceOf(CallTypedExpr.class);
+    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("current_timestamp");
+    assertThat(expr.getInputs()).isEmpty();
+    assertThat(expr.getReturnType())
+        .isInstanceOf(io.github.zhztheplayer.velox4j.type.TimestampType.class);
+  }
+
   /** Unary minus over a year-month interval is rejected at planning time. */
   @Test
   public void testUnaryMinusIntervalRejectedAtPlanning() {
