@@ -247,32 +247,6 @@ class GlutenDeltaTimestampNtzWriteSuite extends GlutenQueryTest with SharedSpark
     }
   }
 
-  test("a case-insensitive NTZ write preserves nested names for case-sensitive readers") {
-    assume(BackendTestUtils.isVeloxBackendLoaded())
-    withTempDir {
-      dir =>
-        val path = new File(dir, "table").getCanonicalPath
-        val nested = new StructType().add("EventTime", TimestampNTZType)
-        val schema = new StructType().add("payload", nested).add("events", ArrayType(nested))
-        val pair = Row(times(1))
-        val expected = Seq(Row(pair, Seq(pair)), Row(null, null))
-        withSQLConf(SQLConf.CASE_SENSITIVE.key -> "false") {
-          write(dataFrame(expected, schema), path)
-        }
-        withSQLConf(
-          GlutenConfig.GLUTEN_ENABLED.key -> "false",
-          SQLConf.CASE_SENSITIVE.key -> "true") {
-          checkFileFooters(path) {
-            reader =>
-              assert(reader.getFooter.getFileMetaData.getSchema.getColumns.asScala.map(
-                _.getPath.last).toList ==
-                List("EventTime", "EventTime"))
-          }
-          checkAnswer(spark.read.format("delta").load(path), expected)
-        }
-    }
-  }
-
   test("NTZ map keys and values survive a native shuffle before the Delta write") {
     assume(BackendTestUtils.isVeloxBackendLoaded())
     withTempDir {

@@ -58,8 +58,7 @@ trait VeloxFormatWriterInjects extends GlutenFormatWriterInjectsBase {
       }
     }
 
-    // Field names on disk must match the Delta log even when expression resolution ignores case.
-    val arrowSchema = SparkSchemaUtil.toArrowSchemaForWrite(dataSchema)
+    val arrowSchema = SparkSchemaUtil.toArrowSchema(dataSchema)
     val fileSchema = if (dataSchema.existsRecursively(t => t == DateType || t == TimestampType)) {
       // These native files use the corrected calendar. Give Spark readers the same signal as
       // ParquetWriteSupport so their rebase setting for files of unknown origin is not applied.

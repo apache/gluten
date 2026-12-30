@@ -203,8 +203,7 @@ it is stored in the file.
 `isAdjustedToUTC=false`, including fields inside structs, arrays and map keys or values.
 The writer uses the same NTZ logical type as row conversion and native shuffle reads.
 When Arrow C++ drops metadata on map keys or values, the writer preserves their NTZ type
-using the Arrow timestamp's empty timezone. Files retain the original nested field names even
-when the writing session resolves names case-insensitively. Ordinary `TIMESTAMP` fields remain adjusted-to-UTC.
+using the Arrow timestamp's empty timezone. Ordinary `TIMESTAMP` fields remain adjusted-to-UTC.
 Direct field access and null checks inside mixed NTZ structs remain eligible for native
 statistics; a supported null check does not enable unrelated NTZ expressions in the same projection.
 NTZ-only files do not depend on `spark.sql.parquet.outputTimestampType` or datetime rebasing.
@@ -448,7 +447,7 @@ Delta data files are Parquet, and Gluten reads them with Velox's Parquet reader.
 | TIMESTAMP_NTZ | INT64 microseconds with `isAdjustedToUTC=false`, independently of the session timezone, `spark.sql.parquet.outputTimestampType` and datetime rebase mode. Mixed files retain `isAdjustedToUTC=true` for ordinary TIMESTAMP columns. |
 | Parquet field IDs | Not written. Writes to column-mapped and UniForm tables fall back. On Spark 4.x, so do writes of other columns with `parquet.field.id` metadata. From code. |
 | Spark schema footer entry | `org.apache.spark.sql.parquet.row.metadata` is not written ([#13288](https://github.com/apache/gluten/issues/13288)). Seen on 4.1. |
-| Nested field names | The native writer preserves the names in the Delta schema, including when `spark.sql.caseSensitive=false`, so case-sensitive readers see the same fields. |
+| Nested field names | Lowercased below the top level when `spark.sql.caseSensitive=false`. Spark and Gluten match them case-insensitively. A case-sensitive reader can miss them. From code. |
 | Page index | Always written. From code. |
 | `spark.sql.parquet.writeLegacyFormat=true` | Applies to DECIMAL only. Arrays and maps keep the standard layout. On Spark 4.x, a write with array or map columns falls back when it is set. From code. |
 | File statistics | Velox computes `numRecords`, min, max and `nullCount` when it can run the full statistics plan. Otherwise, Spark computes the statistics and Velox still writes the data files. Gluten's tests check the values against the rows in each file on Spark 3.5 to 4.1. Most tests in Delta's data-skipping suites pass (seen on 4.1). Of the 34 that fail, 22 check statistics and expect specific rows in each file after `repartition(2)`. The other 12 hit the `_metadata.file_name` failure in [Read problems](#read-problems). |
