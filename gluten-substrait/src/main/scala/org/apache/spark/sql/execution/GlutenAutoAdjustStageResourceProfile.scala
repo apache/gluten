@@ -201,16 +201,10 @@ object GlutenAutoAdjustStageResourceProfile extends Logging {
 
   private def getFinalResourceProfile(
       rpManager: ResourceProfileManager,
-      newRP: ResourceProfile): ResourceProfile = {
-    // Just for test
-    // ResourceProfiles are only supported on YARN and Kubernetes with dynamic allocation enabled
-    if (SparkTestUtil.isTesting) {
-      return rpManager.defaultResourceProfile
-    }
-    val maybeEqProfile = rpManager.getEquivalentProfile(newRP)
-    if (maybeEqProfile.isDefined) {
-      maybeEqProfile.get
-    } else {
+      newRP: ResourceProfile): ResourceProfile = rpManager.synchronized {
+    // Serialize lookup and registration so concurrent queries reuse equivalent profiles.
+    // Spark's ResourceProfile.equals also requires matching IDs.
+    rpManager.getEquivalentProfile(newRP).getOrElse {
       // register new resource profile here
       rpManager.addResourceProfile(newRP)
       newRP
@@ -221,7 +215,13 @@ object GlutenAutoAdjustStageResourceProfile extends Logging {
       plan: SparkPlan,
       rp: ResourceProfile,
       rpManager: ResourceProfileManager): SparkPlan = {
-    val finalRP = getFinalResourceProfile(rpManager, rp)
+    val finalRP = if (SparkTestUtil.isTesting) {
+      // Just for test
+      // ResourceProfiles are only supported on YARN and Kubernetes with dynamic allocation enabled
+      rpManager.defaultResourceProfile
+    } else {
+      getFinalResourceProfile(rpManager, rp)
+    }
 
     plan match {
       case _: Exchange | _: DataWritingCommandExec | _: V2TableWriteExec |
