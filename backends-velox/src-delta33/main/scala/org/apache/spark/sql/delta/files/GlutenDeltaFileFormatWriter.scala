@@ -21,7 +21,6 @@ import org.apache.gluten.backendsapi.velox.VeloxBatchType
 import org.apache.gluten.columnarbatch.VeloxColumnarBatches
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution._
-import org.apache.gluten.execution.datasource.GlutenFormatFactory
 import org.apache.gluten.extension.columnar.transition.{Convention, Transitions}
 
 import org.apache.spark._
@@ -655,39 +654,15 @@ object GlutenDeltaFileFormatWriter extends LoggingShims {
       }
     }
 
-    private def writePartitionStripe(terminalRow: TerminalRow, blockStripe: BlockStripe): Unit = {
-      val currentColumnBatch = blockStripe.getColumnarBatch
-      Utils.tryWithSafeFinally {
-        beforeWrite(blockStripe.getHeadingRow)
-        assert(currentColumnBatch.numRows() > 0)
-        writeCurrentBatchWithMaxRecords(terminalRow, currentColumnBatch)
-      } {
-        currentColumnBatch.close()
-      }
-    }
-
     private def writePartitionedBatch(terminalRow: TerminalRow): Unit = {
-      val numRows = terminalRow.batch().numRows()
-      if (numRows > 0) {
-        val blockStripes = GlutenFormatFactory.rowSplitter
-          .splitBlockByPartitionAndBucket(
-            terminalRow.batch(),
-            partitionColIndice,
-            isBucketed)
-        val iter = blockStripes.iterator()
-        Utils.tryWithSafeFinally {
-          while (iter.hasNext) {
-            writePartitionStripe(terminalRow, iter.next())
-          }
-        } {
-          // Velox creates all stripe batches eagerly, and release() does not close them.
-          // On failure, the current stripe has already been closed by writePartitionStripe.
-          while (iter.hasNext) {
-            val remainingBatch = iter.next().getColumnarBatch
-            Utils.tryLogNonFatalError(remainingBatch.close())
-          }
-          blockStripes.release()
-        }
+      VeloxDeltaPartitionedBatch.foreachStripe(
+        terminalRow.batch(),
+        partitionColIndice,
+        isBucketed) {
+        (headingRow, stripeBatch) =>
+          beforeWrite(headingRow)
+          assert(stripeBatch.numRows() > 0)
+          writeCurrentBatchWithMaxRecords(terminalRow, stripeBatch)
       }
     }
   }
