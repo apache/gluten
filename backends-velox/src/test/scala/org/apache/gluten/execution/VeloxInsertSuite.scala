@@ -23,9 +23,6 @@ import org.apache.spark.sql.{AnalysisException, Row}
 import org.apache.spark.sql.internal.SQLConf
 
 class VeloxInsertSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "placeholder"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

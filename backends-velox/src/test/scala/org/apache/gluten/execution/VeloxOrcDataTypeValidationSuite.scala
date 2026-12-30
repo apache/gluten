@@ -24,8 +24,8 @@ import java.io.File
 
 class VeloxOrcDataTypeValidationSuite extends VeloxWholeStageTransformerSuite {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/data-type-validation-data"
-  override protected val fileFormat: String = "orc"
+  private val resourcePath: String = "/data-type-validation-data"
+  private val fileFormat: String = "orc"
 
   override def beforeAll(): Unit = {
     super.beforeAll()
@@ -33,18 +33,13 @@ class VeloxOrcDataTypeValidationSuite extends VeloxWholeStageTransformerSuite {
   }
 
   protected def createDataTypeTable(): Unit = {
-    TPCHTableDataFrames = Seq(
-      "type1",
-      "type2"
-    ).map {
+    Seq("type1", "type2").foreach {
       table =>
         val tableDir = getClass.getResource(resourcePath).getFile
         val tablePath = new File(tableDir, table + "_" + fileFormat).getAbsolutePath
         val tableDF = spark.read.format(fileFormat).load(tablePath)
-
         tableDF.createOrReplaceTempView(table)
-        (table, tableDF)
-    }.toMap
+    }
   }
 
   override protected def sparkConf: SparkConf = {

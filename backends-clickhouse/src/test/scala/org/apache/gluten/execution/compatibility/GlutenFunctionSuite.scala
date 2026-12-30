@@ -27,7 +27,6 @@ class GlutenFunctionSuite
   with GlutenSQLTestUtils
   with Logging {
 
-  override protected val fileFormat: String = "parquet"
   private val testPath: String = s"${UTSystemParameters.testDataPath}/$fileFormat/function"
 
   case class TestCase(

@@ -30,9 +30,6 @@ import java.sql.Date
 import scala.collection.mutable.ArrayBuffer
 
 class VeloxExpandSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override def sparkConf: SparkConf = {
     super.sparkConf
       .set(GlutenConfig.GLUTEN_UI_ENABLED.key, "true")
