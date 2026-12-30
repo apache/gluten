@@ -445,8 +445,8 @@ select array_insert(array(2, 3, 4), 0, 1)
 -- !query schema
 struct<>
 -- !query output
-org.apache.gluten.exception.GlutenException
-(0 vs. 0) Array insert position should not be 0.
+org.apache.gluten.exception.GlutenNativeException
+Array insert position should not be 0.
 
 
 -- !query

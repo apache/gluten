@@ -55,6 +55,12 @@ class DeltaBitmapAggregatorFunction {
     return true;
   }
 
+  // Writes the intermediate result of a group without input: an empty bitmap.
+  static void fillEmptyIntermediate(exec::out_type<IntermediateType>& out) {
+    const auto serialized = delta::RoaringBitmapArray().serializeToString();
+    out.copy_from(StringView(serialized.data(), serialized.size()));
+  }
+
   struct AccumulatorType {
     static constexpr bool use_external_memory_ = true;
 
