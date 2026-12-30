@@ -100,8 +100,6 @@ message ShuffleWriterResult {
     // all time cost in whole shuffle write
     int64 shuffle_write_time = 21;
     int64 total_push_time = 22;
-    int64 peak_bytes = 23;
-    int64 spill_files = 24;
     int64 use_cell_shuffle = 25;
   }
   Metrics metrics = 2;

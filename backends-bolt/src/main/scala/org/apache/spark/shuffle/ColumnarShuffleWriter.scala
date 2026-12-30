@@ -168,16 +168,6 @@ class ColumnarShuffleWriter[K, V](
     taskContext.taskMetrics().incDiskBytesSpilled(diskBytesSpilled)
   }
 
-  private def addMetric(key: String, v: Long, skipZero: Boolean = false): Unit = {
-    if (!skipZero || v != 0L) {
-      dep.metrics.get(key).foreach(_.add(v))
-    }
-  }
-
-  private def setAverageMetric(key: String, v: Double): Unit = {
-    dep.metrics.get(key).foreach(_.set(v))
-  }
-
   private def availableOffHeapPerTask(): Long = {
     val perTask =
       SparkMemoryUtil.getCurrentAvailableOffHeapMemory / SparkResourceUtil.getTaskSlots(conf)
@@ -242,31 +232,28 @@ class ColumnarShuffleWriter[K, V](
     writeMetrics.incRecordsWritten(metrics.getInputRowNumber)
     writeMetrics.incBytesWritten(metrics.getTotalBytesWritten)
     writeMetrics.incWriteTime(metrics.getTotalWriteTime)
-    addMetric("shuffleTotalWriteTime", metrics.getShuffleWriteTime)
     // Bolt whole-stage shuffle writer exposes a single spill byte counter.
     // Reuse it for both Spark spill task metrics so the UI shows shuffle spill stats.
     reportTaskSpillMetrics(spillBytes, spillBytes)
-    addMetric("peakBytes", metrics.getPeakBytes, skipZero = true)
-    addMetric("bytesSpilled", spillBytes, skipZero = true)
-    addMetric("shuffleSpillFiles", metrics.getSpillFiles, skipZero = true)
-    addMetric("numInputRows", metrics.getInputRowNumber)
-    addMetric("inputBatches", metrics.getInputBatches)
-    addMetric("splitBufferSize", metrics.getSplitBufferSize, skipZero = true)
-    addMetric("preallocSize", metrics.getPreallocSize)
-    addMetric("rowVectorModeCompress", metrics.getRowVectorModeCompress)
-    setAverageMetric("combinedVectorNumber", metrics.getCombinedVectorNumber.toDouble)
-    setAverageMetric("combineVectorTimes", metrics.getCombinedVectorTimes.toDouble)
-    addMetric("combineVectorCost", metrics.getCombineVectorCost, skipZero = true)
-    addMetric("computePidTime", metrics.getComputePidTime, skipZero = true)
-    addMetric("flattenTime", metrics.getFlattenTime, skipZero = true)
-    addMetric("useRowBased", metrics.getUseRowBased, skipZero = true)
-    addMetric("useCellShuffle", metrics.getUseCellShuffle, skipZero = true)
-    addMetric("splitTime", metrics.getSplitTime)
-    addMetric("spillTime", metrics.getSpillTime, skipZero = true)
-    addMetric("compressTime", metrics.getCompressTime, skipZero = true)
-    addMetric("useV2", metrics.getUseV2, skipZero = true)
-    addMetric("convertTime", metrics.getConvertTime, skipZero = true)
-    addMetric("dataSize", metrics.getDataSize)
+    dep.metrics("numInputRows").add(metrics.getInputRowNumber)
+    dep.metrics("inputBatches").add(metrics.getInputBatches)
+    dep.metrics("splitTime").add(metrics.getSplitTime)
+    dep.metrics("spillTime").add(metrics.getSpillTime)
+    dep.metrics("bytesSpilled").add(spillBytes)
+    dep.metrics("splitBufferSize").add(metrics.getSplitBufferSize)
+    dep.metrics("preallocSize").add(metrics.getPreallocSize)
+    dep.metrics("rowVectorModeCompress").add(metrics.getRowVectorModeCompress)
+    dep.metrics("combinedVectorNumber").set(metrics.getCombinedVectorNumber.toDouble)
+    dep.metrics("combineVectorTimes").set(metrics.getCombinedVectorTimes.toDouble)
+    dep.metrics("combineVectorCost").add(metrics.getCombineVectorCost)
+    dep.metrics("computePidTime").add(metrics.getComputePidTime)
+    dep.metrics("compressTime").add(metrics.getCompressTime)
+    dep.metrics("useV2").add(metrics.getUseV2)
+    dep.metrics("convertTime").add(metrics.getConvertTime)
+    dep.metrics("flattenTime").add(metrics.getFlattenTime)
+    dep.metrics("dataSize").add(metrics.getDataSize)
+    dep.metrics("useRowBased").add(metrics.getUseRowBased)
+    dep.metrics("useCellShuffle").add(metrics.getUseCellShuffle)
     partitionLengths = result.getPartitionLengthsList.asScala.toArray.map(l => l.toLong)
     try {
       shuffleBlockResolver.writeMetadataFileAndCommit(
@@ -332,13 +319,11 @@ class ColumnarShuffleWriter[K, V](
         }
         val startTime = System.nanoTime()
         shuffleWriterJniWrapper.write(nativeShuffleWriter, rows, handle, availableOffHeapPerTask())
-        val writeTime = System.nanoTime() - startTime
-        totalWriteNanos += writeTime
-        addMetric("numInputRows", rows)
-        addMetric("inputBatches", 1L)
+        totalWriteNanos += System.nanoTime() - startTime
+        dep.metrics("numInputRows").add(rows)
+        dep.metrics("inputBatches").add(1)
         // This metric is important, AQE use it to decide if EliminateLimit
         writeMetrics.incRecordsWritten(rows)
-        addMetric("shuffleTotalWriteTime", writeTime)
       }
       cb.close()
     }
@@ -347,40 +332,35 @@ class ColumnarShuffleWriter[K, V](
     assert(nativeShuffleWriter != -1L)
     splitResult = shuffleWriterJniWrapper.stop(nativeShuffleWriter)
     closeShuffleWriter()
-    val stopTime = System.nanoTime() - startTime
-    totalWriteNanos += stopTime
-
-    addMetric("bytesSpilled", splitResult.getTotalBytesSpilled, skipZero = true)
-    addMetric("shuffleSpillFiles", splitResult.getTotalSpillFiles, skipZero = true)
-    addMetric(
-      "splitTime",
-      math.max(
-        0L,
-        totalWriteNanos - splitResult.getTotalSpillTime -
-          splitResult.getTotalWriteTime -
-          splitResult.getTotalCompressTime -
-          splitResult.getConvertTime -
-          splitResult.getFlattenTime -
-          splitResult.getComputePidTime
-      )
-    )
-    addMetric("spillTime", splitResult.getTotalSpillTime, skipZero = true)
-    addMetric("splitBufferSize", splitResult.getSplitBufferSize, skipZero = true)
-    addMetric("preallocSize", splitResult.getPreAllocSize)
-    addMetric("rowVectorModeCompress", splitResult.rowVectorModeCompress)
-    setAverageMetric("combinedVectorNumber", splitResult.combinedVectorNumber.toDouble)
-    setAverageMetric("combineVectorTimes", splitResult.combineVectorTimes.toDouble)
-    addMetric("combineVectorCost", splitResult.combineVectorCost, skipZero = true)
-    addMetric("computePidTime", splitResult.getComputePidTime, skipZero = true)
-    addMetric("flattenTime", splitResult.getFlattenTime, skipZero = true)
-    addMetric("useRowBased", splitResult.getUseRowBased, skipZero = true)
-    addMetric("useCellShuffle", splitResult.getUseCellShuffle, skipZero = true)
-    addMetric("compressTime", splitResult.getTotalCompressTime, skipZero = true)
-    addMetric("useV2", splitResult.getUseV2Count, skipZero = true)
-    addMetric("convertTime", splitResult.getConvertTime, skipZero = true)
-    addMetric("dataSize", splitResult.getRawPartitionLengths.sum)
-    addMetric("peakBytes", splitResult.getPeakBytes, skipZero = true)
-    addMetric("shuffleTotalWriteTime", stopTime)
+    totalWriteNanos += System.nanoTime() - startTime
+    dep
+      .metrics("splitTime")
+      .add(
+        math.max(
+          0L,
+          totalWriteNanos - splitResult.getTotalSpillTime -
+            splitResult.getTotalWriteTime -
+            splitResult.getTotalCompressTime -
+            splitResult.getConvertTime -
+            splitResult.getFlattenTime -
+            splitResult.getComputePidTime
+        ))
+    dep.metrics("spillTime").add(splitResult.getTotalSpillTime)
+    dep.metrics("bytesSpilled").add(splitResult.getTotalBytesSpilled)
+    dep.metrics("splitBufferSize").add(splitResult.getSplitBufferSize)
+    dep.metrics("preallocSize").add(splitResult.getPreAllocSize)
+    dep.metrics("rowVectorModeCompress").add(splitResult.rowVectorModeCompress)
+    dep.metrics("combinedVectorNumber").set(splitResult.combinedVectorNumber.toDouble)
+    dep.metrics("combineVectorTimes").set(splitResult.combineVectorTimes.toDouble)
+    dep.metrics("combineVectorCost").add(splitResult.combineVectorCost)
+    dep.metrics("computePidTime").add(splitResult.getComputePidTime)
+    dep.metrics("compressTime").add(splitResult.getTotalCompressTime)
+    dep.metrics("useV2").add(splitResult.getUseV2Count)
+    dep.metrics("convertTime").add(splitResult.getConvertTime)
+    dep.metrics("flattenTime").add(splitResult.getFlattenTime)
+    dep.metrics("dataSize").add(splitResult.getRawPartitionLengths.sum)
+    dep.metrics("useRowBased").add(splitResult.getUseRowBased)
+    dep.metrics("useCellShuffle").add(splitResult.getUseCellShuffle)
     writeMetrics.incBytesWritten(splitResult.getTotalBytesWritten)
     writeMetrics.incWriteTime(splitResult.getTotalWriteTime)
     reportTaskSpillMetrics(memoryBytesSpilledByWriter, splitResult.getTotalBytesSpilled)

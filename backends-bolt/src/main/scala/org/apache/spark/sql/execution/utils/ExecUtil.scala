@@ -47,44 +47,6 @@ import org.apache.arrow.vector.IntVector
 
 object ExecUtil extends Logging {
 
-  // Write-side metrics actually updated via ColumnarShuffleDependency.metrics by
-  // ColumnarShuffleWriter / BoltCelebornColumnarShuffleWriter / BoltUniffleColumnarShuffleWriter.
-  // Filtering ColumnarShuffleDependency.metrics to this set keeps numPartitions driver-only and
-  // avoids serializing/returning Spark readMetrics, Gluten read-side serializer metrics, and
-  // redundant Spark writeMetrics on every Shuffle Map Task.
-  private[utils] val SHUFFLE_DEPENDENCY_METRIC_KEYS: Set[String] = Set(
-    "dataSize",
-    "bytesSpilled",
-    "shuffleSpillFiles",
-    "peakBytes",
-    "shuffleTotalWriteTime",
-    "numInputRows",
-    "inputBatches",
-    "splitTime",
-    "spillTime",
-    "compressTime",
-    "convertTime",
-    "flattenTime",
-    "useV2",
-    "useRowBased",
-    "useCellShuffle",
-    "rssWriteTime",
-    "rssPushTime",
-    "rssCloseWaitTime",
-    "splitBufferSize",
-    "preallocSize",
-    "rowVectorModeCompress",
-    "combinedVectorNumber",
-    "combineVectorTimes",
-    "combineVectorCost",
-    "computePidTime"
-  )
-
-  private[spark] def filterShuffleDependencyMetrics(
-      metrics: Map[String, SQLMetric]): Map[String, SQLMetric] = {
-    metrics.filter { case (k, _) => SHUFFLE_DEPENDENCY_METRIC_KEYS.contains(k) }
-  }
-
   def convertColumnarToRow(batch: ColumnarBatch): Iterator[InternalRow] = {
     val runtime =
       Runtimes.contextInstance(BackendsApiManager.getBackendName, "ExecUtil#ColumnarToRow")
@@ -290,7 +252,7 @@ object ExecUtil extends Logging {
         serializer,
         shuffleWriterProcessor = ShuffleExchangeExec.createShuffleWriteProcessor(writeMetrics),
         nativePartitioning = nativePartitioning,
-        metrics = filterShuffleDependencyMetrics(metrics),
+        metrics = metrics,
         shuffleWriterType = shuffleWriterType
       )
 

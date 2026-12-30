@@ -91,12 +91,6 @@ class BoltCelebornColumnarShuffleWriter[K, V](
     SparkMemoryUtil.getCurrentAvailableOffHeapMemory / SparkResourceUtil.getTaskSlots(conf)
   }
 
-  private def addMetric(key: String, v: Long, skipZero: Boolean = false): Unit = {
-    if (!skipZero || v != 0L) {
-      dep.metrics.get(key).foreach(_.add(v))
-    }
-  }
-
   private def getShuffleWriterInfo(): ShuffleWriterInfo = {
     val builder = ShuffleWriterInfo.newBuilder()
     builder.setPartitioningName(dep.nativePartitioning.getShortName)
@@ -160,17 +154,15 @@ class BoltCelebornColumnarShuffleWriter[K, V](
     writeMetrics.incRecordsWritten(metrics.getInputRowNumber)
     writeMetrics.incBytesWritten(metrics.getTotalBytesWritten)
     writeMetrics.incWriteTime(metrics.getTotalWriteTime + metrics.getTotalPushTime)
-    addMetric("shuffleTotalWriteTime", metrics.getShuffleWriteTime)
-    addMetric("numInputRows", metrics.getInputRowNumber)
-    addMetric("peakBytes", metrics.getPeakBytes, skipZero = true)
-    addMetric("dataSize", metrics.getDataSize)
-    addMetric("compressTime", metrics.getCompressTime, skipZero = true)
-    addMetric("rssWriteTime", metrics.getTotalWriteTime, skipZero = true)
-    addMetric("rssPushTime", metrics.getTotalPushTime, skipZero = true)
+    dep.metrics("numInputRows").add(metrics.getInputRowNumber)
+    dep.metrics("dataSize").add(metrics.getDataSize)
+    dep.metrics("compressTime").add(metrics.getCompressTime)
+    dep.metrics("rssWriteTime").add(metrics.getTotalWriteTime)
+    dep.metrics("rssPushTime").add(metrics.getTotalPushTime)
     partitionLengths = result.getPartitionLengthsList.asScala.toArray.map(l => l.toLong)
     val startNs = System.nanoTime
     pushMergedDataToCeleborn()
-    addMetric("rssCloseWaitTime", System.nanoTime() - startNs, skipZero = true)
+    dep.metrics("rssCloseWaitTime").add(System.nanoTime() - startNs)
     mapStatus = MapStatus(blockManager.shuffleServerId, partitionLengths, mapId)
   }
 
@@ -204,11 +196,9 @@ class BoltCelebornColumnarShuffleWriter[K, V](
           cb.numRows,
           columnarBatchHandle,
           availableOffHeapPerTask())
-        val writeNanos = System.nanoTime() - startTime
-        totalWriteNanos += writeNanos
-        addMetric("shuffleTotalWriteTime", writeNanos)
-        addMetric("numInputRows", cb.numRows)
-        addMetric("inputBatches", 1L)
+        totalWriteNanos += System.nanoTime() - startTime
+        dep.metrics("numInputRows").add(cb.numRows)
+        dep.metrics("inputBatches").add(1)
         // This metric is important, AQE use it to decide if EliminateLimit
         writeMetrics.incRecordsWritten(cb.numRows())
       }
@@ -222,22 +212,20 @@ class BoltCelebornColumnarShuffleWriter[K, V](
 
     val startTime = System.nanoTime()
     splitResult = shuffleWriterJniWrapper.stop(nativeShuffleWriter)
-    val stopNanos = System.nanoTime() - startTime
-    totalWriteNanos += stopNanos
 
-    addMetric("shuffleTotalWriteTime", stopNanos)
-    addMetric(
-      "splitTime",
-      math.max(
-        0L,
-        totalWriteNanos - splitResult.getTotalPushTime -
-          splitResult.getTotalWriteTime -
-          splitResult.getTotalCompressTime))
-    addMetric("dataSize", splitResult.getRawPartitionLengths.sum)
-    addMetric("peakBytes", splitResult.getPeakBytes, skipZero = true)
-    addMetric("compressTime", splitResult.getTotalCompressTime, skipZero = true)
-    addMetric("rssWriteTime", splitResult.getTotalWriteTime, skipZero = true)
-    addMetric("rssPushTime", splitResult.getTotalPushTime, skipZero = true)
+    totalWriteNanos += System.nanoTime() - startTime
+    dep
+      .metrics("splitTime")
+      .add(
+        math.max(
+          0L,
+          totalWriteNanos - splitResult.getTotalPushTime -
+            splitResult.getTotalWriteTime -
+            splitResult.getTotalCompressTime))
+    dep.metrics("dataSize").add(splitResult.getRawPartitionLengths.sum)
+    dep.metrics("compressTime").add(splitResult.getTotalCompressTime)
+    dep.metrics("rssWriteTime").add(splitResult.getTotalWriteTime)
+    dep.metrics("rssPushTime").add(splitResult.getTotalPushTime)
     writeMetrics.incBytesWritten(splitResult.getTotalBytesWritten)
     writeMetrics.incWriteTime(splitResult.getTotalWriteTime + splitResult.getTotalPushTime)
 
@@ -245,7 +233,7 @@ class BoltCelebornColumnarShuffleWriter[K, V](
 
     val closeStartNs = System.nanoTime()
     pushMergedDataToCeleborn()
-    addMetric("rssCloseWaitTime", System.nanoTime() - closeStartNs, skipZero = true)
+    dep.metrics("rssCloseWaitTime").add(System.nanoTime() - closeStartNs)
     mapStatus = MapStatus(blockManager.shuffleServerId, partitionLengths, mapId)
 
   }

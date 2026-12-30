@@ -23,7 +23,6 @@ public class BoltSplitResult {
   private final long totalCompressTime; // overlaps with totalEvictTime and totalWriteTime
   private final long totalBytesWritten;
   private final long totalBytesEvicted;
-  private final long totalSpillFiles;
   private final long splitBufferSize;
   private final long preAllocSize;
   private final long useV2Count;
@@ -36,7 +35,6 @@ public class BoltSplitResult {
   private final long convertTime;
   private final long flattenTime;
   private final long computePidTime;
-  private final long peakBytes;
   private final long[] partitionLengths;
   private final long[] rawPartitionLengths;
 
@@ -47,7 +45,6 @@ public class BoltSplitResult {
       long totalCompressTime,
       long totalBytesWritten,
       long totalBytesEvicted,
-      long totalSpillFiles,
       long splitBufferSize,
       long preAllocSize,
       long useV2Count,
@@ -60,7 +57,6 @@ public class BoltSplitResult {
       long convertTime,
       long flattenTime,
       long computePidTime,
-      long peakBytes,
       long[] partitionLengths,
       long[] rawPartitionLengths) {
     this.totalComputePidTime = totalComputePidTime;
@@ -69,7 +65,6 @@ public class BoltSplitResult {
     this.totalCompressTime = totalCompressTime;
     this.totalBytesWritten = totalBytesWritten;
     this.totalBytesEvicted = totalBytesEvicted;
-    this.totalSpillFiles = totalSpillFiles;
     this.splitBufferSize = splitBufferSize;
     this.preAllocSize = preAllocSize;
     this.useV2Count = useV2Count;
@@ -82,7 +77,6 @@ public class BoltSplitResult {
     this.convertTime = convertTime;
     this.flattenTime = flattenTime;
     this.computePidTime = computePidTime;
-    this.peakBytes = peakBytes;
     this.partitionLengths = partitionLengths;
     this.rawPartitionLengths = rawPartitionLengths;
   }
@@ -109,10 +103,6 @@ public class BoltSplitResult {
 
   public long getTotalBytesSpilled() {
     return totalBytesEvicted;
-  }
-
-  public long getTotalSpillFiles() {
-    return totalSpillFiles;
   }
 
   public long getSplitBufferSize() {
@@ -161,10 +151,6 @@ public class BoltSplitResult {
 
   public long getComputePidTime() {
     return computePidTime;
-  }
-
-  public long getPeakBytes() {
-    return peakBytes;
   }
 
   public long[] getPartitionLengths() {
