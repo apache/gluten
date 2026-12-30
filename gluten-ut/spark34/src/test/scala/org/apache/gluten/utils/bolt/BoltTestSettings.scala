@@ -176,9 +176,6 @@ class BoltTestSettings extends BackendTestSettings {
     .exclude("from_json - invalid data")
   enableSuite[GlutenJsonFunctionsSuite]
     .exclude("json_object_keys function")
-    .exclude("json_tuple - do not truncate results")
-    .exclude("json_tuple filter and group")
-    .exclude("json_tuple select")
     // Bolt does not support single quotes in get_json_object function.
     .exclude("function get_json_object - support single quotes")
   enableSuite[GlutenLiteralExpressionSuite]

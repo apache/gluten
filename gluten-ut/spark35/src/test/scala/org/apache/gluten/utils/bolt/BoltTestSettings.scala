@@ -177,9 +177,6 @@ class BoltTestSettings extends BackendTestSettings {
     .exclude("from_json - invalid data")
   enableSuite[GlutenJsonFunctionsSuite]
     .exclude("json_object_keys function")
-    .exclude("json_tuple - do not truncate results")
-    .exclude("json_tuple filter and group")
-    .exclude("json_tuple select")
     // * in get_json_object expression not supported in bolt
     .exclude("SPARK-42782: Hive compatibility check for get_json_object")
     // Bolt does not support single quotes in get_json_object function.
