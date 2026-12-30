@@ -19,10 +19,12 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
 #include <thread>
+#include <vector>
 
 namespace gluten {
 
@@ -57,6 +59,42 @@ TEST(ReaderThreadPoolTest, shutdownRightAfterCreationDoesNotHang) {
       },
       std::chrono::seconds(120));
   ASSERT_TRUE(finished) << "ReaderThreadPool::shutdown() did not return";
+}
+
+// A shutdown() call that runs while another one is still waiting for a running task must not return
+// before that task has finished and the workers have exited.
+TEST(ReaderThreadPoolTest, concurrentShutdownWaitsForRunningTask) {
+  ReaderThreadPool pool(2);
+  std::promise<void> taskStarted;
+  std::promise<void> releaseTask;
+  std::shared_future<void> released = releaseTask.get_future().share();
+  std::atomic<bool> taskFinished{false};
+  std::vector<ReaderThreadPool::Task> tasks;
+  tasks.emplace_back([&taskStarted, released, &taskFinished]() {
+    taskStarted.set_value();
+    released.wait();
+    taskFinished.store(true);
+  });
+  pool.submitBatch(std::move(tasks), 0);
+  pool.start();
+  taskStarted.get_future().wait();
+
+  // The first call sets the stop flag, then waits in join() for the blocked task.
+  std::thread first([&pool]() { pool.shutdown(); });
+  while (!pool.isShutdown()) {
+    std::this_thread::yield();
+  }
+
+  auto second = std::async(std::launch::async, [&pool, &taskFinished]() {
+    pool.shutdown();
+    return taskFinished.load();
+  });
+  EXPECT_EQ(second.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
+      << "A second shutdown() call returned while a task was still running";
+
+  releaseTask.set_value();
+  EXPECT_TRUE(second.get());
+  first.join();
 }
 
 } // namespace gluten
