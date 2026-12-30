@@ -20,6 +20,7 @@ import org.apache.gluten.backendsapi.velox.VeloxBatchType
 import org.apache.gluten.extension.columnar.transition.Transitions
 
 import org.apache.spark.sql.{AnalysisException, Dataset}
+import org.apache.spark.sql.catalyst.types.DataTypeUtils
 import org.apache.spark.sql.delta.actions.{AddFile, FileAction}
 import org.apache.spark.sql.delta.constraints.{Constraint, Constraints, DeltaInvariantCheckerExec, GlutenDeltaInvariantChecker, GlutenDeltaInvariantCheckerExec}
 import org.apache.spark.sql.delta.files.{GlutenDeltaFileFormatWriter, TransactionalWrite}
@@ -30,6 +31,7 @@ import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.execution.{SparkPlan, SQLExecution}
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.datasources.{BasicWriteJobStatsTracker, FileFormatWriter, WriteJobStatsTracker}
+import org.apache.spark.sql.execution.datasources.parquet.ParquetUtils
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{MapType, TimestampNTZType}
 import org.apache.spark.sql.util.ScalaExtensions.OptionExt
@@ -84,11 +86,22 @@ class GlutenOptimisticTransaction(delegate: OptimisticTransaction)
           "Falling back to the vanilla Delta write path.")
       return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
     }
+    val partitioningColumns = getPartitioningColumns(partitionSchema, output)
+    // The columns written to the data files: partition values go to the directory path only.
+    // Only IcebergCompat writes them into the files, and it needs column mapping, which falls
+    // back above, so this leaves them out as the Spark 4.x gate does by default.
+    val fileSchema = DataTypeUtils.fromAttributes(
+      output.filterNot(attribute => partitioningColumns.exists(_.name == attribute.name)))
+    if (ParquetUtils.hasFieldIds(fileSchema)) {
+      // Vanilla writes a column's parquet.field.id metadata as its Parquet field ID.
+      logInfo(
+        "Parquet field IDs are not written by the Velox writer; " +
+          "falling back to the vanilla Delta write path.")
+      return super.writeFiles(inputData, writeOptions, isOptimize, additionalConstraints)
+    }
     // Use the track set from the transaction if set,
     // otherwise use the track set from `normalizeData()`.
     val trackIdentityHighWaterMarks = trackHighWaterMarks.getOrElse(trackFromData)
-
-    val partitioningColumns = getPartitioningColumns(partitionSchema, output)
 
     val committer = getCommitter(outputPath)
 
