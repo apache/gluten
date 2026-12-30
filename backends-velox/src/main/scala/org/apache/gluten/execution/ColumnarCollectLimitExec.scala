@@ -16,8 +16,8 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.columnarbatch.ColumnarBatches
-import org.apache.gluten.columnarbatch.VeloxColumnarBatches
+import org.apache.gluten.columnarbatch.{ColumnarBatches, VeloxColumnarBatches}
+import org.apache.gluten.iterator.Iterators
 
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.execution.SparkPlan
@@ -43,7 +43,7 @@ case class ColumnarCollectLimitExec(
     var rowsToSkip = math.max(offset, 0)
     var rowsToCollect = if (unlimited) Int.MaxValue else limit
 
-    new Iterator[ColumnarBatch] {
+    val iter = new Iterator[ColumnarBatch] with AutoCloseable {
       private var nextBatch: Option[ColumnarBatch] = None
 
       override def hasNext: Boolean = {
@@ -55,6 +55,11 @@ case class ColumnarCollectLimitExec(
         val batch = nextBatch.get
         nextBatch = None
         batch
+      }
+
+      override def close(): Unit = {
+        nextBatch.foreach(_.close())
+        nextBatch = None
       }
 
       /**
@@ -95,6 +100,13 @@ case class ColumnarCollectLimitExec(
         false
       }
     }
+
+    Iterators
+      .wrap(iter)
+      .recyclePayload(_.close())
+      .recycleIterator(iter.close())
+      .protectInvocationFlow()
+      .create()
   }
 
   override def executeCollect(): Array[InternalRow] = {

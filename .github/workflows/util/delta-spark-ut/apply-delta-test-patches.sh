@@ -45,11 +45,10 @@ PATCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches"
 # Gluten scans implement (behavior-preserving for vanilla). Delta v4.4.0 and
 # later contain both scan fixes. They stay for older refs.
 #
-# In Delta v4.4.1, `data skipping flags` and
-# `data skipping stats before and after optimize` rely on repartition(2)
-# assigning specific IDs to each file. The fix writes files of five and six
-# rows without a shuffle. Remove the cherry-pick and layout check once the
-# pinned DELTA_REF contains the fix.
+# Delta v4.4.1's data-skipping and stats recomputation tests rely on
+# repartition assigning specific IDs to each file. The fixes partition the
+# ranges directly. Remove each cherry-pick and its layout check once the
+# pinned DELTA_REF contains that fix.
 #
 # Depth-2 fetch brings each fix commit and its parent, which cherry-pick needs to
 # diff against (a depth-1 fetch grafts the parent away); `-n` stages the change
@@ -63,7 +62,7 @@ cherry_pick_delta_fix() {
   fi
   # A shallow clone can't reliably distinguish an existing fix from a real
   # conflict by ancestry. Restore only this fix's paths to preserve earlier
-  # setup changes. Check the required data-skipping layout separately below.
+  # setup changes. Check the required fixture layouts separately below.
   echo "Cherry-pick of delta-io/delta${pr} did not apply cleanly to ${DELTA_REF}; skipping it."
   local f
   while IFS= read -r f; do
@@ -80,28 +79,37 @@ echo "::group::Cherry-picking upstream Delta test fixes"
 cherry_pick_delta_fix 46bd45d57eadd7e528002a0ae7bd36ce5a456eca "#7104 (ScanReportHelper.collectScans)"
 cherry_pick_delta_fix 959e00e15f41f56afc1c9bb95d160c55c6dc7068 "#7105 (9 more test suites)"
 cherry_pick_delta_fix 06e0f9299f8dee1ac2a15555dfe1084735a29274 "#8356 (data-skipping file layout)"
+cherry_pick_delta_fix e157d233961d58c3f9bb1d635602c2f1a47fda2b "#8569 (stats recomputation file layout)"
 echo "::endgroup::"
 
-echo "::group::Checking data-skipping fixture layout"
-DS_TESTS="spark/src/test/scala/org/apache/spark/sql/delta/stats/DataSkippingDeltaTests.scala"
-# A modify/delete conflict can leave an untracked copy of the picked file.
-if [ ! -f "$DELTA_DIR/$DS_TESTS" ] ||
-   ! git -C "$DELTA_DIR" ls-files --error-unmatch -- "$DS_TESTS" >/dev/null 2>&1; then
-  echo "Expected file not found in Delta clone: $DELTA_DIR/$DS_TESTS" >&2
-  echo "The Delta directory layout for ref '${DELTA_REF}' may have changed." >&2
-  exit 1
-fi
-DS_LAYOUT_SCOPES=$(
-  grep -Exc '[[:space:]]*val data = spark\.range\(0, 11, 1, numPartitions = 2\)' \
-    "$DELTA_DIR/$DS_TESTS" || true
-)
-if [ "$DS_LAYOUT_SCOPES" != "2" ]; then
-  echo "ERROR: expected 2 deterministic 11-row data-skipping fixtures;" \
-    "found ${DS_LAYOUT_SCOPES}." >&2
-  echo "DataSkippingDeltaTests may have changed in Delta ref '${DELTA_REF}'." >&2
-  exit 1
-fi
-echo "Both data-skipping fixtures use the deterministic 11-row layout."
+check_stats_layout() {
+  local suite="$1" expected="$2" input="$3"
+  local file="spark/src/test/scala/org/apache/spark/sql/delta/stats/${suite}.scala"
+  # A modify/delete conflict can leave an untracked copy of the picked file.
+  if [ ! -f "$DELTA_DIR/$file" ] ||
+     ! git -C "$DELTA_DIR" ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
+    echo "Expected tracked file not found in Delta ref '${DELTA_REF}': $file" >&2
+    exit 1
+  fi
+  local count
+  count=$(awk -v input="$input" '
+    { sub(/^[[:space:]]*/, "") }
+    $0 == input { count++ }
+    END { print count + 0 }
+  ' "$DELTA_DIR/$file")
+  if [ "$count" != "$expected" ]; then
+    echo "ERROR: expected $expected deterministic range(s) in $suite for Delta ref" \
+      "'${DELTA_REF}', found $count: $input" >&2
+    exit 1
+  fi
+}
+
+echo "::group::Checking Delta statistics fixture layouts"
+check_stats_layout DataSkippingDeltaTests 2 \
+  'val data = spark.range(0, 11, 1, numPartitions = 2)'
+check_stats_layout StatsCollectionSuite 1 \
+  "val df = spark.range(10, 20, 1, numPartitions = 3).withColumn(\"x\", 'id + 10)"
+echo "Verified deterministic file layouts for data skipping and stats recomputation."
 echo "::endgroup::"
 
 echo "::group::Applying temporary Delta test patches"
