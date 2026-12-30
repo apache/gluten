@@ -40,6 +40,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -130,6 +131,51 @@ public class GlutenStatefulRecordSerializerTest {
     } finally {
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  public void testBytesWireRoundTrip() throws Exception {
+    io.github.zhztheplayer.velox4j.type.RowType veloxRowType = createVeloxRowType();
+    GlutenStatefulRecordSerializer serializer =
+        new GlutenStatefulRecordSerializer(veloxRowType, new TestGlutenOperator(veloxRowType));
+
+    sourceResource = new GlutenSessionResource();
+    RowVector sourceVector =
+        FlinkRowToVLVectorConvertor.fromRowData(
+            GenericRowData.of(7, StringData.fromString("Alice")),
+            sourceResource.getAllocator(),
+            sourceResource.getSession(),
+            veloxRowType);
+    StatefulRecord sourceRecord = new StatefulRecord(OPERATOR_ID, sourceVector.id(), 0, false, 3);
+    sourceRecord.setRowVector(sourceVector);
+
+    DataOutputSerializer output = new DataOutputSerializer(128);
+    serializer.serialize(sourceRecord, output);
+
+    byte[] frame = output.getCopyOfBuffer();
+    byte[] raw = sourceVector.serialize();
+    assertThat(frame).hasSize(4 + raw.length);
+    assertThat(frame[0]).isEqualTo((byte) (raw.length >>> 24));
+    assertThat(frame[1]).isEqualTo((byte) (raw.length >>> 16));
+    assertThat(frame[2]).isEqualTo((byte) (raw.length >>> 8));
+    assertThat(frame[3]).isEqualTo((byte) raw.length);
+    assertThat(Arrays.copyOfRange(frame, 4, frame.length)).isEqualTo(raw);
+
+    targetResource = new GlutenSessionResource();
+    GlutenTaskSessionContext.addSessionResource(OPERATOR_ID, targetResource);
+
+    StatefulRecord restoredRecord = serializer.deserialize(new DataInputDeserializer(frame));
+    List<RowData> restoredRows =
+        FlinkRowToVLVectorConvertor.toRowData(
+            restoredRecord.getRowVector(), targetResource.getAllocator(), veloxRowType);
+
+    assertThat(restoredRows).hasSize(1);
+    RowData restoredRow = restoredRows.get(0);
+    assertThat(restoredRow.getInt(0)).isEqualTo(7);
+    assertThat(restoredRow.getString(1)).isEqualTo(StringData.fromString("Alice"));
+
+    restoredRecord.close();
+    sourceRecord.close();
   }
 
   private static void assertTaskLocalSessionIsIsolated(CyclicBarrier barrier) throws Exception {
