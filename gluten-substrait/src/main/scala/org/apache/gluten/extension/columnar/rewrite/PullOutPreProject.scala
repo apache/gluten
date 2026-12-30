@@ -198,7 +198,7 @@ object PullOutPreProject extends RewriteSingleNode with PullOutProjectHelper {
         window.partitionSpec.toIndexedSeq.map(replaceExpressionWithAttribute(_, expressionMap))
 
       // Handle windowExpressions.
-      newOrderSpec = rewriteOrderSpecs(window, newOrderSpec, expressionMap)
+      newOrderSpec = rewriteOrderSpecs(window, newOrderSpec, newPartitionSpec, expressionMap)
 
       val newWindowExpressions = window.windowExpression.toIndexedSeq.map {
         _.transform {

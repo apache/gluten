@@ -327,6 +327,7 @@ trait PullOutProjectHelper {
   protected def rewriteOrderSpecs(
       window: WindowExec,
       orderSpecs: Seq[SortOrder],
+      partitionSpecs: Seq[Expression],
       expressionMap: mutable.HashMap[Expression, NamedExpression]): Seq[SortOrder] = {
     if (windowNeedPreComputeRangeFrame(window)) {
       // This is guaranteed by Spark, but we still check it here
@@ -336,15 +337,25 @@ trait PullOutProjectHelper {
             s"order by expression: ${orderSpecs.mkString(",")}")
       }
       val orderSpec = orderSpecs.head
-      orderSpec.child.dataType match {
+      val rewrittenOrderSpec = orderSpec.child.dataType match {
         case DateType =>
           val orderExpr = resolvePreProjectExpr(orderSpec.child, expressionMap)
           val dateDiff = DateDiff(orderExpr, Literal(Date.valueOf("1970-01-01")))
           val alias = expressionMap.getOrElseUpdate(
             dateDiff.canonicalized,
             Alias(dateDiff, generatePreAliasName)())
-          Seq(orderSpec.copy(child = alias.toAttribute))
-        case _ => orderSpecs
+          orderSpec.copy(child = alias.toAttribute)
+        case _ => orderSpec
+      }
+      // Native window operators exclude sorting keys that overlap with partition keys, which
+      // would leave a RANGE PRECEDING/FOLLOWING frame without its required sorting key.
+      if (partitionSpecs.exists(_.semanticEquals(rewrittenOrderSpec.child))) {
+        val orderExpr = resolvePreProjectExpr(rewrittenOrderSpec.child, expressionMap)
+        val alias = Alias(orderExpr, generatePreAliasName)()
+        expressionMap.put(alias.toAttribute, alias)
+        Seq(rewrittenOrderSpec.copy(child = alias.toAttribute))
+      } else {
+        Seq(rewrittenOrderSpec)
       }
     } else {
       orderSpecs
