@@ -16,7 +16,6 @@
  */
 package org.apache.spark.memory
 
-import org.apache.gluten.config.GlutenCoreConfig
 import org.apache.gluten.exception.GlutenException
 import org.apache.gluten.memory.{MemoryUsageRecorder, SimpleMemoryUsageRecorder}
 import org.apache.gluten.memory.memtarget.{KnownNameAndStats, MemoryTarget, MemoryTargetUtil, MemoryTargetVisitor}
@@ -29,16 +28,17 @@ import org.apache.spark.storage.BlockId
 import java.lang.reflect.Field
 import java.util.UUID
 
+/**
+ * Reservations are charged to the Spark memory pool family given by [[ReservationMemoryMode]]. The
+ * MemoryManager and the mode are always resolved together from one SparkEnv snapshot, so a
+ * concurrent SparkContext shutdown cannot pair a manager with a mode from a different state.
+ */
 class GlobalOffHeapMemoryTarget private[memory]
   extends MemoryTarget
   with KnownNameAndStats
   with Logging {
   private val targetName = MemoryTargetUtil.toUniqueName("GlobalOffHeap")
   private val recorder: MemoryUsageRecorder = new SimpleMemoryUsageRecorder()
-  private def mode: MemoryMode = {
-    if (GlutenCoreConfig.get.dynamicOffHeapSizingEnabled) MemoryMode.ON_HEAP
-    else MemoryMode.OFF_HEAP
-  }
 
   private val FIELD_MEMORY_MANAGER: Field = {
     val f =
@@ -55,9 +55,9 @@ class GlobalOffHeapMemoryTarget private[memory]
   }
 
   override def borrow(size: Long): Long = {
-    memoryManagerOption()
+    memoryManagerAndMode()
       .map {
-        mm =>
+        case (mm, mode) =>
           val succeeded =
             mm.acquireStorageMemory(BlockId(s"test_${UUID.randomUUID()}"), size, mode)
 
@@ -92,9 +92,9 @@ class GlobalOffHeapMemoryTarget private[memory]
   }
 
   override def repay(size: Long): Long = {
-    memoryManagerOption()
+    memoryManagerAndMode()
       .map {
-        mm =>
+        case (mm, mode) =>
           mm.releaseStorageMemory(size, mode)
           recorder.inc(-size)
           size
@@ -106,17 +106,18 @@ class GlobalOffHeapMemoryTarget private[memory]
 
   override def accept[T](visitor: MemoryTargetVisitor[T]): T = visitor.visit(this)
 
-  private[memory] def memoryManagerOption(): Option[MemoryManager] = {
+  private[memory] def memoryManagerAndMode(): Option[(MemoryManager, MemoryMode)] = {
     val env = SparkEnv.get
     if (env != null) {
       // SPARK-46947: https://github.com/apache/spark/pull/45052.
       ensureMemoryStoreInitialized(env)
-      return Some(env.memoryManager)
+      return Some((env.memoryManager, ReservationMemoryMode.fromConf(env.conf)))
     }
     val tc = TaskContext.get()
     if (tc != null) {
       // This may happen in test code that mocks the task context without booting up SparkEnv.
-      return Some(FIELD_MEMORY_MANAGER.get(tc.taskMemoryManager()).asInstanceOf[MemoryManager])
+      val mm = FIELD_MEMORY_MANAGER.get(tc.taskMemoryManager()).asInstanceOf[MemoryManager]
+      return Some((mm, ReservationMemoryMode.current()))
     }
     logWarning(
       "Memory manager not found because the code is unlikely be run in a Spark application")

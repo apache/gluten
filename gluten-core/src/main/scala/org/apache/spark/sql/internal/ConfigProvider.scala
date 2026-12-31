@@ -16,6 +16,8 @@
  */
 package org.apache.spark.sql.internal
 
+import org.apache.spark.SparkConf
+
 /** A source of configuration values. */
 trait GlutenConfigProvider {
   def get(key: String): Option[String]
@@ -23,6 +25,15 @@ trait GlutenConfigProvider {
 
 class SQLConfProvider(conf: SQLConf) extends GlutenConfigProvider {
   override def get(key: String): Option[String] = Option(conf.settings.get(key))
+}
+
+/**
+ * Reads from a raw [[SparkConf]]. Unlike [[SQLConfProvider]], the result does not depend on the
+ * calling thread's active SparkSession / task SQLConf scope, so it is suitable for static
+ * (JVM-lifetime) configurations that may be read from threads Spark does not manage.
+ */
+class SparkConfProvider(conf: SparkConf) extends GlutenConfigProvider {
+  override def get(key: String): Option[String] = conf.getOption(key)
 }
 
 class MapProvider(conf: Map[String, String]) extends GlutenConfigProvider {

@@ -16,10 +16,11 @@
  */
 package org.apache.gluten.config
 
+import org.apache.spark.SparkEnv
 import org.apache.spark.internal.Logging
 import org.apache.spark.network.util.ByteUnit
 import org.apache.spark.sql.SparkSession
-import org.apache.spark.sql.internal.{SQLConf, SQLConfProvider}
+import org.apache.spark.sql.internal.{SparkConfigUtil, SQLConf, SQLConfProvider}
 
 class GlutenCoreConfig(conf: SQLConf) extends Logging {
   import GlutenCoreConfig._
@@ -31,11 +32,20 @@ class GlutenCoreConfig(conf: SQLConf) extends Logging {
     entry.readFrom(configProvider)
   }
 
+  /**
+   * Static (JVM-lifetime) configs must not depend on the calling thread's SparkSession / task
+   * scope, so they are read from the raw SparkConf when a Spark runtime exists. This instance's
+   * SQLConf is only used when there is none (e.g. plain unit tests).
+   */
+  protected def getStaticConf[T](entry: ConfigEntry[T]): T = {
+    GlutenCoreConfig.getStatic(entry, getConf(entry))
+  }
+
   def enableGluten: Boolean = getConf(GLUTEN_ENABLED)
 
   def costModel: String = getConf(GLUTEN_COST_MODEL)
 
-  def memoryUntracked: Boolean = getConf(COLUMNAR_MEMORY_UNTRACKED)
+  def memoryUntracked: Boolean = getStaticConf(COLUMNAR_MEMORY_UNTRACKED)
 
   def offHeapMemorySize: Long = getConf(COLUMNAR_OFFHEAP_SIZE_IN_BYTES)
 
@@ -51,10 +61,10 @@ class GlutenCoreConfig(conf: SQLConf) extends Logging {
   def memoryReservationBlockSize: Long = getConf(COLUMNAR_MEMORY_RESERVATION_BLOCK_SIZE)
 
   def dynamicOffHeapSizingEnabled: Boolean =
-    getConf(DYNAMIC_OFFHEAP_SIZING_ENABLED)
+    getStaticConf(DYNAMIC_OFFHEAP_SIZING_ENABLED)
 
   def dynamicOffHeapSizingMemoryFraction: Double =
-    getConf(DYNAMIC_OFFHEAP_SIZING_MEMORY_FRACTION)
+    getStaticConf(DYNAMIC_OFFHEAP_SIZING_MEMORY_FRACTION)
 }
 
 /*
@@ -64,6 +74,25 @@ class GlutenCoreConfig(conf: SQLConf) extends Logging {
 object GlutenCoreConfig extends ConfigRegistry {
   override def get: GlutenCoreConfig = {
     new GlutenCoreConfig(activeSQLConf)
+  }
+
+  /**
+   * Reads a static (JVM-lifetime) config from the raw SparkConf, which is visible on every thread.
+   * Unlike [[get]], the result does not depend on the calling thread's SparkSession / task scope,
+   * so it is safe on threads Spark does not manage (plugin start-up, native callbacks). Falls back
+   * to [[get]] only when there is no Spark runtime at all (e.g. plain unit tests).
+   */
+  def getStatic[T](entry: ConfigEntry[T]): T = getStatic(entry, get.getConf(entry))
+
+  private def getStatic[T](entry: ConfigEntry[T], fallback: => T): T = {
+    require(ConfigRegistry.containsEntry(entry), s"$entry is not registered")
+    require(SQLConf.isStaticConfigKey(entry.key), s"${entry.key} is not a static config")
+    val env = SparkEnv.get
+    if (env != null) {
+      SparkConfigUtil.get(env.conf, entry)
+    } else {
+      fallback
+    }
   }
 
   private[gluten] def activeSQLConf: SQLConf = {

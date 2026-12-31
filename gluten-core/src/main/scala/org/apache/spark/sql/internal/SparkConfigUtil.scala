@@ -50,10 +50,7 @@ object SparkConfigUtil {
   }
 
   def get[T](conf: SparkConf, entry: ConfigEntry[T]): T = {
-    conf
-      .getOption(entry.key)
-      .map(entry.valueConverter)
-      .getOrElse(entry.defaultValue.getOrElse(None).asInstanceOf[T])
+    entry.readFrom(new SparkConfProvider(conf))
   }
 
   def get[T](conf: java.util.Map[String, String], entry: SparkConfigEntry[T]): T = {

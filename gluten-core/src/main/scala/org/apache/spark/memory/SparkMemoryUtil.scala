@@ -16,7 +16,6 @@
  */
 package org.apache.spark.memory
 
-import org.apache.gluten.config.GlutenCoreConfig
 import org.apache.gluten.memory.memtarget._
 import org.apache.gluten.memory.memtarget.spark.{RegularMemoryConsumer, TreeMemoryConsumer}
 import org.apache.gluten.proto.MemoryUsageStats
@@ -52,14 +51,13 @@ object SparkMemoryUtil {
 
   // We assume storage memory can be fully transferred to execution memory so far
   def getCurrentAvailableOffHeapMemory: Long = {
-    val mm = SparkEnv.get.memoryManager
+    val env = SparkEnv.get
+    val mm = env.memoryManager
     // With dynamic off-heap sizing enabled, Gluten's global reservations are
     // charged to the ON-heap pools (see GlobalOffHeapMemoryTarget), so the
-    // available figure must be read from the same pools. Read the flag the same
-    // way GlobalOffHeapMemoryTarget.mode does, so the two cannot pick different
-    // pool families.
+    // available figure must be read from the same pools.
     val (smp, emp) =
-      if (GlutenCoreConfig.get.dynamicOffHeapSizingEnabled) {
+      if (ReservationMemoryMode.fromConf(env.conf) == MemoryMode.ON_HEAP) {
         (
           onHeapSmpField.get(mm).asInstanceOf[StorageMemoryPool],
           onHeapEmpField.get(mm).asInstanceOf[ExecutionMemoryPool])

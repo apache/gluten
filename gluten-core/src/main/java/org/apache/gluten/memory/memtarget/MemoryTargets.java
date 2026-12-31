@@ -24,6 +24,7 @@ import org.apache.spark.SparkEnv;
 import org.apache.spark.annotation.Experimental;
 import org.apache.spark.memory.GlobalOffHeapMemoryTarget;
 import org.apache.spark.memory.MemoryMode;
+import org.apache.spark.memory.ReservationMemoryMode;
 import org.apache.spark.util.SparkResourceUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -64,12 +65,7 @@ public final class MemoryTargets {
 
   public static TreeMemoryTarget newConsumer(
       String name, Spiller spiller, Map<String, MemoryUsageStatsBuilder> virtualChildren) {
-    final MemoryMode mode;
-    if (GlutenCoreConfig.get().dynamicOffHeapSizingEnabled()) {
-      mode = MemoryMode.ON_HEAP;
-    } else {
-      mode = MemoryMode.OFF_HEAP;
-    }
+    final MemoryMode mode = ReservationMemoryMode.current();
     final TreeMemoryConsumers.Factory factory = TreeMemoryConsumers.factory(mode);
     if (GlutenCoreConfig.get().memoryIsolation()) {
       return TreeMemoryTargets.newChild(factory.isolatedRoot(), name, spiller, virtualChildren);
