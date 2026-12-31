@@ -146,8 +146,9 @@ pass `ScalarExpressionCorrectnessSuite`.
 
 - Only deterministic scalar expressions are supported. Aggregates, windows, generators and
   subqueries are rejected.
--   Inputs are generated in memory. Oversized requests fail before allocation instead of being
-  reduced. At most 4096 native input batches are retained per case; increase `--batch-size` or lower
-  `--rows` to stay within the limit.
+- Inputs are generated in memory. Heap admission assumes uncompressed object references; the
+  conversion buffer is sized from serialized rows. Oversized requests fail before allocation
+  instead of being reduced. At most 4096 native input batches are retained per case; increase
+  `--batch-size` or lower `--rows` to stay within the limit.
 - Native timings cover expression evaluation only, not a full Gluten pipeline with scans,
   projections around the expression, or columnar-to-row conversion.

@@ -84,7 +84,7 @@ class VeloxExpressionEvaluator final {
   // The input/output pool lifetime requirements also apply to the handle.
   PreparedInput prepare(const std::shared_ptr<ColumnarBatch>& input);
 
-  // Clears cached string-encoding metadata on a prepared input for repeatable benchmarks.
+  // Clears cached string-encoding metadata on top-level string columns and their backing vectors.
   // Returns true only if all rows of every top-level string column had cached metadata.
   bool invalidateStringEncodingForBenchmark(const PreparedInput& input);
 

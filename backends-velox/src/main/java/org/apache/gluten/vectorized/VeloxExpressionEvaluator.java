@@ -132,7 +132,8 @@ public final class VeloxExpressionEvaluator implements AutoCloseable, RuntimeAwa
   }
 
   /**
-   * Clears cached string-encoding metadata on a prepared input used by repeatable benchmarks.
+   * Clears cached string-encoding metadata on a prepared input's top-level string columns and their
+   * backing vectors.
    *
    * <p>This does not modify input values and makes string expressions recompute encoding metadata
    * on the next evaluation. Returns true only if every row of every top-level string column had

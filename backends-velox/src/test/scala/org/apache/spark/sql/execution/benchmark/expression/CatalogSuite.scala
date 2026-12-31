@@ -120,23 +120,21 @@ class CatalogSuite extends SparkFunSuite {
     assert((0L until 10L).forall(nulls.row(context, _).isNullAt(0)))
   }
 
-  test("memory estimates use each string binding's configured width") {
-    val short = Data.compile(parseInputs("s = string(length = 8)"))
-    val long = Data.compile(parseInputs("s = string(length = 128)"))
-    assert(long.estimatedBytesPerRow - short.estimatedBytesPerRow == 120)
-    assert(Data.boundedBatchSize(2, Int.MaxValue) == 2)
-    assert(
-      Data.estimatedConversionBufferBytes(long, 2, Int.MaxValue) ==
-        long.estimatedBytesPerRow * 2)
+  test("conversion budgets serialized rows while admission covers retained heap objects") {
+    val plan = Data.compile(parseInputs("n = long(); i = int(); s = string(length = 9)"))
+    val context = Data.Context(rows = 4, seed = 0L)
+    val serializedBytes = Data.materializeRows(plan, context).map(_.getSizeInBytes.toLong).sum
+    assert(Data.estimatedConversionBufferBytes(plan, context.rows, Int.MaxValue) == serializedBytes)
+    val retained = Data.estimatedRetainedRowBytes(plan, context.rows)
+    val empty = Data.estimatedRetainedRowBytes(plan, 0)
+    assert(retained - empty >= serializedBytes + 80L * context.rows)
 
+    val requiredBudget = 2 * (retained + serializedBytes).toLong
+    Data.admit(plan, context, Some(requiredBudget), Some(context.rows))
     val error = intercept[IllegalArgumentException] {
-      Data.admit(
-        Data.compile(parseInputs("n = long()")),
-        Data.Context(rows = 4, seed = 0L),
-        Some(1024L),
-        Some(4))
+      Data.admit(plan, context, Some(requiredBudget - 1), Some(context.rows))
     }
-    assert(error.getMessage.contains("admission limit"))
+    assert(error.getMessage.contains("Native inputs and conversion buffer"))
   }
 
   test("bounds retained native batches before materializing benchmark inputs") {

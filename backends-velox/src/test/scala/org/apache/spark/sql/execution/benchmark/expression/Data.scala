@@ -26,6 +26,9 @@ import org.apache.spark.sql.vectorized.{ColumnarBatch, ColumnVector}
 import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
 
+import com.sun.management.HotSpotDiagnosticMXBean
+
+import java.lang.management.ManagementFactory
 import java.util.Locale
 
 import scala.collection.mutable
@@ -49,13 +52,17 @@ private[expression] object Data {
   final case class Plan(
       schema: StructType,
       row: (Context, Long) => InternalRow,
-      estimatedBytesPerRow: Long)
+      unsafeRowBytes: Long)
 
   /** Native batches are released by the enclosing task-resource scope. */
   final case class Inputs(rows: Array[UnsafeRow], batches: Seq[ColumnarBatch])
 
   private val EpochDay2020 = 18262L
   private val MaxStringLength = 4096
+  private lazy val objectAlignment = Option(
+    ManagementFactory.getPlatformMXBean(classOf[HotSpotDiagnosticMXBean]))
+    .map(_.getVMOption("ObjectAlignmentInBytes").getValue.toLong)
+    .getOrElse(8L)
 
   private val arguments: Map[String, Set[String]] = Map(
     "long" -> Set("nullPercent"),
@@ -123,20 +130,18 @@ private[expression] object Data {
               (key: Long) => UTF8String.fromString(text(key, length - spaces) + " " * spaces))
           case other => throw new IllegalArgumentException(s"Unknown generator: $other")
         }
-        val valueBytes = binding.generator match {
-          case "long" | "double" => 8L
-          case "int" | "date" => 4L
+        val variableBytes = binding.generator match {
           case "string" =>
             val length = integer(binding, "length", 16).toLong
             ((length + 7L) / 8L) * 8L
-          case other => throw new IllegalArgumentException(s"Unknown generator: $other")
+          case _ => 0L
         }
         (
           StructField(binding.name, dataType, nullable = nulls > 0),
           column,
           nulls,
           value,
-          valueBytes)
+          variableBytes)
     }
     Plan(
       StructType(columns.map(_._1)),
@@ -152,7 +157,7 @@ private[expression] object Data {
             if (isNull) null else value(key)
         })
       },
-      48L + UnsafeRow.calculateBitSetWidthInBytes(columns.size) + 8L * columns.size +
+      UnsafeRow.calculateBitSetWidthInBytes(columns.size).toLong + 8L * columns.size +
         columns.map(_._5).sum
     )
   }
@@ -184,8 +189,7 @@ private[expression] object Data {
             s"$MaxRetainedBatches batch limit; increase --batch-size or lower --rows"
         )
     }
-    val rowBytes = BigInt(plan.estimatedBytesPerRow)
-    val heapRequired = rowBytes * context.rows
+    val heapRequired = estimatedRetainedRowBytes(plan, context.rows)
     val heapBudget = Runtime.getRuntime.maxMemory() / 2
     require(
       heapRequired <= heapBudget,
@@ -205,7 +209,9 @@ private[expression] object Data {
                 math.min(context.rows, size)
             }.getOrElse(0)
           }
-        val nativeRequired = rowBytes * (BigInt(context.rows) + conversionRows)
+        // Keep the conservative retained-row allowance for native vectors, but the
+        // conversion buffer holds only serialized row bytes.
+        val nativeRequired = heapRequired + BigInt(plan.unsafeRowBytes) * conversionRows
         val nativeAvailable = budget / 2
         require(
           nativeRequired <= nativeAvailable,
@@ -214,6 +220,18 @@ private[expression] object Data {
             "lower --rows or --batch-size, or raise the memory budget"
         )
     }
+  }
+
+  private[expression] def estimatedRetainedRowBytes(plan: Plan, rows: Int): BigInt = {
+    def aligned(bytes: BigInt): BigInt =
+      ((bytes + objectAlignment - 1) / objectAlignment) * objectAlignment
+
+    // Budget uncompressed HotSpot object headers and references even on compressed heaps.
+    val unsafeRowObject = aligned(BigInt(48))
+    val arrayHeader = BigInt(24)
+    val rowArray = aligned(arrayHeader + 8L * rows)
+    val rowData = aligned(arrayHeader + plan.unsafeRowBytes)
+    rowArray + (unsafeRowObject + rowData) * rows
   }
 
   private[expression] def boundedBatchSize(rows: Int, requestedBatchSize: Int): Int = {
@@ -232,7 +250,7 @@ private[expression] object Data {
       plan: Plan,
       rows: Int,
       requestedBatchSize: Int): Long = {
-    val bytes = BigInt(plan.estimatedBytesPerRow) * boundedBatchSize(rows, requestedBatchSize)
+    val bytes = BigInt(plan.unsafeRowBytes) * boundedBatchSize(rows, requestedBatchSize)
     require(bytes.isValidLong, "Estimated conversion buffer exceeds the supported size")
     bytes.toLong
   }
