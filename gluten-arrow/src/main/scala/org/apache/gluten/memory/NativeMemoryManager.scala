@@ -29,6 +29,7 @@ import org.apache.spark.sql.internal.{GlutenConfigUtil, SQLConf}
 import org.slf4j.LoggerFactory
 
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable
@@ -45,6 +46,13 @@ object NativeMemoryManager {
     extends NativeMemoryManager {
     private val nmmName = s"[nmm-$name]"
     private val LOGGER = LoggerFactory.getLogger(classOf[NativeMemoryManager])
+    private val released: AtomicBoolean = new AtomicBoolean(false)
+    // Guards JNI calls using `handle` against concurrent native release().
+    // Callers acquire readLock and check `released` before touching `handle`.
+    // release() sets `released = true`, drains in-flight readers with writeLock, then unlocks
+    // writeLock BEFORE invoking native release(handle) to avoid ABBA deadlock with
+    // TaskMemoryManager's lock during native unreserve() callbacks.
+    private val handleLock = new ReentrantReadWriteLock()
     private val spillers = Spillers.appendable()
     private val mutableStats: mutable.Map[String, MemoryUsageStatsBuilder] = mutable.Map()
     private val rl = ReservationListeners.create(name, spillers, mutableStats.asJava)
@@ -59,9 +67,19 @@ object NativeMemoryManager {
     spillers.append(new Spiller() {
       override def spill(self: MemoryTarget, phase: Spiller.Phase, size: Long): Long = phase match {
         case Spiller.Phase.SHRINK => // Only respond for shrinking.
-          val shrunk = NativeMemoryManagerJniWrapper.shrink(handle, size)
-          LOGGER.info(s"NativeMemoryManager: Shrunk $shrunk / $size bytes of data.")
-          shrunk
+          val readLock = handleLock.readLock()
+          readLock.lock()
+          try {
+            if (released.get()) {
+              0L
+            } else {
+              val shrunk = NativeMemoryManagerJniWrapper.shrink(handle, size)
+              LOGGER.info(s"NativeMemoryManager: Shrunk $shrunk / $size bytes of data.")
+              shrunk
+            }
+          } finally {
+            readLock.unlock()
+          }
         case _ => 0L
       }
     })
@@ -69,21 +87,35 @@ object NativeMemoryManager {
       override def toStats: MemoryUsageStats = collectUsage()
     }
 
-    private def collectUsage() = {
-      MemoryUsageStats.parseFrom(NativeMemoryManagerJniWrapper.collectUsage(handle))
+    private def collectUsage(): MemoryUsageStats = {
+      val readLock = handleLock.readLock()
+      readLock.lock()
+      try {
+        if (released.get()) {
+          MemoryUsageStats.getDefaultInstance
+        } else {
+          MemoryUsageStats.parseFrom(NativeMemoryManagerJniWrapper.collectUsage(handle))
+        }
+      } finally {
+        readLock.unlock()
+      }
     }
-
-    private val released: AtomicBoolean = new AtomicBoolean(false)
 
     override def addSpiller(spiller: Spiller): Unit = spillers.append(spiller)
     override def hold(): Unit = {
-      // hold() must run before release(). Reaching here after release means a broken teardown
-      // ordering, so surface it instead of dereferencing a freed native handle silently.
-      if (released.get()) {
-        throw new GlutenException(
-          s"Cannot hold memory manager instance that has already been released: $handle")
+      val readLock = handleLock.readLock()
+      readLock.lock()
+      try {
+        // hold() must run before release(). Reaching here after release means a broken teardown
+        // ordering, so surface it instead of dereferencing a freed native handle silently.
+        if (released.get()) {
+          throw new GlutenException(
+            s"Cannot hold memory manager instance that has already been released: $handle")
+        }
+        NativeMemoryManagerJniWrapper.hold(handle)
+      } finally {
+        readLock.unlock()
       }
-      NativeMemoryManagerJniWrapper.hold(handle)
     }
     override def getHandle(): Long = handle
     override def release(): Unit = {
@@ -97,13 +129,19 @@ object NativeMemoryManager {
           nmmName,
           new KnownNameAndStats() {
             override def name: String = nmmName
-            override def stats: MemoryUsageStats = collectUsage()
-          })
+            override def stats: MemoryUsageStats =
+              MemoryUsageStats.parseFrom(NativeMemoryManagerJniWrapper.collectUsage(handle))
+          }
+        )
       }
 
       if (LOGGER.isDebugEnabled) {
         LOGGER.debug("About to release memory manager, " + dump())
       }
+
+      val writeLock = handleLock.writeLock()
+      writeLock.lock()
+      writeLock.unlock()
 
       NativeMemoryManagerJniWrapper.release(handle)
 

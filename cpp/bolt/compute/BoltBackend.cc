@@ -88,8 +88,8 @@ class BoltThreadManager : public ThreadManager {
   BoltThreadManager(const std::string& kind, std::unique_ptr<ThreadInitializer> initializer)
       : ThreadManager(kind), initializer_(std::shared_ptr<ThreadInitializer>(std::move(initializer))) {}
 
-  ThreadInitializer* getThreadInitializer() override {
-    return initializer_.get();
+  std::shared_ptr<ThreadInitializer> getThreadInitializer() override {
+    return initializer_;
   }
 
  private:

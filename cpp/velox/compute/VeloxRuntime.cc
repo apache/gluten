@@ -79,22 +79,28 @@ namespace gluten {
 
 namespace {
 
-class HookedExecutor final : public folly::Executor {
+class HookedExecutor final : public folly::Executor, public std::enable_shared_from_this<HookedExecutor> {
  public:
   HookedExecutor(
       folly::Executor* parent,
       std::string name,
-      ThreadInitializer* initializer,
+      std::shared_ptr<ThreadInitializer> initializer,
       bool debug,
       std::chrono::milliseconds joinTimeout)
       : parent_(parent),
         name_(std::move(name)),
-        initializer_(initializer),
+        initializer_(std::move(initializer)),
         debug_(debug),
         joinTimeout_(joinTimeout),
         state_(std::make_shared<State>()) {}
 
-  ~HookedExecutor() override {
+  // NOTE: Do not call join() in ~HookedExecutor(). If shutdownAndJoin() times out, a straggler
+  // task's captured shared_ptr<HookedExecutor> keeps this object alive until the task completes
+  // on a worker thread, at which point ~HookedExecutor() runs on that worker thread.
+  ~HookedExecutor() override = default;
+
+  void shutdownAndJoin() {
+    state_->shuttingDown.store(true, std::memory_order_seq_cst);
     if (!join()) {
       LOG(WARNING) << "Timed out waiting for hooked executor " << name_ << " to finish after " << joinTimeout_.count()
                    << " ms.";
@@ -140,6 +146,7 @@ class HookedExecutor final : public folly::Executor {
   };
 
   struct State {
+    std::atomic<bool> shuttingDown{false};
     std::atomic<uint64_t> nextTaskId{0};
     std::atomic<size_t> inFlight{0};
     std::mutex mutex;
@@ -151,26 +158,61 @@ class HookedExecutor final : public folly::Executor {
   bool join() {
     std::unique_lock<std::mutex> lock(state_->mutex);
     return state_->cv.wait_for(
-        lock, joinTimeout_, [&] { return state_->inFlight.load(std::memory_order_acquire) == 0; });
+        lock, joinTimeout_, [&] { return state_->inFlight.load(std::memory_order_seq_cst) == 0; });
+  }
+
+  void decrementInFlight() noexcept {
+    if (state_->inFlight.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->cv.notify_all();
+    }
+  }
+
+  void submit(folly::Func func, std::optional<int8_t> priority) {
+    GLUTEN_CHECK(parent_ != nullptr, "Parent executor is null.");
+    if (state_->shuttingDown.load(std::memory_order_acquire)) {
+      VLOG(2) << "Dropping task submitted to shutting-down hooked executor " << name_;
+      return;
+    }
+    state_->inFlight.fetch_add(1, std::memory_order_seq_cst);
+    // Re-check after incrementing inFlight so shutdownAndJoin() cannot observe inFlight == 0
+    // while a concurrent submit() slips past shuttingDown.
+    if (state_->shuttingDown.load(std::memory_order_seq_cst)) {
+      decrementInFlight();
+      VLOG(2) << "Dropping task submitted to shutting-down hooked executor " << name_;
+      return;
+    }
+    const auto taskId = state_->nextTaskId.fetch_add(1, std::memory_order_relaxed);
+    try {
+      auto wrapped = wrap(std::move(func), priority.value_or(0), taskId);
+      if (priority.has_value()) {
+        parent_->addWithPriority(std::move(wrapped), *priority);
+      } else {
+        parent_->add(std::move(wrapped));
+      }
+    } catch (...) {
+      if (debug_) {
+        std::lock_guard<std::mutex> lock(state_->taskMutex);
+        state_->inFlightTasks.erase(taskId);
+      }
+      decrementInFlight();
+      throw;
+    }
   }
 
  public:
   void add(folly::Func func) override {
-    GLUTEN_CHECK(parent_ != nullptr, "Parent executor is null.");
-    state_->inFlight.fetch_add(1, std::memory_order_relaxed);
-    parent_->add(wrap(std::move(func), 0));
+    submit(std::move(func), std::nullopt);
   }
 
   void addWithPriority(folly::Func func, int8_t priority) override {
-    GLUTEN_CHECK(parent_ != nullptr, "Parent executor is null.");
-    state_->inFlight.fetch_add(1, std::memory_order_relaxed);
-    parent_->addWithPriority(wrap(std::move(func), priority), priority);
+    submit(std::move(func), priority);
   }
 
-  folly::Func wrap(folly::Func func, int8_t priority) {
+  folly::Func wrap(folly::Func func, int8_t priority, uint64_t taskId) {
+    auto self = shared_from_this();
     auto initializer = initializer_;
     auto state = state_;
-    const auto taskId = state->nextTaskId.fetch_add(1, std::memory_order_relaxed);
     const auto taskName = name_ + std::to_string(taskId);
     if (debug_) {
       TaskInfo info{
@@ -181,7 +223,13 @@ class HookedExecutor final : public folly::Executor {
       state->inFlightTasks[taskId] = std::move(info);
     }
     const auto debug = debug_;
-    return [func = std::move(func), initializer, state, debug, taskId, taskName]() mutable {
+    return [func = std::move(func),
+            self = std::move(self),
+            initializer = std::move(initializer),
+            state,
+            debug,
+            taskId,
+            taskName]() mutable {
       auto markDone = folly::makeGuard([&] {
         if (debug) {
           std::lock_guard<std::mutex> lock(state->taskMutex);
@@ -209,22 +257,29 @@ class HookedExecutor final : public folly::Executor {
 
   folly::Executor* parent_;
   std::string name_;
-  ThreadInitializer* initializer_;
+  std::shared_ptr<ThreadInitializer> initializer_;
   bool debug_;
   std::chrono::milliseconds joinTimeout_;
   std::shared_ptr<State> state_;
 };
 
-std::unique_ptr<folly::Executor> makeHookedExecutor(
+std::shared_ptr<folly::Executor> makeHookedExecutor(
     folly::Executor* parent,
     const std::string& name,
-    ThreadInitializer* initializer,
+    std::shared_ptr<ThreadInitializer> initializer,
     bool debug,
     std::chrono::milliseconds joinTimeout) {
   if (parent == nullptr) {
     return nullptr;
   }
-  return std::make_unique<HookedExecutor>(parent, name, initializer, debug, joinTimeout);
+  return std::make_shared<HookedExecutor>(parent, name, std::move(initializer), debug, joinTimeout);
+}
+
+void shutdownHookedExecutor(std::shared_ptr<folly::Executor>& executor) {
+  if (auto hooked = std::dynamic_pointer_cast<HookedExecutor>(executor)) {
+    hooked->shutdownAndJoin();
+  }
+  executor.reset();
 }
 
 std::string makeScopedConnectorId(const std::string& base, uint64_t runtimeId) {
@@ -271,17 +326,22 @@ VeloxRuntime::VeloxRuntime(
 }
 
 VeloxRuntime::~VeloxRuntime() {
+  // Destroy runtime-owned objects (e.g., WholeStageResultIterator/Velox Tasks and ColumnarBatches)
+  // before unregistering scoped connectors and shutting down HookedExecutors. Otherwise any unclosed
+  // object remaining in Runtime::objStore_ would destruct in ~Runtime() after executors are gone.
+  objStore_.reset();
+  emptySchemaBatchLoopUp_.clear();
   unregisterConnectors();
-  executor_.reset();
-  spillExecutor_.reset();
-  ioExecutor_.reset();
+  shutdownHookedExecutor(executor_);
+  shutdownHookedExecutor(spillExecutor_);
+  shutdownHookedExecutor(ioExecutor_);
 }
 
 void VeloxRuntime::initializeExecutors() {
   const auto timeoutMs =
       veloxCfg_->get<int32_t>(kVeloxAsyncTimeoutOnTaskStopping, kVeloxAsyncTimeoutOnTaskStoppingDefault);
   const auto timeout = std::chrono::milliseconds(timeoutMs);
-  ThreadInitializer* const initializer = threadManager_->getThreadInitializer();
+  auto initializer = threadManager_->getThreadInitializer();
   executor_ =
       makeHookedExecutor(VeloxBackend::get()->executor(), kind_ + ".executor", initializer, debugModeEnabled_, timeout);
   spillExecutor_ = makeHookedExecutor(

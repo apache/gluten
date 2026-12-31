@@ -33,6 +33,10 @@ class ArrowMemoryPool final : public arrow::MemoryPool {
   explicit ArrowMemoryPool(AllocationListener* listener)
       : allocator_(std::make_unique<ListenableMemoryAllocator>(defaultMemoryAllocator().get(), listener)) {}
 
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init, hicpp-member-init)
+  explicit ArrowMemoryPool(std::shared_ptr<AllocationListener> listener)
+      : allocator_(std::make_unique<ListenableMemoryAllocator>(defaultMemoryAllocator().get(), std::move(listener))) {}
+
   ~ArrowMemoryPool() override = default;
 
   ArrowMemoryPool(const ArrowMemoryPool&) = delete;

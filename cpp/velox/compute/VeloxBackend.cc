@@ -120,8 +120,8 @@ class VeloxThreadManager : public ThreadManager {
   VeloxThreadManager(const std::string& kind, std::unique_ptr<ThreadInitializer> initializer)
       : ThreadManager(kind), initializer_(std::shared_ptr<ThreadInitializer>(std::move(initializer))) {}
 
-  ThreadInitializer* getThreadInitializer() override {
-    return initializer_.get();
+  std::shared_ptr<ThreadInitializer> getThreadInitializer() override {
+    return initializer_;
   }
 
  private:
@@ -179,6 +179,9 @@ void VeloxBackend::init(
   ensureTlsTrustStore();
 #endif
 
+  // Avoid creating too many shared leaf pools before initializing the shared Velox MemoryManager.
+  FLAGS_velox_memory_num_shared_leaf_pools = 0;
+
   globalMemoryManager_ = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, std::move(listener), *backendConf_);
 
   // Register backend factories and JNI hooks.
@@ -196,9 +199,6 @@ void VeloxBackend::init(
   // Allow growing buffer in another task through its memory pool.
   FLAGS_velox_memory_pool_capacity_transfer_across_tasks =
       backendConf_->get<bool>(kMemoryPoolCapacityTransferAcrossTasks, true);
-
-  // Avoid creating too many shared leaf pools.
-  FLAGS_velox_memory_num_shared_leaf_pools = 0;
 
   // Set velox_exception_user_stacktrace_enabled.
   FLAGS_velox_exception_user_stacktrace_enabled =

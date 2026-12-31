@@ -15,10 +15,15 @@
  * limitations under the License.
  */
 
+#include <atomic>
+#include <future>
+#include <mutex>
+
 #include "compute/VeloxRuntime.h"
 
 #include <gtest/gtest.h>
 #include "compute/VeloxBackend.h"
+#include "config/VeloxConfig.h"
 #include "memory.pb.h"
 #include "threads/ThreadInitializer.h"
 
@@ -51,8 +56,8 @@ class DummyThreadManager final : public ThreadManager {
  public:
   explicit DummyThreadManager(const std::string& kind) : ThreadManager(kind), initializer_(ThreadInitializer::noop()) {}
 
-  ThreadInitializer* getThreadInitializer() override {
-    return initializer_.get();
+  std::shared_ptr<ThreadInitializer> getThreadInitializer() override {
+    return initializer_;
   }
 
  private:
@@ -159,14 +164,93 @@ TEST(TestRuntime, CreateRuntime) {
   Runtime::release(runtime);
 }
 
+namespace {
+void ensureVeloxBackendCreated() {
+  static std::once_flag flag;
+  std::call_once(flag, []() { VeloxBackend::create(AllocationListener::noop(), {{kVeloxIOThreads, "2"}}); });
+}
+} // namespace
+
 TEST(TestRuntime, CreateVeloxRuntime) {
-  VeloxBackend::create(AllocationListener::noop(), {});
+  ensureVeloxBackendCreated();
   auto mm = MemoryManager::create(kVeloxBackendKind, AllocationListener::noop());
   auto tm = ThreadManager::create(kVeloxBackendKind, ThreadInitializer::noop());
   auto runtime = Runtime::create(kVeloxBackendKind, mm, tm);
   ASSERT_EQ(typeid(*runtime), typeid(VeloxRuntime));
   Runtime::release(runtime);
   ThreadManager::release(tm);
+  MemoryManager::release(mm);
+}
+
+TEST(TestRuntime, HookedExecutorSurvivesTimeoutAndRejectsLateSubmissions) {
+  ensureVeloxBackendCreated();
+
+  struct State {
+    std::atomic<int> initCount{0};
+    std::atomic<int> destroyCount{0};
+    std::atomic<bool> initializerDestructed{false};
+    std::promise<void> started;
+    std::promise<void> unblock;
+    std::promise<void> finished;
+    std::atomic<bool> lateTaskRan{false};
+  };
+  auto state = std::make_shared<State>();
+
+  class TrackingThreadInitializer final : public ThreadInitializer {
+   public:
+    explicit TrackingThreadInitializer(std::shared_ptr<State> state) : state_(std::move(state)) {}
+    ~TrackingThreadInitializer() override {
+      state_->initializerDestructed.store(true, std::memory_order_release);
+      state_->finished.set_value();
+    }
+    void initialize(const std::string&) override {
+      state_->initCount.fetch_add(1, std::memory_order_relaxed);
+    }
+    void destroy(const std::string&) override {
+      state_->destroyCount.fetch_add(1, std::memory_order_relaxed);
+    }
+
+   private:
+    std::shared_ptr<State> state_;
+  };
+
+  auto mm = MemoryManager::create(kVeloxBackendKind, AllocationListener::noop());
+  auto tm = ThreadManager::create(kVeloxBackendKind, std::make_unique<TrackingThreadInitializer>(state));
+  auto* runtime = Runtime::create(kVeloxBackendKind, mm, tm, {{kVeloxAsyncTimeoutOnTaskStopping, "20"}});
+  auto* veloxRuntime = dynamic_cast<VeloxRuntime*>(runtime);
+  ASSERT_NE(veloxRuntime, nullptr);
+  ASSERT_NE(veloxRuntime->ioExecutor(), nullptr);
+
+  // Capture raw ioExecutor pointer just like Velox connectors do.
+  folly::Executor* rawIoExecutor = veloxRuntime->ioExecutor();
+  auto unblockFuture = state->unblock.get_future().share();
+  rawIoExecutor->add([state, rawIoExecutor, unblockFuture]() {
+    state->started.set_value();
+    unblockFuture.wait();
+    // Must not UAF even though VeloxRuntime and ThreadManager have already been released,
+    // and must drop the task because HookedExecutor is shutting down.
+    rawIoExecutor->add([state]() { state->lateTaskRan.store(true, std::memory_order_release); });
+  });
+
+  state->started.get_future().wait();
+
+  // Release Runtime (times out after 20ms), ThreadManager, and MemoryManager while the
+  // background IO task is still running.
+  Runtime::release(runtime);
+  ThreadManager::release(tm);
+  MemoryManager::release(mm);
+
+  // ThreadInitializer must still be kept alive by the in-flight task.
+  EXPECT_FALSE(state->initializerDestructed.load(std::memory_order_acquire));
+
+  // Unblock the straggler and wait for it to finish and drop the last ThreadInitializer ref.
+  state->unblock.set_value();
+  state->finished.get_future().wait();
+
+  EXPECT_EQ(state->initCount.load(), 1);
+  EXPECT_EQ(state->destroyCount.load(), 1);
+  EXPECT_FALSE(state->lateTaskRan.load());
+  EXPECT_TRUE(state->initializerDestructed.load());
 }
 
 TEST(TestRuntime, GetResultIterator) {

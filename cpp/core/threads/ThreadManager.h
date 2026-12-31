@@ -62,9 +62,9 @@ class ThreadManager {
 
   /// Return the ThreadInitializer that should be called around each
   /// submitted task (before and after execution) to attach per-task
-  /// context. The returned pointer is owned by ThreadManager; callers
-  /// must not delete it.
-  virtual ThreadInitializer* getThreadInitializer() = 0;
+  /// context. Returned as shared_ptr so async executor tasks can safely
+  /// outlive ThreadManager teardown without use-after-free.
+  virtual std::shared_ptr<ThreadInitializer> getThreadInitializer() = 0;
 
  private:
   std::string kind_;

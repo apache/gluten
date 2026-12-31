@@ -152,9 +152,9 @@ class VeloxRuntime final : public Runtime {
   std::shared_ptr<const facebook::velox::core::PlanNode> veloxPlan_;
   std::shared_ptr<facebook::velox::config::ConfigBase> veloxCfg_;
   bool debugModeEnabled_{false};
-  std::unique_ptr<folly::Executor> executor_;
-  std::unique_ptr<folly::Executor> spillExecutor_;
-  std::unique_ptr<folly::Executor> ioExecutor_;
+  std::shared_ptr<folly::Executor> executor_;
+  std::shared_ptr<folly::Executor> spillExecutor_;
+  std::shared_ptr<folly::Executor> ioExecutor_;
   VeloxConnectorIds connectorIds_;
   // File SplitInfo and KafkaSplitInfo objects in JVM scan traversal order.
   std::vector<std::shared_ptr<SplitInfo>> scanSplitInfos_;

@@ -38,21 +38,6 @@ constexpr std::string_view kDefaultMemoryReclaimMaxWaitMs{"3600000ms"};
 std::unordered_map<std::string, std::string> getExtraArbitratorConfigs(
     const facebook::velox::config::ConfigBase& backendConf);
 
-class ArbitratorFactoryRegister {
- public:
-  explicit ArbitratorFactoryRegister(gluten::AllocationListener* listener);
-
-  virtual ~ArbitratorFactoryRegister();
-
-  const std::string& getKind() const {
-    return kind_;
-  }
-
- private:
-  std::string kind_;
-  gluten::AllocationListener* listener_;
-};
-
 // Make sure the class is thread safe
 class VeloxMemoryManager final : public MemoryManager {
  public:
@@ -67,16 +52,12 @@ class VeloxMemoryManager final : public MemoryManager {
   VeloxMemoryManager& operator=(const VeloxMemoryManager&) = delete;
   VeloxMemoryManager& operator=(VeloxMemoryManager&&) = delete;
 
-  std::shared_ptr<facebook::velox::memory::MemoryPool> getAggregateMemoryPool() const {
-    return veloxAggregatePool_;
-  }
+  std::shared_ptr<facebook::velox::memory::MemoryPool> getAggregateMemoryPool() const;
 
-  std::shared_ptr<facebook::velox::memory::MemoryPool> getLeafMemoryPool() const {
-    return veloxLeafPool_;
-  }
+  std::shared_ptr<facebook::velox::memory::MemoryPool> getLeafMemoryPool() const;
 
   facebook::velox::memory::MemoryManager* getMemoryManager() const {
-    return veloxMemoryManager_.get();
+    return veloxMemoryManager_;
   }
 
   arrow::MemoryPool* defaultArrowMemoryPool() override {
@@ -89,7 +70,13 @@ class VeloxMemoryManager final : public MemoryManager {
 
   const int64_t shrink(int64_t size) override;
 
+  uint64_t reclaim(uint64_t targetBytes);
+
   void hold() override;
+
+  /// Reaps any previously orphaned pools whose outstanding reservations have drained to zero.
+  /// Returns the number of orphan pool sets still retaining non-zero reservations.
+  static size_t reapOrphanPools();
 
   /// Test only
   MemoryAllocator* allocator() const {
@@ -101,20 +88,22 @@ class VeloxMemoryManager final : public MemoryManager {
   }
 
  private:
+  struct OrphanPoolNode;
+  class OrphanPoolRegistry;
+
   bool tryDestructSafe();
 
-  std::unique_ptr<AllocationListener> listener_;
-  std::unique_ptr<AllocationListener> blockListener_;
+  std::shared_ptr<AllocationListener> listener_;
+  std::shared_ptr<AllocationListener> blockListener_;
 
   std::shared_ptr<ArrowMemoryPool> defaultArrowPool_;
   std::unordered_map<std::string, std::weak_ptr<ArrowMemoryPool>> arrowPools_;
 
-  std::unique_ptr<facebook::velox::memory::MemoryManager> veloxMemoryManager_;
-  std::shared_ptr<facebook::velox::memory::MemoryPool> veloxAggregatePool_;
-  std::shared_ptr<facebook::velox::memory::MemoryPool> veloxLeafPool_;
-  std::vector<std::shared_ptr<facebook::velox::memory::MemoryPool>> heldVeloxPools_;
+  // Non-owning pointer to the process-wide shared Velox MemoryManager.
+  facebook::velox::memory::MemoryManager* veloxMemoryManager_{nullptr};
+  std::unique_ptr<OrphanPoolNode> pools_;
 
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
 };
 
 VeloxMemoryManager* getDefaultMemoryManager();

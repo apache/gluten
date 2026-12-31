@@ -205,5 +205,35 @@ TEST_F(VeloxJniAllocationListenerTest, nextJavaChargeAfterThrowingUnreserveMatch
   }
 }
 
+TEST_F(VeloxJniAllocationListenerTest, detachReleasesGlobalRefImmediatelyWhenPoolsOutliveManager) {
+  const auto refsBefore = jni.globalRefs.size();
+  auto manager = std::make_unique<VeloxMemoryManager>(kVeloxBackendKind, taskListener(), backendConf());
+  ASSERT_EQ(jni.globalRefs.size(), refsBefore + 1);
+
+  std::weak_ptr<facebook::velox::memory::MemoryPool> weakRoot = manager->getAggregateMemoryPool();
+  auto child = manager->getAggregateMemoryPool()->addLeafChild("straggler");
+  void* buf = child->allocate(1 << 20);
+  ASSERT_NE(buf, nullptr);
+  calls.clear();
+
+  // Destroying the manager while child still holds a live allocation must immediately release
+  // the JNI global ref instead of pinning the Java ReservationListener until process exit.
+  manager.reset();
+  EXPECT_EQ(jni.globalRefs.size(), refsBefore);
+  EXPECT_FALSE(weakRoot.expired());
+
+  // Subsequent free must not call back into Java unreserve.
+  child->free(buf, 1 << 20);
+  EXPECT_TRUE(calls.empty());
+
+  // Subsequent grow must fail fast without calling back into Java reserve.
+  EXPECT_THROW(child->allocate(2 * kMemoryReservationBlockSizeDefault), facebook::velox::VeloxRuntimeError);
+  EXPECT_TRUE(calls.empty());
+
+  child.reset();
+  VeloxMemoryManager::reapOrphanPools();
+  EXPECT_TRUE(weakRoot.expired());
+}
+
 } // namespace
 } // namespace gluten
