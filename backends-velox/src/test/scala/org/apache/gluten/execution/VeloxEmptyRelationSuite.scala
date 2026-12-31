@@ -38,10 +38,10 @@ import org.apache.spark.sql.internal.SQLConf
  * detected through `SparkShims.isEmptyRelationExec` so this suite does not reference a class that
  * is absent on Spark 3.x.
  */
-class VeloxEmptyRelationSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
-
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
+class VeloxEmptyRelationSuite
+  extends VeloxWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

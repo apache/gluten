@@ -50,9 +50,10 @@ starts failing** (a regression).
 
 The patcher uses `cherry_pick_delta_fix` for upstream fixes. If a cherry-pick
 conflicts, the helper logs the failure and restores the affected files.
-Before applying local patches, setup checks that both data-skipping fixtures
-use the deterministic 11-row range. This accepts a checkout that already
-contains the fix but fails setup if a conflict leaves the old layout in place.
+Before applying local patches, setup checks the deterministic ranges in the
+tracked data-skipping and stats recomputation suites. This accepts a checkout
+that already contains a fix but fails setup if a conflict leaves the old
+layout in place.
 
 Local workarounds live in `patches/`, one file per purpose. The patcher applies
 an explicit ordered list with `git apply` after the upstream cherry-picks,
@@ -75,6 +76,14 @@ files. After `OPTIMIZE`, the test expects one file with all 11 IDs. The
 file-pruning checks are unchanged. Remove the cherry-pick and its layout
 check when the pinned Delta release includes
 [delta-io/delta#8356](https://github.com/delta-io/delta/pull/8356).
+
+The `recompute stats multiple columns and files` test in `StatsCollectionSuite`
+uses `spark.range(10, 20, 1, numPartitions = 3)` instead of `repartition(3)`.
+The three files cover IDs 10–12, 13–15 and 16–19. The test still checks that
+statistics are absent before recomputation, the rows are unchanged, and each
+file has the expected row count and bounds for both `id` and `x`. Remove the
+cherry-pick and its layout check when the pinned Delta release includes
+[delta-io/delta#8569](https://github.com/delta-io/delta/pull/8569).
 
 The `dv-2b-row-fail-fast.patch` keeps the two memory-hog DV tests failing
 immediately rather than skipping them. Their known-failure entries remain

@@ -30,8 +30,7 @@ import java.nio.file.Files
 import scala.collection.JavaConverters._
 
 class BoltExplodeExpressionSuite extends WholeStageTransformerSuite {
-  override protected val resourcePath: String = "/"
-  override protected val fileFormat: String = "parquet"
+  private val fileFormat: String = "parquet"
   private var parquetPath: String = _
   private var explodeDataPath: File = _
   override def beforeAll(): Unit = {

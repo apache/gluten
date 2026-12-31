@@ -48,6 +48,10 @@ object VeloxNativeErrorTranslator extends Logging {
   // Velox's message when a map is built with a null key.
   private val NullMapKey = "(?m)^Reason: Cannot use null as map key!$".r
 
+  // Velox's message when element_at or try_element_at is given an array index of 0. Velox's slice
+  // reports a start of 0 as "SQL array indices start at 1" alone, which Spark reports differently.
+  private val InvalidIndexOfZero = "(?m)^Reason: SQL array indices start at 1\\. Got 0\\.$".r
+
   // Velox's messages when getbit's position is negative or not below the bit width of its input,
   // e.g. "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero.".
   private val InvalidBitPosition =
@@ -86,6 +90,7 @@ object VeloxNativeErrorTranslator extends Logging {
           .orElse(toUserRaisedException(message, error))
           .orElse(toDuplicatedMapKeyException(message, error))
           .orElse(toNullMapKeyException(message, error))
+          .orElse(toInvalidIndexOfZeroException(message, error))
           .orElse(toInvalidBitPositionException(message, error))
           .orElse(toInvalidBitmapPositionException(message, error))
           .orElse(toNotNullAssertViolation(message, error))
@@ -184,6 +189,22 @@ object VeloxNativeErrorTranslator extends Logging {
         // Builds the exception QueryExecutionErrors.nullAsMapKeyNotAllowedError builds.
         new SparkRuntimeException(
           "NULL_MAP_KEY",
+          Map.empty[String, String],
+          error,
+          Array.empty[QueryContext],
+          "")
+    }
+  }
+
+  // Translates a Velox array index of 0 into the exception Spark's element_at throws for one.
+  private def toInvalidIndexOfZeroException(
+      message: String,
+      error: Throwable): Option[RuntimeException] = {
+    InvalidIndexOfZero.findFirstIn(message).map {
+      _ =>
+        // Builds the exception QueryExecutionErrors.invalidIndexOfZeroError builds.
+        new SparkRuntimeException(
+          "INVALID_INDEX_OF_ZERO",
           Map.empty[String, String],
           error,
           Array.empty[QueryContext],

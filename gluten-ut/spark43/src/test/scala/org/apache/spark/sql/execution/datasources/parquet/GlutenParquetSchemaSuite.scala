@@ -28,10 +28,6 @@ class GlutenParquetSchemaInferenceSuite
 
 class GlutenParquetSchemaSuite extends ParquetSchemaSuite with GlutenSQLTestsBaseTrait {
 
-  override protected def testFile(fileName: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + fileName
-  }
-
   testGluten("CANNOT_MERGE_SCHEMAS: Failed merging schemas") {
     import testImplicits._
 

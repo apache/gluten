@@ -29,8 +29,7 @@ import org.apache.calcite.rex.RexNode;
  * Converts Flink UNIX_TIMESTAMP to the velox flinksql unix_timestamp function.
  *
  * <p>Flink SQL accepts zero, one or two string operands; every operand must be a string (the
- * timestamp overloads belong to the Table API only). The result type is forced to BIGINT by
- * DefaultRexCallConverter.
+ * timestamp overloads belong to the Table API only).
  */
 public class UnixTimestampRexCallConverter extends DefaultRexCallConverter {
 

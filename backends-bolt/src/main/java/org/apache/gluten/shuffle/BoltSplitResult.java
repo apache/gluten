@@ -31,6 +31,7 @@ public class BoltSplitResult {
   private final long combineVectorTimes;
   private final long combineVectorCost;
   private final long useRowBased;
+  private final long useCellShuffle;
   private final long convertTime;
   private final long flattenTime;
   private final long computePidTime;
@@ -52,6 +53,7 @@ public class BoltSplitResult {
       long combineVectorTimes,
       long combineVectorCost,
       long useRowBased,
+      long useCellShuffle,
       long convertTime,
       long flattenTime,
       long computePidTime,
@@ -71,6 +73,7 @@ public class BoltSplitResult {
     this.combineVectorTimes = combineVectorTimes;
     this.combineVectorCost = combineVectorCost;
     this.useRowBased = useRowBased;
+    this.useCellShuffle = useCellShuffle;
     this.convertTime = convertTime;
     this.flattenTime = flattenTime;
     this.computePidTime = computePidTime;
@@ -132,6 +135,10 @@ public class BoltSplitResult {
 
   public long getUseRowBased() {
     return useRowBased;
+  }
+
+  public long getUseCellShuffle() {
+    return useCellShuffle;
   }
 
   public long getConvertTime() {

@@ -66,23 +66,6 @@ object VeloxBroadcastBuildSideCache
       .removalListener(this)
       .build[String, BroadcastHashTable]()
 
-  // Cache for driver-side serialized hash tables to avoid rebuilding for reuse exchange
-  private val driverSerializedCache: Cache[String, SerializedBroadcastHashTable] =
-    Caffeine.newBuilder
-      .expireAfterAccess(expiredTime, TimeUnit.SECONDS)
-      .removalListener(
-        new RemovalListener[String, SerializedBroadcastHashTable] {
-          override def onRemoval(
-              key: String,
-              value: SerializedBroadcastHashTable,
-              cause: RemovalCause): Unit = {
-            if (value != null && value.serializedData != null) {
-              value.serializedData.release()
-            }
-          }
-        }
-      ).build[String, SerializedBroadcastHashTable]()
-
   /**
    * The cache key of the hash table of `buildHashTableId` in SQL execution `executionId`.
    *
@@ -132,23 +115,18 @@ object VeloxBroadcastBuildSideCache
   }
 
   /**
-   * Build hash table on driver and serialize for broadcasting. This version is called from
-   * BroadcastExchangeExec and doesn't need a broadcast variable.
+   * Build a hash table on the driver and serialize it for broadcasting. The input is the build-side
+   * relation already collected by the exchange.
    *
-   * This is the Spark-native approach where hash table is built in BroadcastExchangeExec.
+   * ColumnarBroadcastExchangeExec uses this method before creating its broadcast variable. If a
+   * join reuses the exchange with a new [[HashTableBuildKey]], the driver builds another table from
+   * the same relation. The exchange retains the resulting broadcasts for reuse by build key.
    */
-  def buildAndSerializeOnDriverInBroadcastExchange(
+  def buildAndSerializeOnDriver(
       relation: BuildSideRelation,
       broadcastContext: BroadcastHashJoinContext,
       numRows: Long): SerializedBroadcastHashTable = {
-
     val broadcastId = broadcastContext.buildHashTableId
-
-    val cached = driverSerializedCache.getIfPresent(broadcastId)
-    if (cached != null) {
-      logInfo(s"Reusing cached serialized hash table for broadcast ID: $broadcastId")
-      return cached
-    }
 
     def resetRelation(buildKey: HashTableBuildKey): Unit = relation match {
       case r: ColumnarBuildSideRelation => r.reset(buildKey)
@@ -157,15 +135,7 @@ object VeloxBroadcastBuildSideCache
     }
 
     relation.synchronized {
-      val cachedAfterLock = driverSerializedCache.getIfPresent(broadcastId)
-      if (cachedAfterLock != null) {
-        logInfo(s"Reusing cached serialized hash table for broadcast ID: $broadcastId (after lock)")
-        return cachedAfterLock
-      }
-
-      logInfo(
-        s"Building hash table on driver in BroadcastExchangeExec " +
-          s"for broadcast ID: $broadcastId")
+      logInfo(s"Building hash table on driver for broadcast ID: $broadcastId")
 
       val backendName = BackendsApiManager.getBackendName
       TaskResources.runUnsafe {
@@ -190,7 +160,6 @@ object VeloxBroadcastBuildSideCache
             SerializedBroadcastHashTable.fromHashTable(
               hashTableHandle,
               broadcastId,
-              relation,
               numRows)
           val serializeTimeMs = System.currentTimeMillis() - startSerializeTime
 
@@ -204,7 +173,6 @@ object VeloxBroadcastBuildSideCache
           broadcastContext.serializeHashTableTimeMetric.foreach(_ += serializeTimeMs)
           broadcastContext.serializedHashTableSizeMetric.foreach(_ += result.sizeInBytes)
 
-          driverSerializedCache.put(broadcastId, result)
           result
         } finally {
           resetRelation(buildKey)
@@ -232,7 +200,7 @@ object VeloxBroadcastBuildSideCache
         deserializeHashTableTimeMetric.foreach(_ += timeMs)
         BroadcastHashTable(
           hashTableHandle,
-          serialized.buildSideRelation,
+          null, // The executor owns only the deserialized native table.
           buildKey)
       }
     )
@@ -254,12 +222,8 @@ object VeloxBroadcastBuildSideCache
   /** Only used in UT. */
   def size(): Long = buildSideRelationCache.estimatedSize()
 
-  /** Only used in UT. */
-  def driverSerializedCacheSize(): Long = driverSerializedCache.estimatedSize()
-
   def cleanAll(): Unit = {
     buildSideRelationCache.invalidateAll()
-    driverSerializedCache.invalidateAll()
   }
 
   override def onRemoval(

@@ -36,9 +36,6 @@ import scala.collection.JavaConverters._
 @EnhancedFeaturesTest
 class VeloxIcebergSortOrderSuite extends WholeStageTransformerSuite {
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   override protected def sparkConf: SparkConf = super.sparkConf
     .set("spark.gluten.sql.enable.enhancedFeatures", "true")
     .set("spark.gluten.sql.columnar.maxBatchSize", "64")

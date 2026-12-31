@@ -25,9 +25,6 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{BooleanType, StructType}
 
 class VeloxCollationFallbackSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   Seq("UTF8_LCASE", "UNICODE", "UTF8_BINARY").foreach {
     collation =>
       testWithMinSparkVersion(s"$collation row input with a primitive projection", "4.0") {

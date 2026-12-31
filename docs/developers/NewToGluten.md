@@ -185,6 +185,11 @@ When a wrapped Java exception ends a Velox task, `WholeStageResultIterator` logs
 the operator context Velox recorded in the wrapper, since the restored Java
 throwable does not carry it.
 
+Velox also wraps Java `reserve` and `unreserve` failures at the JNI allocation
+listener for task and global memory managers. Velox plan and expression
+validation propagate Java reservation failures instead of treating the plan or
+expression as unsupported. Shared memory accounting is unchanged.
+
 `gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
 these cases through JUnit and Maven Surefire without starting Spark or a backend.
 After configuring the native core, build its test-only bridge with

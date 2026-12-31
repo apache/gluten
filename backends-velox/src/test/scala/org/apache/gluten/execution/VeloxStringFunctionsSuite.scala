@@ -30,11 +30,9 @@ import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.types.{IntegerType, StringType}
 
-class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite {
+class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   import testImplicits._
 

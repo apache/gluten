@@ -276,6 +276,10 @@ abstract class FileSourceScanExecTransformerBase(
     s"${getClass.getSimpleName} $relation ${tableIdentifier.map(_.unquotedString).getOrElse("")}"
   }
 
+  // The shims set nodeNamePrefix to "File" for Spark's "Scan" node name. This node name already
+  // starts with the class name, so the prefix would print FileFileSourceScanExecTransformer.
+  override val nodeNamePrefix: String = ""
+
   override def getReadOptions: Map[String, String] = relation.options
 
   override protected def ignoreCorruptFiles: Boolean =

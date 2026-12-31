@@ -35,10 +35,8 @@ import org.apache.parquet.hadoop.util.HadoopInputFile
 
 import scala.reflect.ClassTag
 
-class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
+class VeloxScanSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   protected val tpchQueries: String =
     rootPath + "../../../../tools/gluten-it/common/src/main/resources/tpch-queries"
@@ -55,6 +53,19 @@ class VeloxScanSuite extends VeloxWholeStageTransformerSuite {
     val df = sql(query)
     checkAnswer(df, expectedResults)
     checkGlutenPlan[T](df)
+  }
+
+  test("the file scan's tree string names the scan once") {
+    withTempPath {
+      path =>
+        spark.range(10).write.parquet(path.getCanonicalPath)
+        val df = spark.read.parquet(path.getCanonicalPath)
+        val scans = collect(df.queryExecution.executedPlan) {
+          case s: FileSourceScanExecTransformerBase => s
+        }
+        assert(scans.size == 1)
+        assert(scans.head.simpleString(10).startsWith("FileSourceScanExecTransformer parquet"))
+    }
   }
 
   test("tpch q22 subquery filter pushdown - v1") {

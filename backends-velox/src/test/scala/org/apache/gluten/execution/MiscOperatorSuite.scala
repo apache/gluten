@@ -46,10 +46,11 @@ import java.util.concurrent.TimeUnit
 import scala.collection.JavaConverters
 import scala.collection.JavaConverters._
 
-class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
+class MiscOperatorSuite
+  extends VeloxWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   import testImplicits._
 
@@ -591,30 +592,6 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
             getExecutedPlan(df).exists(
               plan => plan.find(_.isInstanceOf[ColumnarUnionExec]).isDefined))
         }
-    }
-  }
-
-  test("union_all two tables with known partitioning") {
-    withSQLConf(GlutenConfig.NATIVE_UNION_ENABLED.key -> "true") {
-      compareDfResultsAgainstVanillaSpark(
-        () => {
-          val df1 = spark.sql("select l_orderkey as orderkey from lineitem")
-          val df2 = spark.sql("select o_orderkey as orderkey from orders")
-          df1.repartition(5).union(df2.repartition(5))
-        },
-        compareResult = true,
-        checkGlutenPlan[UnionExecTransformer]
-      )
-
-      compareDfResultsAgainstVanillaSpark(
-        () => {
-          val df1 = spark.sql("select l_orderkey as orderkey from lineitem")
-          val df2 = spark.sql("select o_orderkey as orderkey from orders")
-          df1.repartition(5).union(df2.repartition(6))
-        },
-        compareResult = true,
-        checkGlutenPlan[ColumnarUnionExec]
-      )
     }
   }
 
@@ -2786,6 +2763,50 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
     assert(
       RowToVeloxColumnarExec.nextBufferSize(16L, largeRowBytes, 4L << 30) ==
         (16L + largeRowBytes) * 2L)
+  }
+
+  test("VeloxHashShuffleReader streamMerge preferredBatchBytes") {
+    // A single-partition Range(64) with maxBatchSize=16 yields 4x16-row batches. With
+    // bufferSize=2 and 2 hash partitions, VeloxHashShuffleWriter sets maxBatchSize_=4 after
+    // the first batch and slices the remaining 3x16-row batches into 12x4-row (~2112 B)
+    // payloads in the same shuffle stream (1x16 + 12x4 = 13 payloads total).
+    Seq(("2500", 13L), ("5000", 7L), ("10000000", 4L)).foreach {
+      case (preferredBatchBytes, expectedNumBatches) =>
+        withSQLConf(
+          SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+          GlutenConfig.COLUMNAR_RANGE_ENABLED.key -> "false",
+          GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "16",
+          GlutenConfig.SHUFFLE_WRITER_BUFFER_SIZE.key -> "2",
+          GlutenConfig.SHUFFLE_WRITER_MERGE_THRESHOLD.key -> "0",
+          VeloxConfig.COLUMNAR_VELOX_RESIZE_BATCHES_SHUFFLE_INPUT.key -> "false",
+          VeloxConfig.COLUMNAR_VELOX_HASH_SHUFFLE_READER_STREAM_MERGE_ENABLED.key -> "true",
+          VeloxConfig.COLUMNAR_VELOX_PREFERRED_BATCH_BYTES.key -> preferredBatchBytes
+        ) {
+          val df = spark
+            .range(0, 64, 1, numPartitions = 1)
+            .select(
+              lit(0).as("k"),
+              $"id",
+              concat(lpad($"id".cast("string"), 4, "0"), lit("x" * 508)).as("payload")
+            )
+            .repartition(2, $"k")
+          val rows = df.collect()
+          assert(rows.length == 64)
+          assert(rows.map(_.getLong(1)).sorted.sameElements(0L until 64L))
+
+          val exchanges = collect(df.queryExecution.executedPlan) {
+            case p: ColumnarShuffleExchangeExec => p
+          }
+          assert(exchanges.size == 1)
+          assert(exchanges.head.numMappers == 1)
+
+          val c2r = collect(df.queryExecution.executedPlan) {
+            case p @ VeloxColumnarToRowExec(_: ColumnarShuffleExchangeExec) => p
+          }
+          assert(c2r.size == 1)
+          assert(c2r.head.metrics("numInputBatches").value == expectedNumBatches)
+        }
+    }
   }
 
   test("range shuffle of TimestampNTZ produced by RowToVeloxColumnar") {

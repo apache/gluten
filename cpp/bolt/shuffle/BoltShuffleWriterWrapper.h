@@ -19,15 +19,17 @@
 
 #include <arrow/ipc/writer.h>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <utility>
 
 #include "bolt/row/RowFormat.h"
 #include "bolt/shuffle/sparksql/BoltShuffleWriter.h"
-#include "memory/ColumnarBatch.h"
+#include "memory/BoltColumnarBatch.h"
 #include "shuffle/RssClientWrapper.h"
 #include "shuffle/ShuffleWriterBase.h"
 #include "shuffle_writer_info.pb.h"
+#include "utils/Exception.h"
 #include "utils/StringUtil.h"
 
 namespace gluten {
@@ -44,6 +46,7 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
         .taskAttemptId = info.task_attempt_id(),
         .startPartitionId = info.start_partition_id(),
         .forceShuffleWriterType = info.forced_writer_type(),
+        .preferCellShuffle = info.prefer_cell_shuffle(),
         .useV2PreallocSizeThreshold = info.use_v2_prealloc_threshold(),
         .rowvectorModeCompressionMinColumns = info.row_compression_min_cols(),
         .rowvectorModeCompressionMaxBufferSize = info.row_compression_max_buffer(),
@@ -52,9 +55,30 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
         .accumulateBatchMaxBatches = info.accumulate_batch_max_batches(),
         .recommendedColumn2RowSize = info.recommended_c2r_size(),
         .shuffleCheckRatio = info.shuffle_check_ratio(),
+        .rowFormat = info.row_format() == "dense" ? bytedance::bolt::row::RowFormat::DENSE
+                                                  : bytedance::bolt::row::RowFormat::COMPACT,
+        .rowBasedShuffleThreshold = info.row_based_shuffle_threshold() > 0
+            ? info.row_based_shuffle_threshold()
+            : bytedance::bolt::shuffle::sparksql::kDefaultRowBasedShuffleThreshold,
     };
-    shuffleWriterOptions.rowFormat = info.row_format() == "dense" ? bytedance::bolt::row::RowFormat::DENSE
-                                                                  : bytedance::bolt::row::RowFormat::COMPACT;
+
+    if (info.has_cell()) {
+      const auto& cell = info.cell();
+      const auto probeRowCount = cell.string_dictionary_probe_row_count();
+      GLUTEN_CHECK(
+          probeRowCount >= 0 && probeRowCount <= std::numeric_limits<uint32_t>::max(),
+          "Cell string dictionary probe row count must be within [0, 4294967295]");
+      auto& options = shuffleWriterOptions.cellOptions;
+      options.enableStringDictionary = cell.enable_string_dictionary();
+      options.stringDictionaryProbeRowCount = static_cast<uint32_t>(probeRowCount);
+      options.enableNonTemporalStores = cell.enable_non_temporal_stores();
+      options.streamCompression = cell.stream_compression();
+      options.nativeNestedTypes = cell.native_nested_types();
+      options.adaptiveCompression = cell.adaptive_compression();
+      options.spillMemoryBytes = cell.spill_memory_bytes();
+      options.cellMemorySpillRatio = cell.cell_memory_spill_ratio();
+      options.cellSpillBytesPerStream = cell.cell_spill_bytes_per_stream();
+    }
 
     // Convert codec string into lowercase.
     std::string codecLower;
@@ -112,6 +136,7 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
     metrics->set_flatten_time(m.flattenTime);
     metrics->set_data_size(m.dataSize);
     metrics->set_use_row_based(m.useRowBased);
+    metrics->set_use_cell_shuffle(m.useCellShuffle);
     metrics->set_total_bytes_written(m.totalBytesWritten);
     metrics->set_total_write_time(m.totalWriteTime);
     metrics->set_shuffle_write_time(m.shuffleWriteTime);
@@ -126,7 +151,8 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
       int64_t firstBatchFlatSize,
       bytedance::bolt::memory::MemoryPool* boltPool,
       arrow::MemoryPool* pool)
-      : shuffleWriter_(bytedance::bolt::shuffle::sparksql::BoltShuffleWriter::create(
+      : boltPool_(boltPool),
+        shuffleWriter_(bytedance::bolt::shuffle::sparksql::BoltShuffleWriter::createShuffleWriter(
             getOptionsFromInfo(info, rssClient),
             numColumnsExcludePid,
             firstBatchRowNumber,
@@ -136,111 +162,116 @@ class BoltShuffleWriterWrapper : public ShuffleWriterBase {
             pool)) {}
 
   BoltShuffleWriterWrapper(std::shared_ptr<bytedance::bolt::shuffle::sparksql::BoltShuffleWriter> shuffleWriter)
-      : shuffleWriter_(std::move(shuffleWriter)) {}
+      : boltPool_(shuffleWriter->boltPool()), shuffleWriter_(std::move(shuffleWriter)) {}
 
-  virtual arrow::Status split(std::shared_ptr<ColumnarBatch> cb, int64_t memLimit) {
+  arrow::Status split(std::shared_ptr<ColumnarBatch> cb, int64_t memLimit) override {
     // Note: if cb is a CompositeColumnarBatch, it will combine into one RowVector here.
-    auto boltColumnBatch = BoltColumnarBatch::from(shuffleWriter_->boltPool(), cb);
+    auto boltColumnBatch = BoltColumnarBatch::from(boltPool_, cb);
     BOLT_CHECK_NOT_NULL(boltColumnBatch);
     return shuffleWriter_->split(boltColumnBatch->getRowVector(), memLimit);
   }
 
-  virtual arrow::Status stop() {
+  arrow::Status stop() override {
     return shuffleWriter_->stop();
   }
 
-  virtual int32_t numPartitions() const {
+  int32_t numPartitions() const override {
     return shuffleWriter_->numPartitions();
   }
 
-  virtual int64_t partitionBufferSize() const {
+  int64_t partitionBufferSize() const override {
     return shuffleWriter_->partitionBufferSize();
   }
 
-  virtual int64_t maxPartitionBufferSize() const {
+  int64_t maxPartitionBufferSize() const override {
     return shuffleWriter_->maxPartitionBufferSize();
   }
 
-  virtual int64_t totalBytesWritten() const {
+  int64_t totalBytesWritten() const override {
     return shuffleWriter_->totalBytesWritten();
   }
 
-  virtual int64_t totalBytesEvicted() const {
+  int64_t totalBytesEvicted() const override {
     return shuffleWriter_->totalBytesEvicted();
   }
 
-  virtual int64_t totalWriteTime() const {
+  int64_t totalWriteTime() const override {
     return shuffleWriter_->totalWriteTime();
   }
 
-  virtual int64_t totalEvictTime() const {
+  int64_t totalEvictTime() const override {
     return shuffleWriter_->totalEvictTime();
   }
 
-  virtual int64_t totalCompressTime() const {
+  int64_t totalCompressTime() const override {
     return shuffleWriter_->totalCompressTime();
   }
 
-  virtual int64_t avgPeallocSize() const {
+  int64_t avgPeallocSize() const override {
     return shuffleWriter_->avgPeallocSize();
   }
 
-  virtual int64_t useV2() const {
+  int64_t useV2() const override {
     return shuffleWriter_->useV2();
   }
 
-  virtual int64_t rowVectorModeCompress() const {
+  int64_t rowVectorModeCompress() const override {
     return shuffleWriter_->rowVectorModeCompress();
   }
 
-  virtual int64_t combinedVectorNumber() const {
+  int64_t combinedVectorNumber() const override {
     return shuffleWriter_->combinedVectorNumber();
   }
 
-  virtual int64_t combineVectorTimes() const {
+  int64_t combineVectorTimes() const override {
     return shuffleWriter_->combineVectorTimes();
   }
 
-  virtual int64_t combineVectorCost() const {
+  int64_t combineVectorCost() const override {
     return shuffleWriter_->combineVectorCost();
   }
 
-  virtual int64_t useRowBased() const {
+  int64_t useRowBased() const override {
     return shuffleWriter_->useRowBased();
   }
 
-  virtual int64_t totalConvertTime() const {
+  int64_t useCellShuffle() const override {
+    return shuffleWriter_->useCellShuffle();
+  }
+
+  int64_t totalConvertTime() const override {
     return shuffleWriter_->totalConvertTime();
   }
 
-  virtual int64_t totalFlattenTime() const {
+  int64_t totalFlattenTime() const override {
     return shuffleWriter_->totalFlattenTime();
   }
 
-  virtual int64_t totalComputePidTime() const {
+  int64_t totalComputePidTime() const override {
     return shuffleWriter_->totalComputePidTime();
   }
 
-  virtual const std::vector<int64_t>& partitionLengths() const {
+  const std::vector<int64_t>& partitionLengths() const override {
     return shuffleWriter_->partitionLengths();
   }
 
-  virtual const std::vector<int64_t>& rawPartitionLengths() const {
+  const std::vector<int64_t>& rawPartitionLengths() const override {
     return shuffleWriter_->rawPartitionLengths();
   }
 
-  virtual const uint64_t cachedPayloadSize() const {
+  const uint64_t cachedPayloadSize() const override {
     return shuffleWriter_->cachedPayloadSize();
   }
 
-  virtual arrow::Status reclaimFixedSize(int64_t size, int64_t* actual) {
+  arrow::Status reclaimFixedSize(int64_t size, int64_t* actual) override {
     return shuffleWriter_->reclaimFixedSize(size, actual);
   }
 
-  virtual ~BoltShuffleWriterWrapper() {}
+  ~BoltShuffleWriterWrapper() override {}
 
  private:
-  std::shared_ptr<bytedance::bolt::shuffle::sparksql::BoltShuffleWriter> shuffleWriter_;
+  bytedance::bolt::memory::MemoryPool* const boltPool_;
+  std::shared_ptr<bytedance::bolt::shuffle::sparksql::ShuffleWriter> shuffleWriter_;
 };
 
 } // namespace gluten

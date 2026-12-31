@@ -54,6 +54,15 @@ NULL where Spark returns a result.
 
 Velox doesn't support [*] in path when get_json_object function is called and returns null instead.
 
+#### Case conversion functions
+For non-ASCII input, `upper` and `initcap` can return different results from Spark, because Velox maps each character
+to one character while Spark uses the full Unicode case mapping. For example, `upper('straße')` is `STRASSE` in Spark
+but `STRAẞE` in Velox ([velox#20208](https://github.com/velox-foundation/velox/issues/20208)). To run them in Spark
+instead, set:
+```
+spark.gluten.expression.blacklist=upper,initcap
+```
+
 #### Parquet read conf
 The native scan can't skip corrupt files. When Spark would skip them, file source and Hive table scans fall back to Spark: when `spark.sql.files.ignoreCorruptFiles` or the `ignoreCorruptFiles` read option is true, or, for Hive tables before Spark 4.0, `spark.files.ignoreCorruptFiles`. This applies to every such scan, also when no file is corrupt, so setting it session-wide moves these scans to Spark. `spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled=false` keeps them native, where a corrupt file fails the query.
 Gluten ignores `spark.sql.parquet.datetimeRebaseModeInRead`, it only returns what write in parquet file. It does not consider the difference between legacy
