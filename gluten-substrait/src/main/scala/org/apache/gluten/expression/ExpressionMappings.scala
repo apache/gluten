@@ -44,6 +44,8 @@ object ExpressionMappings {
     Sig[Or](OR),
     Sig[Cast](CAST),
     Sig[Coalesce](COALESCE),
+    // Native retry only; Spark evaluates the original chain through the expression's eval.
+    Sig[CollapsedGetJsonObject](COALESCE),
     Sig[Like](LIKE),
     Sig[RLike](RLIKE),
     Sig[RegExpReplace](REGEXP_REPLACE),
@@ -391,7 +393,12 @@ object ExpressionMappings {
       last
     } else {
       val (blacklistedExpr, filteredExpr) =
-        (defaultExpressionsMap ++ toMap(extraSigs)).partition(kv => blacklist.contains(kv._2))
+        (defaultExpressionsMap ++ toMap(extraSigs)).partition {
+          case (expressionClass, name) =>
+            blacklist.contains(name) ||
+            (expressionClass == classOf[CollapsedGetJsonObject] && blacklist.contains(
+              GET_JSON_OBJECT))
+        }
       val partition = BlacklistPartition(blacklist, extraSigs, blacklistedExpr, filteredExpr)
       lastPartition = partition
       partition

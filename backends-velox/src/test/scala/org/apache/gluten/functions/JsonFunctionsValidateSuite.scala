@@ -16,14 +16,52 @@
  */
 package org.apache.gluten.functions
 
-import org.apache.gluten.execution.ProjectExecTransformer
+import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.execution.{ColumnarPartialProjectExec, FilterExecTransformer, ProjectExecTransformer}
+import org.apache.gluten.expression.CollapsedGetJsonObject
 
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.ProjectExec
+import org.apache.spark.sql.internal.SQLConf
 
 class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
 
   disableFallbackCheck
   import testImplicits._
+
+  private def withNestedJsonTable(f: => Unit): Unit = {
+    withTempPath {
+      path =>
+        Seq(
+          (1, """{"a":{"c":1},"a":{"b":2}}"""),
+          (2, """{"a":[{"b":1},{"b":2}]}"""),
+          (3, """{"a":"{\"b\":3}"}"""),
+          (4, """{"a":{"b":4}}"""))
+          .toDF("id", "txt")
+          .write
+          .parquet(path.getCanonicalPath)
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("tbl")
+        withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true")(f)
+    }
+  }
+
+  private def nestedJsonQuery(input: String = "txt"): String =
+    s"select id, get_json_object(get_json_object($input, '$$.a'), '$$.b'), " +
+      s"get_json_object(get_json_object($input, '$$.a[*]'), '$$.b') from tbl"
+
+  private def hasCollapsedLookup(df: DataFrame): Boolean =
+    df.queryExecution.optimizedPlan.find {
+      _.expressions.exists(_.find(_.isInstanceOf[CollapsedGetJsonObject]).isDefined)
+    }.isDefined
+
+  private def checkCollapsedProject(partial: Boolean = false)(df: DataFrame): Unit = {
+    checkGlutenPlan[ProjectExecTransformer](df)
+    checkGlutenPlanCount[ColumnarPartialProjectExec](df, if (partial) 1 else 0)
+    assert(hasCollapsedLookup(df))
+    assert(df.queryExecution.executedPlan.collect {
+      case p: ProjectExecTransformer => p.projectList
+    }.flatten.exists(_.find(_.isInstanceOf[CollapsedGetJsonObject]).isDefined))
+  }
 
   test("get_json_object") {
     runQueryAndCompare(
@@ -55,6 +93,168 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
     withTable("t") {
       runQueryAndCompare("SELECT get_json_object(c1, '$.c') FROM t;") {
         checkGlutenPlan[ProjectExecTransformer]
+      }
+    }
+  }
+
+  test("nested get_json_object reads a JSON string value") {
+    withTempPath {
+      path =>
+        Seq("""{"a":{"v":1}}""", """{"a":"{\"v\":2}"}""", """{"a":{}}""")
+          .toDF("txt")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("tbl")
+
+        withSQLConf(GlutenConfig.ENABLE_COLLAPSE_GET_JSON_OBJECT.key -> "true") {
+          runQueryAndCompare(
+            "select get_json_object(get_json_object(txt, '$.a'), '$.v') from tbl")(
+            checkCollapsedProject())
+        }
+    }
+  }
+
+  test("nested get_json_object with native and Spark-evaluated inputs") {
+    withNestedJsonTable {
+      spark.udf.register("id_udf", (s: String) => s)
+      // Spark's combined path would match the second key "a" or expand the wildcard.
+      runQueryAndCompare(nestedJsonQuery())(checkCollapsedProject())
+      runQueryAndCompare(nestedJsonQuery("id_udf(txt)"))(checkCollapsedProject(partial = true))
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "regexp_replace") {
+        runQueryAndCompare(nestedJsonQuery("regexp_replace(txt, ' ', '')"))(
+          checkCollapsedProject(partial = true))
+      }
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "coalesce") {
+        runQueryAndCompare(nestedJsonQuery()) {
+          df =>
+            checkGlutenPlan[ProjectExecTransformer](df)
+            checkGlutenPlanCount[ColumnarPartialProjectExec](df, 0)
+            assert(!hasCollapsedLookup(df))
+        }
+      }
+    }
+  }
+
+  test("nested get_json_object respects the JSON expression blacklist") {
+    withNestedJsonTable {
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "get_json_object") {
+        runQueryAndCompare(
+          "select id, id as copy1, id as copy2, " +
+            "get_json_object(get_json_object(txt, '$.a'), '$.b'), " +
+            "get_json_object(get_json_object(txt, '$.a[*]'), '$.b') from tbl") {
+          df =>
+            checkGlutenPlan[ColumnarPartialProjectExec](df)
+            assert(!hasCollapsedLookup(df))
+        }
+      }
+    }
+  }
+
+  test("nested get_json_object over a natively rejected input") {
+    withNestedJsonTable {
+      // Java accepts lookahead, but RE2 rejects it during native validation.
+      runQueryAndCompare(nestedJsonQuery("regexp_replace(txt, '(?=z)z', 'z')"))(
+        checkCollapsedProject(partial = true))
+    }
+  }
+
+  test("nested get_json_object respects blacklist changes after optimization") {
+    withNestedJsonTable {
+      val df = spark.sql(
+        "select id, id as copy1, id as copy2, " +
+          "get_json_object(get_json_object(txt, '$.a'), '$.b'), " +
+          "get_json_object(get_json_object(txt, '$.a[*]'), '$.b') from tbl")
+      assert(hasCollapsedLookup(df))
+      withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "get_json_object") {
+        checkAnswer(
+          df,
+          Seq(
+            Row(1, 1, 1, null, null),
+            Row(2, 2, 2, null, null),
+            Row(3, 3, 3, "3", null),
+            Row(4, 4, 4, "4", null)))
+      }
+    }
+  }
+
+  Seq(
+    ("project disabled", GlutenConfig.COLUMNAR_PROJECT_ENABLED.key, "false"),
+    ("expression depth", GlutenConfig.COLUMNAR_FALLBACK_EXPRESSIONS_THRESHOLD.key, "3")
+  )
+    .foreach {
+      case (reason, key, value) =>
+        test(s"nested get_json_object keeps Spark semantics on fallback: $reason") {
+          withNestedJsonTable {
+            withSQLConf(key -> value) {
+              runQueryAndCompare(nestedJsonQuery()) {
+                df =>
+                  checkSparkPlan[ProjectExec](df)
+                  assert(hasCollapsedLookup(df))
+              }
+            }
+          }
+        }
+    }
+
+  Seq("parent", "sibling").foreach {
+    location =>
+      test(s"nested get_json_object under a Spark-evaluated filter with a UDF $location") {
+        withNestedJsonTable {
+          spark.udf.register("id_udf", (s: String) => s)
+          val value = "get_json_object(get_json_object(txt, '$.a'), '$.b')"
+          val wildcard = "get_json_object(get_json_object(txt, '$.a[*]'), '$.b')"
+          val condition = if (location == "parent") {
+            s"id_udf($value) = '2' OR id_udf($wildcard) = '[1,2]' OR id_udf($value) = '3'"
+          } else {
+            s"$value = '2' OR $wildcard = '[1,2]' OR id_udf(txt) = 'never' OR $value = '4'"
+          }
+          runQueryAndCompare(s"select id from tbl where $condition") {
+            df =>
+              checkGlutenPlan[ColumnarPartialProjectExec](df)
+              assert(hasCollapsedLookup(df))
+          }
+        }
+      }
+  }
+
+  test("nested get_json_object retries in a native filter") {
+    withNestedJsonTable {
+      runQueryAndCompare(
+        "select id from tbl where get_json_object(get_json_object(txt, '$.a'), '$.b') = '3'") {
+        df =>
+          checkGlutenPlan[FilterExecTransformer](df)
+          checkGlutenPlanCount[ColumnarPartialProjectExec](df, 0)
+          assert(hasCollapsedLookup(df))
+      }
+    }
+  }
+
+  test("nested get_json_object retries inlined JSON chains under other functions") {
+    withNestedJsonTable {
+      withTempPath {
+        path =>
+          Seq("""{"x":"{\"y\":{\"a\":{\"b\":4}}}"}""")
+            .toDF("doc")
+            .write
+            .parquet(path.getCanonicalPath)
+          withTempView("inlined_json") {
+            spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("inlined_json")
+            withSQLConf(SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false") {
+              runQueryAndCompare(
+                """select a.txt from tbl a join (
+                  |  select coalesce(get_json_object(get_json_object(doc, '$.x'), '$.y'),
+                  |    '{"a":{"b":0}}') as k from inlined_json
+                  |) b on a.txt = b.k
+                  |where get_json_object(get_json_object(a.txt, '$.a'), '$.b') = '4'
+                  |""".stripMargin) {
+                df =>
+                  checkGlutenPlan[FilterExecTransformer](df)
+                  checkGlutenPlanCount[ColumnarPartialProjectExec](df, 0)
+                  assert(hasCollapsedLookup(df))
+              }
+            }
+          }
       }
     }
   }
