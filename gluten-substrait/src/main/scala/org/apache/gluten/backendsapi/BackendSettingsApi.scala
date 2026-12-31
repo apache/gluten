@@ -191,4 +191,7 @@ trait BackendSettingsApi {
    * native backend initialization.
    */
   def extraNativeBackendConfKeys(): Set[String] = Set.empty
+
+  /** Whether the backend supports Spark 4.1+ ShufflePartitionIdPassThrough (repartitionById). */
+  def supportShufflePartitionIdPassThrough(): Boolean = false
 }
