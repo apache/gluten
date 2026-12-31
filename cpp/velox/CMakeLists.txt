@@ -465,11 +465,13 @@ target_link_libraries(gluten_velox_impl PUBLIC ${GLUTEN_ROARING_LINK_LIBRARY})
 find_re2()
 target_link_libraries(gluten_velox_impl PUBLIC ${RE2_LIBRARY})
 
-if(ENABLE_GLUTEN_VCPKG)
-  # FBThrift -> mvfst -> fizz -> OpenSSL; with VCPKG_DYNAMIC_OPENSSL=ON vcpkg
-  # only provides libssl.so/libcrypto.so, so resolve it before forcing ".a".
-  find_package(OpenSSL REQUIRED)
+# Resolve OpenSSL before forcing ".a" below: the system OpenSSL (dynamic
+# build) and vcpkg's with VCPKG_DYNAMIC_OPENSSL=ON (FBThrift -> mvfst -> fizz)
+# ship only libssl.so/libcrypto.so, and folly-config.cmake (since folly
+# v2026.09.21.00) and FBThrift look up OpenSSL inside that section.
+find_package(OpenSSL REQUIRED)
 
+if(ENABLE_GLUTEN_VCPKG)
   # utils/TlsTrustStore.cc asks OpenSSL for its default certificate locations
   # (X509_get_default_cert_file() and friends), so it needs the OpenSSL headers.
   # Only the include directories are taken here; the library is already linked
