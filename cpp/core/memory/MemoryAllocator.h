@@ -54,6 +54,9 @@ class ListenableMemoryAllocator final : public MemoryAllocator {
   explicit ListenableMemoryAllocator(MemoryAllocator* delegated, AllocationListener* listener)
       : delegated_(delegated), listener_(listener) {}
 
+  explicit ListenableMemoryAllocator(MemoryAllocator* delegated, std::shared_ptr<AllocationListener> listener)
+      : delegated_(delegated), listenerOwner_(std::move(listener)), listener_(listenerOwner_.get()) {}
+
  public:
   bool allocate(int64_t size, void** out) override;
 
@@ -74,6 +77,7 @@ class ListenableMemoryAllocator final : public MemoryAllocator {
  private:
   void updateUsage(int64_t size);
   MemoryAllocator* const delegated_;
+  std::shared_ptr<AllocationListener> listenerOwner_;
   AllocationListener* const listener_;
   std::atomic_int64_t usedBytes_{0L};
   std::atomic_int64_t peakBytes_{0L};

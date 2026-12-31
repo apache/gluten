@@ -364,8 +364,7 @@ int64_t WholeStageResultIterator::spillFixedSize(int64_t size) {
     int64_t remaining = size - shrunken;
     VELOX_CHECK_GT(remaining, 0);
     LOG(INFO) << fmt::format("{} trying to request spill for {}.", logPrefix, velox::succinctBytes(remaining));
-    auto mm = memoryManager_->getMemoryManager();
-    uint64_t spilledOut = mm->arbitrator()->shrinkCapacity(remaining); // this conducts spill
+    uint64_t spilledOut = memoryManager_->reclaim(remaining); // this conducts spill
     uint64_t total = shrunken + spilledOut;
     LOG(INFO) << fmt::format(
         "{} successfully reclaimed total {} with shrunken {} and spilled {}.",

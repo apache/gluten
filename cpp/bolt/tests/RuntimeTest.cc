@@ -54,8 +54,8 @@ class DummyThreadManager final : public ThreadManager {
  public:
   explicit DummyThreadManager(const std::string& kind) : ThreadManager(kind), initializer_(ThreadInitializer::noop()) {}
 
-  ThreadInitializer* getThreadInitializer() override {
-    return initializer_.get();
+  std::shared_ptr<ThreadInitializer> getThreadInitializer() override {
+    return initializer_;
   }
 
  private:

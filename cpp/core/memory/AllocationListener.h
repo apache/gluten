@@ -32,6 +32,11 @@ class AllocationListener {
   // Value of diff can be either positive or negative
   virtual void allocationChanged(int64_t diff) = 0;
 
+  // Detaches this listener from underlying runtime/JVM resources (e.g., JNI global references)
+  // when the owning MemoryManager is torn down while native pools are still alive.
+  // Implementations must be thread-safe and safe to call concurrently with allocationChanged().
+  virtual void detach() {}
+
   virtual int64_t currentBytes() {
     return 0;
   }
@@ -50,6 +55,9 @@ class BlockAllocationListener final : public AllocationListener {
  public:
   BlockAllocationListener(AllocationListener* delegated, int64_t blockSize)
       : delegated_(delegated), blockSize_(blockSize) {}
+
+  BlockAllocationListener(std::shared_ptr<AllocationListener> delegated, int64_t blockSize)
+      : delegatedOwner_(std::move(delegated)), delegated_(delegatedOwner_.get()), blockSize_(blockSize) {}
 
   void allocationChanged(int64_t diff) override {
     if (diff == 0) {
@@ -92,6 +100,7 @@ class BlockAllocationListener final : public AllocationListener {
     return bytesGranted;
   }
 
+  std::shared_ptr<AllocationListener> delegatedOwner_;
   AllocationListener* const delegated_;
   const uint64_t blockSize_;
   int64_t blocksReserved_{0L};

@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 
+#include <atomic>
+#include <thread>
+
 #include "compute/VeloxBackend.h"
 #include "compute/WholeStageResultIterator.h"
 #include "config/VeloxConfig.h"
@@ -132,6 +135,120 @@ TEST_F(MemoryManagerTest, memoryAllocatorWithBlockReservation) {
   EXPECT_EQ(listener_->currentBytes(), initBytes);
 
   ASSERT_EQ(allocator_->getBytes(), 0);
+}
+
+TEST_F(MemoryManagerTest, destructWithOutstandingChildPoolAndReservationReclaimsAfterFree) {
+  std::weak_ptr<memory::MemoryPool> weakRoot = vmm_->getAggregateMemoryPool();
+  auto child = vmm_->getAggregateMemoryPool()->addLeafChild("outstanding-leaf");
+  void* buf = child->allocate(1 * kMB);
+  ASSERT_NE(buf, nullptr);
+
+  // Destructing the manager while a child pool still holds live allocations must not abort.
+  vmm_.reset();
+  EXPECT_FALSE(weakRoot.expired());
+
+  // Growth after detach must fail fast instead of reaching the detached listener.
+  EXPECT_THROW(child->allocate(2 * kMemoryReservationBlockSizeDefault), facebook::velox::VeloxRuntimeError);
+
+  // Freeing the outstanding buffer and dropping the child pool allows full reclamation.
+  child->free(buf, 1 * kMB);
+  child.reset();
+
+  VeloxMemoryManager::reapOrphanPools();
+  EXPECT_TRUE(weakRoot.expired());
+}
+
+TEST_F(MemoryManagerTest, destructWithLeakedReservationAndNoExternalPoolRefDoesNotAbortOrUaf) {
+  std::weak_ptr<memory::MemoryPool> weakRoot = vmm_->getAggregateMemoryPool();
+  // Simulate a Buffer or exported ArrowArray holding only a raw MemoryPool* with no external
+  // shared_ptr<MemoryPool>.
+  memory::MemoryPool* rawLeaf = vmm_->getLeafMemoryPool().get();
+  void* buf = rawLeaf->allocate(1 * kMB);
+  ASSERT_NE(buf, nullptr);
+
+  // Must neither abort via removePool's check nor destroy rawLeaf while buf is still allocated.
+  vmm_.reset();
+  EXPECT_FALSE(weakRoot.expired());
+
+  // Delayed Buffer::~Buffer() freeing via rawLeaf must remain safe (no UAF).
+  rawLeaf->free(buf, 1 * kMB);
+
+  VeloxMemoryManager::reapOrphanPools();
+  EXPECT_TRUE(weakRoot.expired());
+}
+
+TEST_F(MemoryManagerTest, destructWithExternalPoolRefZeroBytesReclaimsAutomatically) {
+  std::weak_ptr<memory::MemoryPool> weakRoot = vmm_->getAggregateMemoryPool();
+  auto child = vmm_->getAggregateMemoryPool()->addLeafChild("zero-bytes-child");
+
+  // External shared_ptr keeps root alive even with 0 reserved bytes; teardown must not abort.
+  vmm_.reset();
+  EXPECT_FALSE(weakRoot.expired());
+
+  // Allocation after detach must fail fast.
+  EXPECT_THROW(child->allocate(1 * kMB), facebook::velox::VeloxRuntimeError);
+
+  // Dropping the last external pool ref reclaims the root pool automatically without reaping.
+  child.reset();
+  EXPECT_TRUE(weakRoot.expired());
+}
+
+TEST_F(MemoryManagerTest, destructWithOutstandingArrowMemoryPoolDoesNotUaf) {
+  auto arrowPool = vmm_->getOrCreateArrowMemoryPool("outstanding-arrow");
+  uint8_t* ptr = nullptr;
+  ASSERT_TRUE(arrowPool->Allocate(1 * kMB, &ptr).ok());
+  ASSERT_NE(ptr, nullptr);
+
+  vmm_.reset();
+
+  // Freeing through the surviving ArrowMemoryPool must not UAF its listener chain.
+  arrowPool->Free(ptr, 1 * kMB);
+
+  // New allocations exceeding block size after detach must fail rather than UAF.
+  uint8_t* ptr2 = nullptr;
+  EXPECT_THROW(
+      (void)arrowPool->Allocate(2 * kMemoryReservationBlockSizeDefault, &ptr2), facebook::velox::VeloxRuntimeError);
+  arrowPool.reset();
+}
+
+TEST_F(MemoryManagerTest, concurrentDestructionWithChildPoolChurnDoesNotAbortOrUaf) {
+  constexpr int kIterations = 200;
+  std::vector<std::weak_ptr<memory::MemoryPool>> weakRoots;
+  weakRoots.reserve(kIterations);
+
+  for (int i = 0; i < kIterations; ++i) {
+    auto vmm = std::make_unique<VeloxMemoryManager>(
+        gluten::kVeloxBackendKind, std::make_unique<MockAllocationListener>(), *VeloxBackend::get()->getBackendConf());
+    auto aggPool = vmm->getAggregateMemoryPool();
+    weakRoots.emplace_back(aggPool);
+
+    std::atomic<bool> stop{false};
+    std::thread churner([aggPool, &stop, i]() mutable {
+      int j = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        auto leaf = aggPool->addLeafChild("churn-" + std::to_string(i) + "-" + std::to_string(j++));
+        try {
+          void* buf = leaf->allocate(4096);
+          leaf->free(buf, 4096);
+        } catch (const facebook::velox::VeloxRuntimeError&) {
+          // Expected once vmm detaches its listener during teardown.
+        }
+      }
+      aggPool.reset();
+    });
+
+    std::this_thread::yield();
+    vmm.reset();
+    aggPool.reset();
+
+    stop.store(true, std::memory_order_relaxed);
+    churner.join();
+  }
+
+  VeloxMemoryManager::reapOrphanPools();
+  for (const auto& weakRoot : weakRoots) {
+    EXPECT_TRUE(weakRoot.expired());
+  }
 }
 
 namespace {
@@ -414,7 +531,7 @@ TEST_F(MultiMemoryManagerTest, spill) {
             [](uint64_t bytes) -> uint64_t { return 0; },
             [i, &vmms, &mutex](uint64_t bytes) -> uint64_t {
               std::unique_lock<std::recursive_mutex> l(mutex);
-              return vmms[i]->getMemoryManager()->arbitrator()->shrinkCapacity(bytes);
+              return vmms[i]->reclaim(bytes);
             }));
       }
       {
@@ -434,7 +551,7 @@ TEST_F(MultiMemoryManagerTest, spill) {
 
   for (auto& vmm : vmms) {
     assertCapacitiesMatch(tmm, vmms);
-    vmm->getMemoryManager()->arbitrator()->shrinkCapacity(allocateSize * numAllocations);
+    vmm->reclaim(allocateSize * numAllocations);
     assertCapacitiesMatch(tmm, vmms);
   }
 

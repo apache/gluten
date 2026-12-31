@@ -20,6 +20,12 @@
 #include <jemalloc/jemalloc.h>
 #endif
 
+#include <atomic>
+#include <shared_mutex>
+
+#include <folly/ScopeGuard.h>
+#include <folly/SharedMutex.h>
+
 #include "compute/VeloxBackend.h"
 
 #include "velox/common/memory/MallocAllocator.h"
@@ -34,6 +40,73 @@
 namespace gluten {
 
 using namespace facebook;
+
+struct VeloxMemoryManager::OrphanPoolNode {
+  OrphanPoolNode* next{nullptr};
+  std::shared_ptr<facebook::velox::memory::MemoryPool> aggregatePool;
+  std::shared_ptr<facebook::velox::memory::MemoryPool> leafPool;
+  std::vector<std::shared_ptr<facebook::velox::memory::MemoryPool>> heldPools;
+
+  bool hasReservedBytes() const {
+    for (const auto& pool : heldPools) {
+      if (pool && pool->reservedBytes() != 0) {
+        return true;
+      }
+    }
+    if (leafPool && leafPool->reservedBytes() != 0) {
+      return true;
+    }
+    if (aggregatePool && aggregatePool->reservedBytes() != 0) {
+      return true;
+    }
+    return false;
+  }
+
+  bool hasPools() const {
+    return aggregatePool != nullptr || leafPool != nullptr || !heldPools.empty();
+  }
+};
+
+class VeloxMemoryManager::OrphanPoolRegistry {
+ public:
+  static OrphanPoolRegistry& instance() {
+    static auto* registry = new OrphanPoolRegistry();
+    return *registry;
+  }
+
+  void add(OrphanPoolNode* node) noexcept {
+    auto* expected = head_.load(std::memory_order_relaxed);
+    do {
+      node->next = expected;
+    } while (!head_.compare_exchange_weak(expected, node, std::memory_order_release, std::memory_order_relaxed));
+  }
+
+  size_t reap() {
+    if (head_.load(std::memory_order_acquire) == nullptr) {
+      return 0;
+    }
+    auto* current = head_.exchange(nullptr, std::memory_order_acq_rel);
+    size_t remaining = 0;
+    while (current != nullptr) {
+      auto* next = current->next;
+      current->next = nullptr;
+      if (!current->hasReservedBytes()) {
+        current->heldPools.clear();
+        current->leafPool.reset();
+        current->aggregatePool.reset();
+        delete current;
+      } else {
+        add(current);
+        ++remaining;
+      }
+      current = next;
+    }
+    return remaining;
+  }
+
+ private:
+  std::atomic<OrphanPoolNode*> head_{nullptr};
+};
 
 std::unordered_map<std::string, std::string> getExtraArbitratorConfigs(
     const facebook::velox::config::ConfigBase& backendConf) {
@@ -51,105 +124,218 @@ std::unordered_map<std::string, std::string> getExtraArbitratorConfigs(
 }
 
 namespace {
-template <typename T>
-T getConfig(
-    const std::unordered_map<std::string, std::string>& configs,
-    const std::string_view& key,
-    const T& defaultValue) {
-  if (configs.count(std::string(key)) > 0) {
-    try {
-      return folly::to<T>(configs.at(std::string(key)));
-    } catch (const std::exception& e) {
-      VELOX_USER_FAIL("Failed while parsing SharedArbitrator configs: {}", e.what());
+
+/// Thread-safe wrapper around a per-task AllocationListener that supports non-blocking,
+/// re-entrancy-safe detachment when the owning VeloxMemoryManager is destroyed while
+/// native memory pools are still referenced by background threads or delayed buffers.
+///
+/// Once detached:
+/// - Positive allocation requests fail fast with VELOX_MEM_ALLOC_ERROR instead of calling
+///   into a finished Spark TaskMemoryManager or allocating unbounded off-heap memory.
+/// - Negative (free/shrink) callbacks become no-ops so native memory can still be freed
+///   safely without touching freed Java/Spark state.
+/// - The underlying delegate (and its JNI global ref) is dropped outside the lock so any
+///   in-flight JNI callback completes safely without deadlock or use-after-DeleteGlobalRef.
+class DetachableAllocationListener final : public AllocationListener {
+ public:
+  explicit DetachableAllocationListener(std::unique_ptr<AllocationListener> delegate)
+      : delegate_(std::shared_ptr<AllocationListener>(std::move(delegate))) {}
+
+  void allocationChanged(int64_t diff) override {
+    if (diff == 0) {
+      return;
+    }
+    std::shared_ptr<AllocationListener> delegate;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      delegate = delegate_;
+    }
+    if (!delegate) {
+      if (diff > 0) {
+        VELOX_MEM_ALLOC_ERROR("VeloxMemoryManager has been released.");
+      }
+      return;
+    }
+    delegate->allocationChanged(diff);
+  }
+
+  int64_t currentBytes() override {
+    std::shared_ptr<AllocationListener> delegate;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      delegate = delegate_;
+    }
+    return delegate ? delegate->currentBytes() : 0;
+  }
+
+  int64_t peakBytes() override {
+    std::shared_ptr<AllocationListener> delegate;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      delegate = delegate_;
+    }
+    return delegate ? delegate->peakBytes() : 0;
+  }
+
+  void detach() override {
+    std::shared_ptr<AllocationListener> old;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      old = std::move(delegate_);
+    }
+    if (old) {
+      old->detach();
     }
   }
-  return defaultValue;
-}
 
-uint64_t toCapacityBytes(const std::string& value) {
-  auto result = velox::config::tryToCapacity(value, velox::config::CapacityUnit::BYTE);
-  VELOX_USER_CHECK(result.hasValue(), "{}: {}", result.error().message(), value);
-  return result.value();
-}
+ private:
+  mutable std::mutex mutex_;
+  std::shared_ptr<AllocationListener> delegate_;
+};
 
-/// We assume in a single Spark task. No thread-safety should be guaranteed.
-class ListenableArbitrator : public velox::memory::MemoryArbitrator {
+/// Process-wide MemoryArbitrator that routes each root MemoryPool to its own task-scoped
+/// AllocationListener and arbitration configs.
+///
+/// Locking discipline: mutex_ ONLY protects the pendingContexts_ and entries_ maps. Every
+/// pool operation (growPool, shrinkPool, reclaim) and every listener_->allocationChanged()
+/// callback runs strictly OUTSIDE mutex_ to prevent ABBA / writer-starvation deadlocks when
+/// Spark's reserve() triggers a re-entrant shrink() or reclaim() on the same thread.
+class RoutingListenableArbitrator final : public velox::memory::MemoryArbitrator {
  public:
-  ListenableArbitrator(const Config& config, AllocationListener* listener)
+  struct PoolContext {
+    std::shared_ptr<AllocationListener> listener;
+    uint64_t transferCapacity{kDefaultMemoryPoolTransferCapacity};
+    uint64_t reclaimMaxWaitMs{3600000};
+  };
+
+  RoutingListenableArbitrator(const Config& config, uint64_t defaultTransferCapacity, uint64_t defaultReclaimMaxWaitMs)
       : MemoryArbitrator(config),
-        listener_(listener),
-        memoryPoolInitialCapacity_(toCapacityBytes(getConfig<std::string>(
-            config.extraConfigs,
-            kMemoryPoolInitialCapacity,
-            std::to_string(kDefaultMemoryPoolInitialCapacity)))),
-        memoryPoolTransferCapacity_(toCapacityBytes(getConfig<std::string>(
-            config.extraConfigs,
-            kMemoryPoolTransferCapacity,
-            std::to_string(kDefaultMemoryPoolTransferCapacity)))),
-        memoryReclaimMaxWaitMs_(
-            std::chrono::duration_cast<std::chrono::milliseconds>(velox::config::toDuration(getConfig<std::string>(
-                                                                      config.extraConfigs,
-                                                                      kMemoryReclaimMaxWaitMs,
-                                                                      std::string(kDefaultMemoryReclaimMaxWaitMs))))
-                .count()) {}
+        defaultTransferCapacity_(defaultTransferCapacity),
+        defaultReclaimMaxWaitMs_(defaultReclaimMaxWaitMs) {}
+
   std::string kind() const override {
     return kind_;
   }
 
   void shutdown() override {}
 
+  void registerPoolContext(const std::string& poolName, PoolContext context) {
+    std::unique_lock guard{mutex_};
+    const auto [_, inserted] = pendingContexts_.emplace(poolName, std::move(context));
+    VELOX_CHECK(inserted, "Duplicate pending pool context for {}", poolName);
+  }
+
+  void unregisterPendingPoolContext(const std::string& poolName) noexcept {
+    std::unique_lock guard{mutex_};
+    pendingContexts_.erase(poolName);
+  }
+
   void addPool(const std::shared_ptr<velox::memory::MemoryPool>& pool) override {
     VELOX_CHECK_EQ(pool->capacity(), 0);
 
     std::unique_lock guard{mutex_};
-    VELOX_CHECK_EQ(candidates_.count(pool.get()), 0);
-    candidates_.emplace(pool.get(), pool->weak_from_this());
+    auto it = pendingContexts_.find(pool->name());
+    PoolContext ctx;
+    if (it != pendingContexts_.end()) {
+      ctx = std::move(it->second);
+      pendingContexts_.erase(it);
+    } else {
+      ctx = PoolContext{
+          .listener = AllocationListener::noop(),
+          .transferCapacity = defaultTransferCapacity_,
+          .reclaimMaxWaitMs = defaultReclaimMaxWaitMs_};
+    }
+    const auto [_, inserted] = entries_.emplace(pool.get(), PoolEntry{pool->weak_from_this(), std::move(ctx)});
+    VELOX_CHECK(inserted, "Duplicate root pool registered in RoutingListenableArbitrator: {}", pool->name());
   }
 
   void removePool(velox::memory::MemoryPool* pool) override {
-    VELOX_CHECK_EQ(pool->reservedBytes(), 0);
-    shrinkCapacity(pool, pool->capacity());
+    // removePool() is invoked from MemoryPoolImpl::~MemoryPoolImpl() (via dropPool()),
+    // which is implicitly noexcept(true). Never throw from this path or the process will
+    // immediately std::terminate().
+    if (pool->reservedBytes() != 0) {
+      LOG(ERROR) << "Memory pool " << pool->name() << " still has " << pool->reservedBytes()
+                 << " reserved bytes on removal.";
+    }
 
-    std::unique_lock guard{mutex_};
-    const auto ret = candidates_.erase(pool);
-    VELOX_CHECK_EQ(ret, 1);
+    PoolContext ctx;
+    bool found = false;
+    {
+      std::unique_lock guard{mutex_};
+      auto it = entries_.find(pool);
+      if (it != entries_.end()) {
+        ctx = std::move(it->second.context);
+        entries_.erase(it);
+        found = true;
+      }
+    }
+    if (!found) {
+      LOG(ERROR) << "Memory pool " << pool->name() << " not found in RoutingListenableArbitrator on removal.";
+    }
+
+    try {
+      const uint64_t freeBytes = shrinkPool(pool, 0);
+      if (freeBytes > 0 && ctx.listener != nullptr) {
+        ctx.listener->allocationChanged(-static_cast<int64_t>(freeBytes));
+      }
+    } catch (const std::exception& e) {
+      LOG(ERROR) << "Caught exception while shrinking pool " << pool->name() << " on removal: " << e.what();
+    }
   }
 
   void growCapacity(velox::memory::MemoryPool* pool, uint64_t targetBytes) override {
     // Set arbitration context to allow memory over-use during recursive arbitration.
     // See MemoryPoolImpl::maybeIncrementReservation.
     velox::memory::ScopedMemoryArbitrationContext ctx{};
-    velox::memory::MemoryPool* candidate;
-    {
-      std::unique_lock guard{mutex_};
-      VELOX_CHECK_EQ(candidates_.size(), 1, "ListenableArbitrator should only be used within a single root pool");
-      candidate = candidates_.begin()->first;
-    }
-    VELOX_CHECK(pool->root() == candidate, "Illegal state in ListenableArbitrator");
+    auto* root = pool->root();
+    PoolContext poolCtx = lookupContextOrThrow(root);
+    growCapacityInternal(root, targetBytes, poolCtx);
+  }
 
-    growCapacityInternal(pool->root(), targetBytes);
+  uint64_t shrinkCapacity(velox::memory::MemoryPool* pool, uint64_t targetBytes) override {
+    auto* root = pool->root();
+    PoolContext poolCtx = lookupContextOrThrow(root);
+    return shrinkCapacityInternal(root, targetBytes, poolCtx.listener.get());
   }
 
   uint64_t shrinkCapacity(uint64_t targetBytes, bool allowSpill, bool allowAbort) override {
     velox::memory::ScopedMemoryArbitrationContext ctx{};
-    facebook::velox::exec::MemoryReclaimer::Stats status;
-    velox::memory::MemoryPool* pool = nullptr;
+    std::vector<std::pair<std::shared_ptr<velox::memory::MemoryPool>, PoolContext>> snapshot;
     {
-      std::unique_lock guard{mutex_};
-      VELOX_CHECK_EQ(candidates_.size(), 1, "ListenableArbitrator should only be used within a single root pool");
-      pool = candidates_.begin()->first;
+      std::shared_lock guard{mutex_};
+      snapshot.reserve(entries_.size());
+      for (const auto& [_, entry] : entries_) {
+        if (auto locked = entry.pool.lock()) {
+          snapshot.emplace_back(std::move(locked), entry.context);
+        }
+      }
     }
-    pool->reclaim(targetBytes, memoryReclaimMaxWaitMs_, status); // ignore the output
-    return shrinkCapacityInternal(pool, 0);
+    uint64_t totalReclaimed = 0;
+    for (auto& [pool, poolCtx] : snapshot) {
+      if (targetBytes > 0 && totalReclaimed >= targetBytes) {
+        break;
+      }
+      const uint64_t remaining = targetBytes == 0 ? 0 : targetBytes - totalReclaimed;
+      if (allowSpill) {
+        facebook::velox::exec::MemoryReclaimer::Stats status;
+        pool->reclaim(remaining, poolCtx.reclaimMaxWaitMs, status);
+      }
+      totalReclaimed += shrinkCapacityInternal(pool.get(), 0, poolCtx.listener.get());
+    }
+    return totalReclaimed;
   }
 
-  uint64_t shrinkCapacity(velox::memory::MemoryPool* pool, uint64_t targetBytes) override {
-    return shrinkCapacityInternal(pool, targetBytes);
+  uint64_t reclaimAndShrink(velox::memory::MemoryPool* pool, uint64_t targetBytes) {
+    velox::memory::ScopedMemoryArbitrationContext ctx{};
+    auto* root = pool->root();
+    PoolContext poolCtx = lookupContextOrThrow(root);
+    facebook::velox::exec::MemoryReclaimer::Stats status;
+    root->reclaim(targetBytes, poolCtx.reclaimMaxWaitMs, status);
+    return shrinkCapacityInternal(root, 0, poolCtx.listener.get());
   }
 
   Stats stats() const override {
-    Stats stats; // no-op
-    return stats;
+    return Stats{};
   }
 
   std::string toString() const override {
@@ -157,7 +343,20 @@ class ListenableArbitrator : public velox::memory::MemoryArbitrator {
   }
 
  private:
-  void growCapacityInternal(velox::memory::MemoryPool* pool, uint64_t bytes) {
+  struct PoolEntry {
+    std::weak_ptr<velox::memory::MemoryPool> pool;
+    PoolContext context;
+  };
+
+  PoolContext lookupContextOrThrow(velox::memory::MemoryPool* root) const {
+    std::shared_lock guard{mutex_};
+    auto it = entries_.find(root);
+    VELOX_CHECK(
+        it != entries_.end(), "Root memory pool {} is not registered in RoutingListenableArbitrator", root->name());
+    return it->second.context;
+  }
+
+  void growCapacityInternal(velox::memory::MemoryPool* pool, uint64_t bytes, const PoolContext& poolCtx) {
     // Since
     // https://github.com/facebookincubator/velox/pull/9557/files#diff-436e44b7374032f8f5d7eb45869602add6f955162daa2798d01cc82f8725724dL812-L820,
     // We should pass bytes as parameter "reservationBytes" when calling ::grow.
@@ -167,16 +366,25 @@ class ListenableArbitrator : public velox::memory::MemoryArbitrator {
         return;
       }
     }
-    auto reclaimedFreeBytes = shrinkPool(pool, 0);
-    auto neededBytes = velox::bits::roundUp(bytes - reclaimedFreeBytes, memoryPoolTransferCapacity_);
-    try {
-      listener_->allocationChanged(neededBytes);
-    } catch (const std::exception&) {
-      VLOG(2) << "ListenableArbitrator growCapacityInternal failed, stacktrace: "
-              << velox::process::StackTrace().toString();
-      // if allocationChanged failed, we need to free the reclaimed bytes
-      listener_->allocationChanged(-reclaimedFreeBytes);
-      std::rethrow_exception(std::current_exception());
+    const uint64_t reclaimedFreeBytes = shrinkPool(pool, 0);
+    const uint64_t neededBytes =
+        reclaimedFreeBytes >= bytes ? 0 : velox::bits::roundUp(bytes - reclaimedFreeBytes, poolCtx.transferCapacity);
+    if (neededBytes > 0) {
+      try {
+        poolCtx.listener->allocationChanged(static_cast<int64_t>(neededBytes));
+      } catch (const std::exception&) {
+        VLOG(2) << "RoutingListenableArbitrator growCapacityInternal failed, stacktrace: "
+                << velox::process::StackTrace().toString();
+        // If allocationChanged failed, we need to free the reclaimed bytes.
+        if (reclaimedFreeBytes > 0) {
+          try {
+            poolCtx.listener->allocationChanged(-static_cast<int64_t>(reclaimedFreeBytes));
+          } catch (const std::exception& unreserveErr) {
+            LOG(WARNING) << "Failed to unreserve reclaimed bytes after growCapacity failure: " << unreserveErr.what();
+          }
+        }
+        std::rethrow_exception(std::current_exception());
+      }
     }
     auto ret = growPool(pool, reclaimedFreeBytes + neededBytes, bytes);
     VELOX_CHECK(
@@ -187,73 +395,72 @@ class ListenableArbitrator : public velox::memory::MemoryArbitrator {
         pool->toString());
   }
 
-  uint64_t shrinkCapacityInternal(velox::memory::MemoryPool* pool, uint64_t bytes) {
+  uint64_t shrinkCapacityInternal(velox::memory::MemoryPool* pool, uint64_t bytes, AllocationListener* listener) {
     uint64_t freeBytes = shrinkPool(pool, bytes);
-    listener_->allocationChanged(-freeBytes);
+    if (freeBytes > 0) {
+      listener->allocationChanged(-static_cast<int64_t>(freeBytes));
+    }
     return freeBytes;
   }
 
-  gluten::AllocationListener* listener_ = nullptr;
-  const uint64_t memoryPoolInitialCapacity_; // FIXME: Unused.
-  const uint64_t memoryPoolTransferCapacity_;
-  const uint64_t memoryReclaimMaxWaitMs_;
+  const uint64_t defaultTransferCapacity_;
+  const uint64_t defaultReclaimMaxWaitMs_;
 
-  mutable std::mutex mutex_;
+  mutable folly::SharedMutex mutex_;
   inline static std::string kind_ = "GLUTEN";
-  std::unordered_map<velox::memory::MemoryPool*, std::weak_ptr<velox::memory::MemoryPool>> candidates_;
+  std::unordered_map<std::string, PoolContext> pendingContexts_;
+  std::unordered_map<velox::memory::MemoryPool*, PoolEntry> entries_;
 };
 
-} // namespace
+/// Process-wide immortal Velox MemoryManager shared by all VeloxMemoryManager instances.
+/// Keeping the MemoryManager process-scoped eliminates per-task MemoryManager destruction
+/// (which SIGABRTs via ~MemoryManager()'s VELOX_FAIL whenever any pool is still alive),
+/// removes global ArbitratorFactoryRegister contention and redundant per-task allocators/
+/// system pools, and guarantees orphaned pools never observe a dangling manager pointer.
+struct SharedVeloxMemoryManager {
+  velox::memory::MemoryManager* memoryManager;
+  RoutingListenableArbitrator* arbitrator;
+};
 
-ArbitratorFactoryRegister::ArbitratorFactoryRegister(gluten::AllocationListener* listener) : listener_(listener) {
-  static std::atomic_uint32_t id{0UL};
-  kind_ = "GLUTEN_ARBITRATOR_FACTORY_" + std::to_string(id++);
-  velox::memory::MemoryArbitrator::registerFactory(
-      kind_,
-      [this](
-          const velox::memory::MemoryArbitrator::Config& config) -> std::unique_ptr<velox::memory::MemoryArbitrator> {
-        return std::make_unique<ListenableArbitrator>(config, listener_);
-      });
+SharedVeloxMemoryManager& getSharedVeloxMemoryManager(const facebook::velox::config::ConfigBase& backendConf) {
+  static SharedVeloxMemoryManager* instance = [&]() {
+    constexpr const char* kArbitratorKind = "GLUTEN_ROUTING";
+    const auto defaultTransferCapacity =
+        backendConf.get<uint64_t>(kMemoryReservationBlockSize, kMemoryReservationBlockSizeDefault);
+    const auto defaultReclaimMaxWaitMs =
+        backendConf.get<uint64_t>(kVeloxMemReclaimMaxWaitMs, kVeloxMemReclaimMaxWaitMsDefault);
+    const bool registered = velox::memory::MemoryArbitrator::registerFactory(
+        kArbitratorKind,
+        [defaultTransferCapacity, defaultReclaimMaxWaitMs](
+            const velox::memory::MemoryArbitrator::Config& config) -> std::unique_ptr<velox::memory::MemoryArbitrator> {
+          return std::make_unique<RoutingListenableArbitrator>(
+              config, defaultTransferCapacity, defaultReclaimMaxWaitMs);
+        });
+    GLUTEN_CHECK(registered, "Failed to register RoutingListenableArbitrator factory");
+    auto unregisterGuard =
+        folly::makeGuard([&]() { velox::memory::MemoryArbitrator::unregisterFactory(kArbitratorKind); });
+
+    velox::memory::MemoryManager::Options mmOptions;
+    mmOptions.alignment = velox::memory::MemoryAllocator::kDefaultAlignment;
+    mmOptions.trackDefaultUsage = true;
+    // Task-level leak reporting and deferred reclamation are handled by VeloxMemoryManager.
+    // The shared process-wide manager itself is intentionally immortal.
+    mmOptions.checkUsageLeak = false;
+    mmOptions.coreOnAllocationFailureEnabled = false;
+    mmOptions.allocatorCapacity = velox::memory::kMaxMemory;
+    mmOptions.mallocContiguousEnabled =
+        backendConf.get<bool>(kMallocContiguousEnabled, kMallocContiguousEnabledDefault);
+    mmOptions.arbitratorKind = kArbitratorKind;
+    mmOptions.extraArbitratorConfigs = getExtraArbitratorConfigs(backendConf);
+
+    auto* mm = new velox::memory::MemoryManager(mmOptions);
+    auto* arb = dynamic_cast<RoutingListenableArbitrator*>(mm->arbitrator());
+    GLUTEN_CHECK(arb != nullptr, "Shared Velox MemoryManager arbitrator is not RoutingListenableArbitrator");
+    return new SharedVeloxMemoryManager{mm, arb};
+  }();
+  return *instance;
 }
 
-ArbitratorFactoryRegister::~ArbitratorFactoryRegister() {
-  velox::memory::MemoryArbitrator::unregisterFactory(kind_);
-}
-
-VeloxMemoryManager::VeloxMemoryManager(
-    const std::string& kind,
-    std::unique_ptr<AllocationListener> listener,
-    const facebook::velox::config::ConfigBase& backendConf)
-    : MemoryManager(kind), listener_(std::move(listener)) {
-  auto reservationBlockSize =
-      backendConf.get<uint64_t>(kMemoryReservationBlockSize, kMemoryReservationBlockSizeDefault);
-  blockListener_ = std::make_unique<BlockAllocationListener>(listener_.get(), reservationBlockSize);
-  defaultArrowPool_ = std::make_shared<ArrowMemoryPool>(blockListener_.get());
-  arrowPools_.emplace("default", defaultArrowPool_);
-
-  auto checkUsageLeak = backendConf.get<bool>(kCheckUsageLeak, kCheckUsageLeakDefault);
-
-  ArbitratorFactoryRegister afr(listener_.get());
-  velox::memory::MemoryManager::Options mmOptions;
-  mmOptions.alignment = velox::memory::MemoryAllocator::kDefaultAlignment;
-  mmOptions.trackDefaultUsage = true; // memory usage tracking
-  mmOptions.checkUsageLeak = checkUsageLeak; // leak check
-  mmOptions.coreOnAllocationFailureEnabled = false;
-  mmOptions.allocatorCapacity = velox::memory::kMaxMemory;
-  mmOptions.mallocContiguousEnabled = backendConf.get<bool>(kMallocContiguousEnabled, kMallocContiguousEnabledDefault);
-  mmOptions.arbitratorKind = afr.getKind();
-  mmOptions.extraArbitratorConfigs = getExtraArbitratorConfigs(backendConf);
-  veloxMemoryManager_ = std::make_unique<velox::memory::MemoryManager>(mmOptions);
-
-  veloxAggregatePool_ = veloxMemoryManager_->addRootPool(
-      "root",
-      velox::memory::kMaxMemory, // the 3rd capacity
-      facebook::velox::memory::MemoryReclaimer::create());
-
-  veloxLeafPool_ = veloxAggregatePool_->addLeafChild("default_leaf");
-}
-
-namespace {
 MemoryUsageStats collectVeloxMemoryUsageStats(const velox::memory::MemoryPool* pool) {
   MemoryUsageStats stats;
   stats.set_current(pool->usedBytes());
@@ -326,37 +533,7 @@ int64_t shrinkVeloxMemoryPool(velox::memory::MemoryManager* mm, velox::memory::M
   VLOG(2) << logPrefix << shrunken << " bytes released from shrinking.";
   return shrunken;
 }
-} // namespace
 
-std::shared_ptr<arrow::MemoryPool> VeloxMemoryManager::getOrCreateArrowMemoryPool(const std::string& name) {
-  std::lock_guard<std::mutex> l(mutex_);
-  if (const auto it = arrowPools_.find(name); it != arrowPools_.end()) {
-    if (auto pool = it->second.lock()) {
-      return pool;
-    }
-    arrowPools_.erase(name);
-  }
-
-  auto pool = std::make_shared<ArrowMemoryPool>(blockListener_.get());
-  arrowPools_.emplace(name, pool);
-  return pool;
-}
-
-const MemoryUsageStats VeloxMemoryManager::collectMemoryUsageStats() const {
-  MemoryUsageStats stats;
-  stats.set_current(listener_->currentBytes());
-  stats.set_peak(listener_->peakBytes());
-  stats.mutable_children()->emplace("gluten::MemoryAllocator", collectGlutenAllocatorMemoryUsageStats(arrowPools_));
-  stats.mutable_children()->emplace(
-      veloxAggregatePool_->name(), collectVeloxMemoryUsageStats(veloxAggregatePool_.get()));
-  return stats;
-}
-
-const int64_t VeloxMemoryManager::shrink(int64_t size) {
-  return shrinkVeloxMemoryPool(veloxMemoryManager_.get(), veloxAggregatePool_.get(), size);
-}
-
-namespace {
 void holdInternal(
     std::vector<std::shared_ptr<facebook::velox::memory::MemoryPool>>& heldVeloxPools,
     const velox::memory::MemoryPool* pool) {
@@ -367,86 +544,168 @@ void holdInternal(
     return true;
   });
 }
+
 } // namespace
 
+VeloxMemoryManager::VeloxMemoryManager(
+    const std::string& kind,
+    std::unique_ptr<AllocationListener> listener,
+    const facebook::velox::config::ConfigBase& backendConf)
+    : MemoryManager(kind),
+      listener_(std::make_shared<DetachableAllocationListener>(std::move(listener))),
+      pools_(std::make_unique<OrphanPoolNode>()) {
+  OrphanPoolRegistry::instance().reap();
+
+  auto reservationBlockSize =
+      backendConf.get<uint64_t>(kMemoryReservationBlockSize, kMemoryReservationBlockSizeDefault);
+  auto memReclaimMaxWaitMs = backendConf.get<uint64_t>(kVeloxMemReclaimMaxWaitMs, kVeloxMemReclaimMaxWaitMsDefault);
+
+  blockListener_ = std::make_shared<BlockAllocationListener>(listener_, reservationBlockSize);
+  defaultArrowPool_ = std::make_shared<ArrowMemoryPool>(blockListener_);
+  arrowPools_.emplace("default", defaultArrowPool_);
+
+  auto& shared = getSharedVeloxMemoryManager(backendConf);
+  veloxMemoryManager_ = shared.memoryManager;
+
+  static std::atomic<uint64_t> rootPoolId{0};
+  const std::string rootPoolName = "root." + std::to_string(rootPoolId.fetch_add(1, std::memory_order_relaxed));
+
+  shared.arbitrator->registerPoolContext(
+      rootPoolName,
+      RoutingListenableArbitrator::PoolContext{
+          .listener = listener_, .transferCapacity = reservationBlockSize, .reclaimMaxWaitMs = memReclaimMaxWaitMs});
+  auto pendingGuard = folly::makeGuard([&]() { shared.arbitrator->unregisterPendingPoolContext(rootPoolName); });
+
+  pools_->aggregatePool = veloxMemoryManager_->addRootPool(
+      rootPoolName,
+      velox::memory::kMaxMemory, // the 3rd capacity
+      facebook::velox::memory::MemoryReclaimer::create());
+  pendingGuard.dismiss();
+
+  pools_->leafPool = pools_->aggregatePool->addLeafChild("default_leaf");
+}
+
+std::shared_ptr<facebook::velox::memory::MemoryPool> VeloxMemoryManager::getAggregateMemoryPool() const {
+  return pools_->aggregatePool;
+}
+
+std::shared_ptr<facebook::velox::memory::MemoryPool> VeloxMemoryManager::getLeafMemoryPool() const {
+  return pools_->leafPool;
+}
+
+std::shared_ptr<arrow::MemoryPool> VeloxMemoryManager::getOrCreateArrowMemoryPool(const std::string& name) {
+  std::lock_guard<std::mutex> l(mutex_);
+  if (const auto it = arrowPools_.find(name); it != arrowPools_.end()) {
+    if (auto pool = it->second.lock()) {
+      return pool;
+    }
+    arrowPools_.erase(name);
+  }
+
+  auto pool = std::make_shared<ArrowMemoryPool>(blockListener_);
+  arrowPools_.emplace(name, pool);
+  return pool;
+}
+
+const MemoryUsageStats VeloxMemoryManager::collectMemoryUsageStats() const {
+  MemoryUsageStats stats;
+  stats.set_current(listener_->currentBytes());
+  stats.set_peak(listener_->peakBytes());
+  {
+    std::lock_guard<std::mutex> l(mutex_);
+    stats.mutable_children()->emplace("gluten::MemoryAllocator", collectGlutenAllocatorMemoryUsageStats(arrowPools_));
+  }
+  stats.mutable_children()->emplace(
+      pools_->aggregatePool->name(), collectVeloxMemoryUsageStats(pools_->aggregatePool.get()));
+  return stats;
+}
+
+const int64_t VeloxMemoryManager::shrink(int64_t size) {
+  return shrinkVeloxMemoryPool(veloxMemoryManager_, pools_->aggregatePool.get(), size);
+}
+
+uint64_t VeloxMemoryManager::reclaim(uint64_t targetBytes) {
+  auto* arbitrator = dynamic_cast<RoutingListenableArbitrator*>(veloxMemoryManager_->arbitrator());
+  VELOX_CHECK_NOT_NULL(arbitrator);
+  return arbitrator->reclaimAndShrink(pools_->aggregatePool.get(), targetBytes);
+}
+
 void VeloxMemoryManager::hold() {
-  holdInternal(heldVeloxPools_, veloxAggregatePool_.get());
+  holdInternal(pools_->heldPools, pools_->aggregatePool.get());
+}
+
+size_t VeloxMemoryManager::reapOrphanPools() {
+  return OrphanPoolRegistry::instance().reap();
 }
 
 bool VeloxMemoryManager::tryDestructSafe() {
-  // Velox memory pools considered safe to destruct when no alive allocations.
-  for (const auto& pool : heldVeloxPools_) {
-    if (pool && pool->reservedBytes() != 0) {
+  // Velox memory pools are considered safe to drop when no allocations are reserved.
+  // If any pool still has reservedBytes() != 0, a live Buffer or exported ArrowArray may hold
+  // a raw MemoryPool* pointing to it; dropping the pool now would cause a use-after-free.
+  if (pools_->hasReservedBytes()) {
+    return false;
+  }
+
+  pools_->heldPools.clear();
+  pools_->leafPool.reset();
+
+  if (pools_->aggregatePool != nullptr) {
+    std::weak_ptr<facebook::velox::memory::MemoryPool> weakRoot = pools_->aggregatePool;
+    pools_->aggregatePool.reset();
+    if (!weakRoot.expired()) {
+      VLOG(2) << "Attempt to destruct VeloxMemoryManager found external references still holding the root pool.";
       return false;
     }
   }
-  if (veloxLeafPool_ && veloxLeafPool_->reservedBytes() != 0) {
-    return false;
-  }
-  if (veloxAggregatePool_ && veloxAggregatePool_->reservedBytes() != 0) {
-    return false;
-  }
-  heldVeloxPools_.clear();
-  veloxLeafPool_.reset();
-  veloxAggregatePool_.reset();
 
-  // Velox memory manager considered safe to destruct when no alive pools.
-  if (veloxMemoryManager_) {
-    if (veloxMemoryManager_->numPools() > 3) {
-      VLOG(2) << "Attempt to destruct VeloxMemoryManager failed because there are " << veloxMemoryManager_->numPools()
-              << " outstanding memory pools.";
-      return false;
-    }
-    if (veloxMemoryManager_->numPools() == 3) {
-      // Assert the pool is spill pool
-      // See https://github.com/facebookincubator/velox/commit/e6f84e8ac9ef6721f527a2d552a13f7e79bdf72e
-      // https://github.com/facebookincubator/velox/commit/ac134400b5356c5ba3f19facee37884aa020afdc
-      int32_t spillPoolCount = 0;
-      int32_t cachePoolCount = 0;
-      int32_t tracePoolCount = 0;
-      veloxMemoryManager_->deprecatedSysRootPool().visitChildren([&](velox::memory::MemoryPool* child) -> bool {
-        if (child == veloxMemoryManager_->spillPool()) {
-          spillPoolCount++;
-        }
-        if (child == veloxMemoryManager_->cachePool()) {
-          cachePoolCount++;
-        }
-        if (child == veloxMemoryManager_->tracePool()) {
-          tracePoolCount++;
-        }
-        return true;
-      });
-      GLUTEN_CHECK(spillPoolCount == 1, "Illegal pool count state: spillPoolCount: " + std::to_string(spillPoolCount));
-      GLUTEN_CHECK(cachePoolCount == 1, "Illegal pool count state: cachePoolCount: " + std::to_string(cachePoolCount));
-      GLUTEN_CHECK(tracePoolCount == 1, "Illegal pool count state: tracePoolCount: " + std::to_string(tracePoolCount));
-    }
-    if (veloxMemoryManager_->numPools() < 3) {
-      GLUTEN_CHECK(false, "Unreachable code");
+  // Applies similar rule for Arrow memory pools.
+  bool arrowPoolOutstanding = false;
+  {
+    std::lock_guard<std::mutex> l(mutex_);
+    arrowPoolOutstanding =
+        !arrowPools_.empty() && std::any_of(arrowPools_.begin(), arrowPools_.end(), [&](const auto& entry) {
+          auto pool = entry.second.lock();
+          if (pool == nullptr) {
+            return false;
+          }
+          return pool->bytes_allocated() != 0;
+        });
+    if (!arrowPoolOutstanding) {
+      arrowPools_.clear();
     }
   }
-  veloxMemoryManager_.reset();
-
-  // Applies similar rule for Arrow memory pool.
-  if (!arrowPools_.empty() && std::any_of(arrowPools_.begin(), arrowPools_.end(), [&](const auto& entry) {
-        auto pool = entry.second.lock();
-        if (pool == nullptr) {
-          return false;
-        }
-        return pool->bytes_allocated() != 0;
-      })) {
+  if (arrowPoolOutstanding) {
     VLOG(2) << "Attempt to destruct VeloxMemoryManager failed because there are still outstanding Arrow memory pools.";
     return false;
   }
-  arrowPools_.clear();
 
   // Successfully destructed.
   return true;
 }
 
 VeloxMemoryManager::~VeloxMemoryManager() {
-  bool destructed = tryDestructSafe();
+  OrphanPoolRegistry::instance().reap();
+  const bool destructed = tryDestructSafe();
   if (!destructed) {
-    LOG(ERROR) << "Failed to release Velox memory manager as there are still outstanding memory resources. ";
+    const std::string poolName =
+        pools_->aggregatePool != nullptr ? pools_->aggregatePool->name() : "<already-released>";
+    const uint64_t reservedBytes = pools_->aggregatePool != nullptr ? pools_->aggregatePool->reservedBytes() : 0;
+    LOG(ERROR) << "Failed to cleanly release Velox memory manager (rootPool=" << poolName
+               << ", reservedBytes=" << reservedBytes
+               << ") as there are still outstanding memory resources. Detaching allocation listener"
+               << (pools_->hasPools() ? " and deferring pool reclamation." : ".");
+
+    // Detach the Java/Spark listener immediately so we do not pin JNI global references or
+    // allow straggler threads to reserve against a finished TaskMemoryManager.
+    listener_->detach();
+
+    // If pools still have live reservations, defer their destruction via the lock-free,
+    // zero-allocation OrphanPoolRegistry until the reservations drain to zero.
+    // If only external shared_ptrs keep the root pool alive (pools_ is already empty), the
+    // root pool will self-destruct and unregister automatically when the last external ref drops.
+    if (pools_->hasPools()) {
+      OrphanPoolRegistry::instance().add(pools_.release());
+    }
   }
 #ifdef ENABLE_JEMALLOC_STATS
   malloc_stats_print(nullptr, nullptr, nullptr);

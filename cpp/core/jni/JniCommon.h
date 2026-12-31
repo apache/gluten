@@ -23,6 +23,7 @@
 #include <jni.h>
 
 #include <functional>
+#include <mutex>
 
 #include "JavaException.h"
 #include "compute/ProtobufUtils.h"
@@ -410,8 +411,9 @@ class SparkAllocationListener : public gluten::AllocationListener {
   SparkAllocationListener(JavaVM* vm, jobject jListenerLocalRef) : vm_(vm) {
     JNIEnv* env;
     attachCurrentThreadAsDaemonOrThrow(vm_, &env);
-    jListenerGlobalRef_ = env->NewGlobalRef(jListenerLocalRef);
-    GLUTEN_CHECK(jListenerGlobalRef_ != nullptr, "Failed to create global reference for reservation listener.");
+    jobject globalRef = env->NewGlobalRef(jListenerLocalRef);
+    GLUTEN_CHECK(globalRef != nullptr, "Failed to create global reference for reservation listener.");
+    ref_ = std::make_shared<JniGlobalRefHolder>(vm_, globalRef);
     // Resolve JNI symbols on the creator thread to avoid first-touch initialization from IO threads.
     (void)reserveMemoryMethod(env);
     (void)unreserveMemoryMethod(env);
@@ -423,26 +425,42 @@ class SparkAllocationListener : public gluten::AllocationListener {
   SparkAllocationListener& operator=(SparkAllocationListener&&) = delete;
 
   ~SparkAllocationListener() override {
-    JNIEnv* env;
-    if (vm_->GetEnv(reinterpret_cast<void**>(&env), jniVersion) != JNI_OK) {
-      LOG(WARNING) << "SparkAllocationListener#~SparkAllocationListener(): "
-                   << "JNIEnv was not attached to current thread";
-      return;
+    detach();
+  }
+
+  void detach() override {
+    std::shared_ptr<JniGlobalRefHolder> old;
+    {
+      std::lock_guard<std::mutex> lock(refMutex_);
+      old = std::move(ref_);
     }
-    env->DeleteGlobalRef(jListenerGlobalRef_);
+    // `old` drops outside refMutex_: deletes the global ref immediately on this JVM-attached
+    // thread if no allocationChanged() call is in flight, or on the last in-flight thread
+    // (which is also JVM-attached) once its JNI callback completes.
   }
 
   void allocationChanged(int64_t size) override {
     if (size == 0) {
       return;
     }
+    std::shared_ptr<JniGlobalRefHolder> ref;
+    {
+      std::lock_guard<std::mutex> lock(refMutex_);
+      ref = ref_;
+    }
+    if (!ref) {
+      if (size > 0) {
+        throw gluten::GlutenException("SparkAllocationListener has been detached.");
+      }
+      return;
+    }
     JNIEnv* env;
     attachCurrentThreadAsDaemonOrThrow(vm_, &env);
     if (size < 0) {
-      env->CallLongMethod(jListenerGlobalRef_, unreserveMemoryMethod(env), -size);
+      env->CallLongMethod(ref->globalRef, unreserveMemoryMethod(env), -size);
       checkException(env);
     } else {
-      env->CallLongMethod(jListenerGlobalRef_, reserveMemoryMethod(env), size);
+      env->CallLongMethod(ref->globalRef, reserveMemoryMethod(env), size);
       checkException(env);
     }
     usedBytes_ += size;
@@ -468,6 +486,23 @@ class SparkAllocationListener : public gluten::AllocationListener {
   }
 
  private:
+  struct JniGlobalRefHolder {
+    JavaVM* vm;
+    jobject globalRef;
+
+    JniGlobalRefHolder(JavaVM* vm, jobject globalRef) : vm(vm), globalRef(globalRef) {}
+
+    ~JniGlobalRefHolder() {
+      JNIEnv* env;
+      if (vm->GetEnv(reinterpret_cast<void**>(&env), jniVersion) != JNI_OK) {
+        LOG(WARNING) << "SparkAllocationListener#~SparkAllocationListener(): "
+                     << "JNIEnv was not attached to current thread";
+        return;
+      }
+      env->DeleteGlobalRef(globalRef);
+    }
+  };
+
   jclass javaReservationListenerClass(JNIEnv* env) {
     static jclass javaReservationListenerClass =
         createGlobalClassReference(env, "org/apache/gluten/memory/listener/ReservationListener");
@@ -487,7 +522,8 @@ class SparkAllocationListener : public gluten::AllocationListener {
   }
 
   JavaVM* vm_;
-  jobject jListenerGlobalRef_;
+  std::mutex refMutex_;
+  std::shared_ptr<JniGlobalRefHolder> ref_;
   std::atomic_int64_t usedBytes_{0L};
   std::atomic_int64_t peakBytes_{0L};
 };
@@ -500,6 +536,10 @@ class BacktraceAllocationListener final : public gluten::AllocationListener {
   void allocationChanged(int64_t bytes) override {
     allocationBacktrace(bytes);
     delegator_->allocationChanged(bytes);
+  }
+
+  void detach() override {
+    delegator_->detach();
   }
 
  private:
