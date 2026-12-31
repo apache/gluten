@@ -66,10 +66,12 @@ int32_t computePartitionIds(const RowVectorPtr& keys, raw_vector<uint64_t>& part
   const auto& columns = keys->children();
   VELOX_USER_CHECK(!columns.empty(), "There must be at least one partition key.");
 
-  // With Hive's 50% reserve and one null ID, 65,536 rows need at most 17 bits per integer key.
+  // With Hive's 50% reserve and one null ID, 65,536 rows need at most 17 bits per integer-backed key.
   // Three keys fit in 64 bits, but four can overflow. Hive reads child nulls, not row-level nulls.
+  // Strings can exceed VectorHasher's separate storage limit for distinct values even when their IDs fit.
   if (columns.size() <= 3 && keys->size() > 0 && keys->size() <= kMaxPartitions && !keys->mayHaveNulls() &&
-      std::all_of(columns.begin(), columns.end(), [](const auto& column) { return column->type()->isIntegral(); })) {
+      std::all_of(
+          columns.begin(), columns.end(), [](const auto& column) { return column->type()->isIntegralKind(); })) {
     auto generator = makePartitionIdGenerator(keys);
     generator.run(keys, partitionIds);
     return generator.numPartitions();

@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+#include <fmt/format.h>
+
 #include "memory/VeloxColumnarBatch.h"
 #include "utils/VeloxWriterUtils.h"
 #include "velox/vector/arrow/Bridge.h"
@@ -132,6 +134,30 @@ TEST_F(VeloxColumnarBatchTest, partitionIdsForThreeAndFourCorrelatedKeys) {
   }
   ASSERT_EQ(ids[kDistinct], 0);
   ASSERT_EQ(ids[kDistinct + 1], kDistinct);
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForDateAndShortDecimal) {
+  auto dates = makeNullableFlatVector<int32_t>({0, std::nullopt, 0, -1, 0, std::nullopt, 0, 0}, DATE());
+  auto amounts = makeNullableFlatVector<int64_t>({0, 0, std::nullopt, 0, -125, 0, std::nullopt, 0}, DECIMAL(18, 2));
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(makeRowVector({dates, amounts}), ids), 5);
+  EXPECT_EQ(
+      std::vector<uint64_t>(ids.data(), ids.data() + ids.size()), (std::vector<uint64_t>{0, 1, 2, 3, 4, 1, 2, 0}));
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForLongStrings) {
+  // The IDs fit, but 2 MiB of distinct strings exceed VectorHasher's 1 MiB storage limit.
+  constexpr vector_size_t kDistinct = 32'768;
+  auto key =
+      makeFlatVector<std::string>(kDistinct + 1, [](auto row) { return fmt::format("{:064d}", row % kDistinct); });
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(makeRowVector({key}), ids), kDistinct);
+  ASSERT_EQ(ids.size(), kDistinct + 1);
+  for (auto row = 0; row <= kDistinct; ++row) {
+    ASSERT_EQ(ids[row], row % kDistinct);
+  }
 }
 
 TEST_F(VeloxColumnarBatchTest, partitionIdsForNullableDictionaryKeys) {
