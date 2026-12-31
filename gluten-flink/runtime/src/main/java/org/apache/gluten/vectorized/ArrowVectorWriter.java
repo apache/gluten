@@ -16,6 +16,8 @@
  */
 package org.apache.gluten.vectorized;
 
+import org.apache.gluten.util.FlinkTimestampUtils;
+
 import io.github.zhztheplayer.velox4j.type.*;
 
 import org.apache.flink.table.data.ArrayData;
@@ -210,7 +212,7 @@ class FieldVectorCreator {
                       ((TimestampType) dataType).getPrecision() <= 6
                           ? TimeUnit.MICROSECOND
                           : TimeUnit.NANOSECOND,
-                      timeZoneId == null ? "UTC" : timeZoneId)),
+                      FlinkTimestampUtils.arrowTimezoneId(dataType, timeZoneId))),
           Map.entry(DateType.class, (dataType, timeZoneId) -> new ArrowType.Date(DateUnit.DAY)),
           Map.entry(
               DecimalType.class,
