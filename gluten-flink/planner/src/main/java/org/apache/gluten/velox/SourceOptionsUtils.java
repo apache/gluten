@@ -27,7 +27,9 @@ public final class SourceOptionsUtils {
 
   private SourceOptionsUtils() {}
 
-  /** For {@code format=json} sources, copies {@code json.ignore-parse-errors} into native params. */
+  /**
+   * For {@code format=json} sources, copies {@code json.ignore-parse-errors} into native params.
+   */
   public static void forwardJsonIgnoreParseErrors(
       Map<String, Object> sourceParameters, Map<String, String> nativeTableParameters) {
     Object tableOptions = sourceParameters.get(TABLE_OPTIONS_KEY);

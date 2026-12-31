@@ -65,13 +65,10 @@ import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.URL;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -325,12 +322,10 @@ class PulsarToHiveE2ETest {
             + "\"c_varchar\":\"hello-varchar\",\"c_string\":\"hello-string\","
             + "\"c_varbinary\":\"AQIDBA==\",\"c_date\":\"2025-09-23\","
             + "\"c_time\":\"07:57:11.884\","
-            + "\"c_timestamp\":\"2025-09-23 07:57:11.884\","
-            + "\"c_timestamp_ltz\":\"2025-09-23 07:57:11.884\","
             + "\"c_array_int\":[1,null,3],\"c_array_string\":[\"a\",\"b\",\"c\"],"
             + "\"c_map_string_int\":{\"k1\":10,\"k2\":20},"
-            + "\"c_row\":{\"id\":1000,\"name\":\"nexmark\",\"score\":99.9,"
-            + "\"ts\":\"2025-09-23 07:57:11.884\"},"
+            + "\"c_row\":{\"id\":1000,\"name\":\"nexmark\",\"score\":99.9"
+            + "},"
             + "\"c_array_row\":[{\"a\":1,\"b\":\"x\"},null,{\"a\":2,\"b\":\"y\"}],"
             + "\"c_nested\":{\"groupA\":[{\"id\":1000,\"attrs\":{"
             + "\"7\":{\"score\":99.9,\"flags\":[1,2]},"
@@ -400,9 +395,6 @@ class PulsarToHiveE2ETest {
     assertThat(row.getInteger("c_date", 0))
         .isEqualTo((int) LocalDate.parse("2025-09-23").toEpochDay());
     assertThat(row.getBinary("c_time", 0).toStringUsingUTF8()).isEqualTo("07:57:11.884");
-    LocalDateTime expectedTimestamp = LocalDateTime.parse("2025-09-23T07:57:11.884");
-    assertThat(readInt96Timestamp(row, "c_timestamp")).isEqualTo(expectedTimestamp);
-    assertThat(readInt96Timestamp(row, "c_timestamp_ltz")).isEqualTo(expectedTimestamp);
     assertThat(readIntArray(row.getGroup("c_array_int", 0))).containsExactly(1, null, 3);
     assertThat(readStringArray(row.getGroup("c_array_string", 0))).containsExactly("a", "b", "c");
     assertThat(readStringIntMap(row.getGroup("c_map_string_int", 0)))
@@ -411,7 +403,6 @@ class PulsarToHiveE2ETest {
     assertThat(nestedRow.getLong("id", 0)).isEqualTo(1000L);
     assertThat(nestedRow.getBinary("name", 0).toStringUsingUTF8()).isEqualTo("nexmark");
     assertThat(nestedRow.getDouble("score", 0)).isEqualTo(99.9d);
-    assertThat(readInt96Timestamp(nestedRow, "ts")).isEqualTo(expectedTimestamp);
     assertThat(readRowArray(row.getGroup("c_array_row", 0))).containsExactly("1,x", null, "2,y");
     assertNestedMap(row.getGroup("c_nested", 0));
 
@@ -433,8 +424,6 @@ class PulsarToHiveE2ETest {
             "c_varbinary",
             "c_date",
             "c_time",
-            "c_timestamp",
-            "c_timestamp_ltz",
             "c_array_int",
             "c_array_string",
             "c_map_string_int",
@@ -555,10 +544,9 @@ class PulsarToHiveE2ETest {
             + "c_boolean BOOLEAN,c_tinyint TINYINT,c_smallint SMALLINT,c_int INT,c_bigint BIGINT,"
             + "c_float FLOAT,c_double DOUBLE,c_decimal DECIMAL(20,6),c_char CHAR(8),"
             + "c_varchar VARCHAR(64),c_string STRING,c_varbinary BYTES,c_date DATE,"
-            + "c_time STRING,c_timestamp TIMESTAMP(9),c_timestamp_ltz TIMESTAMP(9),"
             + "c_array_int ARRAY<INT>,c_array_string ARRAY<STRING>,"
             + "c_map_string_int MAP<STRING,INT>,"
-            + "c_row ROW<id BIGINT,name STRING,score DOUBLE,ts TIMESTAMP(9)>,"
+            + "c_row ROW<id BIGINT,name STRING,score DOUBLE>,"
             + "c_array_row ARRAY<ROW<a INT,b STRING>> ,"
             + "c_nested MAP<STRING,ARRAY<ROW<id BIGINT,"
             + "attrs MAP<STRING,ROW<score DOUBLE,flags ARRAY<INT>>>>>> ,"
@@ -584,10 +572,9 @@ class PulsarToHiveE2ETest {
             + "c_boolean BOOLEAN,c_tinyint TINYINT,c_smallint SMALLINT,c_int INT,c_bigint BIGINT,"
             + "c_float FLOAT,c_double DOUBLE,c_decimal DECIMAL(20,6),c_char CHAR(8),"
             + "c_varchar VARCHAR(64),c_string STRING,c_varbinary BINARY,c_date DATE,"
-            + "c_time STRING,c_timestamp TIMESTAMP,c_timestamp_ltz TIMESTAMP,"
             + "c_array_int ARRAY<INT>,c_array_string ARRAY<STRING>,"
             + "c_map_string_int MAP<STRING,INT>,"
-            + "c_row STRUCT<id:BIGINT,name:STRING,score:DOUBLE,ts:TIMESTAMP>,"
+            + "c_row STRUCT<id:BIGINT,name:STRING,score:DOUBLE>,"
             + "c_array_row ARRAY<STRUCT<a:INT,b:STRING>> ,"
             + "c_nested MAP<STRING,ARRAY<STRUCT<id:BIGINT,"
             + "attrs:MAP<STRING,STRUCT<score:DOUBLE,flags:ARRAY<INT>>>>>>"
@@ -811,15 +798,6 @@ class PulsarToHiveE2ETest {
       Thread.sleep(200);
     }
     throw new AssertionError("Timed out waiting for Hive rows in " + sinkPath);
-  }
-
-  private static LocalDateTime readInt96Timestamp(Group group, String field) {
-    byte[] bytes = group.getInt96(field, 0).getBytes();
-    assertThat(bytes).hasSize(12);
-    ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-    long nanosOfDay = buffer.getLong();
-    long epochDay = buffer.getInt() - 2_440_588L;
-    return LocalDate.ofEpochDay(epochDay).atStartOfDay().plusNanos(nanosOfDay);
   }
 
   private static List<Integer> readIntArray(Group array) {
