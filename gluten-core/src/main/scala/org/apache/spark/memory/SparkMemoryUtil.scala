@@ -144,10 +144,12 @@ object SparkMemoryUtil {
 
       override def visit(
           dynamicOffHeapSizingMemoryTarget: DynamicOffHeapSizingMemoryTarget): String = {
-        prettyPrintStats(
+        val dynamicStats = prettyPrintStats(
           "Dynamic off-heap sizing memory target stats: ",
           dynamicOffHeapSizingMemoryTarget)
-        dynamicOffHeapSizingMemoryTarget.target().accept(this)
+        val jvmState = dynamicOffHeapSizingMemoryTarget.jvmStateSummary()
+        val innerStats = dynamicOffHeapSizingMemoryTarget.target().accept(this)
+        s"$dynamicStats${System.lineSeparator()}$jvmState${System.lineSeparator()}$innerStats"
       }
 
       override def visit(retryOnOomMemoryTarget: RetryOnOomMemoryTarget): String = {

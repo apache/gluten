@@ -22,14 +22,18 @@ import org.apache.gluten.proto.MemoryUsageStats;
 import com.google.common.annotations.VisibleForTesting;
 import org.apache.spark.annotation.Experimental;
 import org.apache.spark.util.SparkThreadPoolUtil;
+import org.apache.spark.util.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.management.MBeanServer;
 
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.RuntimeMXBean;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -57,6 +61,11 @@ public class DynamicOffHeapSizingMemoryTarget implements MemoryTarget, KnownName
 
   private static final int ORIGINAL_MAX_HEAP_FREE_RATIO;
   private static final int ORIGINAL_MIN_HEAP_FREE_RATIO;
+
+  // True if the JVM uses a collector known to synchronously uncommit heap on System.gc()
+  // when MaxHeapFreeRatio is lowered (G1 or Serial).
+  private static final boolean HEAP_SHRINKABLE_BY_GC;
+  private static final List<String> GC_NAMES;
 
   static {
     RuntimeMXBean runtimeMxBean = ManagementFactory.getRuntimeMXBean();
@@ -115,6 +124,23 @@ public class DynamicOffHeapSizingMemoryTarget implements MemoryTarget, KnownName
               + "cannot return committed heap to the OS.",
           initTotalMem,
           maxMem);
+    }
+
+    List<String> gcNames = new ArrayList<>();
+    for (GarbageCollectorMXBean gc : ManagementFactory.getGarbageCollectorMXBeans()) {
+      gcNames.add(gc.getName());
+    }
+    GC_NAMES = Collections.unmodifiableList(gcNames);
+    HEAP_SHRINKABLE_BY_GC = isHeapShrinkableByGc(GC_NAMES);
+    if (!HEAP_SHRINKABLE_BY_GC) {
+      LOG.error(
+          "Explicit JVM heap shrinking is not reliably supported with garbage collector(s) {}: "
+              + "dynamic off-heap sizing relies on synchronous heap shrinking via "
+              + "MaxHeapFreeRatio and System.gc(), which may not return committed heap to the OS "
+              + "on this collector. Committed heap can therefore ratchet up and cause off-heap "
+              + "allocation failures even when live heap usage is low. Use -XX:+UseG1GC for "
+              + "executors when dynamic off-heap sizing is enabled.",
+          GC_NAMES);
     }
 
     if (!isJava9OrLater()) {
@@ -196,13 +222,19 @@ public class DynamicOffHeapSizingMemoryTarget implements MemoryTarget, KnownName
                 "Failing allocation as unified memory is OOM. "
                     + "Used Off-heap: %d, Used On-Heap: %d, "
                     + "Free On-heap: %d, Total On-heap: %d, "
-                    + "Max On-heap: %d, Allocation: %d.",
+                    + "Max On-heap: %d, Allocation: %d.%s",
                 usedOffHeapMemory,
-                totalHeapMemory - freeHeapMemory,
+                Math.max(0L, totalHeapMemory - freeHeapMemory),
                 freeHeapMemory,
                 totalHeapMemory,
                 TOTAL_MEMORY_SHARED,
-                size));
+                size,
+                HEAP_SHRINKABLE_BY_GC
+                    ? ""
+                    : " Committed heap may not be reliably shrunk by System.gc() with "
+                        + "collector(s) "
+                        + GC_NAMES
+                        + "; use -XX:+UseG1GC."));
 
         return 0;
       }
@@ -276,6 +308,52 @@ public class DynamicOffHeapSizingMemoryTarget implements MemoryTarget, KnownName
     return target;
   }
 
+  /**
+   * Returns a human-readable snapshot of the JVM heap and collector state relevant to dynamic
+   * off-heap sizing, including a warning when the active collector is not known to support
+   * synchronous heap shrinking.
+   */
+  public String jvmStateSummary() {
+    long totalHeap = Runtime.getRuntime().totalMemory();
+    long freeHeap = Runtime.getRuntime().freeMemory();
+    long usedOffHeap = USED_OFF_HEAP_BYTES.get();
+    return formatJvmStateSummary(
+        usedOffHeap, totalHeap, freeHeap, TOTAL_MEMORY_SHARED, GC_NAMES, HEAP_SHRINKABLE_BY_GC);
+  }
+
+  @VisibleForTesting
+  static String formatJvmStateSummary(
+      long usedOffHeap,
+      long totalHeap,
+      long freeHeap,
+      long maxHeap,
+      List<String> gcNames,
+      boolean heapShrinkableByGc) {
+    long usedHeap = Math.max(0L, totalHeap - freeHeap);
+    StringBuilder sb = new StringBuilder();
+    sb.append(
+        String.format(
+            "Dynamic off-heap sizing JVM state: used off-heap=%s, committed on-heap=%s "
+                + "(used=%s, free=%s), max heap=%s, collectors=%s.",
+            Utils.bytesToString(usedOffHeap),
+            Utils.bytesToString(totalHeap),
+            Utils.bytesToString(usedHeap),
+            Utils.bytesToString(freeHeap),
+            Utils.bytesToString(maxHeap),
+            gcNames));
+    if (!heapShrinkableByGc) {
+      sb.append(System.lineSeparator())
+          .append(
+              String.format(
+                  "Warning: Explicit JVM heap shrinking is not reliably supported with "
+                      + "collector(s) %s; committed heap may not be returned to the OS by "
+                      + "System.gc(). Use -XX:+UseG1GC for executors when dynamic off-heap "
+                      + "sizing is enabled.",
+                  gcNames));
+    }
+    return sb.toString();
+  }
+
   public static boolean isJava9OrLater() {
     String spec = System.getProperty("java.specification.version", "1.8");
     // "1.8" → 8, "9" → 9, "11" → 11, etc.
@@ -287,6 +365,32 @@ public class DynamicOffHeapSizingMemoryTarget implements MemoryTarget, KnownName
     } catch (NumberFormatException e) {
       return false;
     }
+  }
+
+  /**
+   * Allowlist of collectors known to synchronously uncommit heap on {@link System#gc()} when {@code
+   * MaxHeapFreeRatio} is lowered: G1 ({@code "G1 ..."}) and Serial ({@code "Copy"} / {@code
+   * "MarkSweepCompact"}). All other collectors — including ParallelGC ({@code "PS ..."}, which
+   * never shrinks on explicit GC), ZGC / Shenandoah (which uncommit asynchronously rather than
+   * synchronously via {@code MaxHeapFreeRatio}), and unknown or empty collector lists — are treated
+   * as not reliably shrinkable (fail-safe).
+   */
+  @VisibleForTesting
+  static boolean isHeapShrinkableByGc(List<String> gcNames) {
+    if (gcNames == null || gcNames.isEmpty()) {
+      return false;
+    }
+    for (String name : gcNames) {
+      if (name == null) {
+        return false;
+      }
+      boolean known =
+          name.startsWith("G1 ") || name.equals("Copy") || name.equals("MarkSweepCompact");
+      if (!known) {
+        return false;
+      }
+    }
+    return true;
   }
 
   public static boolean canShrinkJVMMemory(long totalMemory, long freeMemory) {

@@ -27,6 +27,8 @@ import javax.management.MBeanServer;
 
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collections;
 
 /**
  * Ledger-correctness tests for {@link DynamicOffHeapSizingMemoryTarget}.
@@ -101,6 +103,99 @@ public class DynamicOffHeapSizingMemoryTargetTest {
     // heap aggressively forever after.
     Assert.assertEquals(minBefore, minAfter);
     Assert.assertEquals(maxBefore, maxAfter);
+  }
+
+  @Test
+  public void onlyG1AndSerialAreShrinkableByGc() {
+    // ParallelGC leaves committed heap untouched on System.gc().
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("PS Scavenge", "PS MarkSweep")));
+    // ZGC (non-generational and generational) and Shenandoah uncommit asynchronously rather than
+    // synchronously via MaxHeapFreeRatio inside System.gc().
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("ZGC Cycles", "ZGC Pauses")));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList(
+                "ZGC Minor Cycles", "ZGC Minor Pauses", "ZGC Major Cycles", "ZGC Major Pauses")));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("Shenandoah Pauses", "Shenandoah Cycles")));
+    // CMS, mixed legacy CMS, Epsilon, unknown, empty, and null inputs fail safe.
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("ParNew", "ConcurrentMarkSweep")));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("Copy", "ConcurrentMarkSweep")));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Collections.singletonList("Epsilon Heap")));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Collections.singletonList("SomeNewGC")));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(Collections.emptyList()));
+    Assert.assertFalse(DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(null));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(Collections.singletonList(null)));
+    Assert.assertFalse(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("G1 Young Generation", null)));
+    // G1 (JDK 8-17 2-bean and JDK 20+ 3-bean) and Serial are allowlisted.
+    Assert.assertTrue(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("G1 Young Generation", "G1 Old Generation")));
+    Assert.assertTrue(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("G1 Young Generation", "G1 Concurrent GC", "G1 Old Generation")));
+    Assert.assertTrue(
+        DynamicOffHeapSizingMemoryTarget.isHeapShrinkableByGc(
+            Arrays.asList("Copy", "MarkSweepCompact")));
+  }
+
+  @Test
+  public void formatJvmStateSummaryIncludesWarningOnlyForNonShrinkableCollectors() {
+    final long mib = 1024L * 1024L;
+    final String shrinkable =
+        DynamicOffHeapSizingMemoryTarget.formatJvmStateSummary(
+            512L * mib,
+            1024L * mib,
+            256L * mib,
+            2048L * mib,
+            Arrays.asList("G1 Young Generation", "G1 Old Generation"),
+            true);
+    Assert.assertTrue(shrinkable.contains("used off-heap=512.0 MiB"));
+    Assert.assertTrue(shrinkable.contains("committed on-heap=1024.0 MiB"));
+    Assert.assertTrue(shrinkable.contains("used=768.0 MiB, free=256.0 MiB"));
+    Assert.assertTrue(shrinkable.contains("max heap=2.0 GiB"));
+    Assert.assertTrue(shrinkable.contains("collectors=[G1 Young Generation, G1 Old Generation]"));
+    Assert.assertFalse(shrinkable.contains("Warning:"));
+
+    final String nonShrinkable =
+        DynamicOffHeapSizingMemoryTarget.formatJvmStateSummary(
+            512L * mib,
+            1024L * mib,
+            900L * mib,
+            2048L * mib,
+            Arrays.asList("PS Scavenge", "PS MarkSweep"),
+            false);
+    Assert.assertTrue(nonShrinkable.contains("collectors=[PS Scavenge, PS MarkSweep]"));
+    Assert.assertTrue(nonShrinkable.contains("Warning:"));
+    Assert.assertTrue(nonShrinkable.contains("-XX:+UseG1GC"));
+
+    // Guard against non-atomic totalMemory()/freeMemory() snapshots where free > total.
+    final String clamped =
+        DynamicOffHeapSizingMemoryTarget.formatJvmStateSummary(
+            0L,
+            128L * mib,
+            256L * mib,
+            1024L * mib,
+            Arrays.asList("G1 Young Generation", "G1 Old Generation"),
+            true);
+    Assert.assertTrue(clamped.contains("used=0.0 B, free=256.0 MiB"));
   }
 
   @Test
