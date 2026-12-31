@@ -17,7 +17,7 @@
 package org.apache.gluten.backendsapi.velox
 
 import org.apache.gluten.backendsapi.{BackendsApiManager, ValidatorApi}
-import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 import org.apache.gluten.execution.ValidationResult
 import org.apache.gluten.sql.shims.{SparkShimDescriptor, SparkShimLoader}
 import org.apache.gluten.substrait.`type`.TypeNode
@@ -28,7 +28,7 @@ import org.apache.gluten.substrait.plan.PlanNode
 import org.apache.gluten.validate.NativePlanValidationInfo
 import org.apache.gluten.vectorized.NativePlanEvaluator
 
-import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, Expression, FormatString, Literal}
+import org.apache.spark.sql.catalyst.expressions.{ArrayDistinct, ArrayExcept, ArrayIntersect, ArrayUnion, Attribute, AttributeReference, Expression, FormatString, Literal, RegExpReplace}
 import org.apache.spark.sql.catalyst.plans.physical.Partitioning
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.types._
@@ -36,6 +36,8 @@ import org.apache.spark.task.TaskResources
 import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.SimpleExtensionDeclaration
+
+import java.util.regex.{Pattern, PatternSyntaxException}
 
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
@@ -52,6 +54,8 @@ class VeloxValidatorApi extends ValidatorApi {
       case setOp @ (_: ArrayDistinct | _: ArrayUnion | _: ArrayIntersect | _: ArrayExcept)
           if needsArraySetOpSignedZeroFallback =>
         !hasFloatingPoint(setOp.dataType)
+      case replace: RegExpReplace =>
+        supportsRegexpReplacePosition(replace)
       case _ => true
     }
   }
@@ -133,6 +137,47 @@ object VeloxValidatorApi {
   private val nativeFormatFlags = Set('-', '+', ' ', '0')
   // Match Velox's per-specifier output limit to prevent excessive allocations.
   private val maxNativeFormatWidth = 1 << 20
+  private val inlineMultilineFlag = Pattern.compile("""\(\?[imsU]*m""")
+  // RE2 reads \1-\7 followed by an octal digit as an octal escape, Java as a backreference.
+  private val octalOrBackreference = Pattern.compile("""\\[1-7][0-7]""")
+  // Java strips \Q\E quoting before it parses a repetition, so {\Q\E9} also repeats 9 times.
+  private val countedRepetition = Pattern.compile("""\{(?:\d|\\Q)""")
+
+  private def supportsRegexpReplacePosition(replace: RegExpReplace): Boolean = {
+    replace.pos match {
+      case Literal(1, IntegerType) | Literal(null, _) => true
+      // At a non-default position, Velox can replace an empty suffix Spark would skip.
+      case _ =>
+        replace.regexp match {
+          case Literal(value: UTF8String, _) =>
+            val regex = value.toString
+            // Unlike Java, RE2 matches ^ on empty input in multiline mode. A scoped flag
+            // such as (?im:^) is not reflected in Pattern.flags().
+            val mayDifferFromJava =
+              (regex.contains('^') && inlineMultilineFlag.matcher(regex).find()) ||
+                octalOrBackreference.matcher(regex).find()
+            // On an empty string each |, ?, * or + at most doubles the ways find() tries to
+            // match, each way can visit the whole regex, and a counted repetition such as {9}
+            // can run its atom that many times.
+            val mayBeSlowToCheck = regex.length > 1000 || regex.count("|?*+".contains(_)) > 12 ||
+              countedRepetition.matcher(regex).find()
+            try {
+              // On an empty string find() agrees with matches(), but returns at once when the
+              // regex needs a character instead of backtracking through empty alternatives.
+              !mayDifferFromJava && !mayBeSlowToCheck && !Pattern.compile(regex).matcher("").find()
+            } catch {
+              case _: PatternSyntaxException => false
+            }
+          case Literal(null, _) => true
+          // Partial projection probes an expression with attributes as its children, and also
+          // replaces a position it computes in Spark with an attribute. Native validation
+          // rejects a pattern that is not a literal, so accept this only when it runs.
+          case _: AttributeReference if replace.pos.isInstanceOf[AttributeReference] =>
+            GlutenConfig.get.enableNativeValidation
+          case _ => false
+        }
+    }
+  }
 
   private def supportsFormatString(formatString: FormatString): Boolean = {
     val format = formatString.children.headOption match {
