@@ -41,9 +41,6 @@ import scala.collection.mutable.ArrayBuffer
  * natively fails here instead of being skipped.
  */
 class ScalarExpressionCorrectnessSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "placeholder"
-  override protected val fileFormat: String = "parquet"
-
   private val rows = 1000
   private val batchSize = 128
 
