@@ -32,9 +32,15 @@ import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.SmallIntVector;
+import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
-import org.apache.arrow.vector.TinyIntVector;
+import org.apache.arrow.vector.TimeStampMilliTZVector;
+import org.apache.arrow.vector.TimeStampMilliVector;
+import org.apache.arrow.vector.TimeStampNanoTZVector;
+import org.apache.arrow.vector.TimeStampNanoVector;
 import org.apache.arrow.vector.VarBinaryVector;
+import org.apache.arrow.vector.TimeStampVector;
+import org.apache.arrow.vector.TinyIntVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.complex.MapVector;
@@ -63,15 +69,22 @@ public abstract class ArrowVectorAccessor {
           Map.entry(TinyIntVector.class, vector -> new TinyIntVectorAccessor(vector)),
           Map.entry(SmallIntVector.class, vector -> new SmallIntVectorAccessor(vector)),
           Map.entry(BigIntVector.class, vector -> new BigIntVectorAccessor(vector)),
-          Map.entry(Float8Vector.class, vector -> new DoubleVectorAccessor(vector)),
           Map.entry(Float4Vector.class, vector -> new FloatVectorAccessor(vector)),
+          Map.entry(Float8Vector.class, vector -> new DoubleVectorAccessor(vector)),
           Map.entry(DecimalVector.class, vector -> new DecimalVectorAccessor(vector)),
           Map.entry(VarCharVector.class, vector -> new VarCharVectorAccessor(vector)),
           Map.entry(VarBinaryVector.class, vector -> new VarBinaryVectorAccessor(vector)),
           Map.entry(StructVector.class, vector -> new StructVectorAccessor(vector)),
           Map.entry(ListVector.class, vector -> new ListVectorAccessor(vector)),
           Map.entry(DateDayVector.class, vector -> new DateDayVectorAccessor(vector)),
+          Map.entry(TimeStampMilliVector.class, vector -> new TimeStampMilliVectorAccessor(vector)),
+          Map.entry(
+              TimeStampMilliTZVector.class, vector -> new TimeStampMilliVectorAccessor(vector)),
           Map.entry(TimeStampMicroVector.class, vector -> new TimeStampMicroVectorAccessor(vector)),
+          Map.entry(
+              TimeStampMicroTZVector.class, vector -> new TimeStampMicroVectorAccessor(vector)),
+          Map.entry(TimeStampNanoVector.class, vector -> new TimeStampNanoVectorAccessor(vector)),
+          Map.entry(TimeStampNanoTZVector.class, vector -> new TimeStampNanoVectorAccessor(vector)),
           Map.entry(MapVector.class, vector -> new MapVectorAccessor(vector)));
 
   public static ArrowVectorAccessor create(FieldVector vector) {
@@ -170,8 +183,9 @@ class BigIntVectorAccessor extends BaseArrowVectorAccessor<BigIntVector> {
   }
 }
 
-class FloatVectorAccessor extends BaseArrowVectorAccessor<Float4Vector> {
-  public FloatVectorAccessor(FieldVector vector) {
+class DoubleVectorAccessor extends BaseArrowVectorAccessor<Float8Vector> {
+
+  public DoubleVectorAccessor(FieldVector vector) {
     super(vector);
   }
 
@@ -181,9 +195,9 @@ class FloatVectorAccessor extends BaseArrowVectorAccessor<Float4Vector> {
   }
 }
 
-class DoubleVectorAccessor extends BaseArrowVectorAccessor<Float8Vector> {
+class FloatVectorAccessor extends BaseArrowVectorAccessor<Float4Vector> {
 
-  public DoubleVectorAccessor(FieldVector vector) {
+  public FloatVectorAccessor(FieldVector vector) {
     super(vector);
   }
 
@@ -320,7 +334,22 @@ class MapVectorAccessor extends BaseArrowVectorAccessor<MapVector> {
   }
 }
 
-class TimeStampMicroVectorAccessor extends BaseArrowVectorAccessor<TimeStampMicroVector> {
+// The finest int64 unit every timestamp of a batch fits in decides the Arrow
+// unit velox4j exports: milliseconds carry the timestamps beyond the
+// microsecond range (292,470 years around 1970), without their fraction.
+class TimeStampMilliVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
+
+  public TimeStampMilliVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  public Object getImpl(int rowIndex) {
+    return TimestampData.fromEpochMillis(typedVector.get(rowIndex), 0);
+  }
+}
+
+class TimeStampMicroVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
 
   public TimeStampMicroVectorAccessor(FieldVector vector) {
     super(vector);
@@ -328,7 +357,22 @@ class TimeStampMicroVectorAccessor extends BaseArrowVectorAccessor<TimeStampMicr
 
   @Override
   public Object getImpl(int rowIndex) {
-    long milliseconds = typedVector.get(rowIndex) / 1000;
-    return TimestampData.fromEpochMillis(milliseconds);
+    long micros = typedVector.get(rowIndex);
+    return TimestampData.fromEpochMillis(
+        Math.floorDiv(micros, 1000L), (int) Math.floorMod(micros, 1000L) * 1000);
+  }
+}
+
+class TimeStampNanoVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
+
+  public TimeStampNanoVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  public Object getImpl(int rowIndex) {
+    long nanos = typedVector.get(rowIndex);
+    return TimestampData.fromEpochMillis(
+        Math.floorDiv(nanos, 1_000_000L), (int) Math.floorMod(nanos, 1_000_000L));
   }
 }

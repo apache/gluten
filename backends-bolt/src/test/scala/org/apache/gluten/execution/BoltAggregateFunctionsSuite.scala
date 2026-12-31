@@ -30,11 +30,11 @@ import org.apache.spark.sql.types._
 
 import java.sql.Timestamp
 
-abstract class BoltAggregateFunctionsSuite extends BoltWholeStageTransformerSuite {
+abstract class BoltAggregateFunctionsSuite
+  extends BoltWholeStageTransformerSuite
+  with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   import testImplicits._
 

@@ -16,10 +16,10 @@
  */
 #pragma once
 
-#include <Columns/ColumnNullable.h>
+#include <cmath>
+#include <limits>
+#include <type_traits>
 #include <Columns/ColumnVector.h>
-#include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
@@ -31,9 +31,9 @@ namespace DB
 {
 namespace ErrorCodes
 {
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int TYPE_MISMATCH;
+extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+extern const int TYPE_MISMATCH;
 }
 }
 
@@ -43,6 +43,9 @@ namespace local_engine
 template <is_integer T, typename Name>
 class SparkFunctionCastFloatToInt : public DB::IFunction
 {
+    /// The JVM converts to Int32 before narrowing to byte or short.
+    using CastType = std::conditional_t<(sizeof(T) < sizeof(Int32)), Int32, T>;
+
 public:
     static constexpr auto name = Name::name;
     static DB::FunctionPtr create(DB::ContextPtr) { return std::make_shared<SparkFunctionCastFloatToInt>(); }
@@ -60,90 +63,56 @@ public:
         if (arguments.size() != 1)
             throw DB::Exception(DB::ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {}'s arguments number must be 1", name);
 
-        if (!isFloat(removeNullable(arguments[0])))
+        if (!DB::WhichDataType(arguments[0]).isNativeFloat())
             throw DB::Exception(DB::ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {}'s 1st argument must be float type", name);
 
-        return makeNullable(std::make_shared<const DB::DataTypeNumber<T>>());
+        /// ClickHouse propagates nullable input through its default NULL handling.
+        return std::make_shared<const DB::DataTypeNumber<T>>();
     }
 
-    DB::ColumnPtr executeImpl(const DB::ColumnsWithTypeAndName & arguments, const DB::DataTypePtr & result_type, size_t input_rows_count) const override
+    DB::ColumnPtr executeImpl(const DB::ColumnsWithTypeAndName & arguments, const DB::DataTypePtr &, size_t input_rows_count) const override
     {
-        DB::ColumnPtr src_col = arguments[0].column;
-        size_t size = input_rows_count;
-
-        auto res_col = DB::ColumnVector<T>::create(size, 0);
-        auto null_map_col = DB::ColumnUInt8::create(size, 0);
-
-        switch(removeNullable(arguments[0].type)->getTypeId())
-        {
-            case DB::TypeIndex::Float32:
-            {
-                executeInternal<Float32>(src_col, res_col->getData(), null_map_col->getData());
-                break;
-            }
-            case DB::TypeIndex::Float64:
-            {
-                executeInternal<Float64>(src_col, res_col->getData(), null_map_col->getData());
-                break;
-            }
-        }
-        return DB::ColumnNullable::create(std::move(res_col), std::move(null_map_col));
+        auto res_col = DB::ColumnVector<T>::create(input_rows_count);
+        const auto & src = arguments[0];
+        if (src.type->getTypeId() == DB::TypeIndex::Float32)
+            executeInternal<Float32>(src.column, res_col->getData());
+        else
+            executeInternal<Float64>(src.column, res_col->getData());
+        return res_col;
     }
 
     MULTITARGET_FUNCTION_AVX2_SSE42(
-        MULTITARGET_FUNCTION_HEADER(template <typename F> static void NO_SANITIZE_UNDEFINED NO_INLINE),
+        MULTITARGET_FUNCTION_HEADER(template <typename F> static void NO_INLINE),
         vectorImpl,
-        MULTITARGET_FUNCTION_BODY(
-            (F int_min,
-             F int_max,
-             const DB::PaddedPODArray<F> & src_data,
-             DB::PaddedPODArray<T> & data,
-             DB::PaddedPODArray<UInt8> & null_map_data,
-             size_t rows) /// NOLINT
+        MULTITARGET_FUNCTION_BODY((const DB::PaddedPODArray<F> & src_data, DB::PaddedPODArray<T> & data) {
+            /// Use the exact exclusive upper bound even when the largest integer rounds up in F.
+            const auto limit = std::ldexp(F(1), std::numeric_limits<CastType>::digits);
+            for (size_t i = 0; i < src_data.size(); ++i)
             {
-                for (size_t i = 0; i < rows; ++i)
-                {
-                    null_map_data[i] = !isFinite(src_data[i]);
-                    data[i] = static_cast<T>(std::fmax(int_min, std::fmin(int_max, src_data[i])));
-                }
-            }))
+                const F v = src_data[i];
+                if (isNaN(v))
+                    data[i] = 0;
+                else if (v >= limit)
+                    data[i] = static_cast<T>(std::numeric_limits<CastType>::max());
+                else if (v <= -limit)
+                    data[i] = static_cast<T>(std::numeric_limits<CastType>::min());
+                else
+                    data[i] = static_cast<T>(static_cast<CastType>(v));
+            }
+        }))
 
     template <typename F>
-    static void NO_INLINE vector(
-        F int_min,
-        F int_max,
-        const DB::PaddedPODArray<F> & src_data,
-        DB::PaddedPODArray<T> & data,
-        DB::PaddedPODArray<UInt8> & null_map_data,
-        size_t rows)
+    static void NO_INLINE executeInternal(const DB::ColumnPtr & src, DB::PaddedPODArray<T> & data)
     {
+        const auto & src_data = assert_cast<const DB::ColumnVector<F> &>(*src).getData();
 #if USE_MULTITARGET_CODE
         if (isArchSupported(DB::TargetArch::AVX2))
-        {
-            vectorImplAVX2(int_min, int_max, src_data, data, null_map_data, rows);
-            return;
-        }
+            return vectorImplAVX2(src_data, data);
 
         if (isArchSupported(DB::TargetArch::SSE42))
-        {
-            vectorImplSSE42(int_min, int_max, src_data, data, null_map_data, rows);
-            return;
-        }
+            return vectorImplSSE42(src_data, data);
 #endif
-
-        vectorImpl(int_min, int_max, src_data, data, null_map_data, rows);
-    }
-
-    template <typename F>
-    void executeInternal(const DB::ColumnPtr & src, DB::PaddedPODArray<T> & data, DB::PaddedPODArray<UInt8> & null_map_data) const
-    {
-        const DB::ColumnVector<F> * src_vec = assert_cast<const DB::ColumnVector<F> *>(src.get());
-
-        size_t rows = src_vec->size();
-        const auto & src_data = src_vec->getData();
-        const auto int_min = static_cast<F>(std::numeric_limits<T>::min());
-        const auto int_max = static_cast<F>(std::numeric_limits<T>::max());
-        vector(int_min, int_max, src_data, data, null_map_data, rows);
+        vectorImpl(src_data, data);
     }
 
 #if USE_EMBEDDED_COMPILER
@@ -162,28 +131,15 @@ public:
     llvm::Value *
     compileImpl(llvm::IRBuilderBase & builder, const DB::ValuesWithType & arguments, const DB::DataTypePtr & result_type) const override
     {
-        auto & b = static_cast<llvm::IRBuilder<> &>(builder);
-        llvm::Value * src_value = arguments[0].value;
-
-        auto * int_type = toNativeType(b, removeNullable(result_type));
-        llvm::Type * float_type = src_value->getType();
-
-        llvm::Value * is_nan = b.CreateFCmpUNO(src_value, src_value);
-        llvm::Value * is_inf = b.CreateOr(
-            b.CreateFCmpOEQ(src_value, llvm::ConstantFP::getInfinity(float_type, false)),
-            b.CreateFCmpOEQ(src_value, llvm::ConstantFP::getInfinity(float_type, true)));
-
-        bool is_signed = std::is_signed_v<T>;
-        llvm::Value * result_value = is_signed_v<T> ? b.CreateFPToSI(src_value, int_type) : b.CreateFPToUI(src_value, int_type);
-        llvm::Value * result_is_null = b.CreateOr(is_nan, is_inf);
-
-        auto * nullable_structure_type = toNativeType(b, result_type);
-        auto * nullable_structure_value = llvm::Constant::getNullValue(nullable_structure_type);
-        auto * nullable_structure_with_result_value = b.CreateInsertValue(nullable_structure_value, result_value, {0});
-        return b.CreateInsertValue(nullable_structure_with_result_value, result_is_null, {1});
+        auto * src = arguments[0].value;
+        auto * cast_type = DB::toNativeType<CastType>(builder);
+        /// fptosi.sat maps NaN to zero and saturates overflow, including infinities.
+        auto * converted = builder.CreateIntrinsic(llvm::Intrinsic::fptosi_sat, {cast_type, src->getType()}, {src});
+        if constexpr (sizeof(T) < sizeof(CastType))
+            return builder.CreateTrunc(converted, DB::toNativeType(builder, result_type));
+        return converted;
     }
 #endif // USE_EMBEDDED_COMPILER
-
 };
 
 }

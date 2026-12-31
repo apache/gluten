@@ -24,8 +24,7 @@ import org.apache.spark.SparkConf
 import java.io.File
 
 class VeloxParquetReadSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/parquet-for-read"
-  override protected val fileFormat: String = "parquet"
+  private val resourcePath: String = "/parquet-for-read"
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

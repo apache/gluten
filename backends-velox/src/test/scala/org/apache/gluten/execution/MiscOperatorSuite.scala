@@ -46,10 +46,11 @@ import java.util.concurrent.TimeUnit
 import scala.collection.JavaConverters
 import scala.collection.JavaConverters._
 
-class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
+class MiscOperatorSuite
+  extends VeloxWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   import testImplicits._
 

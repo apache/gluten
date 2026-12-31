@@ -32,10 +32,8 @@ import org.scalatest.Tag
 import java.io.File
 import java.nio.charset.StandardCharsets
 
-abstract class VeloxTPCHTableSupport extends VeloxWholeStageTransformerSuite {
+abstract class VeloxTPCHTableSupport extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
 
   protected val tpchQueries: String =
     rootPath + "../../../../tools/gluten-it/common/src/main/resources/tpch-queries"

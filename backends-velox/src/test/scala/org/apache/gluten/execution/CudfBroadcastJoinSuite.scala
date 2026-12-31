@@ -32,10 +32,7 @@ import org.apache.spark.SparkConf
  * -DwildcardSuites=org.apache.gluten.execution.CudfBroadcastJoinSuite
  */
 @CudfTest
-class CudfBroadcastJoinSuite extends VeloxWholeStageTransformerSuite {
-
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
+class CudfBroadcastJoinSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

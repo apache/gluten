@@ -35,9 +35,6 @@ class ColumnarArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
   import IntegratedUDFTestUtils.{pythonExec, pythonVer}
   import testImplicits._
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   test("scalar iterator UDFs fall back") {
     val child = spark.range(1).queryExecution.sparkPlan
     val exec =

@@ -25,10 +25,7 @@ import org.apache.spark.sql.Row
  * Native union tests that don't need the functions MiscOperatorSuite registers, so they also run on
  * Spark 4.2+, where MiscOperatorSuite is ignored (GLUTEN-13179).
  */
-class VeloxUnionSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class VeloxUnionSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
   override def beforeAll(): Unit = {
     super.beforeAll()
     createTPCHNotNullTables()

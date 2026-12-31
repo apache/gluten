@@ -24,9 +24,6 @@ import org.apache.spark.SparkConf
 
 class GlutenExtensionRewriteRuleSuite extends WholeStageTransformerSuite {
 
-  protected val resourcePath: String = null
-  protected val fileFormat: String = null
-
   override def sparkConf: SparkConf = {
     val conf = super.sparkConf
       .set("spark.sql.adaptive.enabled", "false")
