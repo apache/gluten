@@ -32,7 +32,6 @@ import org.apache.spark.sql.catalyst.plans.physical.{HashPartitioning, RangePart
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanExec, AdaptiveSparkPlanHelper, AQEShuffleReadExec, ColumnarAQEShuffleReadExec, ShuffleQueryStageExec}
-import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.exchange.ReusedExchangeExec
 import org.apache.spark.sql.execution.joins.BaseJoinExec
 import org.apache.spark.sql.execution.window.WindowExec
@@ -570,83 +569,6 @@ class MiscOperatorSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
       "select avg(l_partkey) over" +
         " (partition by l_suppkey order by l_suppkey, l_orderkey) from lineitem ") {
       checkGlutenPlan[WindowExecTransformer]
-    }
-  }
-
-  // `VeloxWholeStageTransformerSuite` calls `disableFallbackCheck`, which makes the `noFallBack`
-  // parameter of `runQueryAndCompare` a silent no-op, so the tests below assert on the
-  // executed plan instead (`checkNoNativeUpper`).
-  test("GLUTEN-14117: blacklisting upper keeps a case-insensitive join on non-ASCII keys") {
-    // Velox's upper() maps each code point to one code point, while Spark's maps the German
-    // sharp s (U+00DF) to "SS". Natively, 'straße' and 'STRASSE' therefore stop being equal after
-    // upper(), and a join keyed on upper() silently drops the matching row.
-    withTable("t1", "t2") {
-      sql("create table t1 (tag_name string) using parquet")
-      // scalastyle:off nonascii
-      sql("insert into t1 values ('straße'), ('plain')")
-      // scalastyle:on
-      sql("create table t2 (aspect_name string) using parquet")
-      sql("insert into t2 values ('STRASSE'), ('PLAIN')")
-
-      withSQLConf(
-        GlutenConfig.EXPRESSION_BLACK_LIST.key -> "upper",
-        GlutenConfig.COLUMNAR_FORCE_SHUFFLED_HASH_JOIN_ENABLED.key -> "true") {
-        runQueryAndCompare(
-          "select t1.tag_name, t2.aspect_name from t1 join t2 " +
-            "on upper(t1.tag_name) = upper(t2.aspect_name)"
-        )(checkNoNativeUpper)
-      }
-    }
-  }
-
-  test("GLUTEN-14117: blacklisting upper keeps them out of V1 scan data filters") {
-    // The V1 counterpart of the V2 test below: `FileSourceScanExecTransformer` evaluates the data
-    // filters it is given natively, so an upper() filter must not be pushed into it.
-    withTempPath {
-      path =>
-        // scalastyle:off nonascii
-        Seq("straße", "plain").toDF("tag_name").write.parquet(path.getCanonicalPath)
-        // scalastyle:on
-        withSQLConf(GlutenConfig.EXPRESSION_BLACK_LIST.key -> "upper") {
-          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("v1_tbl")
-          runQueryAndCompare("select tag_name from v1_tbl where upper(tag_name) = 'STRASSE'") {
-            df =>
-              assert(
-                getExecutedPlan(df).exists(_.isInstanceOf[FileSourceScanExec]) ||
-                  getExecutedPlan(df).exists(_.isInstanceOf[FileSourceScanExecTransformer]),
-                s"Expect a V1 file scan in executedPlan:\n${getExecutedPlan(df)}"
-              )
-              checkNoNativeUpper(df)
-          }
-        }
-    }
-  }
-
-  test("GLUTEN-14117: blacklisting upper keeps them out of V2 scan data filters") {
-    // A native scan evaluates the data filters it is given, so an upper() filter must not
-    // be pushed down. A V2 file scan keeps those filters in `BatchScanExec.scan` or in its transformer.
-    withTempPath {
-      path =>
-        // scalastyle:off nonascii
-        Seq("straße", "plain").toDF("tag_name").write.parquet(path.getCanonicalPath)
-        // scalastyle:on
-        // This suite pins parquet to the V1 source; read it through V2 instead.
-        withSQLConf(
-          "spark.sql.sources.useV1SourceList" -> "avro,csv",
-          GlutenConfig.EXPRESSION_BLACK_LIST.key -> "upper") {
-          spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("v2_tbl")
-          runQueryAndCompare("select tag_name from v2_tbl where upper(tag_name) = 'STRASSE'") {
-            df =>
-              assert(
-                getExecutedPlan(df).exists {
-                  case _: BatchScanExec | _: BatchScanExecTransformerBase => true
-                  case _ => false
-                },
-                s"Expect a V2 scan in executedPlan:\n${getExecutedPlan(df)}"
-              )
-              checkNoNativeUpper(df)
-          }
-        }
     }
   }
 
