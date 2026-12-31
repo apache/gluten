@@ -84,9 +84,6 @@ private case class BoltTerminationInput(
 }
 
 class BoltPartialGenerateTerminationSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   private val cases: Seq[(String, Seq[Seq[(Int, String)]], Option[String], Int)] = Seq(
     (
       "trailing empty batches",

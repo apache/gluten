@@ -16,13 +16,6 @@
  */
 package org.apache.gluten.vectorized;
 
-import org.apache.gluten.util.FlinkTimestampUtils;
-
-import io.github.zhztheplayer.velox4j.type.ArrayType;
-import io.github.zhztheplayer.velox4j.type.MapType;
-import io.github.zhztheplayer.velox4j.type.RowType;
-import io.github.zhztheplayer.velox4j.type.Type;
-
 import org.apache.flink.table.data.DecimalData;
 import org.apache.flink.table.data.GenericArrayData;
 import org.apache.flink.table.data.GenericMapData;
@@ -35,11 +28,16 @@ import org.apache.arrow.vector.BitVector;
 import org.apache.arrow.vector.DateDayVector;
 import org.apache.arrow.vector.DecimalVector;
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.Float4Vector;
 import org.apache.arrow.vector.Float8Vector;
 import org.apache.arrow.vector.IntVector;
+import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
 import org.apache.arrow.vector.TimeStampMilliTZVector;
 import org.apache.arrow.vector.TimeStampMilliVector;
+import org.apache.arrow.vector.TimeStampNanoTZVector;
+import org.apache.arrow.vector.TimeStampNanoVector;
+import org.apache.arrow.vector.TimeStampVector;
 import org.apache.arrow.vector.TinyIntVector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.complex.ListVector;
@@ -68,30 +66,27 @@ public abstract class ArrowVectorAccessor {
           Map.entry(IntVector.class, vector -> new IntVectorAccessor(vector)),
           Map.entry(TinyIntVector.class, vector -> new TinyIntVectorAccessor(vector)),
           Map.entry(BigIntVector.class, vector -> new BigIntVectorAccessor(vector)),
+          Map.entry(Float4Vector.class, vector -> new FloatVectorAccessor(vector)),
           Map.entry(Float8Vector.class, vector -> new DoubleVectorAccessor(vector)),
           Map.entry(DecimalVector.class, vector -> new DecimalVectorAccessor(vector)),
           Map.entry(VarCharVector.class, vector -> new VarCharVectorAccessor(vector)),
           Map.entry(StructVector.class, vector -> new StructVectorAccessor(vector)),
           Map.entry(ListVector.class, vector -> new ListVectorAccessor(vector)),
           Map.entry(DateDayVector.class, vector -> new DateDayVectorAccessor(vector)),
+          Map.entry(TimeStampMilliVector.class, vector -> new TimeStampMilliVectorAccessor(vector)),
           Map.entry(
-              TimeStampMicroVector.class, vector -> new TimeStampMicroVectorAccessor(vector, 3)),
+              TimeStampMilliTZVector.class, vector -> new TimeStampMilliVectorAccessor(vector)),
+          Map.entry(TimeStampMicroVector.class, vector -> new TimeStampMicroVectorAccessor(vector)),
+          Map.entry(
+              TimeStampMicroTZVector.class, vector -> new TimeStampMicroVectorAccessor(vector)),
+          Map.entry(TimeStampNanoVector.class, vector -> new TimeStampNanoVectorAccessor(vector)),
+          Map.entry(TimeStampNanoTZVector.class, vector -> new TimeStampNanoVectorAccessor(vector)),
           Map.entry(MapVector.class, vector -> new MapVectorAccessor(vector)));
 
   public static ArrowVectorAccessor create(FieldVector vector) {
-    return create(vector, 3);
-  }
-
-  public static ArrowVectorAccessor create(FieldVector vector, int timestampPrecision) {
     if (vector == null) {
       throw new IllegalArgumentException(
           "ArrowVectorAccessor. Cannot create accessor for null vector.");
-    }
-    if (vector instanceof TimeStampMicroVector) {
-      return new TimeStampMicroVectorAccessor(vector, timestampPrecision);
-    }
-    if (vector instanceof TimeStampMilliVector || vector instanceof TimeStampMilliTZVector) {
-      return new TimeStampMilliVectorAccessor(vector, timestampPrecision);
     }
     AccessorBuilder builder = accessorBuilders.get(vector.getClass());
     if (builder == null) {
@@ -99,24 +94,6 @@ public abstract class ArrowVectorAccessor {
           "ArrowVectorAccessor. Unsupported vector type: " + vector.getClass().getName());
     }
     return builder.build(vector);
-  }
-
-  public static ArrowVectorAccessor create(FieldVector vector, Type schemaType) {
-    if (schemaType instanceof RowType && vector instanceof StructVector) {
-      return new StructVectorAccessor(vector, (RowType) schemaType);
-    }
-    if (schemaType instanceof ArrayType && vector instanceof ListVector) {
-      return new ListVectorAccessor(vector, (ArrayType) schemaType);
-    }
-    if (schemaType instanceof MapType && vector instanceof MapVector) {
-      return new MapVectorAccessor(vector, (MapType) schemaType);
-    }
-    if (vector instanceof TimeStampMicroVector
-        || vector instanceof TimeStampMilliVector
-        || vector instanceof TimeStampMilliTZVector) {
-      return create(vector, FlinkTimestampUtils.precisionOf(schemaType));
-    }
-    return create(vector, FlinkTimestampUtils.precisionOf(schemaType));
   }
 
   // A general method to extract values from the vector.
@@ -203,6 +180,18 @@ class DoubleVectorAccessor extends BaseArrowVectorAccessor<Float8Vector> {
   }
 }
 
+class FloatVectorAccessor extends BaseArrowVectorAccessor<Float4Vector> {
+
+  public FloatVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Object getImpl(int rowIndex) {
+    return typedVector.get(rowIndex);
+  }
+}
+
 class DecimalVectorAccessor extends BaseArrowVectorAccessor<DecimalVector> {
 
   private int precision = 0;
@@ -249,22 +238,12 @@ class StructVectorAccessor extends BaseArrowVectorAccessor<StructVector> {
   private final int fieldCount;
 
   public StructVectorAccessor(FieldVector vector) {
-    this(vector, null);
-  }
-
-  public StructVectorAccessor(FieldVector vector, RowType rowType) {
     super(vector);
     this.fieldCount = this.typedVector.size();
     this.fieldAccessors = new ArrayList<>(fieldCount);
     for (int i = 0; i < this.fieldCount; i++) {
       FieldVector fieldVector = (FieldVector) this.typedVector.getChildByOrdinal(i);
-      Type fieldSchema =
-          rowType != null && i < rowType.getChildren().size() ? rowType.getChildren().get(i) : null;
-      this.fieldAccessors.add(
-          i,
-          fieldSchema != null
-              ? ArrowVectorAccessor.create(fieldVector, fieldSchema)
-              : ArrowVectorAccessor.create(fieldVector));
+      this.fieldAccessors.add(i, ArrowVectorAccessor.create(fieldVector));
     }
   }
 
@@ -283,18 +262,9 @@ class ListVectorAccessor extends BaseArrowVectorAccessor<ListVector> {
   private final ArrowVectorAccessor elementAccessor;
 
   public ListVectorAccessor(FieldVector vector) {
-    this(vector, null);
-  }
-
-  public ListVectorAccessor(FieldVector vector, ArrayType arrayType) {
     super(vector);
     FieldVector elementVector = this.typedVector.getDataVector();
-    if (arrayType != null && arrayType.getChildren().size() == 1) {
-      this.elementAccessor =
-          ArrowVectorAccessor.create(elementVector, arrayType.getChildren().get(0));
-    } else {
-      this.elementAccessor = ArrowVectorAccessor.create(elementVector);
-    }
+    this.elementAccessor = ArrowVectorAccessor.create(elementVector);
   }
 
   @Override
@@ -316,21 +286,12 @@ class MapVectorAccessor extends BaseArrowVectorAccessor<MapVector> {
   private final ArrowVectorAccessor valueAccessor;
 
   public MapVectorAccessor(FieldVector vector) {
-    this(vector, null);
-  }
-
-  public MapVectorAccessor(FieldVector vector, MapType mapType) {
     super(vector);
     this.entriesVector = (StructVector) this.typedVector.getDataVector();
     FieldVector keyVector = this.entriesVector.getChild(MapVector.KEY_NAME);
     FieldVector valueVector = this.entriesVector.getChild(MapVector.VALUE_NAME);
-    if (mapType != null && mapType.getChildren().size() >= 2) {
-      this.keyAccessor = ArrowVectorAccessor.create(keyVector, mapType.getChildren().get(0));
-      this.valueAccessor = ArrowVectorAccessor.create(valueVector, mapType.getChildren().get(1));
-    } else {
-      this.keyAccessor = ArrowVectorAccessor.create(keyVector);
-      this.valueAccessor = ArrowVectorAccessor.create(valueVector);
-    }
+    this.keyAccessor = ArrowVectorAccessor.create(keyVector);
+    this.valueAccessor = ArrowVectorAccessor.create(valueVector);
   }
 
   @Override
@@ -347,39 +308,45 @@ class MapVectorAccessor extends BaseArrowVectorAccessor<MapVector> {
   }
 }
 
-class TimeStampMicroVectorAccessor extends BaseArrowVectorAccessor<TimeStampMicroVector> {
-  private final int precision;
+// The finest int64 unit every timestamp of a batch fits in decides the Arrow
+// unit velox4j exports: milliseconds carry the timestamps beyond the
+// microsecond range (292,470 years around 1970), without their fraction.
+class TimeStampMilliVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
 
-  public TimeStampMicroVectorAccessor(FieldVector vector, int precision) {
+  public TimeStampMilliVectorAccessor(FieldVector vector) {
     super(vector);
-    this.precision = precision;
   }
 
   @Override
   public Object getImpl(int rowIndex) {
-    return FlinkTimestampUtils.fromEpochMicros(typedVector.get(rowIndex), precision);
+    return TimestampData.fromEpochMillis(typedVector.get(rowIndex), 0);
   }
 }
 
-class TimeStampMilliVectorAccessor extends BaseArrowVectorAccessor<FieldVector> {
-  private final int precision;
+class TimeStampMicroVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
 
-  public TimeStampMilliVectorAccessor(FieldVector vector, int precision) {
+  public TimeStampMicroVectorAccessor(FieldVector vector) {
     super(vector);
-    this.precision = precision;
   }
 
   @Override
   public Object getImpl(int rowIndex) {
-    long millis;
-    if (typedVector instanceof TimeStampMilliVector) {
-      millis = ((TimeStampMilliVector) typedVector).get(rowIndex);
-    } else if (typedVector instanceof TimeStampMilliTZVector) {
-      millis = ((TimeStampMilliTZVector) typedVector).get(rowIndex);
-    } else {
-      throw new IllegalStateException("Unexpected timestamp vector: " + typedVector.getClass());
-    }
+    long micros = typedVector.get(rowIndex);
     return TimestampData.fromEpochMillis(
-        FlinkTimestampUtils.truncateEpochMillis(millis, precision));
+        Math.floorDiv(micros, 1000L), (int) Math.floorMod(micros, 1000L) * 1000);
+  }
+}
+
+class TimeStampNanoVectorAccessor extends BaseArrowVectorAccessor<TimeStampVector> {
+
+  public TimeStampNanoVectorAccessor(FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  public Object getImpl(int rowIndex) {
+    long nanos = typedVector.get(rowIndex);
+    return TimestampData.fromEpochMillis(
+        Math.floorDiv(nanos, 1_000_000L), (int) Math.floorMod(nanos, 1_000_000L));
   }
 }

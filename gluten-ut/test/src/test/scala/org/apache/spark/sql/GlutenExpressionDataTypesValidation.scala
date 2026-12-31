@@ -31,9 +31,6 @@ import org.apache.spark.sql.types._
 import scala.collection.mutable.Buffer
 
 class GlutenExpressionDataTypesValidation extends WholeStageTransformerSuite {
-  protected val resourcePath: String = null
-  protected val fileFormat: String = null
-
   override protected def sparkConf: SparkConf = {
     val conf = super.sparkConf
       .set("spark.plugins", "org.apache.gluten.GlutenPlugin")

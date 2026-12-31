@@ -19,10 +19,13 @@
 
 #include "compute/ResultIterator.h"
 #include "compute/VeloxBackend.h"
+#include "compute/VeloxRuntime.h"
 #include "compute/WholeStageResultIterator.h"
 #include "config/GlutenConfig.h"
 #include "jni/JniError.h"
 #include "jni/VeloxJavaException.h"
+#include "memory/VeloxColumnarBatch.h"
+#include "operators/plannodes/RowVectorStream.h"
 #include "tests/utils/TestJniEnvironment.h"
 #include "velox/exec/Driver.h"
 #include "velox/exec/tests/utils/TempDirectoryPath.h"
@@ -270,6 +273,94 @@ TEST_F(VeloxJavaExceptionTest, lazyOutputRestoresOriginalOnlyAtJniBoundary) {
     EXPECT_FALSE(loadedInDriver);
     EXPECT_EQ(jni.createdGlobalRefs - jni.deletedGlobalRefs, refsBefore);
     jni.pending = nullptr;
+  }
+}
+
+TEST_F(VeloxJavaExceptionTest, inputFailureLogsOperatorOnlyForJavaException) {
+  auto* backend = VeloxBackend::get();
+  auto* memoryManager = backend->getGlobalMemoryManager();
+  auto* threadManager = ThreadManager::create(kVeloxBackendKind, ThreadInitializer::noop());
+  const std::unique_ptr<ThreadManager, decltype(&ThreadManager::release)> threads(
+      threadManager, ThreadManager::release);
+  VeloxRuntime runtime(kVeloxBackendKind, memoryManager, threadManager, {{kSessionTimezone, "UTC"}});
+  auto spillDir = exec::test::TempDirectoryPath::create();
+  const auto outputType = ROW({"value"}, {INTEGER()});
+  const auto& connectorIds = runtime.connectorIds();
+  auto plan = std::make_shared<core::TableScanNode>(
+      "java_input",
+      outputType,
+      std::make_shared<ValueStreamTableHandle>(connectorIds.iterator),
+      connector::ColumnHandleMap{{"value", std::make_shared<ValueStreamColumnHandle>("value", INTEGER())}});
+  // The scan rejects a batch without the declared column: a native error in the same operator.
+  static jlong batchWithoutColumns;
+  const std::shared_ptr<ColumnarBatch> batch = std::make_shared<VeloxColumnarBatch>(std::make_shared<RowVector>(
+      memoryManager->getLeafMemoryPool().get(),
+      ROW(std::vector<std::string>{}, std::vector<TypePtr>{}),
+      nullptr,
+      1,
+      std::vector<VectorPtr>{}));
+  batchWithoutColumns = runtime.saveObject(batch);
+
+  enum class Failure : uint8_t { kJavaHasNext, kJavaNext, kNative };
+  for (const auto failure : {Failure::kJavaHasNext, Failure::kJavaNext, Failure::kNative}) {
+    SCOPED_TRACE(static_cast<int>(failure));
+    TestJniEnvironment jni;
+    static _jthrowable original;
+    // Distinct from the thrown object; the mock stores every global reference as a jthrowable.
+    _jthrowable javaIterator;
+    auto functions = *jni.env()->functions;
+    if (failure == Failure::kNative) {
+      functions.CallBooleanMethodV = [](JNIEnv*, jobject, jmethodID, va_list) -> jboolean { return JNI_TRUE; };
+      functions.CallLongMethodV = [](JNIEnv*, jobject, jmethodID, va_list) -> jlong { return batchWithoutColumns; };
+    } else {
+      functions.CallBooleanMethodV = [](JNIEnv* env, jobject, jmethodID, va_list) -> jboolean {
+        EXPECT_NE(exec::driverThreadContext(), nullptr);
+        env->Throw(&original);
+        return JNI_FALSE;
+      };
+    }
+    jni.env()->functions = &functions;
+    {
+      auto input = std::make_shared<ResultIterator>(createJniInputIterator(jni.env(), &javaIterator, &runtime, 0));
+      auto stage = std::make_unique<WholeStageResultIterator>(
+          memoryManager,
+          plan,
+          std::vector<core::PlanNodeId>{},
+          std::vector<std::shared_ptr<SplitInfo>>{},
+          std::vector<core::PlanNodeId>{plan->id()},
+          runtime.executor(),
+          runtime.spillExecutor(),
+          connectorIds,
+          spillDir->getPath(),
+          runtime.veloxCfg(),
+          SparkTaskInfo{});
+      stage->addIteratorSplits({input});
+      stage->noMoreSplits();
+      ResultIterator iterator(std::move(stage));
+      auto readAtBoundary = [&](JNIEnv* env) {
+        JNI_METHOD_START
+        return failure == Failure::kJavaHasNext ? iterator.hasNext() : iterator.next() != nullptr;
+        JNI_METHOD_END(false)
+      };
+      testing::internal::CaptureStderr();
+      EXPECT_FALSE(readAtBoundary(jni.env()));
+      const auto log = testing::internal::GetCapturedStderr();
+      if (failure == Failure::kNative) {
+        EXPECT_EQ(jni.pending, &jni.fallback);
+        // The native error carries the operator context, but there is no Java exception to log it for.
+        EXPECT_NE(jni.fallbackMessage.find("TableScan"), std::string::npos) << jni.fallbackMessage;
+        EXPECT_EQ(log.find("Java exception in Velox task"), std::string::npos) << log;
+      } else {
+        EXPECT_EQ(jni.pending, &original);
+        const auto start = log.find("Java exception in Velox task Gluten_Stage_");
+        ASSERT_NE(start, std::string::npos) << log;
+        const auto line = log.substr(start, log.find('\n', start) - start);
+        EXPECT_NE(line.find("TableScan"), std::string::npos) << line;
+        EXPECT_NE(line.find(plan->id()), std::string::npos) << line;
+      }
+      jni.pending = nullptr;
+    }
+    EXPECT_EQ(jni.createdGlobalRefs, jni.deletedGlobalRefs);
   }
 }
 

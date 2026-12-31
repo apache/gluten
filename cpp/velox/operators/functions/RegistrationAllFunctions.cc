@@ -74,8 +74,7 @@ void registerFunctionOverwrite() {
 
 void registerAllFunctions() {
   velox::functions::sparksql::registerFunctions("");
-  velox::aggregate::prestosql::registerAllAggregateFunctions(
-      "", true /*registerCompanionFunctions*/, false /*onlyPrestoSignatures*/, true /*overwrite*/);
+  velox::aggregate::prestosql::registerAllAggregateFunctions("", true /*registerCompanionFunctions*/);
   velox::functions::aggregate::sparksql::registerAggregateFunctions(
       "", true /*registerCompanionFunctions*/, true /*overwrite*/);
   velox::window::prestosql::registerAllWindowFunctions();

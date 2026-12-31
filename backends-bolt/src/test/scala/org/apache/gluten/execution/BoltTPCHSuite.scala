@@ -21,12 +21,10 @@ import org.apache.gluten.config.{BoltConfig, GlutenConfig}
 import org.apache.spark.SparkConf
 
 /** TPC-H fixture shared by Bolt's table-format suites, matching Velox's default subtype. */
-abstract class BoltTPCHSuite extends BoltWholeStageTransformerSuite {
+abstract class BoltTPCHSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
   override protected def needCheckFallback: Boolean = true
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
   protected val tpchQueries: String =
     rootPath + "../../../../tools/gluten-it/common/src/main/resources/tpch-queries"
   protected val queriesResults: String = rootPath + "queries-output"

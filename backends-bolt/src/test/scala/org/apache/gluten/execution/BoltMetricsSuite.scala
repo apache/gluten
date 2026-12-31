@@ -27,10 +27,10 @@ import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanHelper, Broadca
 import org.apache.spark.sql.execution.exchange.BroadcastExchangeLike
 import org.apache.spark.sql.internal.SQLConf
 
-class BoltMetricsSuite extends BoltWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class BoltMetricsSuite
+  extends BoltWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
   override def beforeAll(): Unit = {
     super.beforeAll()
 

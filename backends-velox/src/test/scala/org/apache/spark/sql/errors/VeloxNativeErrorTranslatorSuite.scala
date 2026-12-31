@@ -18,7 +18,7 @@ package org.apache.spark.sql.errors
 
 import org.apache.gluten.exception.{GlutenException, GlutenNativeException}
 
-import org.apache.spark.SparkRuntimeException
+import org.apache.spark.{SparkArrayIndexOutOfBoundsException, SparkRuntimeException}
 import org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException
 import org.apache.spark.util.SparkVersionUtil
 
@@ -101,6 +101,27 @@ class VeloxNativeErrorTranslatorSuite extends AnyFunSuite {
     }
   }
 
+  test("translates a null map key error") {
+    val reason = "Reason: Cannot use null as map key!"
+    val native = new GlutenException(s"Exception: VeloxUserError\n$reason\nRetriable: False")
+    val translated = VeloxNativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkRuntimeException])
+    assert(translated.getMessage.startsWith("[NULL_MAP_KEY]"), translated.getMessage)
+    assert(translated.getCause eq native)
+  }
+
+  test("translates an array index of zero error") {
+    val reason = "Reason: SQL array indices start at 1. Got 0."
+    val native = new GlutenException(s"Exception: VeloxUserError\n$reason\nRetriable: False")
+    val translated = VeloxNativeErrorTranslator.translate(native)
+    assert(translated.isInstanceOf[SparkRuntimeException])
+    assert(translated.getMessage.startsWith("[INVALID_INDEX_OF_ZERO]"), translated.getMessage)
+    assert(translated.getCause eq native)
+
+    val sliceError = new GlutenException("Reason: SQL array indices start at 1\nRetriable: False")
+    assert(VeloxNativeErrorTranslator.translate(sliceError) == null)
+  }
+
   test("translates a getbit position error on Spark 3.x only") {
     Seq(
       "(-1 vs. 0) The value of 'pos' argument must be greater than or equal to zero." ->
@@ -117,6 +138,25 @@ class VeloxNativeErrorTranslatorSuite extends AnyFunSuite {
           assert(translated.isInstanceOf[IllegalArgumentException], reason)
           assert(translated.getMessage == expected)
           assert(translated.getCause eq native)
+        }
+    }
+  }
+
+  test("translates a bitmap position error on Spark 3.5 and later") {
+    Seq("32768 vs. 32768" -> "32768", "-1 vs. 0" -> "-1").foreach {
+      case (operands, position) =>
+        val native = new GlutenException(s"Reason: ($operands) Bitmap position out of bounds")
+        val translated = VeloxNativeErrorTranslator.translate(native)
+        if (SparkVersionUtil.gteSpark35) {
+          assert(translated.isInstanceOf[SparkArrayIndexOutOfBoundsException], operands)
+          val sparkError = translated.asInstanceOf[SparkArrayIndexOutOfBoundsException]
+          assert(
+            sparkError.getMessage.startsWith("[INVALID_BITMAP_POSITION]"),
+            sparkError.getMessage)
+          assert(sparkError.getMessageParameters.get("bitPosition") == position)
+          assert(translated.getCause eq native)
+        } else {
+          assert(translated == null, operands)
         }
     }
   }

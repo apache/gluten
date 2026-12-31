@@ -24,13 +24,6 @@ import scala.jdk.CollectionConverters._
 
 /** A test suite that tests basic Parquet I/O. */
 class GlutenParquetIOSuite extends ParquetIOSuite with GlutenSQLTestsBaseTrait {
-  override protected def testFile(fileName: String): String = {
-    getWorkspaceFilePath("sql", "core", "src", "test", "resources").toString + "/" + fileName
-  }
-
-  override protected def readResourceParquetFile(name: String): DataFrame = {
-    spark.read.parquet(testFile(name))
-  }
 
   // The Spark test also runs the scan node alone with VerifyNoAdditionalScanOutputExec, which
   // does not work for Gluten's scan node. Check only the result here.

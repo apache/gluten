@@ -456,8 +456,6 @@ std::unordered_map<std::string, std::string> SubstraitParser::substraitVeloxFunc
     {"ends_with", "endswith"},
     {"starts_with", "startswith"},
     {"named_struct", "row_constructor"},
-    {"bit_or", "bitwise_or_agg"},
-    {"bit_and", "bitwise_and_agg"},
     {"murmur3hash", "hash_with_seed"},
     {"xxhash64", "xxhash64_with_seed"},
     {"modulus", "remainder"},

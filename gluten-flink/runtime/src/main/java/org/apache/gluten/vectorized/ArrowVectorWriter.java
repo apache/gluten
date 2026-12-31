@@ -16,8 +16,6 @@
  */
 package org.apache.gluten.vectorized;
 
-import org.apache.gluten.util.FlinkTimestampUtils;
-
 import io.github.zhztheplayer.velox4j.type.*;
 
 import org.apache.flink.table.data.ArrayData;
@@ -37,6 +35,7 @@ import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.*;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -44,8 +43,7 @@ import java.util.Map;
 
 public abstract class ArrowVectorWriter {
   private interface WriterBuilder {
-    ArrowVectorWriter build(
-        Type fieldType, BufferAllocator allocator, FieldVector vector, String sessionTimeZoneId);
+    ArrowVectorWriter build(Type fieldType, BufferAllocator allocator, FieldVector vector);
   }
 
   // Exact class matches
@@ -53,51 +51,52 @@ public abstract class ArrowVectorWriter {
       Map.ofEntries(
           Map.entry(
               IntegerType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
-                  new IntVectorWriter(fieldType, allocator, vector)),
+              (fieldType, allocator, vector) -> new IntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               TinyIntType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new TinyIntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               BooleanType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new BooleanVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               BigIntType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new BigIntVectorWriter(fieldType, allocator, vector)),
           Map.entry(
+              RealType.class,
+              (fieldType, allocator, vector) -> new RealVectorWriter(fieldType, allocator, vector)),
+          Map.entry(
               DoubleType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new Float8VectorWriter(fieldType, allocator, vector)),
           Map.entry(
               VarCharType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new VarCharVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               TimestampType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new TimestampVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               DateType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new DateDayVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               RowType.class,
-              (fieldType, allocator, vector, sessionTimeZoneId) ->
-                  new StructVectorWriter(fieldType, allocator, vector, sessionTimeZoneId)),
+              (fieldType, allocator, vector) ->
+                  new StructVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               ArrayType.class,
-              (fieldType, allocator, vector, sessionTimeZoneId) ->
-                  new ArrayVectorWriter(fieldType, allocator, vector, sessionTimeZoneId)),
+              (fieldType, allocator, vector) ->
+                  new ArrayVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               MapType.class,
-              (fieldType, allocator, vector, sessionTimeZoneId) ->
-                  new MapVectorWriter(fieldType, allocator, vector, sessionTimeZoneId)),
+              (fieldType, allocator, vector) -> new MapVectorWriter(fieldType, allocator, vector)),
           Map.entry(
               DecimalType.class,
-              (fieldType, allocator, vector, ignoredTz) ->
+              (fieldType, allocator, vector) ->
                   new DecimalVectorWriter(fieldType, allocator, vector)));
 
   public static ArrowVectorWriter create(
@@ -110,12 +109,23 @@ public abstract class ArrowVectorWriter {
     return create(fieldName, fieldType, allocator, null, sessionTimeZoneId);
   }
 
+  // The registered keys are base classes; a subclass (e.g. a Flink timestamp
+  // type) resolves to the entry of its nearest registered ancestor.
+  static <V> V lookup(Map<? extends Class<?>, V> registry, Type type) {
+    for (Class<?> key : registry.keySet()) {
+      if (key.isInstance(type)) {
+        return registry.get(key);
+      }
+    }
+    return null;
+  }
+
   protected static ArrowVectorWriter create(
       String fieldName, Type fieldType, BufferAllocator allocator, FieldVector vector) {
     return create(fieldName, fieldType, allocator, vector, null);
   }
 
-  protected static ArrowVectorWriter create(
+  private static ArrowVectorWriter create(
       String fieldName,
       Type fieldType,
       BufferAllocator allocator,
@@ -125,12 +135,12 @@ public abstract class ArrowVectorWriter {
       // Build an empty vector
       vector = FieldVectorCreator.create(fieldName, fieldType, false, allocator, sessionTimeZoneId);
     }
-    WriterBuilder builder = writerBuilders.get(fieldType.getClass());
+    WriterBuilder builder = lookup(writerBuilders, fieldType);
     if (builder == null) {
       throw new UnsupportedOperationException(
           "ArrowVectorWriter. Unsupported type: " + fieldType.getClass().getName());
     }
-    return builder.build(fieldType, allocator, vector, sessionTimeZoneId);
+    return builder.build(fieldType, allocator, vector);
   }
 
   protected FieldVector vector = null;
@@ -187,17 +197,20 @@ class FieldVectorCreator {
           Map.entry(
               DoubleType.class,
               (dataType, timeZoneId) -> new ArrowType.FloatingPoint(FloatingPointPrecision.DOUBLE)),
+          Map.entry(
+              RealType.class,
+              (dataType, timeZoneId) -> new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE)),
           Map.entry(VarCharType.class, (dataType, timeZoneId) -> ArrowType.Utf8.INSTANCE),
           Map.entry(
               TimestampType.class,
-              (dataType, timeZoneId) -> {
-                TimestampType ts = (TimestampType) dataType;
-                String tz =
-                    FlinkTimestampUtils.isLocalZoned(ts)
-                        ? (timeZoneId == null ? "UTC" : timeZoneId)
-                        : "UTC";
-                return new ArrowType.Timestamp(TimeUnit.MILLISECOND, tz);
-              }),
+              (dataType, timeZoneId) ->
+                  new ArrowType.Timestamp(
+                      // Microseconds cover Flink's whole timestamp range; only a
+                      // precision above 6 needs nanoseconds, whose range ends in 2262.
+                      ((TimestampType) dataType).getPrecision() <= 6
+                          ? TimeUnit.MICROSECOND
+                          : TimeUnit.NANOSECOND,
+                      timeZoneId == null ? "UTC" : timeZoneId)),
           Map.entry(DateType.class, (dataType, timeZoneId) -> new ArrowType.Date(DateUnit.DAY)),
           Map.entry(
               DecimalType.class,
@@ -208,7 +221,7 @@ class FieldVectorCreator {
               }));
 
   private static ArrowType toArrowType(Type dataType, String timeZoneId) {
-    ArrowTypeConverter converter = arrowTypeConverters.get(dataType.getClass());
+    ArrowTypeConverter converter = ArrowVectorWriter.lookup(arrowTypeConverters, dataType);
     if (converter == null) {
       throw new UnsupportedOperationException("Unsupported type: " + dataType.getClass().getName());
     }
@@ -414,6 +427,28 @@ class Float8VectorWriter extends BaseVectorWriter<Float8Vector, Double> {
   }
 }
 
+class RealVectorWriter extends BaseVectorWriter<Float4Vector, Float> {
+
+  public RealVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    super(vector);
+  }
+
+  @Override
+  protected Float getValue(RowData rowData, int fieldIndex) {
+    return rowData.getFloat(fieldIndex);
+  }
+
+  @Override
+  protected Float getValue(ArrayData arrayData, int index) {
+    return arrayData.getFloat(index);
+  }
+
+  @Override
+  protected void setValue(int index, Float value) {
+    this.typedVector.setSafe(index, value);
+  }
+}
+
 class DecimalVectorWriter extends BaseVectorWriter<DecimalVector, DecimalData> {
   private final DecimalType decimalType;
 
@@ -460,50 +495,52 @@ class VarCharVectorWriter extends BaseVectorWriter<VarCharVector, byte[]> {
   }
 }
 
-class TimestampVectorWriter extends BaseVectorWriter<FieldVector, Long> {
+class TimestampVectorWriter extends BaseVectorWriter<TimeStampVector, Long> {
+  private final long ticksPerSecond;
+  // The declared precision of the column: Flink's binary row and array layouts
+  // encode a timestamp by it (compact epoch millis up to 3, a nanos-plus-pointer
+  // form above), so the value must be read at it, not at a fixed precision.
   private final int precision;
 
   public TimestampVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
     super(vector);
-    this.precision = FlinkTimestampUtils.precisionOf(fieldType);
-    // Verify that the vector is a timestamp vector (either TimeStampMilliVector or
-    // TimeStampMilliTZVector)
-    if (!(vector instanceof TimeStampMilliVector) && !(vector instanceof TimeStampMilliTZVector)) {
-      throw new IllegalArgumentException(
-          "Expected TimeStampMilliVector or TimeStampMilliTZVector, but got: "
-              + vector.getClass().getName());
-    }
+    TimeUnit unit = ((ArrowType.Timestamp) vector.getField().getType()).getUnit();
+    this.ticksPerSecond =
+        unit == TimeUnit.NANOSECOND
+            ? 1_000_000_000L
+            : unit == TimeUnit.MICROSECOND ? 1_000_000L : 1_000L;
+    this.precision = ((TimestampType) fieldType).getPrecision();
   }
 
   @Override
   protected Long getValue(RowData rowData, int fieldIndex) {
-    TimestampData ts = rowData.getTimestamp(fieldIndex, precision);
-    if (ts == null) {
-      return null;
-    }
-    return FlinkTimestampUtils.truncateEpochMillis(ts.getMillisecond(), precision);
+    return toTicks(rowData.getTimestamp(fieldIndex, precision));
   }
 
   @Override
   protected Long getValue(ArrayData arrayData, int index) {
-    TimestampData ts = arrayData.getTimestamp(index, precision);
-    if (ts == null) {
-      return null;
-    }
-    return FlinkTimestampUtils.truncateEpochMillis(ts.getMillisecond(), precision);
+    return toTicks(arrayData.getTimestamp(index, precision));
   }
 
   @Override
   protected void setValue(int index, Long value) {
+    this.typedVector.setSafe(index, value);
+  }
 
-    // Both TimeStampMilliVector and TimeStampMilliTZVector support setSafe with long value
-    if (this.typedVector instanceof TimeStampMilliVector) {
-      ((TimeStampMilliVector) this.typedVector).setSafe(index, value);
-    } else if (this.typedVector instanceof TimeStampMilliTZVector) {
-      ((TimeStampMilliTZVector) this.typedVector).setSafe(index, value);
-    } else {
-      throw new IllegalStateException(
-          "Unexpected vector type: " + this.typedVector.getClass().getName());
+  private long toTicks(TimestampData timestamp) {
+    long millisecond = timestamp.getMillisecond();
+    long fraction = timestamp.getNanoOfMillisecond() / (1_000_000_000L / ticksPerSecond);
+    try {
+      return Math.addExact(Math.multiplyExact(millisecond, ticksPerSecond / 1_000L), fraction);
+    } catch (ArithmeticException e) {
+      // The multiply can overflow before the fraction is added: a timestamp at
+      // the negative nanosecond boundary fits once its fraction is added, but
+      // the plain product does not. Compose the total exactly; longValueExact
+      // keeps rejecting the values out of the unit's range as before.
+      return BigInteger.valueOf(millisecond)
+          .multiply(BigInteger.valueOf(ticksPerSecond / 1_000L))
+          .add(BigInteger.valueOf(fraction))
+          .longValueExact();
     }
   }
 }
@@ -533,8 +570,7 @@ class StructVectorWriter extends BaseVectorWriter<StructVector, RowData> {
   private final int fieldCount;
   private final List<ArrowVectorWriter> fieldWriters;
 
-  public StructVectorWriter(
-      Type fieldType, BufferAllocator allocator, FieldVector vector, String sessionTimeZoneId) {
+  public StructVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
     super(vector);
     RowType rowType = (RowType) fieldType;
     List<String> fieldNames = rowType.getNames();
@@ -546,8 +582,7 @@ class StructVectorWriter extends BaseVectorWriter<StructVector, RowData> {
               fieldNames.get(i),
               rowType.getChildren().get(i),
               allocator,
-              (FieldVector) (this.typedVector.getChildByOrdinal(i)),
-              sessionTimeZoneId));
+              (FieldVector) (this.typedVector.getChildByOrdinal(i))));
     }
   }
 
@@ -590,8 +625,7 @@ class StructVectorWriter extends BaseVectorWriter<StructVector, RowData> {
 class ArrayVectorWriter extends BaseVectorWriter<ListVector, ArrayData> {
   private final ArrowVectorWriter elementWriter;
 
-  public ArrayVectorWriter(
-      Type fieldType, BufferAllocator allocator, FieldVector vector, String sessionTimeZoneId) {
+  public ArrayVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
     super(vector);
 
     FieldVector elementVector = (FieldVector) this.typedVector.getDataVector();
@@ -600,9 +634,7 @@ class ArrayVectorWriter extends BaseVectorWriter<ListVector, ArrayData> {
       throw new UnsupportedOperationException("ArrayType should have exactly one element type");
     }
     Type elementType = elementTypes.get(0);
-    this.elementWriter =
-        ArrowVectorWriter.create(
-            "element", elementType, allocator, elementVector, sessionTimeZoneId);
+    this.elementWriter = ArrowVectorWriter.create("element", elementType, allocator, elementVector);
   }
 
   @Override
@@ -634,8 +666,7 @@ class MapVectorWriter extends BaseVectorWriter<MapVector, MapData> {
   private final ArrowVectorWriter valueWriter;
   private final StructVector entriesVector;
 
-  public MapVectorWriter(
-      Type fieldType, BufferAllocator allocator, FieldVector vector, String sessionTimeZoneId) {
+  public MapVectorWriter(Type fieldType, BufferAllocator allocator, FieldVector vector) {
     super(vector);
 
     entriesVector = (StructVector) this.typedVector.getDataVector();
@@ -646,18 +677,10 @@ class MapVectorWriter extends BaseVectorWriter<MapVector, MapData> {
     MapType mapType = (MapType) fieldType;
     this.keyWriter =
         ArrowVectorWriter.create(
-            MapVector.KEY_NAME,
-            mapType.getChildren().get(0),
-            allocator,
-            keyVector,
-            sessionTimeZoneId);
+            MapVector.KEY_NAME, mapType.getChildren().get(0), allocator, keyVector);
     this.valueWriter =
         ArrowVectorWriter.create(
-            MapVector.VALUE_NAME,
-            mapType.getChildren().get(1),
-            allocator,
-            valueVector,
-            sessionTimeZoneId);
+            MapVector.VALUE_NAME, mapType.getChildren().get(1), allocator, valueVector);
   }
 
   @Override

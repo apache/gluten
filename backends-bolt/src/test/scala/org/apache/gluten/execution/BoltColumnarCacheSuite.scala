@@ -29,10 +29,10 @@ import org.apache.spark.storage.StorageLevel
 
 import scala.collection.JavaConverters._
 
-class BoltColumnarCacheSuite extends BoltWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class BoltColumnarCacheSuite
+  extends BoltWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
   override def beforeAll(): Unit = {
     super.beforeAll()
     // A common practice as well as in Spark tests, to clear the cache serializer

@@ -41,7 +41,7 @@ message ShuffleWriterInfo {
 
   // ==================== Advanced Tuning ====================
   string writer_type = 19;            // Writer implementation, "local"/"celeborn"
-  int32 forced_writer_type = 21;      // Writer type override, 0/1/2
+  int32 forced_writer_type = 21;      // Writer type override: 0 adaptive, 1 V1, 2 V2, 3 row-based, 4 Cell
 
   // ==================== Vectorization Config ====================
   int32 use_v2_prealloc_threshold = 22;  // V2 threshold
@@ -55,6 +55,21 @@ message ShuffleWriterInfo {
   int32 recommended_c2r_size = 28;   // Conversion size
   double shuffle_check_ratio = 31;  // Shuffle debug check ratio [0, 1]
   string row_format = 33;  // On-wire row format for row-based shuffle, "dense"/"compact"
+  int64 row_based_shuffle_threshold = 35;  // Force row-based shuffle when partitions * columns exceeds this value
+  bool prefer_cell_shuffle = 36;
+  CellShuffleInfo cell = 37;  // Complete Cell configuration from BoltConfig.
+}
+
+message CellShuffleInfo {
+  bool enable_string_dictionary = 1;
+  bool stream_compression = 2;
+  bool native_nested_types = 3;
+  bool adaptive_compression = 4;
+  int64 spill_memory_bytes = 5;
+  double cell_memory_spill_ratio = 6;
+  int64 cell_spill_bytes_per_stream = 7;
+  int64 string_dictionary_probe_row_count = 8;
+  bool enable_non_temporal_stores = 9;
 }
 
 message ShuffleWriterResult {
@@ -85,6 +100,7 @@ message ShuffleWriterResult {
     // all time cost in whole shuffle write
     int64 shuffle_write_time = 21;
     int64 total_push_time = 22;
+    int64 use_cell_shuffle = 25;
   }
   Metrics metrics = 2;
 }

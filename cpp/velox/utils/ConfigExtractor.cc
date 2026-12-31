@@ -407,6 +407,9 @@ std::unordered_map<std::string, std::string> getQueryContextConf(
       configs[velox::core::QueryConfig::kThrowExceptionOnDuplicateMapKeys] = "false";
     }
 
+    configs[SparkQueryConfig::qualify(SparkQueryConfig::kLegacyDisableMapKeyNormalization)] =
+        conf->get<bool>(kSparkLegacyDisableMapKeyNormalization, false) ? "true" : "false";
+
     configs[SparkQueryConfig::qualify(SparkQueryConfig::kLegacyStatisticalAggregate)] =
         std::to_string(conf->get<bool>(kSparkLegacyStatisticalAggregate, false));
 

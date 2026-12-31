@@ -41,6 +41,7 @@ static constexpr double kDefaultMergeBufferThreshold = 0.25;
 static constexpr bool kDefaultUseRadixSort = true;
 static constexpr int32_t kDefaultSortBufferSize = 4096;
 static constexpr int64_t kDefaultReadBufferSize = 1 << 20;
+static constexpr int64_t kDefaultPreferredBatchBytes = 10L << 20;
 static constexpr int64_t kDefaultDeserializerBufferSize = 1 << 20;
 static constexpr int64_t kDefaultShuffleFileBufferSize = 32 << 10;
 static constexpr bool kDefaultEnableDictionary = false;
@@ -59,6 +60,10 @@ struct ShuffleReaderOptions {
 
   // Output batch size.
   int32_t batchSize = kDefaultBatchSize;
+
+  // Preferred output batch size in bytes. Negative values disable the byte limit; 0 disables
+  // merging beyond a single payload.
+  int64_t preferredBatchBytes = kDefaultPreferredBatchBytes;
 
   // Buffer size when reading data from the input stream.
   int64_t readerBufferSize = kDefaultReadBufferSize;

@@ -27,8 +27,10 @@
 #include "compute/delta/DeltaSplit.h"
 #include "compute/delta/DeltaSplitInfo.h"
 #include "config/VeloxConfig.h"
+#include "jni/VeloxJavaException.h"
 #include "operators/functions/IncrementMetricFunction.h"
 #include "utils/ConfigExtractor.h"
+#include "utils/DynamicFilterUtils.h"
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
 #ifdef ENABLE_KAFKA
@@ -82,6 +84,21 @@ std::string connectorIdForScanNode(
   return tableScanNode->tableHandle()->connectorId();
 }
 
+// JNI restores the original Java throwable, which cannot say which Velox operator raised it.
+void logJavaExceptionContext(const std::string& queryId, const velox::VeloxException& error) noexcept {
+  const auto& context = error.context();
+  const auto& additionalContext = error.additionalContext();
+  if ((context.empty() && additionalContext.empty()) || !findJavaExceptionCause(error, unwrapVeloxException)) {
+    return;
+  }
+  try {
+    LOG(WARNING) << "Java exception in Velox task " << queryId << " raised from " << context
+                 << (context.empty() || additionalContext.empty() ? "" : "; ") << additionalContext;
+  } catch (...) { // NOLINT(bugprone-empty-catch)
+    // Logging must not replace the Java throwable on its way to JNI.
+  }
+}
+
 } // namespace
 
 WholeStageResultIterator::WholeStageResultIterator(
@@ -105,6 +122,7 @@ WholeStageResultIterator::WholeStageResultIterator(
       executor_(executor),
       veloxPlan_(planNode),
       usesIncrementMetricFunctions_(usesIncrementMetricFunctions(*planNode)),
+      nonDeterministicBelowHashProbe_(hasNonDeterministicExprBelowHashProbe(*planNode)),
       spillExecutor_(spillExecutor),
       connectorIds_(std::move(connectorIds)),
       scanNodeIds_(scanNodeIds),
@@ -303,7 +321,14 @@ std::shared_ptr<velox::core::QueryCtx> WholeStageResultIterator::createNewVeloxQ
 
 std::shared_ptr<ColumnarBatch> WholeStageResultIterator::next() {
   while (true) {
-    if (!cursor_->moveNext()) {
+    bool hasNext;
+    try {
+      hasNext = cursor_->moveNext();
+    } catch (const velox::VeloxException& error) {
+      logJavaExceptionContext(task_->queryCtx()->queryId(), error);
+      throw;
+    }
+    if (!hasNext) {
       return nullptr;
     }
     RowVectorPtr vector = cursor_->current();
@@ -519,16 +544,17 @@ void WholeStageResultIterator::collectMetrics() {
         customStats[customMetric.first] = folly::dynamic::object("sum", customMetric.second.sum)(
             "count", customMetric.second.count)("min", customMetric.second.min)("max", customMetric.second.max);
       }
-      folly::dynamic operatorJson = folly::dynamic::object("inputRows", opStats->inputRows)(
-          "inputVectors", opStats->inputVectors)("inputBytes", opStats->inputBytes)(
-          "rawInputRows", opStats->rawInputRows)("rawInputBytes", opStats->rawInputBytes)(
-          "outputRows", opStats->outputRows)("outputVectors", opStats->outputVectors)(
-          "outputBytes", opStats->outputBytes)("cpuCount", opStats->cpuWallTiming.count)(
-          "wallNanos", opStats->cpuWallTiming.wallNanos)("peakMemoryBytes", opStats->peakMemoryBytes)(
-          "numMemoryAllocations", opStats->numMemoryAllocations)("spilledInputBytes", opStats->spilledInputBytes)(
-          "spilledBytes", opStats->spilledBytes)("spilledRows", opStats->spilledRows)(
-          "spilledPartitions", opStats->spilledPartitions)("spilledFiles", opStats->spilledFiles)(
-          "physicalWrittenBytes", opStats->physicalWrittenBytes)("customStats", customStats);
+      folly::dynamic operatorJson =
+          folly::dynamic::object("inputRows", opStats->inputRows)("inputVectors", opStats->inputVectors)(
+              "inputBytes", opStats->inputBytes)("rawInputRows", opStats->rawInputRows)(
+              "rawInputBytes", opStats->rawInputBytes)("outputRows", opStats->outputRows)(
+              "outputVectors", opStats->outputVectors)("outputBytes", opStats->outputBytes)(
+              "cpuCount", opStats->cpuWallTiming.count)("wallNanos", opStats->cpuWallTiming.wallNanos)(
+              "cpuNanos", opStats->cpuWallTiming.cpuNanos)("peakMemoryBytes", opStats->peakMemoryBytes)(
+              "numMemoryAllocations", opStats->numMemoryAllocations)("spilledInputBytes", opStats->spilledInputBytes)(
+              "spilledBytes", opStats->spilledBytes)("spilledRows", opStats->spilledRows)(
+              "spilledPartitions", opStats->spilledPartitions)("spilledFiles", opStats->spilledFiles)(
+              "physicalWrittenBytes", opStats->physicalWrittenBytes)("customStats", customStats);
       // Rows processed per Delta counter function, keyed by its slot name. Only FilterProject
       // operators export these, and only when the plan calls a counter, so other operators get no key.
       folly::dynamic expressionStats = folly::dynamic::object();
@@ -570,6 +596,11 @@ std::unordered_map<std::string, std::string> WholeStageResultIterator::getQueryC
   // modified rows and could suppress valid change-data-feed rows.
   if (usesIncrementMetricFunctions_) {
     setIncrementMetricQueryConfigs(configs);
+  }
+  // A dynamic filter pushed below a non-deterministic expression changes its results, which
+  // Spark never does. Set after the user overrides, since this is about correctness.
+  if (nonDeterministicBelowHashProbe_) {
+    configs[velox::core::QueryConfig::kHashProbeDynamicFilterPushdownEnabled] = "false";
   }
   return configs;
 }

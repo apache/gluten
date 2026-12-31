@@ -34,9 +34,6 @@ class GlutenExistenceJoinSuite extends BoltWholeStageTransformerSuite with SQLTe
     new ColumnConstructorExt(Column)
   }
 
-  override protected val resourcePath: String = "N/A"
-  override protected val fileFormat: String = "N/A"
-
   test("existence join with broadcast nested loop join") {
 
     spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "-1")

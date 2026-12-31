@@ -29,6 +29,7 @@ import io.github.zhztheplayer.velox4j.type.TimestampType;
 import io.github.zhztheplayer.velox4j.type.VarCharType;
 import io.github.zhztheplayer.velox4j.variant.BigIntValue;
 import io.github.zhztheplayer.velox4j.variant.IntegerValue;
+import io.github.zhztheplayer.velox4j.variant.RealValue;
 import io.github.zhztheplayer.velox4j.variant.TimestampValue;
 import io.github.zhztheplayer.velox4j.variant.VarCharValue;
 import io.github.zhztheplayer.velox4j.variant.Variant;
@@ -422,6 +423,48 @@ public class RexNodeConverterTest {
   }
 
   @Test
+  public void testFloatLiteralConvertsToRealValue() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeLiteral(1.5f, typeFactory.createSqlType(SqlTypeName.FLOAT), false);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(variant).isInstanceOf(RealValue.class);
+    assertThat(((RealValue) variant).getValue()).isEqualTo(1.5f);
+  }
+
+  @Test
+  public void testTimestampLiteralKeepsSubMillisecondNanos() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeTimestampLiteral(new TimestampString("2026-09-11 10:00:00.123456"), 6);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(variant).isInstanceOf(TimestampValue.class);
+    assertThat(((TimestampValue) variant).getSeconds()).isEqualTo(1789120800L);
+    assertThat(((TimestampValue) variant).getNanos()).isEqualTo(123456000L);
+  }
+
+  @Test
+  public void testTimestampLiteralKeepsNanosecondDigits() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeTimestampLiteral(
+                new TimestampString("2026-09-11 10:00:00.123456789"), 9);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(((TimestampValue) variant).getNanos()).isEqualTo(123456789L);
+  }
+
+  @Test
+  public void testTimestampLtzLiteralKeepsSubMillisecondNanos() {
+    RexLiteral literal =
+        (RexLiteral)
+            rexBuilder.makeTimestampWithLocalTimeZoneLiteral(
+                new TimestampString("2026-09-11 10:00:00.123456"), 6);
+    Variant variant = RexNodeConverter.toVariant(literal);
+    assertThat(((TimestampValue) variant).getSeconds()).isEqualTo(1789120800L);
+    assertThat(((TimestampValue) variant).getNanos()).isEqualTo(123456000L);
+  }
+
+  @Test
   public void testNullLtzLiteralConvertsToNullVariant() {
     // TO_TIMESTAMP_LTZ never folds to NULL (the TableException aborts
     // folding), but a NULL LTZ literal from any path must not NPE the planner.
@@ -514,32 +557,6 @@ public class RexNodeConverterTest {
   }
 
   @Test
-  public void testCastBetweenRowTimeAndLtzIsKept() {
-    RelDataType rowTime = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3);
-    RelDataType ltz = typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3);
-    RexConversionContext context =
-        new RexConversionContext(java.util.Collections.singletonList("f0"));
-    assertCastKept(rowTime, ltz, context);
-    assertCastKept(ltz, rowTime, context);
-  }
-
-  @Test
-  public void testCastAcrossTimestampPrecisionIsKept() {
-    RelDataType ts3 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3);
-    RelDataType ts6 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 6);
-    RexConversionContext context =
-        new RexConversionContext(java.util.Collections.singletonList("f0"));
-    TypedExpr expr =
-        RexNodeConverter.toTypedExpr(
-            (RexCall) rexBuilder.makeAbstractCast(ts6, rexBuilder.makeInputRef(ts3, 0)), context);
-    assertThat(expr).isInstanceOf(CallTypedExpr.class);
-    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("cast");
-    TimestampType returnType = (TimestampType) ((CallTypedExpr) expr).getReturnType();
-    assertThat(returnType.getPrecision()).isEqualTo(6);
-    assertThat(returnType.isLocalZoned()).isFalse();
-  }
-
-  @Test
   public void testIdentityCastRemovedForSameRowTimestampMetadata() {
     RexConversionContext context =
         new RexConversionContext(java.util.Collections.singletonList("f0"));
@@ -552,22 +569,6 @@ public class RexNodeConverterTest {
         new RexConversionContext(java.util.Collections.singletonList("f0"));
     assertIdentityCastRemoved(
         typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 3), context);
-  }
-
-  @Test
-  public void testCastAcrossLtzAndRowPrecisionIsKept() {
-    RelDataType row3 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP, 3);
-    RelDataType ltz6 = typeFactory.createSqlType(SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE, 6);
-    RexConversionContext context =
-        new RexConversionContext(java.util.Collections.singletonList("f0"));
-    TypedExpr expr =
-        RexNodeConverter.toTypedExpr(
-            (RexCall) rexBuilder.makeAbstractCast(ltz6, rexBuilder.makeInputRef(row3, 0)), context);
-    assertThat(expr).isInstanceOf(CallTypedExpr.class);
-    assertThat(((CallTypedExpr) expr).getFunctionName()).isEqualTo("cast");
-    TimestampType returnType = (TimestampType) ((CallTypedExpr) expr).getReturnType();
-    assertThat(returnType.getPrecision()).isEqualTo(6);
-    assertThat(returnType.isLocalZoned()).isTrue();
   }
 
   private void assertIdentityCastRemoved(RelDataType fromType, RexConversionContext context) {

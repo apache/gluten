@@ -107,6 +107,7 @@ const std::string kSparkRedactionString = "*********(redacted)";
 const std::string kSparkLegacyTimeParserPolicy = "spark.sql.legacy.timeParserPolicy";
 const std::string kShuffleFileBufferSize = "spark.shuffle.file.buffer";
 const std::string kSparkMapKeyDedupPolicy = "spark.sql.mapKeyDedupPolicy";
+const std::string kSparkLegacyDisableMapKeyNormalization = "spark.sql.legacy.disableMapKeyNormalization";
 
 const std::string kSparkLegacyStatisticalAggregate = "spark.sql.legacy.statisticalAggregate";
 

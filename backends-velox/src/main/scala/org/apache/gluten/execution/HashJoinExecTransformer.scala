@@ -145,7 +145,6 @@ case class BroadcastHashJoinExecTransformer(
           s" Will clean up until expire time.")
     }
 
-    val broadcast = buildPlan.executeBroadcast[BuildSideRelation]()
     val bloomFilterPushdownSize = if (VeloxConfig.get.hashProbeDynamicFilterPushdownEnabled) {
       VeloxConfig.get.hashProbeBloomFilterPushdownMaxSize
     } else {
@@ -184,16 +183,18 @@ case class BroadcastHashJoinExecTransformer(
         metrics.get("hashTableMemorySize")
       )
 
-    // Check the type of broadcast relation to determine the approach
+    val broadcast = SerializedHashTableBroadcastRelation.broadcastForJoin(
+      buildPlan.executeBroadcast[BuildSideRelation](),
+      context)
     val broadcastRDD = broadcast.value match {
       case serializedRelation: SerializedHashTableBroadcastRelation =>
+        val expectedBuildKey = context.hashTableBuildKey
+        if (serializedRelation.buildKey != expectedBuildKey) {
+          throw new IllegalStateException(
+            s"Broadcast ${broadcast.id} hash table build key mismatch: " +
+              s"expected $expectedBuildKey, got ${serializedRelation.buildKey}")
+        }
         joinParamsForMetrics.foreach(_.usesDriverSideSerializedHashTable = true)
-        // Hash table was already built and serialized in BroadcastExchangeExec.
-        // Reuse the existing broadcast variable (no re-broadcast).
-        logInfo(
-          s"Using pre-built serialized hash table from BroadcastExchangeExec " +
-            s"for $buildBroadcastTableId")
-
         val rdd = VeloxSerializedBroadcastRDD(sparkContext, broadcast, context)
 
         // Update bloom filter metrics

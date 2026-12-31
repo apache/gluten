@@ -31,9 +31,6 @@ class ArrowEvalPythonUDTFSuite extends WholeStageTransformerSuite {
 
   import testImplicits._
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
   // Spark exposes these values through a package-private PythonEvalType object.
   private val SQL_TABLE_UDF = 300
   private val SQL_ARROW_TABLE_UDF = 301

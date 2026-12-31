@@ -26,8 +26,8 @@ import java.io.File
 
 class VeloxParquetDataTypeValidationSuite extends VeloxWholeStageTransformerSuite {
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/data-type-validation-data"
-  override protected val fileFormat: String = "parquet"
+  private val resourcePath: String = "/data-type-validation-data"
+  private val fileFormat: String = "parquet"
 
   override def beforeAll(): Unit = {
     super.beforeAll()
@@ -35,17 +35,13 @@ class VeloxParquetDataTypeValidationSuite extends VeloxWholeStageTransformerSuit
   }
 
   protected def createDataTypeTable(): Unit = {
-    TPCHTableDataFrames = Seq(
-      "type1",
-      "type2"
-    ).map {
+    Seq("type1", "type2").foreach {
       table =>
         val tableDir = getClass.getResource(resourcePath).getFile
         val tablePath = new File(tableDir, table).getAbsolutePath
         val tableDF = spark.read.format(fileFormat).load(tablePath)
         tableDF.createOrReplaceTempView(table)
-        (table, tableDF)
-    }.toMap
+    }
   }
 
   override protected def sparkConf: SparkConf = {

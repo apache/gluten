@@ -163,6 +163,26 @@ public class FlinkRowToVLVectorConvertorTest {
   }
 
   @Test
+  public void testTimestampKeepsNanosecondsThroughVelox() {
+    org.apache.flink.table.types.logical.RowType tsFlinkType =
+        RowType.of(new LogicalType[] {new TimestampType(9)}, new String[] {"ts"});
+    io.github.zhztheplayer.velox4j.type.RowType tsVeloxType =
+        (io.github.zhztheplayer.velox4j.type.RowType)
+            org.apache.gluten.util.LogicalTypeConverter.toVLType(tsFlinkType);
+    TimestampData in = TimestampData.fromEpochMillis(1704170096123L, 456789);
+    RowVector rv =
+        FlinkRowToVLVectorConvertor.fromRowData(
+            GenericRowData.of(in), allocator, session, tsVeloxType);
+    try {
+      List<RowData> rows = FlinkRowToVLVectorConvertor.toRowData(rv, allocator, tsVeloxType);
+      assertThat(rows).hasSize(1);
+      assertThat(rows.get(0).getTimestamp(0, 9)).isEqualTo(in);
+    } finally {
+      rv.close();
+    }
+  }
+
+  @Test
   public void testFromRowDataAppendsRowKindColumnForAllKinds() {
     RowKind[] kinds = {
       RowKind.INSERT, RowKind.UPDATE_BEFORE, RowKind.UPDATE_AFTER, RowKind.DELETE,

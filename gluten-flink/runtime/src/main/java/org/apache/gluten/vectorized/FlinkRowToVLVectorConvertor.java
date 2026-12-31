@@ -144,10 +144,9 @@ public class FlinkRowToVLVectorConvertor {
 
   private static List<ArrowVectorAccessor> buildArrowVectorAccessors(
       List<FieldVector> vectors, RowType rowType) {
-    List<Type> fieldTypes = rowType.getChildren();
     List<ArrowVectorAccessor> accessors = new ArrayList<>(vectors.size());
     for (int i = 0; i < vectors.size(); ++i) {
-      accessors.add(i, ArrowVectorAccessor.create(vectors.get(i), fieldTypes.get(i)));
+      accessors.add(i, ArrowVectorAccessor.create(vectors.get(i)));
     }
     return accessors;
   }

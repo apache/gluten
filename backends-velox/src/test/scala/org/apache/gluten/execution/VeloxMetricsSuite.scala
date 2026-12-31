@@ -27,10 +27,10 @@ import org.apache.spark.sql.execution.adaptive.{AdaptiveSparkPlanHelper, Broadca
 import org.apache.spark.sql.execution.exchange.BroadcastExchangeLike
 import org.apache.spark.sql.internal.SQLConf
 
-class VeloxMetricsSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class VeloxMetricsSuite
+  extends VeloxWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
   override def beforeAll(): Unit = {
     super.beforeAll()
 
@@ -365,6 +365,21 @@ class VeloxMetricsSuite extends VeloxWholeStageTransformerSuite with AdaptiveSpa
           }
         }
     }
+  }
+
+  test("Metrics for input iterator of shuffle include cpu time") {
+    createTPCHNotNullTables()
+    val df = spark.sql("select l_returnflag, count(*) from lineitem group by l_returnflag")
+    df.collect()
+    val inputIterator = find(df.queryExecution.executedPlan) {
+      case InputIteratorTransformer(ColumnarInputAdapter(child)) =>
+        !child.isInstanceOf[BroadcastQueryStageExec] && !child.isInstanceOf[BroadcastExchangeLike]
+      case _ => false
+    }
+    assert(inputIterator.isDefined)
+    val metrics = inputIterator.get.metrics
+    assert(metrics("cpuNanos").value > 0)
+    assert(metrics("wallNanos").value > 0)
   }
 
   test("Velox cache metrics") {
