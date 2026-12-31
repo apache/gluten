@@ -182,10 +182,12 @@ public class IntervalArithmeticConverterTest {
     CallTypedExpr expr = (CallTypedExpr) converter.toTypedExpr(resultCall, context);
     assertThat(expr.getFunctionName()).isEqualTo("plus");
     assertThat(expr.getReturnType()).isInstanceOf(TimestampType.class);
-    // First operand should be CAST(DATE AS TIMESTAMP).
+    // First operand should be CAST(DATE AS TIMESTAMP) at the result's precision.
     assertThat(expr.getInputs().get(0))
         .isInstanceOf(io.github.zhztheplayer.velox4j.expression.CastTypedExpr.class);
     assertThat(expr.getInputs().get(0).getReturnType()).isInstanceOf(TimestampType.class);
+    assertThat(((TimestampType) expr.getInputs().get(0).getReturnType()).getPrecision())
+        .isEqualTo(3);
     // Second operand stays as the interval.
     assertThat(expr.getInputs().get(1).getReturnType()).isInstanceOf(IntervalDayTimeType.class);
   }
