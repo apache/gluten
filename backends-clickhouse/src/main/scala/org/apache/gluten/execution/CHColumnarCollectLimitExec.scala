@@ -24,12 +24,23 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 case class CHColumnarCollectLimitExec(limit: Int, offset: Int, child: SparkPlan)
   extends ColumnarCollectLimitBaseExec(limit, child, offset) {
 
+  override protected def limitCollector(
+      offset: Int,
+      limit: Int): Iterator[ColumnarBatch] => Iterator[ColumnarBatch] =
+    input => CHColumnarCollectLimitExec.collectWithOffsetAndLimit(input, offset, limit)
+
+  override protected def withNewChildInternal(newChild: SparkPlan): SparkPlan =
+    copy(child = newChild)
+}
+
+object CHColumnarCollectLimitExec {
+
   /**
    * Returns an iterator that gives offset to limit rows in total from the input partitionIter.
    * Either retain the entire batch if it fits within the remaining limit, or prune it if it
    * partially exceeds the remaining limit/offset.
    */
-  override def collectWithOffsetAndLimit(
+  private def collectWithOffsetAndLimit(
       inputIter: Iterator[ColumnarBatch],
       offset: Int,
       limit: Int): Iterator[ColumnarBatch] = {
@@ -90,7 +101,4 @@ case class CHColumnarCollectLimitExec(limit: Int, offset: Int, child: SparkPlan)
       }
     }
   }
-
-  override protected def withNewChildInternal(newChild: SparkPlan): SparkPlan =
-    copy(child = newChild)
 }
