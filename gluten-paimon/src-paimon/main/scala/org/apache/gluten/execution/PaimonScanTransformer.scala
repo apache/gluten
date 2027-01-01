@@ -29,13 +29,19 @@ import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, DynamicPruningExpression, Expression, Literal}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
-import org.apache.spark.sql.connector.catalog.Table
-import org.apache.spark.sql.connector.read.Scan
-import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.catalyst.util.CharVarcharUtils
+import org.apache.spark.sql.connector.catalog.{Table => SparkTable}
+import org.apache.spark.sql.connector.read.{InputPartition, Scan}
+import org.apache.spark.sql.execution.datasources.v2.{BatchScanExec, PaimonRuntimeFiltering}
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.vectorized.ColumnarBatch
 
+import com.google.protobuf.ByteString
+import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions
+import io.substrait.proto.ReadRel.LocalFiles.FileOrFiles.PaimonReadOptions.{PaimonDeletionFile, PaimonSplitReadSpec}
+import io.substrait.proto.ReadRel.LocalFiles.PaimonScanSpec
 import org.apache.paimon.CoreOptions
+import org.apache.paimon.io.DataOutputSerializer
 import org.apache.paimon.spark.{PaimonInputPartition, PaimonScan}
 import org.apache.paimon.table.{DataTable, FileStoreTable}
 import org.apache.paimon.table.source.DataSplit
@@ -51,10 +57,11 @@ case class PaimonScanTransformer(
     override val output: Seq[AttributeReference],
     @transient override val scan: Scan,
     override val runtimeFilters: Seq[Expression],
-    @transient override val table: Table,
+    @transient override val table: SparkTable,
     override val keyGroupedPartitioning: Option[Seq[Expression]] = None,
     override val commonPartitionValues: Option[Seq[(InternalRow, Int)]] = None,
-    override val pushDownFilters: Option[Seq[Expression]] = None)
+    override val pushDownFilters: Option[Seq[Expression]] = None,
+    readPlanner: Option[PaimonReadPlanner] = None)
   extends BatchScanExecTransformerBase(
     output = output,
     scan = scan,
@@ -64,32 +71,33 @@ case class PaimonScanTransformer(
     commonPartitionValues = commonPartitionValues
   ) {
 
-  private lazy val coreOptions: CoreOptions = scan match {
-    case scan: PaimonScan =>
-      scan.table match {
-        case dataTable: DataTable =>
-          dataTable.coreOptions()
-        case _ =>
-          throw new GlutenNotSupportException("Only support Paimon DataTable.")
-      }
-    case _ =>
-      throw new GlutenNotSupportException("Only support PaimonScan.")
+  @transient private lazy val paimonScan = scan match {
+    case p: PaimonScan => p
+    case _ => throw new GlutenNotSupportException("Only support PaimonScan.")
+  }
+  @transient private lazy val fileStore = paimonScan.table.asInstanceOf[FileStoreTable]
+  private lazy val coreOptions: CoreOptions = paimonScan.table match {
+    case t: DataTable => t.coreOptions()
+    case _ => throw new GlutenNotSupportException("Only support Paimon DataTable.")
   }
 
-  override def getPartitionSchema: StructType = scan match {
-    case paimonScan: PaimonScan =>
-      val partitionKeys = paimonScan.table.partitionKeys()
-      StructType(scan.readSchema().filter(field => partitionKeys.contains(field.name)))
-    case _ =>
-      throw new GlutenNotSupportException("Only support PaimonScan.")
-  }
+  private def sdkEnabled: Boolean = readPlanner.exists(_.sdkEnabled)
 
-  override def getDataSchema: StructType = scan match {
-    case paimonScan: PaimonScan =>
-      val partitionKeys = paimonScan.table.partitionKeys()
-      StructType(scan.readSchema().filterNot(field => partitionKeys.contains(field.name)))
-    case _ =>
-      throw new GlutenNotSupportException("Only support PaimonScan.")
+  @transient private lazy val projectedSchemas = {
+    val partitionKeys = paimonScan.table.partitionKeys().asScala.toSet
+    val (partition, data) = paimonScan.readSchema().partition(f => partitionKeys.contains(f.name))
+    (StructType(partition), StructType(data))
+  }
+  override def getPartitionSchema: StructType = projectedSchemas._1
+  override def getDataSchema: StructType = projectedSchemas._2
+
+  override protected def partitionsAfterRuntimeFiltering: Seq[Seq[InputPartition]] = {
+    if (readPlanner.isDefined && runtimeFilters.nonEmpty) {
+      // A new Paimon scan could select a later snapshot with different reader requirements.
+      PaimonRuntimeFiltering.prune(paimonScan, runtimeFilters, partitions)
+    } else {
+      super.partitionsAfterRuntimeFiltering
+    }
   }
 
   override def withNewPushdownFilters(filters: Seq[Expression]): PaimonScanTransformer = {
@@ -100,7 +108,7 @@ case class PaimonScanTransformer(
     this.copy(output = newOutput)
   }
 
-  override lazy val fileFormat: ReadFileFormat = {
+  private lazy val rawFormat: ReadFileFormat = {
     val formatStr = coreOptions.fileFormatString()
     if ("parquet".equalsIgnoreCase(formatStr)) {
       ReadFileFormat.ParquetReadFormat
@@ -111,38 +119,83 @@ case class PaimonScanTransformer(
     }
   }
 
-  override def doValidateInternal(): ValidationResult = {
-    scan match {
-      case paimonScan: PaimonScan =>
-        paimonScan.table match {
-          case table: FileStoreTable =>
-            if (fileFormat == ReadFileFormat.UnknownFormat) {
-              return ValidationResult.failed("Only support parquet/orc Paimon table.")
-            }
-            if (!table.primaryKeys().isEmpty || coreOptions.deletionVectorsEnabled()) {
-              return ValidationResult.failed("Not support Paimon PK/DV table.")
-            }
-          case table =>
-            return ValidationResult.failed(
-              s"Not support Paimon ${table.getClass.getSimpleName} table.")
-        }
-      case _ =>
-        return ValidationResult.failed("Only support PaimonScan.")
+  // The SDK uses its own format plugins. Apply the Hive reader's format/type
+  // validation only when deciding whether a physical file can use that reader.
+  @transient private lazy val rawFormatSupported = !sdkEnabled ||
+    validateScanFormat(rawFormat).ok()
+
+  override lazy val fileFormat: ReadFileFormat =
+    if (rawFormatSupported) rawFormat else ReadFileFormat.PaimonReadFormat
+
+  @transient private lazy val readPlan = readPlanner.map(planSnapshot)
+
+  private def planSnapshot(planner: PaimonReadPlanner): Either[String, PaimonReadPlan] = {
+    if (output.exists(attr => !fileStore.schema().logicalRowType().containsField(attr.name))) {
+      return Left("Native Paimon scan cannot supply metadata fields.")
     }
-    super.doValidateInternal()
+    // Search results may contain extra index data required by the Java reader.
+    if (paimonScan.pushedVectorSearch.nonEmpty || paimonScan.pushedFullTextSearch.nonEmpty) {
+      return Left("Native Paimon scan cannot reproduce this pushed search.")
+    }
+    val splits = inputPartitions.iterator.flatMap {
+      case p: PaimonInputPartition => p.splits
+      case _ => return Left("Native Paimon scan requires Paimon input partitions.")
+    }.map {
+      case s: DataSplit if !s.isStreaming => s
+      case _ => return Left("Native Paimon scan requires batch DataSplits.")
+    }.toVector
+    planner.plan(
+      paimonScan,
+      splits,
+      if (rawFormatSupported) rawFormat else ReadFileFormat.UnknownFormat,
+      pushDownFilters.getOrElse(Seq.empty))
+  }
+
+  override def doValidateInternal(): ValidationResult = {
+    if (!scan.isInstanceOf[PaimonScan]) {
+      return ValidationResult.failed("Only support PaimonScan.")
+    }
+    if (!paimonScan.table.isInstanceOf[FileStoreTable]) {
+      return ValidationResult.failed(
+        s"Not support Paimon ${paimonScan.table.getClass.getSimpleName} table.")
+    }
+    if (coreOptions.queryAuthEnabled()) {
+      return ValidationResult.failed("Paimon query authorization requires the catalog reader.")
+    }
+    if (!sdkEnabled && rawFormat == ReadFileFormat.UnknownFormat) {
+      return ValidationResult.failed("Only support parquet/orc Paimon table.")
+    }
+    if (!sdkEnabled && (!fileStore.primaryKeys().isEmpty || coreOptions.deletionVectorsEnabled())) {
+      return ValidationResult.failed("Not support Paimon PK/DV table.")
+    }
+    readPlan match {
+      case Some(Left(reason)) => ValidationResult.failed(reason)
+      case _ => super.doValidateInternal()
+    }
   }
 
   override def doExecuteColumnar(): RDD[ColumnarBatch] = throw new UnsupportedOperationException()
 
   override def getSplitInfosFromPartitions(
       partitions: Seq[(Partition, ReadFileFormat)]): Seq[SplitInfo] = {
-    val partitionComputer = PaimonScanTransformer.getRowDataPartitionComputer(scan)
-    partitions.map { case (partition, _) => partitionToSplitInfo(partition, partitionComputer) }
+    val reader: DataSplit => PaimonReadPlan.Reader = readPlan match {
+      case Some(Right(plan)) => plan.reader
+      case Some(Left(reason)) => throw new GlutenNotSupportException(reason)
+      case None =>
+        // Backends without a split planner retain their existing raw-file path.
+        val computer = new InternalRowPartitionComputer(
+          ExternalCatalogUtils.DEFAULT_PARTITION_NAME,
+          fileStore.schema().logicalPartitionType(),
+          fileStore.partitionKeys.asScala.toArray,
+          false)
+        split => PaimonReadPlan.Raw(computer.generatePartValues(split.partition()))
+    }
+    partitions.map { case (partition, _) => partitionToSplitInfo(partition, reader) }
   }
 
   private def partitionToSplitInfo(
       partition: Partition,
-      partitionComputer: InternalRowPartitionComputer): SplitInfo = {
+      reader: DataSplit => PaimonReadPlan.Reader): SplitInfo = {
     partition match {
       case p: SparkDataSourceRDDPartition =>
         val paths = mutable.ListBuffer.empty[String]
@@ -150,22 +203,53 @@ case class PaimonScanTransformer(
         val lengths = mutable.ListBuffer.empty[JLong]
         val partitionColumns = mutable.ListBuffer.empty[JMap[String, String]]
 
+        var scanSpec = Option.empty[PaimonScanSpec]
+        var firstSdkPath = Option.empty[String]
+        val paimonFiles = mutable.ArrayBuffer.empty[(Int, PaimonReadOptions)]
+        def addFile(path: String, start: Long, length: Long, values: JMap[String, String]): Unit = {
+          paths += path
+          starts += start
+          lengths += length
+          partitionColumns += values
+        }
         p.inputPartitions.foreach {
           case partition: PaimonInputPartition =>
             partition.splits.foreach {
               split =>
-                val rawFilesOpt = split.convertToRawFiles()
-                if (rawFilesOpt.isPresent) {
-                  val partitionRow = split.asInstanceOf[DataSplit].partition()
-                  val partitionCols = partitionComputer.generatePartValues(partitionRow)
-                  val rawFiles = rawFilesOpt.get().asScala
-                  paths ++= rawFiles.map(_.path())
-                  starts ++= rawFiles.map(file => JLong.valueOf(file.offset()))
-                  lengths ++= rawFiles.map(file => JLong.valueOf(file.length()))
-                  partitionColumns ++= mutable.ArrayBuffer.fill(rawFiles.size)(partitionCols)
-                } else {
-                  throw new GlutenNotSupportException(
-                    "Cannot get raw files from paimon SparkInputPartition.")
+                val dataSplit = split.asInstanceOf[DataSplit]
+                reader(dataSplit) match {
+                  case PaimonReadPlan.Raw(values) =>
+                    val rawFiles = dataSplit.convertToRawFiles().get().asScala
+                    if (sdkEnabled) {
+                      dataSplit.deletionFiles().ifPresent(_.asScala.zipWithIndex.foreach {
+                        case (d, i) if d != null =>
+                          val deletion = PaimonDeletionFile.newBuilder()
+                            .setPath(d.path()).setOffset(d.offset()).setLength(d.length())
+                          Option(d.cardinality()).foreach(
+                            n => deletion.setCardinality(n.longValue()))
+                          paimonFiles += ((
+                            paths.size + i,
+                            PaimonReadOptions.newBuilder().setDeletionFile(deletion).build()))
+                        case _ =>
+                      })
+                    }
+                    rawFiles.foreach(
+                      file => addFile(file.path(), file.offset(), file.length(), values))
+                  case sdk: PaimonReadPlan.Sdk =>
+                    if (scanSpec.isEmpty) scanSpec = Some(sdk.spec)
+                    // Soft affinity hashes the first file. Keep the table path in the
+                    // serialized split, but schedule by the first physical data file.
+                    if (paths.isEmpty) {
+                      firstSdkPath = Some(PaimonScanTransformer.affinityPath(dataSplit))
+                    }
+                    val bytes = new DataOutputSerializer(1024)
+                    dataSplit.serialize(bytes)
+                    val splitSpec = PaimonSplitReadSpec.newBuilder()
+                      .setSerializedDataSplit(ByteString.copyFrom(bytes.getCopyOfBuffer))
+                    paimonFiles += ((
+                      paths.size,
+                      PaimonReadOptions.newBuilder().setSplitReadSpec(splitSpec).build()))
+                    addFile(sdk.spec.getTablePath, 0L, 0L, java.util.Collections.emptyMap())
                 }
             }
           case o =>
@@ -178,26 +262,26 @@ case class PaimonScanTransformer(
           starts.asJava,
           lengths.asJava,
           partitionColumns.asJava,
-          fileFormat,
+          rawFormat,
           SoftAffinity
-            .getFilePartitionLocations(paths.toArray, p.preferredLocations())
+            .getFilePartitionLocations(
+              firstSdkPath.orElse(paths.headOption).toArray,
+              p.preferredLocations())
             .toList
             .asJava,
           new JHashMap[String, String]()
         )
-        localFiles.setFileSchema(getDataSchema)
-        paimonColumnMappingMode(fileFormat).foreach(localFiles.setColumnMappingMode)
+        scanSpec.foreach(localFiles.setPaimonScan)
+        paimonFiles.foreach { case (index, options) => localFiles.setPaimonRead(index, options) }
+        // Spark executes CHAR/VARCHAR as strings. Preserve Paimon's logical types in
+        // the SDK read spec and use Spark's physical representation in Substrait.
+        localFiles.setFileSchema(
+          CharVarcharUtils.replaceCharVarcharWithStringInSchema(getDataSchema))
+        if (rawFormat != ReadFileFormat.UnknownFormat) {
+          localFiles.setColumnMappingMode(ColumnMappingMode.NAME)
+        }
         localFiles
       case _ => throw new GlutenNotSupportException()
-    }
-  }
-
-  private def paimonColumnMappingMode(fileFormat: ReadFileFormat): Option[ColumnMappingMode] = {
-    fileFormat match {
-      case ReadFileFormat.ParquetReadFormat | ReadFileFormat.OrcReadFormat =>
-        Some(ColumnMappingMode.NAME)
-      case _ =>
-        None
     }
   }
 
@@ -216,31 +300,26 @@ case class PaimonScanTransformer(
 }
 
 object PaimonScanTransformer {
-  def apply(batchScan: BatchScanExec): PaimonScanTransformer = {
+  private[execution] def affinityPath(split: DataSplit): String = {
+    val bucket = split.bucketPath()
+    split.dataFiles().asScala.headOption match {
+      case Some(file) => file.externalPath().orElseGet(() => s"$bucket/${file.fileName()}")
+      case None => bucket
+    }
+  }
+
+  def apply(batchScan: BatchScanExec): PaimonScanTransformer = apply(batchScan, None)
+
+  def apply(batchScan: BatchScanExec, planner: Option[PaimonReadPlanner]): PaimonScanTransformer = {
     new PaimonScanTransformer(
       batchScan.output,
       batchScan.scan,
       batchScan.runtimeFilters,
       table = batchScan.table,
       keyGroupedPartitioning = batchScan.keyGroupedPartitioning,
-      commonPartitionValues = SparkShimLoader.getSparkShims.getCommonPartitionValues(batchScan)
+      commonPartitionValues = SparkShimLoader.getSparkShims.getCommonPartitionValues(batchScan),
+      readPlanner = planner
     )
-  }
-
-  private def getRowDataPartitionComputer(scan: Scan): InternalRowPartitionComputer = {
-    scan match {
-      case paimonScan: PaimonScan =>
-        val table = paimonScan.table.asInstanceOf[FileStoreTable]
-        // use __HIVE_DEFAULT_PARTITION__ because velox using this
-        new InternalRowPartitionComputer(
-          ExternalCatalogUtils.DEFAULT_PARTITION_NAME,
-          table.schema().logicalPartitionType(),
-          table.partitionKeys.asScala.toArray,
-          false
-        )
-      case _ =>
-        throw new GlutenNotSupportException("Only support PaimonScan.")
-    }
   }
 
   def supportsBatchScan(scan: Scan): Boolean = {
