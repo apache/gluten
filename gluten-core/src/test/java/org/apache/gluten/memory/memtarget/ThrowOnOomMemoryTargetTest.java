@@ -47,4 +47,34 @@ public class ThrowOnOomMemoryTargetTest {
       Assert.assertTrue(Thread.interrupted());
     }
   }
+
+  @Test
+  public void testOomIncludesDynamicOffHeapSizingStatsAndJvmState() {
+    final MemoryTarget neverGrants =
+        new NoopMemoryTarget() {
+          @Override
+          public long borrow(long size) {
+            return 0L;
+          }
+        };
+    final DynamicOffHeapSizingMemoryTarget dynamicTarget =
+        new DynamicOffHeapSizingMemoryTarget(neverGrants);
+    final ThrowOnOomMemoryTarget target = new ThrowOnOomMemoryTarget(dynamicTarget);
+
+    try {
+      target.borrow(1024L);
+      Assert.fail("Expected OutOfMemoryException");
+    } catch (ThrowOnOomMemoryTarget.OutOfMemoryException e) {
+      final String msg = e.getMessage();
+      Assert.assertTrue(
+          "OOM message must include DynamicOffHeapSizing stats: " + msg,
+          msg.contains("Dynamic off-heap sizing memory target stats:"));
+      Assert.assertTrue(
+          "OOM message must include JVM heap state and collectors: " + msg,
+          msg.contains("Dynamic off-heap sizing JVM state:") && msg.contains("collectors="));
+      Assert.assertTrue(
+          "OOM message must preserve inner target stats: " + msg,
+          msg.contains("No-op memory target stats:"));
+    }
+  }
 }

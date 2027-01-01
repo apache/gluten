@@ -37,4 +37,6 @@ With this change, the "quota check" is performed when Gluten receives a memory a
 
 ## Limitations
 
-This feature is in the preliminary stages of development and will be improved in future updates.
+- This feature is in the preliminary stages of development and will be improved in future updates.
+- Requires a garbage collector that synchronously returns committed heap memory to the OS on `System.gc()` when `MaxHeapFreeRatio` is lowered. Use `-XX:+UseG1GC` for executors (ParallelGC does not shrink committed heap on `System.gc()`, and ZGC/Shenandoah uncommit asynchronously).
+- Do not set `-Xms` equal or close to `-Xmx`, and do not enable `-XX:+DisableExplicitGC`, as these prevent the JVM from returning committed heap to the OS.
