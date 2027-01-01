@@ -317,10 +317,12 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
 
         spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("array_tbl")
 
-        runQueryAndCompare(
-          "select aggregate(i, 0, (acc, x) -> acc + x," +
-            " acc -> acc * 3) as v from array_tbl;") {
-          checkGlutenPlan[ProjectExecTransformer]
+        withVanillaNullSafeArrayElements {
+          runQueryAndCompare(
+            "select aggregate(i, 0, (acc, x) -> acc + x," +
+              " acc -> acc * 3) as v from array_tbl;") {
+            checkGlutenPlan[ProjectExecTransformer]
+          }
         }
     }
     withTempPath {
