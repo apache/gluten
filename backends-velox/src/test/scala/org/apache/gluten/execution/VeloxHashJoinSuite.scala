@@ -22,6 +22,8 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.spark.{SparkConf, SparkException}
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.catalyst.expressions.{Add, AttributeReference, AttributeSet, Coalesce, Expression, GreaterThan, IsNull, Literal, Or}
+import org.apache.spark.sql.catalyst.optimizer.BuildRight
+import org.apache.spark.sql.catalyst.plans.LeftOuter
 import org.apache.spark.sql.execution.{ColumnarBroadcastExchangeExec, ColumnarBuildSideRelation, ColumnarSubqueryBroadcastExec, InputIteratorTransformer, SerializedHashTableBroadcastRelation}
 import org.apache.spark.sql.execution.exchange.ReusedExchangeExec
 import org.apache.spark.sql.execution.joins.BuildSideRelation
@@ -1035,6 +1037,37 @@ class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite with TPCHTableS
                 collect(plan) { case j: BroadcastHashJoinExecTransformer => j }.size == 1,
                 plan)
           }
+      }
+    }
+  }
+
+  test("build the small side when it contains a join") {
+    withTable("fact") {
+      spark
+        .range(200000)
+        .selectExpr("id % 4000 c", "id v", "md5(cast(id as string)) a")
+        .write
+        .saveAsTable("fact")
+      withSQLConf(
+        "spark.sql.autoBroadcastJoinThreshold" -> "-1",
+        "spark.sql.adaptive.autoBroadcastJoinThreshold" -> "-1",
+        GlutenConfig.COLUMNAR_FORCE_SHUFFLED_HASH_JOIN_ENABLED.key -> "true"
+      ) {
+        runQueryAndCompare(
+          """
+            |with x as (select distinct c, cast(c / 8 as int) r, v % 365 m from fact),
+            |y as (select r, max(m) mm from x group by r),
+            |z as (select x.r, count(distinct x.c) n from x left join y on x.r = y.r
+            |      where x.m >= y.mm - 90 group by x.r)
+            |select fact.*, z.n from fact left join z on cast(fact.c / 8 as int) = z.r
+            |""".stripMargin) {
+          df =>
+            val outer = collect(df.queryExecution.executedPlan) {
+              case j: ShuffledHashJoinExecTransformer if j.joinType == LeftOuter => j
+            }
+            assert(outer.nonEmpty)
+            assert(outer.forall(_.joinBuildSide == BuildRight))
+        }
       }
     }
   }

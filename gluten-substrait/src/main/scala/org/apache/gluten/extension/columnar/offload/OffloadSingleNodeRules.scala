@@ -25,9 +25,12 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, BuildRight, BuildSide}
-import org.apache.spark.sql.catalyst.plans.logical.Join
+import org.apache.spark.sql.catalyst.planning.ExtractEquiJoinKeys
+import org.apache.spark.sql.catalyst.plans.{ExistenceJoin, LeftAnti, LeftSemi}
+import org.apache.spark.sql.catalyst.plans.logical.{Join, LogicalPlan, UnaryNode}
 import org.apache.spark.sql.execution._
 import org.apache.spark.sql.execution.RDDScanTransformer
+import org.apache.spark.sql.execution.adaptive.LogicalQueryStage
 import org.apache.spark.sql.execution.aggregate.{HashAggregateExec, ObjectHashAggregateExec, SortAggregateExec}
 import org.apache.spark.sql.execution.datasources.WriteFilesExec
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
@@ -147,8 +150,11 @@ object OffloadJoin {
   }
 
   def getOptimalBuildSide(join: Join): BuildSide = {
-    val leftSize = join.left.stats.sizeInBytes
-    val rightSize = join.right.stats.sizeInBytes
+    val (leftSize, rightSize) = if (hasUnknownSize(join.left) || hasUnknownSize(join.right)) {
+      (join.left.stats.sizeInBytes, join.right.stats.sizeInBytes)
+    } else {
+      (estimateSize(join.left), estimateSize(join.right))
+    }
     val leftRowCount = join.left.stats.rowCount
     val rightRowCount = join.right.stats.rowCount
     if (leftSize == rightSize && rightRowCount.isDefined && leftRowCount.isDefined) {
@@ -161,6 +167,41 @@ object OffloadJoin {
       return BuildRight
     }
     BuildLeft
+  }
+
+  /**
+   * Whether the plan reads a table without size statistics. Spark uses the same huge default for
+   * all of them, so summing these sizes says nothing about which side is smaller.
+   */
+  private def hasUnknownSize(plan: LogicalPlan): Boolean = plan.collectLeaves().exists {
+    case s: LogicalQueryStage => !s.stats.isRuntime && hasUnknownSize(s.logicalPlan)
+    case leaf => leaf.stats.sizeInBytes >= leaf.conf.defaultSizeInBytes
+  }
+
+  /**
+   * Size used to compare the two sides of a join. Without row counts, Spark estimates a join as the
+   * product of its children. The product is a safe upper bound for broadcasting, but it makes a
+   * small side that contains a join look larger than any real table, so the larger side would be
+   * built. Here an equi-join counts as the sum of its children instead, and the operators above it
+   * keep the ratio Spark estimated for them.
+   */
+  private[offload] def estimateSize(plan: LogicalPlan): BigInt = {
+    val size = plan.stats.sizeInBytes
+    plan match {
+      case s: LogicalQueryStage if !s.stats.isRuntime => size.min(estimateSize(s.logicalPlan))
+      case p if p.stats.rowCount.isDefined => size
+      case j: Join =>
+        j.joinType match {
+          case LeftSemi | LeftAnti | ExistenceJoin(_) => size.min(estimateSize(j.left))
+          case _ if ExtractEquiJoinKeys.unapply(j).isDefined =>
+            size.min(estimateSize(j.left) + estimateSize(j.right))
+          case _ => size
+        }
+      case u: UnaryNode =>
+        val childSize = u.child.stats.sizeInBytes
+        if (childSize > 0) (size * estimateSize(u.child) / childSize).max(1) else size
+      case _ => size
+    }
   }
 }
 
