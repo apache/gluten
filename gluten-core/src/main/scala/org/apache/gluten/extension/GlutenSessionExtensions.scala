@@ -27,7 +27,33 @@ private[gluten] class GlutenSessionExtensions
   extends (SparkSessionExtensions => Unit)
   with Logging {
   import GlutenSessionExtensions._
+
+  /**
+   * Injects the rules of all registered Gluten components.
+   *
+   * A class loading error raised during injection fails session creation with an
+   * [[IllegalStateException]]. Rules registered before the error are not removed from `exts`, which
+   * Spark keeps on the session builder. After such a failure, discard the builder and, once the
+   * classpath is fixed, create the session from a new JVM rather than retrying the same builder.
+   */
   override def apply(exts: SparkSessionExtensions): Unit = {
+    try {
+      injectRules(exts)
+    } catch {
+      // SparkSession only logs a warning for these errors and creates the session without the
+      // extension, so every query would silently run on vanilla Spark. Rethrow as an error type
+      // Spark does not swallow, so session creation fails instead.
+      case e @ (_: LinkageError | _: ClassNotFoundException | _: ClassCastException) =>
+        throw new IllegalStateException(
+          s"Failed to inject Gluten rules through $GLUTEN_SESSION_EXTENSION_NAME. This usually " +
+            "means the Gluten jar does not match the Spark version or a dependency is missing " +
+            "from the classpath.",
+          e
+        )
+    }
+  }
+
+  private def injectRules(exts: SparkSessionExtensions): Unit = {
     val injector = new Injector(exts)
     injector.control.disableOn {
       session =>
