@@ -465,9 +465,9 @@ target_link_libraries(gluten_velox_impl PUBLIC ${GLUTEN_ROARING_LINK_LIBRARY})
 find_re2()
 target_link_libraries(gluten_velox_impl PUBLIC ${RE2_LIBRARY})
 
-# Resolve OpenSSL before forcing ".a" below: the system OpenSSL (dynamic
-# build) and vcpkg's with VCPKG_DYNAMIC_OPENSSL=ON (FBThrift -> mvfst -> fizz)
-# ship only libssl.so/libcrypto.so, and folly-config.cmake (since folly
+# Resolve OpenSSL before forcing ".a" below: the system OpenSSL (dynamic build)
+# and vcpkg's with VCPKG_DYNAMIC_OPENSSL=ON (FBThrift -> mvfst -> fizz) ship
+# only libssl.so/libcrypto.so, and folly-config.cmake (since folly
 # v2026.09.21.00) and FBThrift look up OpenSSL inside that section.
 find_package(OpenSSL REQUIRED)
 
