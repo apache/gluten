@@ -252,7 +252,7 @@ jobs:
         # Comment runs use main's Stash scope; never overwrite it with PR output.
         if: ${{ always() && github.event_name != 'issue_comment' }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: '${{ env.CCACHE_DIR }}'
           key: ccache-almalinux8-release-default-${{ hashFiles('ep/build-velox/src/**') }}
@@ -315,7 +315,7 @@ jobs:
       - name: Save Maven repository to Apache Stash
         if: ${{ github.event_name != 'issue_comment' }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: /root/.m2/repository
           key: m2-delta-spark-ut-bundle-${{ env.GLUTEN_SPARK_PROFILE }}-${{ env.GLUTEN_SCALA_PROFILE }}-${{ hashFiles('pom.xml', '**/pom.xml') }}
@@ -490,7 +490,7 @@ jobs:
         # overwriting the same stash artifact.
         if: ${{ success() && matrix.shard == 0 && github.event_name != 'issue_comment' }}
         continue-on-error: true
-        uses: apache/infrastructure-actions/stash/save@0ba14156c9f4c3cfbe4b0c9f36339ab0f8d81e53
+        uses: apache/infrastructure-actions/stash/save@c195705b508c4bc4c6d88de0086b3ff6cdb839b2
         with:
           path: |
             /root/.sbt
