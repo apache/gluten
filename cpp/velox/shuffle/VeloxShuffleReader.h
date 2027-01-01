@@ -17,7 +17,9 @@
 
 #pragma once
 
+#include "memory/VeloxColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
+#include "shuffle/Payload.h"
 #include "shuffle/ShuffleReader.h"
 #include "shuffle/VeloxSortShuffleWriter.h"
 
@@ -27,6 +29,13 @@
 #include <vector>
 
 namespace gluten {
+
+// Materializes an in-memory shuffle payload into a Velox columnar batch without going through a
+// shuffle stream.
+std::shared_ptr<VeloxColumnarBatch> makeColumnarBatchFromPayload(
+    const facebook::velox::RowTypePtr& rowType,
+    std::unique_ptr<InMemoryPayload> payload,
+    facebook::velox::memory::MemoryPool* pool);
 
 template <typename T>
 class SyncShuffleReaderIterator : public ColumnarBatchIterator {
@@ -97,7 +106,7 @@ class VeloxHashShuffleReaderDeserializer final : public ShuffleReaderDeserialize
 
   std::shared_ptr<arrow::io::InputStream> in_{nullptr};
 
-  std::unique_ptr<InMemoryPayload> merged_{nullptr};
+  std::unique_ptr<InMemoryPayload> pending_{nullptr};
   bool reachedEos_{false};
   bool blockTypeResolved_{false};
 

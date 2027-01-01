@@ -19,6 +19,8 @@
 
 #include <arrow/array/array_binary.h>
 #include <arrow/io/buffered.h>
+#include <arrow/util/bit_util.h>
+#include <limits>
 
 #include "compute/VeloxBackend.h"
 #include "memory/VeloxColumnarBatch.h"
@@ -438,6 +440,14 @@ arrow::Result<VectorPtr> readDictionary<TypeKind::VARBINARY>(
 
 } // namespace
 
+std::shared_ptr<VeloxColumnarBatch> makeColumnarBatchFromPayload(
+    const facebook::velox::RowTypePtr& rowType,
+    std::unique_ptr<InMemoryPayload> payload,
+    facebook::velox::memory::MemoryPool* pool) {
+  int64_t deserializeTime = 0;
+  return makeColumnarBatch(rowType, std::move(payload), pool, deserializeTime);
+}
+
 class VeloxDictionaryReader {
  public:
   VeloxDictionaryReader(
@@ -594,20 +604,20 @@ void VeloxHashShuffleReaderDeserializer::loadNextStream() {
 }
 
 std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
-  if (merged_) {
-    const bool reachedRowLimit = merged_->numRows() >= batchSize_;
-    const bool reachedByteLimit = preferredBatchBytes_ >= 0 && merged_->rawSize() >= preferredBatchBytes_;
+  if (pending_) {
+    const bool reachedRowLimit = pending_->numRows() >= batchSize_;
+    const bool reachedByteLimit = preferredBatchBytes_ >= 0 && pending_->rawSize() >= preferredBatchBytes_;
     if (reachedRowLimit || reachedByteLimit) {
       return makeColumnarBatch(
-          rowType_, std::move(merged_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
+          rowType_, std::move(pending_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
     }
   }
 
   while (true) {
     if (in_ == nullptr) {
-      if (merged_) {
+      if (pending_) {
         return makeColumnarBatch(
-            rowType_, std::move(merged_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
+            rowType_, std::move(pending_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
       }
 
       loadNextStream();
@@ -622,9 +632,9 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
   }
 
   if (shouldSkipMerge()) {
-    if (merged_) {
+    if (pending_) {
       return makeColumnarBatch(
-          rowType_, std::move(merged_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
+          rowType_, std::move(pending_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
     }
 
     uint32_t numRows = 0;
@@ -645,12 +655,67 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
         deserializeTime_);
   }
 
-  std::unique_ptr<InMemoryPayload> pending{nullptr};
-  int64_t mergedBytes = merged_ ? merged_->rawSize() : 0;
-  while (!merged_ ||
-         (merged_->numRows() < batchSize_ && (preferredBatchBytes_ < 0 || mergedBytes < preferredBatchBytes_))) {
+  std::vector<std::unique_ptr<InMemoryPayload>> payloads;
+  uint32_t mergedRows = 0;
+  int64_t mergedNonBitmapBytes = 0;
+  std::vector<bool> hasBitmap(isValidityBuffer_.size(), false);
+  uint32_t activeBitmaps = 0;
+  int64_t mergedBytes = 0;
+
+  // Compute the exact raw size of the merged payload after repacking validity/bool bitmaps to
+  // BytesForBits(candidateRows), without merging until the full batch of payloads is collected.
+  auto estimateMergedBytes = [&](const InMemoryPayload& payload,
+                                 uint32_t candidateRows,
+                                 int64_t& nonBitmapBytesOut,
+                                 uint32_t& activeBitmapsOut) -> int64_t {
+    const auto& buffers = payload.buffers();
+    nonBitmapBytesOut = mergedNonBitmapBytes;
+    activeBitmapsOut = activeBitmaps;
+    for (size_t i = 0; i < buffers.size(); ++i) {
+      if (i < isValidityBuffer_.size() && isValidityBuffer_[i]) {
+        if (!hasBitmap[i] && buffers[i] != nullptr) {
+          ++activeBitmapsOut;
+        }
+      } else if (buffers[i] != nullptr) {
+        nonBitmapBytesOut += buffers[i]->size();
+      }
+    }
+    return nonBitmapBytesOut + static_cast<int64_t>(activeBitmapsOut) * arrow::bit_util::BytesForBits(candidateRows);
+  };
+
+  auto acceptPayload = [&](std::unique_ptr<InMemoryPayload> payload,
+                           uint32_t nextRows,
+                           int64_t nextNonBitmapBytes,
+                           uint32_t nextActiveBitmaps,
+                           int64_t nextMergedBytes) {
+    if (preferredBatchBytes_ >= 0) {
+      const auto& buffers = payload->buffers();
+      for (size_t i = 0; i < buffers.size() && i < hasBitmap.size(); ++i) {
+        if (isValidityBuffer_[i] && buffers[i] != nullptr) {
+          hasBitmap[i] = true;
+        }
+      }
+      mergedNonBitmapBytes = nextNonBitmapBytes;
+      activeBitmaps = nextActiveBitmaps;
+      mergedBytes = nextMergedBytes;
+    }
+    mergedRows = nextRows;
+    payloads.push_back(std::move(payload));
+  };
+
+  if (pending_) {
+    const uint32_t nextRows = pending_->numRows();
+    int64_t nextNonBitmapBytes = 0;
+    uint32_t nextActiveBitmaps = 0;
+    const int64_t nextBytes =
+        preferredBatchBytes_ >= 0 ? estimateMergedBytes(*pending_, nextRows, nextNonBitmapBytes, nextActiveBitmaps) : 0;
+    acceptPayload(std::move(pending_), nextRows, nextNonBitmapBytes, nextActiveBitmaps, nextBytes);
+  }
+
+  while (payloads.empty() ||
+         (mergedRows < batchSize_ && (preferredBatchBytes_ < 0 || mergedBytes < preferredBatchBytes_))) {
     if (in_ == nullptr) {
-      if (merged_) {
+      if (!payloads.empty()) {
         break;
       }
 
@@ -675,38 +740,35 @@ std::shared_ptr<ColumnarBatch> VeloxHashShuffleReaderDeserializer::next() {
 
     blockTypeResolved_ = false;
 
-    if (!merged_) {
-      merged_ = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
-      mergedBytes = merged_->rawSize();
-      continue;
-    }
+    auto payload = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
+    const uint64_t candidateRows64 = static_cast<uint64_t>(mergedRows) + numRows;
+    int64_t candidateNonBitmapBytes = 0;
+    uint32_t candidateActiveBitmaps = 0;
+    const int64_t candidateBytes = preferredBatchBytes_ >= 0 && candidateRows64 <= std::numeric_limits<uint32_t>::max()
+        ? estimateMergedBytes(
+              *payload, static_cast<uint32_t>(candidateRows64), candidateNonBitmapBytes, candidateActiveBitmaps)
+        : 0;
 
-    auto mergedRows = merged_->numRows() + numRows;
-    auto append = std::make_unique<InMemoryPayload>(numRows, &isValidityBuffer_, schema_, std::move(arrowBuffers));
-    auto appendBytes = append->rawSize();
-    if (mergedRows > batchSize_ || (preferredBatchBytes_ >= 0 && mergedBytes + appendBytes > preferredBatchBytes_)) {
-      pending = std::move(append);
+    if (!payloads.empty() &&
+        (candidateRows64 > batchSize_ || (preferredBatchBytes_ >= 0 && candidateBytes > preferredBatchBytes_))) {
+      pending_ = std::move(payload);
       break;
     }
 
-    GLUTEN_ASSIGN_OR_THROW(
-        merged_,
-        InMemoryPayload::merge(std::move(merged_), std::move(append), memoryManager_->defaultArrowMemoryPool()));
-    mergedBytes = merged_->rawSize();
+    acceptPayload(
+        std::move(payload),
+        static_cast<uint32_t>(candidateRows64),
+        candidateNonBitmapBytes,
+        candidateActiveBitmaps,
+        candidateBytes);
   }
 
-  if (!merged_) {
+  if (payloads.empty()) {
     return nullptr;
   }
 
-  auto columnarBatch =
-      makeColumnarBatch(rowType_, std::move(merged_), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
-
-  if (pending) {
-    merged_ = std::move(pending);
-  }
-
-  return columnarBatch;
+  GLUTEN_ASSIGN_OR_THROW(auto merged, InMemoryPayload::merge(payloads, memoryManager_->defaultArrowMemoryPool()));
+  return makeColumnarBatch(rowType_, std::move(merged), memoryManager_->getLeafMemoryPool().get(), deserializeTime_);
 }
 
 std::unique_ptr<ColumnarBatchIterator> VeloxHashShuffleReaderDeserializer::deserializeStreams() {

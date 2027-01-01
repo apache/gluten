@@ -821,6 +821,63 @@ TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderPreferredBatchBytesBitmapAcc
   facebook::velox::test::assertEqualVectors(mergeRowVectors(inputs), output[0]);
 }
 
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderPreferredBatchBytesLateNullValidityAccounting) {
+  constexpr int32_t kBatchSize = 4096;
+  // Payload 0 has 16 non-null int32s (no validity bitmap -> 64B).
+  // Payload 1 introduces a null in the int32 column (validity bitmap + 16 int32s -> 64B values),
+  // so merging produces 32 rows with a 4B validity bitmap: 128 + 4 = 132B.
+  std::vector<int32_t> vals0(16, 1);
+  std::vector<std::optional<int32_t>> vals1(16, 2);
+  vals1[3] = std::nullopt;
+  std::vector<RowVectorPtr> inputs = {
+      makeRowVector({makeFlatVector<int32_t>(vals0)}), makeRowVector({makeNullableFlatVector<int32_t>(vals1)})};
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+
+  // Budget of 131B must not merge the two payloads once the newly required validity bitmap is counted.
+  {
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 131);
+    ASSERT_EQ(output.size(), 2);
+    facebook::velox::test::assertEqualVectors(inputs[0], output[0]);
+    facebook::velox::test::assertEqualVectors(inputs[1], output[1]);
+  }
+
+  // Exact budget of 132B allows merging into one batch.
+  {
+    auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, 132);
+    ASSERT_EQ(output.size(), 1);
+    facebook::velox::test::assertEqualVectors(mergeRowVectors(inputs), output[0]);
+  }
+}
+
+TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderSinglePassMergesManySmallPayloads) {
+  constexpr int32_t kBatchSize = 256;
+  constexpr int32_t kNumPayloads = 100;
+  std::vector<RowVectorPtr> inputs;
+  inputs.reserve(kNumPayloads);
+  for (int32_t i = 0; i < kNumPayloads; ++i) {
+    const std::string s = "row_" + std::to_string(i);
+    if (i % 3 == 0) {
+      inputs.push_back(makeRowVector(
+          {makeNullableFlatVector<int32_t>({i * 4, std::nullopt, i * 4 + 2, i * 4 + 3}),
+           makeFlatVector<bool>({true, false, true, false}),
+           makeFlatVector<StringView>({StringView(s), StringView(s), StringView(s), StringView(s)})}));
+    } else {
+      inputs.push_back(makeRowVector(
+          {makeFlatVector<int32_t>({i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3}),
+           makeFlatVector<bool>({false, true, false, true}),
+           makeFlatVector<StringView>({StringView(s), StringView(s), StringView(s), StringView(s)})}));
+    }
+  }
+  const auto rowType = facebook::velox::asRowType(inputs[0]->type());
+
+  // 100 payloads x 4 rows = 400 rows; with batchSize=256 -> 2 batches (64 payloads = 256 rows, 36 payloads = 144 rows).
+  auto output = readStreams(rowType, kBatchSize, {writeSinglePartitionStream(inputs)}, true, -1);
+  ASSERT_EQ(output.size(), 2);
+  EXPECT_EQ(output[0]->size(), 256);
+  EXPECT_EQ(output[1]->size(), 144);
+  facebook::velox::test::assertEqualVectors(mergeRowVectors(inputs), mergeRowVectors(output));
+}
+
 TEST_F(VeloxShuffleReaderStreamMergeTest, hashReaderDoesNotMergeByDefault) {
   constexpr int32_t kBatchSize = 100;
   std::vector<RowVectorPtr> inputs = {
