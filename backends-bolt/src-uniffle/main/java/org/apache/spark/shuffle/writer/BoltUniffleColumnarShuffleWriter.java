@@ -176,6 +176,7 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
     }
     // writer already init
     PartitionPusher partitionPusher = new PartitionPusher(this);
+    long totalWriteNanos = 0L;
     while (records.hasNext()) {
       ColumnarBatch cb = (ColumnarBatch) (records.next()._2());
       if (cb.numRows() == 0 || cb.numCols() == 0) {
@@ -211,7 +212,7 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
             nativeShuffleWriter, cb.numRows(), columnarBatchHandle, availableOffHeapPerTask());
         LOG.debug("jniWrapper.write rows {}", cb.numRows());
         // this metric replace part of uniffle shuffle write time
-        columnarDep.metrics().get("shuffleWallTime").get().add(System.nanoTime() - startTime);
+        totalWriteNanos += System.nanoTime() - startTime;
         columnarDep.metrics().get("numInputRows").get().add(cb.numRows());
         columnarDep.metrics().get("inputBatches").get().add(1);
         shuffleWriteMetrics.incRecordsWritten(cb.numRows());
@@ -231,7 +232,7 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
     } catch (IOException e) {
       throw new RssException(e);
     }
-    columnarDep.metrics().get("shuffleWallTime").get().add(System.nanoTime() - startTime);
+    totalWriteNanos += System.nanoTime() - startTime;
     // AQE needs the uncompressed size, including batches flushed by stop().
     columnarDep
         .metrics()
@@ -246,10 +247,12 @@ public class BoltUniffleColumnarShuffleWriter<K, V> extends RssShuffleWriter<K, 
         .get("splitTime")
         .get()
         .add(
-            columnarDep.metrics().get("shuffleWallTime").get().value()
-                - pushTime
-                - splitResult.getTotalWriteTime()
-                - splitResult.getTotalCompressTime());
+            Math.max(
+                0L,
+                totalWriteNanos
+                    - pushTime
+                    - splitResult.getTotalWriteTime()
+                    - splitResult.getTotalCompressTime()));
 
     // bytesWritten is calculated in uniffle side: WriteBufferManager.createShuffleBlock
     // shuffleWriteMetrics.incBytesWritten(splitResult.getTotalBytesWritten());
