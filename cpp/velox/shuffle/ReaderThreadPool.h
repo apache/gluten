@@ -64,7 +64,9 @@ class ReaderThreadPool {
   void start();
 
   /// Stop accepting new tasks and signal all threads to finish and
-  /// wait for all threads to complete their current tasks and join
+  /// wait for all threads to complete their current tasks and join.
+  /// Safe to call more than once and from several threads: every call returns
+  /// only after all worker threads have exited.
   void shutdown();
 
   /// Get the number of active worker threads
@@ -85,6 +87,8 @@ class ReaderThreadPool {
   std::vector<std::thread> workers_;
   std::priority_queue<PrioritizedTask> tasks_;
 
+  // Serializes shutdown(). Acquired before taskQueueMtx_.
+  std::mutex shutdownMtx_;
   std::mutex taskQueueMtx_;
   std::condition_variable wakeUpCV_;
   std::atomic<bool> stop_{false};

@@ -132,6 +132,8 @@ add_velox_test(velox_sort_shuffle_writer_test SOURCES
 
 add_velox_test(velox_shuffle_reader_test SOURCES VeloxShuffleReaderTest.cc)
 
+add_velox_test(reader_thread_pool_test SOURCES ReaderThreadPoolTest.cc)
+
 # TODO: ORC is not well supported. add_velox_test(orc_test SOURCES OrcTest.cc)
 add_velox_test(
   velox_operators_test

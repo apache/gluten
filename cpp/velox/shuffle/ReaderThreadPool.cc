@@ -49,15 +49,22 @@ void ReaderThreadPool::start() {
 }
 
 void ReaderThreadPool::shutdown() {
-  if (!isShutdown()) {
+  // Held for the whole shutdown, so a concurrent or later caller returns only after the workers have exited,
+  // and only one caller joins them.
+  std::lock_guard<std::mutex> shutdownLock(shutdownMtx_);
+  {
+    // Set stop_ while holding the mutex the workers wait on. A worker checks the wait predicate under this
+    // mutex, so it either sees stop_ or is already waiting when notify_all() runs. Without the lock, the
+    // notification can land between the check and the wait and be lost.
+    std::lock_guard<std::mutex> lock(taskQueueMtx_);
     stop_.store(true, std::memory_order_release);
-    wakeUpCV_.notify_all();
+  }
+  wakeUpCV_.notify_all();
 
-    // Wait for all worker threads to finish their current tasks and join.
-    for (auto& worker : workers_) {
-      if (worker.joinable()) {
-        worker.join();
-      }
+  // Wait for all worker threads to finish their current tasks and join.
+  for (auto& worker : workers_) {
+    if (worker.joinable()) {
+      worker.join();
     }
   }
 }
