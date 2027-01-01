@@ -16,11 +16,24 @@
  */
 package org.apache.gluten.backendsapi.velox
 
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
 import org.scalatest.funsuite.AnyFunSuite
 
 class VeloxValidatorApiSuite extends AnyFunSuite {
+
+  test("negative-scale decimals are rejected in nested schemas") {
+    val conf = new SQLConf
+    conf.setConfString(SQLConf.LEGACY_ALLOW_NEGATIVE_SCALE_OF_DECIMAL_ENABLED.key, "true")
+    SQLConf.withExistingConf(conf) {
+      def schema(scale: Int): StructType =
+        new StructType().add("values", ArrayType(new StructType().add("d", DecimalType(4, scale))))
+
+      assert(VeloxValidatorApi.validateSchema(schema(-1)).isDefined)
+      assert(VeloxValidatorApi.validateSchema(schema(0)).isEmpty)
+    }
+  }
 
   test("struct values with no fields, or whose fields are all VOID, are not supported") {
     val voidOnly = new StructType().add("v", NullType)

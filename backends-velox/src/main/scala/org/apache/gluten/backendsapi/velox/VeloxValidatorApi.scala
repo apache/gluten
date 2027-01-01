@@ -278,8 +278,9 @@ object VeloxValidatorApi {
   private def isPrimitiveType(dataType: DataType): Boolean = {
     val enableTimestampNtzValidation = VeloxConfig.get.enableTimestampNtzValidation
     dataType match {
+      case decimal: DecimalType => decimal.scale >= 0
       case BooleanType | ByteType | ShortType | IntegerType | LongType | FloatType | DoubleType |
-          StringType | BinaryType | _: DecimalType | DateType | TimestampType |
+          StringType | BinaryType | DateType | TimestampType |
           YearMonthIntervalType.DEFAULT | NullType =>
         true
       case dt if !enableTimestampNtzValidation && dt.catalogString == "timestamp_ntz" =>
