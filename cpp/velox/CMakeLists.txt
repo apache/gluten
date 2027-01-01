@@ -454,7 +454,11 @@ if(BUILD_TESTS)
               facebook::velox::vector_fuzzer
               facebook::velox::dwio_common_test
               facebook::velox::file_test_utils)
-  set(GLUTEN_VELOX_TEST_LIBRARIES facebook::velox::exec_test_lib)
+  # Velox's test utilities (TempDirectoryPath) use boost::filesystem. Folly's
+  # CMake config no longer exports it as of v2026.11.23.00, so link it here.
+  find_package(Boost REQUIRED COMPONENTS filesystem)
+  set(GLUTEN_VELOX_TEST_LIBRARIES facebook::velox::exec_test_lib
+                                  Boost::filesystem)
 endif()
 
 target_link_libraries(gluten_velox_impl ${GLUTEN_VELOX_LINK_SCOPE}
