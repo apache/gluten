@@ -229,6 +229,38 @@ class ScalarFunctionsValidateSuite extends FunctionsValidateSuite {
     }
   }
 
+  test("translate U+0000 semantics") {
+    val eAcute = new String(Array(0x00e9.toChar))
+    withTempPath {
+      path =>
+        Seq(
+          (1, "A", "A", new String(Array(0.toChar))),
+          (2, eAcute, eAcute, new String(Array(0.toChar))),
+          (3, "A" + eAcute, "A" + eAcute, new String(Array(0.toChar, 'Z'))),
+          (4, "AB", "AB", "X")
+        ).toDF("id", "input", "matching", "replacement")
+          .write
+          .parquet(path.getCanonicalPath)
+
+        spark.read.parquet(path.getCanonicalPath).createOrReplaceTempView("translate_input")
+        withSQLConf(SQLConf.ANSI_ENABLED.key -> "false") {
+          // Retain a column outside translate so partial JVM projection is possible.
+          runQueryAndCompare(
+            "SELECT id, hex(translate(input, matching, replacement)) FROM translate_input") {
+            df =>
+              checkGlutenPlan[ProjectExecTransformer](df)
+              val partialProjects = getExecutedPlan(df).collect {
+                case p: ColumnarPartialProjectExec => p
+              }
+              assert(
+                partialProjects.isEmpty,
+                "Translate must not use partial JVM projection:\n" +
+                  partialProjects.mkString("\n"))
+          }
+        }
+    }
+  }
+
   test("chr") {
     val df = runQueryAndCompare("SELECT chr(l_orderkey + 64) from lineitem limit 1") {
       checkGlutenPlan[ProjectExecTransformer]
