@@ -21,10 +21,7 @@ import org.apache.gluten.memory.memtarget.DynamicOffHeapSizingMemoryTarget
 
 import org.apache.spark.SparkConf
 
-class DynamicOffHeapSizingSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class DynamicOffHeapSizingSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
   override def beforeAll(): Unit = {
     super.beforeAll()
     createTPCHNotNullTables()

@@ -24,8 +24,6 @@ import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.execution.adaptive.{DisableAdaptiveExecutionSuite, EnableAdaptiveExecutionSuite}
 
 abstract class BaseMergeTwoPhasesHashBaseAggregateSuite extends WholeStageTransformerSuite {
-  val fileFormat: String = "parquet"
-  override protected val resourcePath: String = "/tpch-data-parquet"
 
   override def beforeAll(): Unit = {
     super.beforeAll()
@@ -33,7 +31,7 @@ abstract class BaseMergeTwoPhasesHashBaseAggregateSuite extends WholeStageTransf
     spark
       .sql(s"""
               |CREATE TABLE t1 (id int, age int, phone int, date string)
-              |USING $fileFormat
+              |USING parquet
               |PARTITIONED BY (date)
               |""".stripMargin)
       .show()

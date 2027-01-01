@@ -575,18 +575,12 @@ core::PlanNodePtr SubstraitToBoltPlanConverter::toBoltPlan(const ::substrait::Pr
 std::shared_ptr<connector::hive::LocationHandle> makeLocationHandle(
     const std::string& targetDirectory,
     const std::string& fileName,
-    dwio::common::FileFormat fileFormat,
-    common::CompressionKind compression,
     const bool& isBucketed,
     const std::optional<std::string>& writeDirectory = std::nullopt,
     const connector::hive::LocationHandle::TableType& tableType =
         connector::hive::LocationHandle::TableType::kExisting) {
-  std::string targetFileName = "";
-  if (fileFormat == dwio::common::FileFormat::PARQUET && !isBucketed) {
-    targetFileName = fileName;
-  }
   return std::make_shared<connector::hive::LocationHandle>(
-      targetDirectory, writeDirectory.value_or(targetDirectory), tableType, targetFileName);
+      targetDirectory, writeDirectory.value_or(targetDirectory), tableType, isBucketed ? "" : fileName);
 }
 
 std::shared_ptr<connector::hive::HiveInsertTableHandle> makeHiveInsertTableHandle(
@@ -595,7 +589,7 @@ std::shared_ptr<connector::hive::HiveInsertTableHandle> makeHiveInsertTableHandl
     const std::vector<std::string>& partitionedBy,
     const std::shared_ptr<connector::hive::HiveBucketProperty>& bucketProperty,
     const std::shared_ptr<connector::hive::LocationHandle>& locationHandle,
-    const std::shared_ptr<bytedance::bolt::parquet::WriterOptions>& writerOptions,
+    const std::unordered_map<std::string, std::string>& serdeParameters,
     const dwio::common::FileFormat& tableStorageFormat = dwio::common::FileFormat::PARQUET,
     const std::optional<common::CompressionKind>& compressionKind = {}) {
   std::vector<std::shared_ptr<const connector::hive::HiveColumnHandle>> columnHandles;
@@ -640,15 +634,8 @@ std::shared_ptr<connector::hive::HiveInsertTableHandle> makeHiveInsertTableHandl
   BOLT_CHECK_EQ(numPartitionColumns, partitionedBy.size());
   BOLT_CHECK_EQ(numBucketColumns, bucketedBy.size());
   BOLT_CHECK_EQ(numSortingColumns, sortedBy.size());
-  /// TODO sync bolt and uncomment it
   return std::make_shared<connector::hive::HiveInsertTableHandle>(
-      columnHandles,
-      locationHandle,
-      tableStorageFormat,
-      bucketProperty,
-      compressionKind,
-      std::unordered_map<std::string, std::string>{} // writerOptions
-  );
+      columnHandles, locationHandle, tableStorageFormat, bucketProperty, compressionKind, serdeParameters);
 }
 
 #ifdef GLUTEN_ENABLE_GPU
@@ -752,18 +739,23 @@ core::PlanNodePtr SubstraitToBoltPlanConverter::toBoltPlan(const ::substrait::Wr
   const auto& opt = ext.optimization(0);
   gluten::ConfigMap confMap;
   opt.UnpackTo(&confMap);
-  std::unordered_map<std::string, std::string> writeConfs;
-  for (const auto& item : *(confMap.mutable_configs())) {
-    writeConfs.emplace(item.first, item.second);
+  const auto& configs = confMap.configs();
+  const auto& format = configs.at("format");
+  GLUTEN_CHECK(format == "parquet" || format == "orc", "Unsupported file write format: " + format);
+  const bool isOrc = format == "orc";
+  const auto fileFormat = isOrc ? dwio::common::FileFormat::ORC : dwio::common::FileFormat::PARQUET;
+  std::unordered_map<std::string, std::string> serdeParameters;
+  common::CompressionKind compressionKind;
+  if (isOrc) {
+    compressionKind = common::stringToCompressionKind(configs.at("compression"));
+    for (const auto& [key, value] : configs) {
+      if (key.starts_with("orc.")) {
+        serdeParameters.emplace(key, value);
+      }
+    }
+  } else {
+    compressionKind = makeParquetWriteOption({configs.begin(), configs.end()})->compression;
   }
-
-  // Currently only support parquet format.
-  const std::string& formatShortName = writeConfs["format"];
-  GLUTEN_CHECK(formatShortName == "parquet", "Unsupported file write format: " + formatShortName);
-  dwio::common::FileFormat fileFormat = dwio::common::FileFormat::PARQUET;
-
-  const std::shared_ptr<bytedance::bolt::parquet::WriterOptions> writerOptions = makeParquetWriteOption(writeConfs);
-  const auto compressionKind = writerOptions->compression;
   std::shared_ptr<core::InsertTableHandle> tableHandle = std::make_shared<core::InsertTableHandle>(
       kHiveConnectorId,
       makeHiveInsertTableHandle(
@@ -771,8 +763,8 @@ core::PlanNodePtr SubstraitToBoltPlanConverter::toBoltPlan(const ::substrait::Wr
           inputType->children(),
           partitionedKey,
           bucketProperty,
-          makeLocationHandle(writePath, fileName, fileFormat, compressionKind, bucketProperty != nullptr),
-          writerOptions,
+          makeLocationHandle(writePath, fileName, bucketProperty != nullptr),
+          serdeParameters,
           fileFormat,
           compressionKind));
   return std::make_shared<core::TableWriteNode>(

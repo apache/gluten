@@ -22,6 +22,10 @@ import java.io.IOException;
 import java.io.InputStream;
 
 public class OnHeapJniByteInputStream implements JniByteInputStream {
+  // A Java array cannot hold more than 2 GiB, so larger reads are staged through the heap in
+  // chunks of this size.
+  private static final int CHUNK_SIZE = 32 * 1024 * 1024;
+
   private final InputStream in;
   private long bytesRead = 0L;
   private byte[] buf = new byte[0];
@@ -32,7 +36,21 @@ public class OnHeapJniByteInputStream implements JniByteInputStream {
 
   @Override
   public long read(long destAddress, long maxSize) {
-    int maxSize32 = Math.toIntExact(maxSize);
+    if (maxSize <= Integer.MAX_VALUE) {
+      return readOnce(destAddress, (int) maxSize);
+    }
+    long totalRead = 0L;
+    while (totalRead < maxSize) {
+      int read = readOnce(destAddress + totalRead, (int) Math.min(maxSize - totalRead, CHUNK_SIZE));
+      if (read == 0) {
+        break;
+      }
+      totalRead += read;
+    }
+    return totalRead;
+  }
+
+  private int readOnce(long destAddress, int maxSize32) {
     if (buf.length < maxSize32) {
       buf = new byte[maxSize32];
     }

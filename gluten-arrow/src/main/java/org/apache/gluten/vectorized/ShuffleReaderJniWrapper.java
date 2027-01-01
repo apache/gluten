@@ -42,6 +42,7 @@ public class ShuffleReaderJniWrapper implements RuntimeAware {
       String compressionType,
       String compressionCodecBackend,
       int batchSize,
+      long preferredBatchBytes,
       long readerBufferSize,
       long deserializerBufferSize,
       boolean enableHashShuffleReaderStreamMerge) {
@@ -51,6 +52,7 @@ public class ShuffleReaderJniWrapper implements RuntimeAware {
         compressionType,
         compressionCodecBackend,
         batchSize,
+        preferredBatchBytes,
         readerBufferSize,
         deserializerBufferSize,
         enableHashShuffleReaderStreamMerge,
@@ -64,6 +66,7 @@ public class ShuffleReaderJniWrapper implements RuntimeAware {
       String compressionType,
       String compressionCodecBackend,
       int batchSize,
+      long preferredBatchBytes,
       long readerBufferSize,
       long deserializerBufferSize,
       boolean enableHashShuffleReaderStreamMerge,

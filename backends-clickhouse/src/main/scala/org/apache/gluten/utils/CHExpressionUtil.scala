@@ -38,6 +38,18 @@ case class DefaultValidator() extends FunctionValidator {
   override def doValidate(expr: Expression): Boolean = false
 }
 
+case class CastValidator() extends FunctionValidator {
+  override def doValidate(expr: Expression): Boolean = expr match {
+    // Native float-to-integer casts saturate or wrap. TRY_CAST must return null on overflow.
+    case c: Cast if c.evalMode == EvalMode.TRY =>
+      (c.child.dataType, c.dataType) match {
+        case (FloatType | DoubleType, ByteType | ShortType | IntegerType | LongType) => false
+        case _ => true
+      }
+    case _ => true
+  }
+}
+
 case class SequenceValidator() extends FunctionValidator {
   override def doValidate(expr: Expression): Boolean = {
     !expr.children.exists(x => isDateTimeType(x.dataType))
@@ -173,6 +185,7 @@ object CHExpressionUtil {
   )
 
   final val CH_BLACKLIST_SCALAR_FUNCTION: Map[String, FunctionValidator] = Map(
+    CAST -> CastValidator(),
     SPLIT_PART -> DefaultValidator(),
     TO_PRETTY_STRING -> DefaultValidator(),
     TO_UNIX_TIMESTAMP -> UnixTimeStampValidator(),

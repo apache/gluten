@@ -15,6 +15,11 @@
  * limitations under the License.
  */
 
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonConnector.h"
+#include "paimon/factories/factory_creator.h"
+#include "paimon/format/file_format_factory.h"
+#endif
 #include <jni.h>
 
 #include <folly/executors/CPUThreadPoolExecutor.h>
@@ -35,6 +40,7 @@
 #include "jni/JniError.h"
 #include "jni/JniFileSystem.h"
 #include "jni/JniHashTable.h"
+#include "jni/VeloxAllocationListener.h"
 #include "memory/AllocationListener.h"
 #include "memory/VeloxColumnarBatch.h"
 #include "memory/VeloxMemoryManager.h"
@@ -179,7 +185,7 @@ JNIEXPORT void JNICALL Java_org_apache_gluten_init_NativeBackendInitializer_init
   auto safeArray = getByteArrayElementsSafe(env, conf);
   // Create a global allocation listener that reserves global off-heap memory from Java-side GlobalOffHeapMemory utility
   // class.
-  std::unique_ptr<AllocationListener> listener = std::make_unique<SparkAllocationListener>(vm, jListener);
+  auto listener = createVeloxJniAllocationListener(vm, jListener);
   auto sparkConf = parseConfMap(env, safeArray.elems(), safeArray.length());
   VeloxBackend::create(std::move(listener), sparkConf);
   JNI_METHOD_END()
@@ -673,7 +679,8 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
     jobject wrapper,
     jlong batchHandle,
     jintArray partitionColIndices,
-    jboolean hasBucket) {
+    jboolean hasBucket,
+    jboolean reservePartitionColumns) {
   JNI_METHOD_START
 
   GLUTEN_CHECK(!hasBucket, "Bucketing not supported by splitBlockByPartitionAndBucket");
@@ -690,12 +697,16 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
     partitionColIndicesVec.emplace_back(partitionColumnIndex);
   }
 
-  std::vector<int32_t> dataColIndicesVec;
+  std::vector<int32_t> outputColIndicesVec;
   for (int i = 0; i < batch->numColumns(); ++i) {
     if (std::find(partitionColIndicesVec.begin(), partitionColIndicesVec.end(), i) == partitionColIndicesVec.end()) {
-      // The column is not a partition column. Add it to the data column vector.
-      dataColIndicesVec.emplace_back(i);
+      outputColIndicesVec.emplace_back(i);
     }
+  }
+  if (reservePartitionColumns) {
+    // Match GlutenDeltaFileFormatWriter's dataColumns ++ partitionColumns. Its statsColumnIndices
+    // refer to this order, not the input batch order.
+    outputColIndicesVec.insert(outputColIndicesVec.end(), partitionColIndicesVec.begin(), partitionColIndicesVec.end());
   }
 
   auto pool = dynamic_cast<VeloxMemoryManager*>(ctx->memoryManager())->getLeafMemoryPool();
@@ -746,9 +757,8 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
         : exec::wrap(partitionSize, partitionRows[partitionId], inputRowVector);
 
     const std::shared_ptr<VeloxColumnarBatch> partitionBatch = std::make_shared<VeloxColumnarBatch>(rowVector);
-    const std::shared_ptr<VeloxColumnarBatch> partitionBatchWithoutPartitionColumns =
-        partitionBatch->select(pool.get(), dataColIndicesVec);
-    partitionBatchHandles[partitionId] = ctx->saveObject(partitionBatchWithoutPartitionColumns);
+    const auto outputBatch = partitionBatch->select(pool.get(), outputColIndicesVec);
+    partitionBatchHandles[partitionId] = ctx->saveObject(outputBatch);
     const auto headingRow = partitionBatch->toUnsafeRow(0);
     const auto headingRowBytes = headingRow.data();
     const auto headingRowNumBytes = headingRow.size();
@@ -945,6 +955,41 @@ Java_org_apache_gluten_vectorized_UnifflePartitionWriterJniWrapper_createPartiti
 
   return ctx->saveObject(partitionWriter);
   JNI_METHOD_END(kInvalidObjectHandle)
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_org_apache_gluten_execution_PaimonReadJniWrapper_registeredFormats(JNIEnv* env, jclass) {
+  JNI_METHOD_START
+  std::vector<std::string> formats;
+#ifdef ENABLE_PAIMON_CPP
+  const auto creator = ::paimon::FactoryCreator::GetInstance();
+  for (const auto& id : creator->GetRegisteredType()) {
+    if (dynamic_cast<::paimon::FileFormatFactory*>(creator->Create(id)) != nullptr) {
+      formats.push_back(id);
+    }
+  }
+#endif
+  auto result = env->NewObjectArray(formats.size(), env->FindClass("java/lang/String"), nullptr);
+  for (size_t i = 0; i < formats.size(); ++i) {
+    auto value = env->NewStringUTF(formats[i].c_str());
+    env->SetObjectArrayElement(result, i, value);
+    env->DeleteLocalRef(value);
+  }
+  return result;
+  JNI_METHOD_END(nullptr)
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_apache_gluten_execution_PaimonReadJniWrapper_validateRead(JNIEnv* env, jclass, jbyteArray tableSpec) {
+  JNI_METHOD_START
+#ifdef ENABLE_PAIMON_CPP
+  auto bytes = getByteArrayElementsSafe(env, tableSpec);
+  auto reason = PaimonConnector::validateRead(reinterpret_cast<const char*>(bytes.elems()), bytes.length());
+  return reason ? env->NewStringUTF(reason->c_str()) : nullptr;
+#else
+  return env->NewStringUTF("Gluten was built without ENABLE_PAIMON_CPP");
+#endif
+  JNI_METHOD_END(nullptr)
 }
 
 JNIEXPORT jboolean JNICALL Java_org_apache_gluten_config_ConfigJniWrapper_isEnhancedFeaturesEnabled( // NOLINT

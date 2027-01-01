@@ -41,12 +41,14 @@ TEST(QueryConfigTest, sessionSemantics) {
       {kSparkBatchSize, "2048"},
       {kSparkLegacyTimeParserPolicy, "LEGACY"},
       {kSparkMapKeyDedupPolicy, "EXCEPTION"},
+      {kSparkLegacyDisableMapKeyNormalization, "true"},
   });
   const auto configs = getQueryContextConf(&conf, 7);
   EXPECT_EQ(configs.at(core::QueryConfig::kSessionTimezone), "UTC+08:00");
   EXPECT_EQ(configs.at(SparkQueryConfig::qualify(SparkQueryConfig::kAnsiEnabled)), "true");
   EXPECT_EQ(configs.at(SparkQueryConfig::qualify(SparkQueryConfig::kLegacyDateFormatter)), "true");
   EXPECT_EQ(configs.at(core::QueryConfig::kThrowExceptionOnDuplicateMapKeys), "true");
+  EXPECT_EQ(configs.at(SparkQueryConfig::qualify(SparkQueryConfig::kLegacyDisableMapKeyNormalization)), "true");
   EXPECT_EQ(configs.at(core::QueryConfig::kPreferredOutputBatchRows), "2048");
   EXPECT_EQ(configs.at(core::QueryConfig::kMaxOutputBatchRows), "2048");
   EXPECT_EQ(configs.at(SparkQueryConfig::qualify(SparkQueryConfig::kPartitionId)), "7");

@@ -157,6 +157,7 @@ get_filename_component(VELOX_PROTO_DIR ${VELOX_PROTO_SRC_DIR}/ DIRECTORY)
 set(VELOX_SRCS
     ${VELOX_PROTO_SRCS}
     compute/VeloxBackend.cc
+    compute/VeloxExpressionEvaluator.cc
     compute/VeloxRuntime.cc
     compute/VeloxPlanConverter.cc
     compute/WholeStageResultIterator.cc
@@ -170,6 +171,7 @@ set(VELOX_SRCS
     jni/JniFileSystem.cc
     jni/JniUdf.cc
     jni/JniHashTable.cc
+    jni/VeloxAllocationListener.cc
     jni/VeloxErrorMetadata.cc
     jni/VeloxInputIterator.cc
     memory/BufferOutputStream.cc
@@ -193,6 +195,7 @@ set(VELOX_SRCS
     operators/writer/VeloxColumnarBatchWriter.cc
     operators/writer/VeloxParquetDataSource.cc
     shuffle/ArrowShuffleDictionaryWriter.cc
+    shuffle/ColumnarRowHasher.cc
     shuffle/ReaderThreadPool.cc
     shuffle/VeloxHashShuffleWriter.cc
     shuffle/VeloxRssSortShuffleWriter.cc
@@ -212,6 +215,7 @@ set(VELOX_SRCS
     udf/UdfLoader.cc
     utils/Common.cc
     utils/ConfigExtractor.cc
+    utils/DynamicFilterUtils.cc
     utils/VeloxArrowUtils.cc
     utils/VeloxBatchResizer.cc
     utils/VeloxWholeStageDumper.cc
@@ -259,6 +263,30 @@ endif()
 # certificate locations.
 if(ENABLE_GLUTEN_VCPKG)
   list(APPEND VELOX_SRCS utils/TlsTrustStore.cc)
+endif()
+
+if(ENABLE_PAIMON_CPP)
+  find_package(Paimon 0.4 CONFIG REQUIRED)
+  set(PAIMON_FILE_FORMATS
+      Paimon::paimon_avro_file_format_shared
+      Paimon::paimon_parquet_file_format_shared
+      Paimon::paimon_orc_file_format_shared)
+  foreach(required_target Paimon::paimon_shared ${PAIMON_FILE_FORMATS})
+    if(NOT TARGET ${required_target})
+      message(
+        FATAL_ERROR
+          "Missing ${required_target}. Build paimon-cpp with PAIMON_BUILD_SHARED=ON, "
+          "PAIMON_ENABLE_ORC=ON and PAIMON_ENABLE_AVRO=ON.")
+    endif()
+  endforeach()
+  list(
+    APPEND
+    VELOX_SRCS
+    compute/paimon/PaimonArrow.cc
+    compute/paimon/PaimonConnector.cc
+    compute/paimon/PaimonFileSystem.cc
+    compute/paimon/PaimonPredicate.cc
+    compute/paimon/PaimonSplit.cc)
 endif()
 
 add_library(gluten_velox_impl OBJECT ${VELOX_SRCS})
@@ -352,6 +380,22 @@ if(ENABLE_JEMALLOC_STATS)
 endif()
 
 target_link_libraries(gluten_velox_impl PUBLIC gluten_core_impl)
+
+if(ENABLE_PAIMON_CPP)
+  target_compile_definitions(gluten_velox_impl PUBLIC ENABLE_PAIMON_CPP)
+  # Format plugins register with the SDK in their static initializers.
+  foreach(format blob lance mosaic vortex)
+    if(TARGET Paimon::paimon_${format}_file_format_shared)
+      list(APPEND PAIMON_FILE_FORMATS
+           Paimon::paimon_${format}_file_format_shared)
+    endif()
+  endforeach()
+  target_link_libraries(
+    gluten_velox_impl
+    PUBLIC Paimon::paimon_shared
+           "$<$<PLATFORM_ID:Linux>:-Wl,--push-state,--no-as-needed>"
+           ${PAIMON_FILE_FORMATS} "$<$<PLATFORM_ID:Linux>:-Wl,--pop-state>")
+endif()
 
 # Requires VELOX_MONO_LIBRARY=ON when building Velox.
 import_library(facebook::velox ${VELOX_BUILD_PATH}/lib/libvelox.a)

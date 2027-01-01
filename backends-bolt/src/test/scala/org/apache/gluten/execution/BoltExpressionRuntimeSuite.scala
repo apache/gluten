@@ -30,9 +30,6 @@ import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
 
 class BoltExpressionRuntimeSuite extends BoltWholeStageTransformerSuite {
-  override protected val resourcePath: String = "placeholder"
-  override protected val fileFormat: String = "parquet"
-
   private def withInput(schema: StructType, rows: Seq[Row])(f: => Unit): Unit = {
     withTempPath {
       path =>

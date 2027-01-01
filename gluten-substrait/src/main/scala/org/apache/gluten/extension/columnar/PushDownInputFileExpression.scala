@@ -49,6 +49,11 @@ import scala.collection.mutable
  */
 object PushDownInputFileExpression {
 
+  // DSv2 readers that cannot produce per-file metadata must decline offload before
+  // PostOffload appends these attributes to an already validated scan.
+  private[gluten] val REQUIRES_INPUT_FILE: TreeNodeTag[Boolean] =
+    TreeNodeTag[Boolean]("org.apache.gluten.RequiresInputFile")
+
   /**
    * Tag placed on a scan node (before offloading) when an injected input-file attribute would share
    * a normalized name with a user data column in the scan output. The native scan cannot
@@ -143,7 +148,7 @@ object PushDownInputFileExpression {
             // to prevent offloading when input_file expressions are present
             addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
           case p: LeafExecNode if shouldAddInputFileExpr(p) =>
-            tagNameCollision(p, replacedExprs)
+            tagScan(p, replacedExprs)
             addFallbackTag(ProjectExec(p.output ++ replacedExprs.values, p))
           // Output of SerializeFromObjectExec's child and output of DeserializeToObjectExec must be
           // a single-field row.
@@ -156,7 +161,7 @@ object PushDownInputFileExpression {
               if isInputFileSource(scan) && isColumnsAndInputFileCalls(projectList) &&
                 projectList.exists(_.isInstanceOf[Alias]) =>
             if (!scan.isInstanceOf[BatchScanExecTransformerBase]) {
-              tagNameCollision(scan, replacedExprs)
+              tagScan(scan, replacedExprs)
             }
             addFallbackTag(p.copy(projectList = projectList ++ replacedExprs.values))
           case p: ProjectExec =>
@@ -275,15 +280,18 @@ object PushDownInputFileExpression {
     }
 
     /**
-     * Tags the scan when the injected attribute name would collide with a user data column under
-     * the current case-sensitivity setting. The native scan cannot map two columns to the same
+     * Records the input-file requirement and checks for a collision with a data column under the
+     * current case-sensitivity setting. The native scan cannot map two columns to the same
      * normalized name; BasicScanExecTransformer.doValidateInternal checks this tag and fails
      * validation, which causes the scan to remain on vanilla Spark where the file-path thread-local
      * is set by the JVM iterator.
      */
-    private def tagNameCollision(
+    private def tagScan(
         scan: SparkPlan,
         replacedExprs: mutable.Map[String, Alias]): Unit = {
+      if (scan.isInstanceOf[BatchScanExec]) {
+        scan.setTagValue(REQUIRES_INPUT_FILE, true)
+      }
       val scanNames = scan.output.map(a => ConverterUtils.normalizeColName(a.name)).toSet
       val injectedNames = replacedExprs.values.map(a => ConverterUtils.normalizeColName(a.name))
       if (injectedNames.exists(scanNames)) {

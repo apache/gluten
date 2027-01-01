@@ -37,6 +37,8 @@ trait BackendSettingsApi {
   /** The default columnar-batch type of this backend. */
   def primaryBatchType: Convention.BatchType
 
+  def validateScanFileSchemes(rootPaths: Seq[String]): Option[String] = None
+
   def validateScanExec(
       format: ReadFileFormat,
       fields: Array[StructField], // the fields to be output
@@ -151,6 +153,13 @@ trait BackendSettingsApi {
   def supportLargeVarTypes(): Boolean = false
 
   def needPreComputeRangeFrameBoundary(): Boolean = false
+
+  /**
+   * Whether an aggregate input pulled out into the pre-project is evaluated only on the rows its
+   * FILTER keeps, by wrapping it as `If(filter, input, NULL)`. This makes the input nullable, so a
+   * backend opts in only when its aggregate functions accept the nullable input.
+   */
+  def guardFilteredAggregateInputs(): Boolean = false
 
   def supportIcebergEqualityDeleteRead(): Boolean = true
 

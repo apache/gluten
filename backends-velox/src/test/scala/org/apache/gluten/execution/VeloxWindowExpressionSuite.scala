@@ -21,13 +21,12 @@ import org.apache.gluten.config.VeloxConfig
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.execution.window.WindowExec
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
-class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
+class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
   import testImplicits._
 
   override def beforeAll(): Unit = {
@@ -206,6 +205,122 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite {
       noFallBack = false
     ) {
       checkSparkPlan[WindowExec]
+    }
+  }
+
+  testWithMinSparkVersion("window aggregate with a FILTER falls back", "4.2") {
+    // Spark 4.2 is the first release that allows FILTER on window aggregates.
+    withTable("t") {
+      Seq(
+        (1, 1, 10, "1.50"),
+        (1, 2, 20, "2.25"),
+        (1, 3, 30, "3.00"),
+        (2, 1, 40, "4.75"),
+        (2, 2, 50, "5.10"),
+        (3, 1, 60, "6.00"))
+        .toDF("g", "k", "i", "s")
+        .selectExpr("g", "k", "i", "cast(s as decimal(5, 2)) as d")
+        .write
+        .saveAsTable("t")
+      // The INT input stays a column, while the DECIMAL(5, 2) input becomes UnscaledValue(d).
+      // Both must be filtered, including partition 3, where no row passes the FILTER.
+      Seq("sum(i)", "sum(d)", "avg(d)", "count(i)").foreach {
+        agg =>
+          runQueryAndCompare(
+            s"SELECT g, k, $agg FILTER (WHERE k > 1) OVER (PARTITION BY g) FROM t",
+            noFallBack = false) {
+            checkSparkPlan[WindowExec]
+          }
+      }
+      runQueryAndCompare("SELECT g, k, sum(i) OVER (PARTITION BY g) FROM t") {
+        checkGlutenPlan[WindowExecTransformer]
+      }
+    }
+  }
+
+  test("range frame with literal partitionSpec does not collide with pre-computed bounds") {
+    withSQLConf(
+      SQLConf.OPTIMIZER_EXCLUDED_RULES.key ->
+        "org.apache.spark.sql.catalyst.optimizer.EliminateWindowPartitions") {
+      withTable("t_range_lit_part") {
+        Seq((1, 10), (2, 20), (3, 30), (4, 40), (5, 50))
+          .toDF("k", "v")
+          .write
+          .saveAsTable("t_range_lit_part")
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (PARTITION BY 1 ORDER BY k " +
+            "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING), " +
+            "count(v) OVER (PARTITION BY 1 ORDER BY k " +
+            "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (PARTITION BY -1 ORDER BY k " +
+            "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (PARTITION BY 1L ORDER BY CAST(k AS BIGINT) " +
+            "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+      }
+    }
+  }
+
+  test("range frame with literal partitionSpec and date order key") {
+    withSQLConf(
+      SQLConf.OPTIMIZER_EXCLUDED_RULES.key ->
+        "org.apache.spark.sql.catalyst.optimizer.EliminateWindowPartitions") {
+      withTable("t_range_lit_part_date") {
+        Seq(
+          (java.sql.Date.valueOf("2020-01-01"), 10),
+          (java.sql.Date.valueOf("2020-01-02"), 20),
+          (java.sql.Date.valueOf("2020-01-03"), 30),
+          (java.sql.Date.valueOf("2020-01-05"), 50)
+        )
+          .toDF("d", "v")
+          .write
+          .saveAsTable("t_range_lit_part_date")
+        runQueryAndCompare(
+          "SELECT d, sum(v) OVER (PARTITION BY 1 ORDER BY d " +
+            "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_part_date") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+      }
+    }
+  }
+
+  test("range frame with foldable orderSpec resolves pre-projected order expression") {
+    withSQLConf(
+      SQLConf.OPTIMIZER_EXCLUDED_RULES.key ->
+        "org.apache.spark.sql.catalyst.optimizer.EliminateWindowPartitions") {
+      withTable("t_range_lit_ord") {
+        Seq((1, 10), (2, 20), (3, 30), (4, 40), (5, 50))
+          .toDF("k", "v")
+          .write
+          .saveAsTable("t_range_lit_ord")
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (ORDER BY 1 " +
+            "RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM t_range_lit_ord") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (ORDER BY DATE '2020-01-01' " +
+            "RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t_range_lit_ord") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (PARTITION BY 1 ORDER BY 1 " +
+            "RANGE BETWEEN 1 PRECEDING AND 2 FOLLOWING) FROM t_range_lit_ord") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+        runQueryAndCompare(
+          "SELECT k, sum(v) OVER (PARTITION BY k ORDER BY k " +
+            "RANGE BETWEEN 1 PRECEDING AND 2 FOLLOWING) FROM t_range_lit_ord") {
+          checkGlutenPlan[WindowExecTransformer]
+        }
+      }
     }
   }
 }
