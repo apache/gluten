@@ -19,7 +19,7 @@ package org.apache.spark.softaffinity
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.softaffinity.{AffinityManager, SoftAffinityManager}
 
-import org.apache.spark.SparkConf
+import org.apache.spark.{Partition, SparkConf}
 import org.apache.spark.paths.SparkPath
 import org.apache.spark.scheduler._
 import org.apache.spark.scheduler.cluster.ExecutorInfo
@@ -91,8 +91,25 @@ class SoftAffinityWithRDDInfoSuite extends QueryTest with SharedSparkSession wit
     val softAffinityListener = new SoftAffinityListener()
     softAffinityListener.onExecutorAdded(addEvent0)
     softAffinityListener.onExecutorAdded(addEvent1)
-    SoftAffinityManager.updatePartitionMap(filePartition, 1)
+
+    val other = new Partition { override def index: Int = 0 }
+    SoftAffinity.updateFilePartitionLocations(Seq(Seq(other)), 1)
+    assert(SoftAffinityManager.rddPartitionInfoMap.getIfPresent(1) == null)
+
+    // Both scan inputs contribute to the same task partition.
+    val left = FilePartition(-1, Array(files.head))
+    val right = FilePartition(-1, Array(files.last))
+    SoftAffinity.updateFilePartitionLocations(Seq(Seq(left, other), Seq(right)), 1)
+    SoftAffinity.updateFilePartitionLocations(Seq(Seq(FilePartition(0, files))), 1)
     assert(SoftAffinityManager.rddPartitionInfoMap.size == 1)
+    assertResult(Seq(
+      (-1, "fakePath0", 0L, 100L),
+      (-1, "fakePath0", 100L, 200L),
+      (0, "fakePath0", 0L, 100L),
+      (0, "fakePath0", 100L, 200L))) {
+      SoftAffinityManager.rddPartitionInfoMap.getIfPresent(1).toSeq
+    }
+
     softAffinityListener.onStageSubmitted(stage1SubmitEvent)
     softAffinityListener.onTaskEnd(taskEnd1)
     assert(SoftAffinityManager.duplicateReadingInfos.size == 1)
