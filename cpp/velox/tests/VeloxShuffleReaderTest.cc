@@ -576,4 +576,185 @@ TEST_F(VeloxShuffleReaderTest, DoesNotOvershootBatchSize) {
   ASSERT_EQ(deserializer->next(), nullptr);
 }
 
+TEST_F(VeloxShuffleReaderTest, MergesManySmallMixedPagesWithUnalignedBooleansAndStrings) {
+  constexpr int32_t kNumPages = 40;
+  constexpr int32_t kBatchSize = 100;
+  const std::string longPrefix(32, 's');
+  std::vector<RowVectorPtr> inputs;
+  std::vector<uint8_t> payload;
+  for (int32_t p = 0; p < kNumPages; ++p) {
+    // Odd row counts (3 or 5) force unaligned bit offsets for nullable and boolean columns across pages.
+    const int32_t rows = (p % 2 == 0) ? 3 : 5;
+    std::vector<std::optional<int32_t>> ints(rows);
+    std::vector<std::optional<bool>> bools(rows);
+    std::vector<std::optional<std::string>> strings(rows);
+    for (int32_t r = 0; r < rows; ++r) {
+      if ((p + r) % 4 == 0) {
+        ints[r] = std::nullopt;
+        bools[r] = std::nullopt;
+        strings[r] = std::nullopt;
+      } else {
+        ints[r] = p * 10 + r;
+        bools[r] = ((p + r) % 2 == 0);
+        // Mix inlined (<=12B) and non-inlined (>12B) strings.
+        if (r % 2 == 0) {
+          std::string val = "s";
+          val.append(std::to_string(p));
+          strings[r] = std::move(val);
+        } else {
+          std::string val = longPrefix;
+          val.append(std::to_string(p));
+          val.push_back('_');
+          val.append(std::to_string(r));
+          strings[r] = std::move(val);
+        }
+      }
+    }
+    auto rv = makeRowVector(
+        {makeNullableFlatVector<int32_t>(ints),
+         makeNullableFlatVector<bool>(bools),
+         makeNullableFlatVector<std::string>(strings)});
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+    inputs.push_back(std::move(rv));
+  }
+
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      asRowType(inputs[0]->type()),
+      kBatchSize,
+      /*preferredBatchBytes=*/-1);
+
+  RowVectorPtr combined;
+  int32_t numBatches = 0;
+  while (auto batch = deserializer->next()) {
+    auto rv = VeloxColumnarBatch::from(pool(), batch)->getRowVector();
+    EXPECT_LE(rv->size(), kBatchSize);
+    if (!combined) {
+      combined = rv;
+    } else {
+      combined->append(rv.get());
+    }
+    ++numBatches;
+  }
+
+  // 40 pages x avg 4 rows = 160 rows -> 2 batches with batchSize=100.
+  ASSERT_EQ(numBatches, 2);
+  RowVectorPtr expected = inputs[0];
+  for (size_t i = 1; i < inputs.size(); ++i) {
+    expected->append(inputs[i].get());
+  }
+  assertEqualVectors(expected, combined);
+}
+
+TEST_F(VeloxShuffleReaderTest, MergesComplexTypePages) {
+  auto makeComplexPage = [&](int32_t base) {
+    auto arr = makeNullableArrayVector<int32_t>({{{base, base + 1}}, std::nullopt, {{base + 2}}});
+    auto map = makeMapVector<int32_t, int64_t>(
+        {{{base, base * 10}}, {{base + 1, base * 10 + 1}, {base + 2, base * 10 + 2}}, {}});
+    auto structType = ROW({"a", "b"}, {INTEGER(), VARCHAR()});
+    auto structNulls = AlignedBuffer::allocate<bool>(3, pool(), bits::kNotNull);
+    bits::setNull(structNulls->asMutable<uint64_t>(), 1);
+    auto structVec = std::make_shared<RowVector>(
+        pool(),
+        structType,
+        structNulls,
+        3,
+        std::vector<VectorPtr>{
+            makeFlatVector<int32_t>({base, 0, base + 2}),
+            makeFlatVector<StringView>({StringView("long_struct_string_alpha"), StringView(""), StringView("short")})});
+    return makeRowVector({arr, map, structVec});
+  };
+
+  std::vector<RowVectorPtr> inputs = {makeComplexPage(1), makeComplexPage(10), makeComplexPage(20)};
+  std::vector<uint8_t> payload;
+  for (const auto& rv : inputs) {
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+  }
+
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      asRowType(inputs[0]->type()),
+      /*batchSize=*/100,
+      /*preferredBatchBytes=*/-1);
+
+  auto batch = deserializer->next();
+  ASSERT_NE(batch, nullptr);
+  ASSERT_EQ(deserializer->next(), nullptr);
+
+  RowVectorPtr expected = inputs[0];
+  for (size_t i = 1; i < inputs.size(); ++i) {
+    expected->append(inputs[i].get());
+  }
+  assertEqualVectors(expected, VeloxColumnarBatch::from(pool(), batch)->getRowVector());
+}
+
+TEST_F(VeloxShuffleReaderTest, MergesConstantAndDictionaryEncodedColumns) {
+  auto makeEncodedPage = [&](int32_t base, const std::string& constStr) {
+    auto constCol = BaseVector::createConstant(VARCHAR(), constStr, 4, pool());
+    auto allNullCol = BaseVector::createNullConstant(BIGINT(), 4, pool());
+    auto dictBase = makeFlatVector<int32_t>({base, base + 100});
+    auto indices = AlignedBuffer::allocate<vector_size_t>(4, pool());
+    auto* rawIdx = indices->asMutable<vector_size_t>();
+    rawIdx[0] = 0;
+    rawIdx[1] = 1;
+    rawIdx[2] = 0;
+    rawIdx[3] = 1;
+    auto dictCol = BaseVector::wrapInDictionary(nullptr, indices, 4, dictBase);
+    return makeRowVector({constCol, allNullCol, dictCol});
+  };
+
+  std::vector<RowVectorPtr> inputs = {
+      makeEncodedPage(1, "constant_long_string_one"),
+      makeEncodedPage(2, "constant_long_string_two"),
+      makeEncodedPage(3, "short")};
+  std::vector<uint8_t> payload;
+  for (const auto& rv : inputs) {
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+  }
+
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      asRowType(inputs[0]->type()),
+      /*batchSize=*/100,
+      /*preferredBatchBytes=*/-1);
+
+  auto batch = deserializer->next();
+  ASSERT_NE(batch, nullptr);
+  ASSERT_EQ(deserializer->next(), nullptr);
+
+  RowVectorPtr expected = inputs[0];
+  for (size_t i = 1; i < inputs.size(); ++i) {
+    expected->append(inputs[i].get());
+  }
+  assertEqualVectors(expected, VeloxColumnarBatch::from(pool(), batch)->getRowVector());
+}
+
+TEST_F(VeloxShuffleReaderTest, MergesZeroColumnPages) {
+  auto emptyType = ROW({}, {});
+  std::vector<RowVectorPtr> inputs = {
+      std::make_shared<RowVector>(pool(), emptyType, nullptr, 3, std::vector<VectorPtr>{}),
+      std::make_shared<RowVector>(pool(), emptyType, nullptr, 5, std::vector<VectorPtr>{}),
+      std::make_shared<RowVector>(pool(), emptyType, nullptr, 2, std::vector<VectorPtr>{})};
+  std::vector<uint8_t> payload;
+  for (const auto& rv : inputs) {
+    auto page = serializePage(rv);
+    payload.insert(payload.end(), page.begin(), page.end());
+  }
+
+  auto deserializer = makeDeserializer(
+      std::make_shared<FakeInputStream>(std::move(payload)),
+      emptyType,
+      /*batchSize=*/100,
+      /*preferredBatchBytes=*/-1);
+
+  auto batch = deserializer->next();
+  ASSERT_NE(batch, nullptr);
+  EXPECT_EQ(batch->numRows(), 10);
+  EXPECT_EQ(batch->numColumns(), 0);
+  ASSERT_EQ(deserializer->next(), nullptr);
+}
+
 } // namespace gluten
