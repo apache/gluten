@@ -19,6 +19,7 @@
 #include <arrow/buffer.h>
 #include <arrow/io/memory.h>
 #include <arrow/util/bitmap.h>
+#include <algorithm>
 #include <iostream>
 #include <numeric>
 
@@ -57,6 +58,29 @@ arrow::Result<uint8_t> readPayloadType(arrow::io::InputStream* is) {
   ARROW_ASSIGN_OR_RAISE(auto bytes, is->Read(sizeof(Payload::Type), &type));
   ARROW_RETURN_IF(bytes == 0, arrow::Status::IOError("Failed to read bytes. Reached EOS."));
   return type;
+}
+
+// OnHeapJniByteInputStream reads over 2 GiB in 32 MiB chunks, but stages a smaller read in a Java
+// array of the requested size. A read after a short read asks for at most this many bytes: the rest
+// of a truncated body over 2 GiB can be just under 2 GiB, and asking for it would grow that array to
+// nearly 2 GiB before the stream reports the end.
+static constexpr int64_t kMaxRetryReadBytes = 32 << 20;
+
+// InputStream::Read may return fewer bytes than requested before the end of the stream.
+arrow::Status readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out) {
+  auto* dst = static_cast<uint8_t*>(out);
+  int64_t bytesRead = 0;
+  while (bytesRead < nbytes) {
+    const auto remaining = nbytes - bytesRead;
+    const auto request = bytesRead == 0 ? remaining : std::min(remaining, kMaxRetryReadBytes);
+    ARROW_ASSIGN_OR_RAISE(auto bytes, is->Read(request, dst + bytesRead));
+    ARROW_RETURN_IF(
+        bytes == 0,
+        arrow::Status::IOError(
+            "Failed to read payload: expected ", nbytes, " bytes but reached EOS after ", bytesRead, " bytes."));
+    bytesRead += bytes;
+  }
+  return arrow::Status::OK();
 }
 
 arrow::Result<int64_t> compressBuffer(
@@ -166,12 +190,12 @@ arrow::Result<std::shared_ptr<arrow::Buffer>>
 readUncompressedBuffer(arrow::io::InputStream* inputStream, arrow::MemoryPool* pool, int64_t& deserializedTime) {
   ScopedTimer timer(&deserializedTime);
   int64_t bufferLength;
-  RETURN_NOT_OK(inputStream->Read(sizeof(int64_t), &bufferLength));
+  RETURN_NOT_OK(readExactly(inputStream, sizeof(int64_t), &bufferLength));
   if (bufferLength == kNullBuffer) {
     return nullptr;
   }
   ARROW_ASSIGN_OR_RAISE(auto buffer, allocatePaddedBuffer(bufferLength, pool));
-  RETURN_NOT_OK(inputStream->Read(bufferLength, buffer->mutable_data()));
+  RETURN_NOT_OK(readExactly(inputStream, bufferLength, buffer->mutable_data()));
   return buffer;
 }
 
@@ -183,7 +207,7 @@ arrow::Result<std::shared_ptr<arrow::Buffer>> readCompressedBuffer(
     int64_t& decompressTime) {
   ScopedTimer timer(&deserializeTime);
   int64_t compressedLength;
-  RETURN_NOT_OK(inputStream->Read(sizeof(int64_t), &compressedLength));
+  RETURN_NOT_OK(readExactly(inputStream, sizeof(int64_t), &compressedLength));
   if (compressedLength == kNullBuffer) {
     return nullptr;
   }
@@ -192,16 +216,16 @@ arrow::Result<std::shared_ptr<arrow::Buffer>> readCompressedBuffer(
   }
 
   int64_t uncompressedLength;
-  RETURN_NOT_OK(inputStream->Read(sizeof(int64_t), &uncompressedLength));
+  RETURN_NOT_OK(readExactly(inputStream, sizeof(int64_t), &uncompressedLength));
 
   if (compressedLength == kTypeAwareBuffer) {
     // Type-aware compressed buffer. This marker only appears when compression helped.
     // Wire format: compressedLength (int64) already consumed above as kTypeAwareBuffer,
     // then uncompressedLength (already read), then actualCompressedLen, then data.
     int64_t actualCompressedLen;
-    RETURN_NOT_OK(inputStream->Read(sizeof(int64_t), &actualCompressedLen));
+    RETURN_NOT_OK(readExactly(inputStream, sizeof(int64_t), &actualCompressedLen));
     ARROW_ASSIGN_OR_RAISE(auto compressed, arrow::AllocateResizableBuffer(actualCompressedLen, pool));
-    RETURN_NOT_OK(inputStream->Read(actualCompressedLen, compressed->mutable_data()));
+    RETURN_NOT_OK(readExactly(inputStream, actualCompressedLen, compressed->mutable_data()));
 
     timer.switchTo(&decompressTime);
     ARROW_ASSIGN_OR_RAISE(auto output, allocatePaddedBuffer(uncompressedLength, pool));
@@ -213,11 +237,11 @@ arrow::Result<std::shared_ptr<arrow::Buffer>> readCompressedBuffer(
 
   if (compressedLength == kUncompressedBuffer) {
     ARROW_ASSIGN_OR_RAISE(auto uncompressed, allocatePaddedBuffer(uncompressedLength, pool));
-    RETURN_NOT_OK(inputStream->Read(uncompressedLength, uncompressed->mutable_data()));
+    RETURN_NOT_OK(readExactly(inputStream, uncompressedLength, uncompressed->mutable_data()));
     return uncompressed;
   }
   ARROW_ASSIGN_OR_RAISE(auto compressed, arrow::AllocateResizableBuffer(compressedLength, pool));
-  RETURN_NOT_OK(inputStream->Read(compressedLength, compressed->mutable_data()));
+  RETURN_NOT_OK(readExactly(inputStream, compressedLength, compressed->mutable_data()));
 
   timer.switchTo(&decompressTime);
   ARROW_ASSIGN_OR_RAISE(auto output, allocatePaddedBuffer(uncompressedLength, pool));
@@ -373,9 +397,9 @@ arrow::Result<std::vector<std::shared_ptr<arrow::Buffer>>> BlockPayload::deseria
   auto timer = std::make_unique<ScopedTimer>(&deserializeTime);
   ARROW_ASSIGN_OR_RAISE(auto type, readPayloadType(inputStream));
 
-  RETURN_NOT_OK(inputStream->Read(sizeof(uint32_t), &numRows));
+  RETURN_NOT_OK(readExactly(inputStream, sizeof(uint32_t), &numRows));
   uint32_t numBuffers;
-  RETURN_NOT_OK(inputStream->Read(sizeof(uint32_t), &numBuffers));
+  RETURN_NOT_OK(readExactly(inputStream, sizeof(uint32_t), &numBuffers));
   timer.reset();
 
   bool isCompressionEnabled = type == Type::kCompressed;

@@ -18,12 +18,15 @@
 #include "shuffle/Payload.h"
 #include "shuffle/Utils.h"
 #include "utils/Compression.h"
+#include "utils/tac/TypeAwareCompressCodec.h"
 
 #include <arrow/buffer.h>
 #include <arrow/io/memory.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
+#include <string>
 
 namespace gluten {
 namespace {
@@ -65,23 +68,107 @@ void expectSameData(const arrow::Buffer& actual, const arrow::Buffer& expected) 
   EXPECT_EQ(std::memcmp(actual.data(), expected.data(), expected.size()), 0);
 }
 
+std::shared_ptr<arrow::Buffer> serialize(
+    const std::vector<std::shared_ptr<arrow::Buffer>>& buffers,
+    Payload::Type type,
+    const std::shared_ptr<arrow::util::Codec>& codec,
+    const std::vector<int8_t>* bufferTypes = nullptr) {
+  auto* pool = arrow::default_memory_pool();
+  auto payload = BlockPayload::fromBuffers(type, kNumRows, buffers, &kIsValidityBuffer, pool, codec.get(), bufferTypes)
+                     .ValueOrDie();
+  auto out = arrow::io::BufferOutputStream::Create(1024, pool).ValueOrDie();
+  EXPECT_TRUE(payload->serialize(out.get()).ok());
+  return out->Finish().ValueOrDie();
+}
+
+arrow::Result<std::vector<std::shared_ptr<arrow::Buffer>>> deserialize(
+    arrow::io::InputStream* in,
+    const std::shared_ptr<arrow::util::Codec>& codec) {
+  uint32_t numRows = 0;
+  int64_t deserializeTime = 0;
+  int64_t decompressTime = 0;
+  ARROW_ASSIGN_OR_RAISE(
+      auto buffers,
+      BlockPayload::deserialize(in, codec, arrow::default_memory_pool(), numRows, deserializeTime, decompressTime));
+  EXPECT_EQ(numRows, kNumRows);
+  return buffers;
+}
+
 // Serializes and deserializes 'buffers' as a block payload.
 std::vector<std::shared_ptr<arrow::Buffer>> roundTrip(
     const std::vector<std::shared_ptr<arrow::Buffer>>& buffers,
     Payload::Type type,
     const std::shared_ptr<arrow::util::Codec>& codec) {
-  auto* pool = arrow::default_memory_pool();
-  auto payload = BlockPayload::fromBuffers(type, kNumRows, buffers, &kIsValidityBuffer, pool, codec.get()).ValueOrDie();
-  auto out = arrow::io::BufferOutputStream::Create(1024, pool).ValueOrDie();
-  EXPECT_TRUE(payload->serialize(out.get()).ok());
-  auto in = std::make_shared<arrow::io::BufferReader>(out->Finish().ValueOrDie());
+  arrow::io::BufferReader in(serialize(buffers, type, codec));
+  return deserialize(&in, codec).ValueOrDie();
+}
 
-  uint32_t numRows = 0;
-  int64_t deserializeTime = 0;
-  int64_t decompressTime = 0;
-  auto result = BlockPayload::deserialize(in.get(), codec, pool, numRows, deserializeTime, decompressTime).ValueOrDie();
-  EXPECT_EQ(numRows, kNumRows);
-  return result;
+// arrow::io::InputStream::Read may return fewer bytes than requested before the end of the
+// stream, as a JNI-backed shuffle input stream does.
+class ShortReadInputStream final : public arrow::io::InputStream {
+ public:
+  ShortReadInputStream(std::shared_ptr<arrow::Buffer> data, int64_t maxBytes)
+      : in_(std::move(data)), maxBytes_(maxBytes) {}
+
+  arrow::Status Close() override {
+    return in_.Close();
+  }
+
+  bool closed() const override {
+    return in_.closed();
+  }
+
+  arrow::Result<int64_t> Tell() const override {
+    return in_.Tell();
+  }
+
+  arrow::Result<int64_t> Read(int64_t nbytes, void* out) override {
+    requests_.push_back(nbytes);
+    return in_.Read(std::min(nbytes, maxBytes_), out);
+  }
+
+  arrow::Result<std::shared_ptr<arrow::Buffer>> Read(int64_t nbytes) override {
+    requests_.push_back(nbytes);
+    return in_.Read(std::min(nbytes, maxBytes_));
+  }
+
+  // The byte count of each Read call, in call order.
+  const std::vector<int64_t>& requests() const {
+    return requests_;
+  }
+
+ private:
+  arrow::io::BufferReader in_;
+  const int64_t maxBytes_;
+  std::vector<int64_t> requests_;
+};
+
+struct Layout {
+  std::string name;
+  Payload::Type type;
+  std::shared_ptr<arrow::util::Codec> codec;
+  std::vector<std::shared_ptr<arrow::Buffer>> buffers;
+  std::vector<int8_t> bufferTypes;
+};
+
+// One layout per way a buffer body is written: uncompressed, codec-compressed, stored raw in a
+// compressed payload because compression did not shrink it, and type-aware compressed.
+std::vector<Layout> layouts() {
+  std::shared_ptr<arrow::util::Codec> codec = createCompressionCodec(arrow::Compression::LZ4_FRAME, CodecBackend::NONE);
+  auto smallValues = arrow::AllocateBuffer(kNumRows * sizeof(uint64_t)).ValueOrDie();
+  for (uint32_t i = 0; i < kNumRows; ++i) {
+    reinterpret_cast<uint64_t*>(smallValues->mutable_data())[i] = i % 16;
+  }
+  return {
+      {"uncompressed", Payload::kUncompressed, nullptr, makeBuffers(6), {}},
+      {"codec", Payload::kCompressed, codec, makeBuffers(7), {}},
+      {"raw in compressed", Payload::kCompressed, codec, {makeBuffer(1, 8), makeBuffer(16, 9)}, {}},
+      {"type-aware",
+       Payload::kCompressed,
+       codec,
+       {makeBuffer(kNumRows / 8, 10), std::shared_ptr<arrow::Buffer>(std::move(smallValues))},
+       {tac::kUnsupported, tac::kUInt64}},
+  };
 }
 
 } // namespace
@@ -158,6 +245,69 @@ TEST(PayloadTest, copiedBuffersArePadded) {
     buffers.push_back(payload->readBufferAt(i).ValueOrDie());
   }
   expectPadded(buffers);
+}
+
+TEST(PayloadTest, deserializeRejectsTruncatedPayload) {
+  for (const auto& layout : layouts()) {
+    auto serialized = serialize(layout.buffers, layout.type, layout.codec, &layout.bufferTypes);
+    // Longest prefix first, so the first cut lands in the body of the last buffer.
+    for (int64_t size = serialized->size() - 1; size >= 0; --size) {
+      arrow::io::BufferReader in(arrow::SliceBuffer(serialized, 0, size));
+      auto status = deserialize(&in, layout.codec).status();
+      if (!status.IsIOError()) {
+        ADD_FAILURE() << layout.name << " payload cut to " << size << " of " << serialized->size()
+                      << " bytes: " << status.ToString();
+        break;
+      }
+    }
+  }
+}
+
+TEST(PayloadTest, deserializeCompletesShortReads) {
+  for (const auto& layout : layouts()) {
+    auto serialized = serialize(layout.buffers, layout.type, layout.codec, &layout.bufferTypes);
+    ShortReadInputStream in(serialized, 3);
+    auto result = deserialize(&in, layout.codec);
+    if (!result.ok()) {
+      ADD_FAILURE() << layout.name << ": " << result.status().ToString();
+      continue;
+    }
+    ASSERT_EQ(result->size(), layout.buffers.size()) << layout.name;
+    for (size_t i = 0; i < layout.buffers.size(); ++i) {
+      SCOPED_TRACE(layout.name + ", buffer " + std::to_string(i));
+      expectSameData(*(*result)[i], *layout.buffers[i]);
+    }
+  }
+}
+
+// A read after a short read asks for at most 32 MiB (see readExactly in Payload.cc).
+TEST(PayloadTest, deserializeBoundsReadsAfterShortReadOfTruncatedBody) {
+  constexpr int64_t kMaxRetryReadBytes = 32 << 20;
+  // After its first byte, the rest of the body is one byte over the bound.
+  constexpr int64_t kBodyLength = kMaxRetryReadBytes + 2;
+  // An uncompressed payload with one buffer whose body is cut after its first byte.
+  auto out = arrow::io::BufferOutputStream::Create().ValueOrDie();
+  const uint8_t type = Payload::kUncompressed;
+  const uint32_t numBuffers = 1;
+  const uint8_t firstByte = 42;
+  ASSERT_TRUE(out->Write(&type, sizeof(type)).ok());
+  ASSERT_TRUE(out->Write(&kNumRows, sizeof(kNumRows)).ok());
+  ASSERT_TRUE(out->Write(&numBuffers, sizeof(numBuffers)).ok());
+  ASSERT_TRUE(out->Write(&kBodyLength, sizeof(kBodyLength)).ok());
+  ASSERT_TRUE(out->Write(&firstByte, sizeof(firstByte)).ok());
+  ShortReadInputStream in(out->Finish().ValueOrDie(), kBodyLength);
+
+  auto status = deserialize(&in, nullptr).status();
+
+  EXPECT_TRUE(status.IsIOError()) << status.ToString();
+  const auto& requests = in.requests();
+  // The first read of the body still asks for all of it.
+  auto bodyRead = std::find(requests.begin(), requests.end(), kBodyLength);
+  ASSERT_NE(bodyRead, requests.end());
+  ASSERT_NE(bodyRead + 1, requests.end());
+  for (auto it = bodyRead + 1; it != requests.end(); ++it) {
+    EXPECT_LE(*it, kMaxRetryReadBytes);
+  }
 }
 
 } // namespace gluten
