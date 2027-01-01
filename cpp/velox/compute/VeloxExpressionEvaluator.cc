@@ -842,6 +842,39 @@ VeloxExpressionEvaluator::PreparedInput VeloxExpressionEvaluator::prepare(const 
   return PreparedInput(prepareInput(input), inputType_);
 }
 
+bool VeloxExpressionEvaluator::invalidateStringEncodingForBenchmark(const PreparedInput& input) {
+  const auto row = input.batch_->getRowVector();
+  GLUTEN_CHECK(row != nullptr, "Input columnar batch contains no row vector");
+  if (row->size() == 0) {
+    return false;
+  }
+  const SelectivityVector rows(row->size());
+  bool hasStringColumn = false;
+  bool allStringColumnsCached = true;
+  for (const auto& child : row->children()) {
+    if (child->typeKind() != TypeKind::VARCHAR) {
+      continue;
+    }
+    hasStringColumn = true;
+    const bool allRowsCached = child->asUnchecked<SimpleVector<StringView>>()->isAscii(rows).has_value();
+    allStringColumnsCached = allRowsCached && allStringColumnsCached;
+  }
+  // Read every column's cache status before clearing it: columns may share vectors.
+  for (const auto& child : row->children()) {
+    if (child->typeKind() != TypeKind::VARCHAR) {
+      continue;
+    }
+    // Regular evaluation can peel wrappers and read the ASCII cache on the backing vector.
+    for (auto* vector = child.get(); vector != nullptr;) {
+      vector->asUnchecked<SimpleVector<StringView>>()->invalidateIsAscii();
+      vector = vector->encoding() == VectorEncoding::Simple::DICTIONARY || vector->isConstantEncoding()
+          ? vector->valueVector().get()
+          : nullptr;
+    }
+  }
+  return hasStringColumn && allStringColumnsCached;
+}
+
 bool VeloxExpressionEvaluator::expressionMemoizationDisabled() const {
   return queryCtx_->queryConfig().debugDisableExpressionsWithMemoization();
 }

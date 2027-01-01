@@ -198,15 +198,15 @@ class VeloxExpressionEvaluatorTest : public testing::TestWithParam<bool>, public
       const ::substrait::ExtendedExpression& expression,
       const std::unordered_map<std::string, std::string>& queryConfOverrides = {}) {
     const auto bytes = expression.SerializeAsString();
-    const config::ConfigBase conf({
+    std::unordered_map<std::string, std::string> configs{
         {kSessionTimezone, "UTC"},
         {kDynamicBackendConfPrefix + core::QueryConfig::kExprEvalSimplified, GetParam() ? "true" : "false"},
-    });
-    auto queryConf = getQueryContextConf(&conf, 7);
+    };
     for (const auto& [key, value] : queryConfOverrides) {
-      queryConf.insert_or_assign(key, value);
+      configs.insert_or_assign(kDynamicBackendConfPrefix + key, value);
     }
-    auto context = core::QueryCtx::create(nullptr, core::QueryConfig(std::move(queryConf)));
+    const config::ConfigBase conf(std::move(configs));
+    auto context = core::QueryCtx::create(nullptr, core::QueryConfig(getQueryContextConf(&conf, 7)));
     return std::make_unique<VeloxExpressionEvaluator>(
         pool_, std::move(context), reinterpret_cast<const uint8_t*>(bytes.data()), static_cast<int32_t>(bytes.size()));
   }
@@ -267,6 +267,44 @@ TEST_P(VeloxExpressionEvaluatorTest, dictionaryConstantAndNullInputs) {
   }
 }
 
+TEST_P(VeloxExpressionEvaluatorTest, invalidatesStringEncodingOnWrappersAndBackingVectors) {
+  auto expression = rtrimExpression();
+  expression.mutable_base_schema()->add_names("also_source");
+  expression.mutable_base_schema()->mutable_struct_()->add_types()->mutable_string();
+  auto sharedEvaluator = compile(expression);
+  auto base = makeFlatVector<std::string>({"first ", "second ", "unused"});
+  auto dictionary = wrapInDictionary(makeIndices({1, 0, 1}), 3, base);
+  auto nested = wrapInDictionary(makeIndices({2, 1, 0}), 3, dictionary);
+  ASSERT_EQ(nested->encoding(), VectorEncoding::Simple::DICTIONARY);
+  ASSERT_EQ(nested->valueVector(), dictionary);
+  auto sharedInput = std::make_shared<VeloxColumnarBatch>(makeRowVector({"wrapped", "base"}, {nested, base}));
+  auto prepared = sharedEvaluator->prepare(sharedInput);
+  auto* innerStrings = dictionary->as<SimpleVector<StringView>>();
+  auto* outerStrings = nested->as<SimpleVector<StringView>>();
+  for (auto* vector : {base->as<SimpleVector<StringView>>(), innerStrings, outerStrings}) {
+    vector->setAllIsAscii(true);
+  }
+  ASSERT_TRUE(sharedEvaluator->invalidateStringEncodingForBenchmark(prepared));
+  EXPECT_FALSE(outerStrings->isAscii(0).has_value());
+  EXPECT_FALSE(innerStrings->isAscii(0).has_value());
+  EXPECT_FALSE(base->isAscii(0).has_value());
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"second", "first", "second"}),
+      sharedEvaluator->evaluate(prepared)->getRowVector()->childAt(0));
+
+  auto evaluator = compile(rtrimExpression());
+  auto constant = BaseVector::wrapInConstant(3, 0, base);
+  ASSERT_EQ(constant->encoding(), VectorEncoding::Simple::CONSTANT);
+  auto* constantStrings = constant->as<SimpleVector<StringView>>();
+  constantStrings->setAllIsAscii(true);
+  auto preparedConstant = evaluator->prepare(batch(constant));
+  ASSERT_TRUE(evaluator->invalidateStringEncodingForBenchmark(preparedConstant));
+  EXPECT_FALSE(evaluator->invalidateStringEncodingForBenchmark(preparedConstant));
+  test::assertEqualVectors(
+      makeFlatVector<std::string>({"first", "first", "first"}),
+      evaluator->evaluate(preparedConstant)->getRowVector()->childAt(0));
+}
+
 TEST_P(VeloxExpressionEvaluatorTest, honorsCallerDictionaryMemoizationPolicy) {
   class CountingIdentityFunction final : public exec::VectorFunction {
    public:
@@ -305,13 +343,11 @@ TEST_P(VeloxExpressionEvaluatorTest, honorsCallerDictionaryMemoizationPolicy) {
         name,
         {exec::FunctionSignatureBuilder().returnType("integer").argumentType("integer").build()},
         std::make_unique<CountingIdentityFunction>(calls)));
-    std::unordered_map<std::string, std::string> overrides;
-    if (disableMemoization) {
-      overrides.emplace(core::QueryConfig::kDebugDisableExpressionWithMemoization, "true");
-    }
-    auto evaluator = compile(expression, overrides);
+    auto evaluator = compile(
+        expression,
+        {{core::QueryConfig::kDebugDisableExpressionWithMemoization, disableMemoization ? "true" : "false"}});
     EXPECT_EQ(evaluator->expressionMemoizationDisabled(), disableMemoization);
-    auto prepared = evaluator->prepareInput(batch(dictionary));
+    auto prepared = evaluator->prepare(batch(dictionary));
     for (int32_t iteration = 0; iteration < 5; ++iteration) {
       SCOPED_TRACE(iteration);
       const auto before = *calls;
