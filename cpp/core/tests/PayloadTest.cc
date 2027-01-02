@@ -193,9 +193,9 @@ struct Layout {
 // compressed payload because compression did not shrink it, and type-aware compressed.
 std::vector<Layout> layouts() {
   std::shared_ptr<arrow::util::Codec> codec = createCompressionCodec(arrow::Compression::LZ4_FRAME, CodecBackend::NONE);
-  auto smallValues = arrow::AllocateBuffer(kNumRows * sizeof(uint64_t)).ValueOrDie();
+  std::vector<uint64_t> smallValues(kNumRows);
   for (uint32_t i = 0; i < kNumRows; ++i) {
-    reinterpret_cast<uint64_t*>(smallValues->mutable_data())[i] = i % 16;
+    smallValues[i] = i % 16;
   }
   return {
       {"uncompressed", Payload::kUncompressed, nullptr, makeBuffers(6), {}},
@@ -204,7 +204,7 @@ std::vector<Layout> layouts() {
       {"type-aware",
        Payload::kCompressed,
        codec,
-       {makeBuffer(kNumRows / 8, 10), std::shared_ptr<arrow::Buffer>(std::move(smallValues))},
+       {makeBuffer(kNumRows / 8, 10), arrow::Buffer::FromVector(std::move(smallValues))},
        {tac::kUnsupported, tac::kUInt64}},
   };
 }
