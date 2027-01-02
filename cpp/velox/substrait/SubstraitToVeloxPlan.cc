@@ -21,6 +21,9 @@
 #include "VariantToVectorConverter.h"
 #include "compute/delta/DeltaConnector.h"
 #include "compute/delta/DeltaSplitInfo.h"
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonSplit.h"
+#endif
 #include "compute/iceberg/IcebergPlanConverter.h"
 #include "jni/JniHashTable.h"
 #include "operators/functions/IncrementMetricFunction.h"
@@ -1708,6 +1711,11 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::
   connector::ConnectorTableHandlePtr tableHandle;
   auto remainingFilter = readRel.has_filter() ? exprConverter_->toVeloxExpr(readRel.filter(), baseSchema) : nullptr;
   auto connectorId = isDeltaSplitInfo(splitInfo) ? connectorIds_.delta : connectorIds_.hive;
+#ifdef ENABLE_PAIMON_CPP
+  if (std::dynamic_pointer_cast<PaimonSplitInfo>(splitInfo)) {
+    connectorId = connectorIds_.paimon;
+  }
+#endif
   if (std::dynamic_pointer_cast<IcebergSplitInfo>(splitInfo)) {
     connectorId = connectorIds_.iceberg;
   }
@@ -1725,7 +1733,13 @@ core::PlanNodePtr SubstraitToVeloxPlanConverter::toVeloxPlan(const ::substrait::
         connectorId, "hive_table", std::move(subfieldFilters), remainingFilter, dataColumns);
   } else {
     tableHandle = std::make_shared<connector::hive::HiveTableHandle>(
-        connectorId, "hive_table", std::move(subfieldFilters), remainingFilter, dataColumns);
+        connectorId,
+        "hive_table",
+        std::move(subfieldFilters),
+        remainingFilter,
+        dataColumns,
+        std::vector<std::string>{},
+        splitInfo->hiveSerdeProperties);
   }
 
   // Required subfields of scan columns (map-key pruning), from the RequiredSubfieldsExtension the

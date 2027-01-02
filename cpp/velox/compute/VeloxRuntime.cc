@@ -34,6 +34,9 @@
 #include "compute/Runtime.h"
 #include "compute/VeloxPlanConverter.h"
 #include "compute/delta/DeltaConnector.h"
+#ifdef ENABLE_PAIMON_CPP
+#include "compute/paimon/PaimonSplit.h"
+#endif
 #include "config/VeloxConfig.h"
 #include "operators/plannodes/IteratorSplit.h"
 #include "operators/serializer/VeloxRowToColumnarConverter.h"
@@ -236,6 +239,7 @@ VeloxConnectorIds makeScopedConnectorIds(uint64_t runtimeId) {
       .hive = makeScopedConnectorId(kHiveConnectorId, runtimeId),
       .iceberg = makeScopedConnectorId(kIcebergConnectorId, runtimeId),
       .delta = makeScopedConnectorId(delta::DeltaConnectorFactory::kDeltaConnectorName, runtimeId),
+      .paimon = makeScopedConnectorId(kPaimonConnectorId, runtimeId),
       .iterator = makeScopedConnectorId(kIteratorConnectorId, runtimeId),
       .kafka = makeScopedConnectorId(kKafkaConnectorId, runtimeId),
       .cudfHive = makeScopedConnectorId(kCudfHiveConnectorId, runtimeId)};
@@ -364,6 +368,10 @@ void VeloxRuntime::unregisterConnectors() {
     velox::connector::unregisterConnector(connectorIds_.iterator);
     connectorIds_.iteratorRegistered = false;
   }
+  if (connectorIds_.paimonRegistered) {
+    velox::connector::unregisterConnector(connectorIds_.paimon);
+    connectorIds_.paimonRegistered = false;
+  }
   if (connectorIds_.deltaRegistered) {
     velox::connector::unregisterConnector(connectorIds_.delta);
     connectorIds_.deltaRegistered = false;
@@ -490,6 +498,15 @@ std::shared_ptr<ResultIterator> VeloxRuntime::createResultIterator(
 
   // Separate the scan ids and stream ids, and get the scan infos.
   getInfoAndIds(veloxPlanConverter.splitInfos(), veloxPlan_->leafPlanNodeIds(), scanInfos, scanIds, streamIds);
+#ifdef ENABLE_PAIMON_CPP
+  if (!connectorIds_.paimonRegistered && std::any_of(scanInfos.begin(), scanInfos.end(), [](const auto& scan) {
+        return dynamic_cast<const PaimonSplitInfo*>(scan.get()) != nullptr;
+      })) {
+    connectorIds_.paimonRegistered = velox::connector::registerConnector(
+        VeloxBackend::get()->createPaimonConnector(connectorIds_.paimon, ioExecutor_.get()));
+    GLUTEN_CHECK(connectorIds_.paimonRegistered, "Failed to register Paimon connector");
+  }
+#endif
 
   auto wholeStageIter = std::make_unique<WholeStageResultIterator>(
       memoryManager(),

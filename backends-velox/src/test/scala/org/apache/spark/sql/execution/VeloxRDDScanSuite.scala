@@ -29,10 +29,10 @@ import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
 import org.apache.spark.sql.types._
 import org.apache.spark.util.Utils
 
-class VeloxRDDScanSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
-
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
+class VeloxRDDScanSuite
+  extends VeloxWholeStageTransformerSuite
+  with AdaptiveSparkPlanHelper
+  with TPCHTableSupport {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

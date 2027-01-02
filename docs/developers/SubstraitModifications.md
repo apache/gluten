@@ -39,6 +39,10 @@ changed `Unbounded` in `WindowFunction` into `Unbounded_Preceding` and `Unbounde
 verbatim, and `ReferenceRel` moved out of `AggregateFunction` to the top level. Gluten's `GenerateRel` and
 `WindowGroupLimitRel` moved to 1000 and 1001.
 * Added `PartitionColumn` in `LocalFiles`([#2405](https://github.com/apache/gluten/pull/2405)).
+* Added `LocalFiles.paimon_scan` (1000) for the Velox Paimon reader. Each scan in a task shares
+  its pinned schema, projection, options and pruning hints. SDK items in that scan carry only
+  `PaimonSplitReadSpec.serialized_data_split`. The self-contained split form remains available
+  to other backends. A raw file may carry a `PaimonReadOptions.deletion_file` instead.
 * Added `WriteRel` ([#3690](https://github.com/apache/gluten/pull/3690)).
 * Added `TopNRel` ([#5409](https://github.com/apache/gluten/pull/5409)).
 * Added `ref` field in window bound `Preceding` and `Following` ([#5626](https://github.com/apache/gluten/pull/5626)).
@@ -63,6 +67,9 @@ built from opposite sides of this change mis-read each other silently rather tha
 tag 6 (`escape`, which Gluten's Hive text path always sets) now parses as `value_treated_as_null` -- and the two must be
 rebuilt together. `JsonReadOptions` keeps its Gluten-local fork until upstream adds equivalent JSON read
 options.
+* Added `hive_serde_properties` (1002) in `DelimiterSeparatedTextReadOptions`: the SerDe and table properties
+of a Hive text table, with Hive's names and values, for backends that read the files as Hive's LazySimpleSerDe
+does ([#13888](https://github.com/apache/gluten/pull/13888)).
 
 ## Modifications to type.proto
 

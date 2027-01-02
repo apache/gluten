@@ -255,6 +255,16 @@ trait PullOutProjectHelper {
     }
   }
 
+  private def resolvePreProjectExpr(
+      expr: Expression,
+      expressionMap: mutable.HashMap[Expression, NamedExpression]): Expression = {
+    expressionMap
+      .get(expr)
+      .orElse(expressionMap.values.find(_.toAttribute == expr))
+      .collect { case alias: Alias => alias.child }
+      .getOrElse(expr)
+  }
+
   private def preComputeRangeFrameBoundary(
       bound: Expression,
       orderSpec: SortOrder,
@@ -263,15 +273,12 @@ trait PullOutProjectHelper {
       case _: PreComputeRangeFrameBound => bound
       case _ if !bound.foldable => bound
       case _ if bound.foldable =>
-        val orderExpr = if (expressionMap.contains(orderSpec.child)) {
-          expressionMap(orderSpec.child).asInstanceOf[Alias].child
-        } else {
-          orderSpec.child
-        }
+        val orderExpr = resolvePreProjectExpr(orderSpec.child, expressionMap)
+        val boundExpr = Add(orderExpr, bound)
         val a = expressionMap
           .getOrElseUpdate(
-            bound.canonicalized,
-            Alias(Add(orderExpr, bound), generatePreAliasName)())
+            boundExpr.canonicalized,
+            Alias(boundExpr, generatePreAliasName)())
         PreComputeRangeFrameBound(a.asInstanceOf[Alias], bound)
     }
   }
@@ -320,6 +327,7 @@ trait PullOutProjectHelper {
   protected def rewriteOrderSpecs(
       window: WindowExec,
       orderSpecs: Seq[SortOrder],
+      partitionSpecs: Seq[Expression],
       expressionMap: mutable.HashMap[Expression, NamedExpression]): Seq[SortOrder] = {
     if (windowNeedPreComputeRangeFrame(window)) {
       // This is guaranteed by Spark, but we still check it here
@@ -329,14 +337,25 @@ trait PullOutProjectHelper {
             s"order by expression: ${orderSpecs.mkString(",")}")
       }
       val orderSpec = orderSpecs.head
-      orderSpec.child.dataType match {
+      val rewrittenOrderSpec = orderSpec.child.dataType match {
         case DateType =>
-          val alias = Alias(
-            DateDiff(orderSpec.child, Literal(Date.valueOf("1970-01-01"))),
-            generatePreAliasName)()
-          expressionMap.getOrElseUpdate(alias.toAttribute, alias)
-          Seq(orderSpec.copy(child = alias.toAttribute))
-        case _ => orderSpecs
+          val orderExpr = resolvePreProjectExpr(orderSpec.child, expressionMap)
+          val dateDiff = DateDiff(orderExpr, Literal(Date.valueOf("1970-01-01")))
+          val alias = expressionMap.getOrElseUpdate(
+            dateDiff.canonicalized,
+            Alias(dateDiff, generatePreAliasName)())
+          orderSpec.copy(child = alias.toAttribute)
+        case _ => orderSpec
+      }
+      // Native window operators exclude sorting keys that overlap with partition keys, which
+      // would leave a RANGE PRECEDING/FOLLOWING frame without its required sorting key.
+      if (partitionSpecs.exists(_.semanticEquals(rewrittenOrderSpec.child))) {
+        val orderExpr = resolvePreProjectExpr(rewrittenOrderSpec.child, expressionMap)
+        val alias = Alias(orderExpr, generatePreAliasName)()
+        expressionMap.put(alias.toAttribute, alias)
+        Seq(rewrittenOrderSpec.copy(child = alias.toAttribute))
+      } else {
+        Seq(rewrittenOrderSpec)
       }
     } else {
       orderSpecs

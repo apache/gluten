@@ -44,6 +44,7 @@ class SubstraitToVeloxPlanValidator {
         VeloxConnectorIds{
             .hive = kHiveConnectorId,
             .iceberg = kIcebergConnectorId,
+            .paimon = kPaimonConnectorId,
             .iterator = kIteratorConnectorId,
             .kafka = kKafkaConnectorId,
             .cudfHive = kCudfHiveConnectorId},
