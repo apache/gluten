@@ -18,6 +18,7 @@ package org.apache.spark.rpc
 
 import org.apache.spark.{SparkEnv, SparkFunSuite}
 
+import org.apache.logging.log4j.Level
 import org.mockito.ArgumentMatchers.{any, eq => eqTo}
 import org.mockito.Mockito.{mock, verify, when}
 
@@ -27,8 +28,9 @@ class GlutenDriverEndpointSuite extends SparkFunSuite {
     val sparkEnv = mock(classOf[SparkEnv])
     val rpcEnv = mock(classOf[RpcEnv])
     val endpointRef = mock(classOf[RpcEndpointRef])
+    val address = RpcAddress("localhost", 12345)
     when(sparkEnv.rpcEnv).thenReturn(rpcEnv)
-    when(endpointRef.address).thenReturn(RpcAddress("localhost", 12345))
+    when(endpointRef.address).thenReturn(address)
     when(rpcEnv.setupEndpoint(
       eqTo(GlutenRpcConstants.GLUTEN_DRIVER_ENDPOINT_NAME),
       any[RpcEndpoint]))
@@ -41,11 +43,20 @@ class GlutenDriverEndpointSuite extends SparkFunSuite {
           endpointRef
       }
 
+    val logAppender = new LogAppender("driver endpoint startup")
     try {
       SparkEnv.set(sparkEnv)
-      val endpoint = new GlutenDriverEndpoint
-      assert(endpoint.self eq endpointRef)
+      withLogAppender(
+        logAppender,
+        loggerNames = Seq(classOf[GlutenDriverEndpoint].getName),
+        level = Some(Level.INFO)) {
+        val endpoint = new GlutenDriverEndpoint
+        assert(endpoint.self eq endpointRef)
+      }
       verify(endpointRef).address
+      assert(
+        logAppender.loggingEvents.exists(
+          _.getMessage.getFormattedMessage.contains(address.toString)))
     } finally {
       SparkEnv.set(previousEnv)
     }
