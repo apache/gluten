@@ -19,10 +19,12 @@
 #include "config/GlutenConfig.h"
 
 #include <gtest/gtest.h>
+#include <cstdlib>
 #include <utility>
 
 #include "compute/BoltBackend.h"
 #include "memory.pb.h"
+#include "memory/BoltGlutenMemoryManager.h"
 #include "threads/ThreadInitializer.h"
 
 namespace gluten {
@@ -151,6 +153,31 @@ static Runtime* dummyRuntimeFactory(
 
 static void dummyRuntimeReleaser(Runtime* runtime) {
   delete runtime;
+}
+
+TEST(BoltGlutenMemoryManagerDeathTest, FailedInitializationCanBeRetried) {
+  // Re-execute in a fresh process so other tests cannot initialize the singleton first.
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  ASSERT_EXIT(
+      ([] {
+        using bytedance::bolt::memory::sparksql::ExecutionMemoryPool;
+        std::unordered_map<std::string, std::string> conf = {
+            {kSparkOffHeapMemory, "0"}, {"spark.gluten.useBoltMemoryManager", "false"}};
+        try {
+          BoltGlutenMemoryManager::init(conf);
+          std::_Exit(1);
+        } catch (const GlutenException&) {
+          if (ExecutionMemoryPool::inited()) {
+            std::_Exit(2);
+          }
+        }
+        conf[kSparkOffHeapMemory] = "7516192768";
+        BoltGlutenMemoryManager::init(conf);
+        BoltGlutenMemoryManager::init(conf);
+        std::_Exit(ExecutionMemoryPool::inited() && !BoltGlutenMemoryManager::enabled() ? 0 : 3);
+      }()),
+      ::testing::ExitedWithCode(0),
+      "");
 }
 
 TEST(TestRuntime, CreateRuntime) {

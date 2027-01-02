@@ -152,7 +152,6 @@ void BoltGlutenMemoryManager::init(const std::unordered_map<std::string, std::st
 
   if (!hasInit_) {
     conf_ = conf;
-    hasInit_ = true;
 
     std::string confStr;
     for (const auto& pair : conf_) {
@@ -187,6 +186,7 @@ void BoltGlutenMemoryManager::init(const std::unordered_map<std::string, std::st
       bytedance::bolt::memory::sparksql::OomPrinter::linkHolders(&holders_);
       bytedance::bolt::memory::MemoryUtils::hook = OnHeapMemUsedHookSetter::getOnHeapUsedMemory;
     }
+    hasInit_ = true;
   }
 }
 
