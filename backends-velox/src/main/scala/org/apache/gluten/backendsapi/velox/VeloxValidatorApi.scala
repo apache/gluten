@@ -96,6 +96,14 @@ class VeloxValidatorApi extends ValidatorApi {
     validateSchema(schema)
   }
 
+  // Velox's text reader reads no compressed text file the way Spark does. It inflates a gzip file
+  // whole in memory, with an int32_t length, where Spark streams it. It reads Hadoop's deflate and
+  // bzip2 files wrongly and fails on its snappy and lz4 files.
+  override def supportedTextCompressionCodecs: Option[Set[String]] = Some(Set.empty)
+
+  // Velox reads every file of a text scan with the table's SerDe properties.
+  override def needsSameTextSerDePropertiesForPartitions: Boolean = true
+
   override def doColumnarShuffleExchangeExecValidate(
       outputAttributes: Seq[Attribute],
       outputPartitioning: Partitioning,

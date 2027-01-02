@@ -217,7 +217,7 @@ object HiveTableScanNestedColumnPruning extends Logging {
       hiveTableScan.requestedAttributes,
       relation,
       hiveTableScan.partitionPruningPred,
-      finalOutput)(hiveTableScan.session)
+      finalOutput)(hiveTableScan.session, hiveTableScan.fileListing)
   }
 
   // Prune the given output to make it consistent with `requiredSchema`.
