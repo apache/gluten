@@ -25,7 +25,7 @@ import org.apache.gluten.expression.ExpressionUtils
 import org.apache.gluten.iterator.Iterators
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.runtime.Runtimes
-import org.apache.gluten.utils.{ArrowAbiUtil, SubstraitUtil}
+import org.apache.gluten.utils.{Arm, ArrowAbiUtil, SubstraitUtil}
 import org.apache.gluten.vectorized.{ColumnarBatchSerializerJniWrapper, HashJoinBuilder, NativeColumnarToRowInfo, NativeColumnarToRowJniWrapper}
 
 import org.apache.spark.annotation.Experimental
@@ -235,15 +235,14 @@ class UnsafeColumnarBuildSideRelation(
         val startTime = System.nanoTime()
         val jniWrapper = ColumnarBatchSerializerJniWrapper.create(runtime)
         val serializeHandle: Long = {
-          val allocator = ArrowBufferAllocators.globalInstance()
-          val cSchema = ArrowSchema.allocateNew(allocator)
+          val allocator = ArrowBufferAllocators.broadcastInstance()
           val arrowSchema =
             SparkSchemaUtil.toArrowSchema(ExpressionUtils.structFromAttributes(output))
-          ArrowAbiUtil.exportSchema(allocator, arrowSchema, cSchema)
-          val handle = jniWrapper
-            .init(cSchema.memoryAddress())
-          cSchema.close()
-          handle
+          Arm.withResource(ArrowSchema.allocateNew(allocator)) {
+            cSchema =>
+              ArrowAbiUtil.exportSchema(allocator, arrowSchema, cSchema)
+              jniWrapper.init(cSchema.memoryAddress())
+          }
         }
 
         val batchArray = new ArrayBuffer[Long]

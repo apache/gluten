@@ -51,6 +51,10 @@ class JavaException final : public std::exception {
 
   void throwToJava(JNIEnv* env) const noexcept;
 
+  void addSuppressedToPending(JNIEnv* env) const noexcept;
+
+  bool isInstanceOf(JNIEnv* env, jclass cls) const noexcept;
+
   static bool throwNestedToJava(JNIEnv* env, const std::exception& error) noexcept;
 
   static void check(JNIEnv* env);

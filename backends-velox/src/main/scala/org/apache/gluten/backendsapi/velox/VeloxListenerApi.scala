@@ -28,6 +28,7 @@ import org.apache.gluten.extension.columnar.transition.Convention
 import org.apache.gluten.init.NativeBackendInitializer
 import org.apache.gluten.jni.{JniLibLoader, JniWorkspace}
 import org.apache.gluten.memory.{MemoryUsageRecorder, SimpleMemoryUsageRecorder}
+import org.apache.gluten.memory.arrow.alloc.{ArrowBufferAllocators, BroadcastAllocationManager}
 import org.apache.gluten.memory.listener.ReservationListener
 import org.apache.gluten.memory.memtarget.MemoryTarget
 import org.apache.gluten.monitor.VeloxMemoryProfiler
@@ -238,6 +239,8 @@ class VeloxListenerApi extends ListenerApi with Logging {
       .forBackend(VeloxBackend.BACKEND_NAME)
       .initialize(newGlobalOffHeapMemoryListener(), parseConf(conf, isDriver))
 
+    ArrowBufferAllocators.registerBroadcastAllocator(BroadcastAllocationManager.ALLOCATOR)
+
     // Inject backend-specific implementations to override spark classes.
     GlutenFormatFactory.register(new VeloxParquetWriterInjects)
     GlutenFormatFactory.register(new VeloxRowSplitter())
@@ -339,6 +342,12 @@ object VeloxListenerApi {
     VeloxConfig.get
 
     var parsed: Map[String, String] = GlutenConfigUtil.parseConfig(conf.getAll.toMap)
+
+    // In local mode the driver also runs tasks, so keep the executor overhead.
+    if (isDriver && !inLocalMode(conf)) {
+      val overhead = SparkResourceUtil.getDriverMemoryOverheadSize(conf)
+      parsed += (GlutenCoreConfig.COLUMNAR_OVERHEAD_SIZE_IN_BYTES.key -> overhead.toString)
+    }
 
     val broadcastBuildThreadsKey = COLUMNAR_VELOX_BROADCAST_HASH_TABLE_BUILD_THREADS.key
     if (!parsed.contains(broadcastBuildThreadsKey)) {

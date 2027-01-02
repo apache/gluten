@@ -32,16 +32,24 @@ class BroadcastHashTable {
   /// built 'table'.
   BroadcastHashTable(
       std::shared_ptr<facebook::velox::exec::BaseHashTable> table,
+      std::shared_ptr<facebook::velox::memory::MemoryPool> pool,
       bool joinHasNullKeys,
       int64_t memoryUsage,
       std::shared_ptr<void> owner = nullptr)
       : owner_(std::move(owner)),
-        table_(std::move(table)),
+        tableWithPool_(std::make_shared<TableWithPool>(std::move(pool), std::move(table))),
         joinHasNullKeys_(joinHasNullKeys),
         memoryUsage_(memoryUsage) {}
 
-  const std::shared_ptr<facebook::velox::exec::BaseHashTable>& hashTable() const {
-    return table_;
+  std::shared_ptr<facebook::velox::exec::BaseHashTable> hashTable() const {
+    // The aliasing shared_ptr points to the table and shares ownership of TableWithPool, so every
+    // copy keeps both the table and its pool alive. Velox uses the same pattern for cached Nimble
+    // tablets in velox/dwio/nimble/selective/ReaderBase.cpp.
+    return {tableWithPool_, tableWithPool_->table.get()};
+  }
+
+  const std::shared_ptr<facebook::velox::memory::MemoryPool>& pool() const {
+    return tableWithPool_->pool;
   }
 
   bool joinHasNullKeys() const {
@@ -55,9 +63,32 @@ class BroadcastHashTable {
   }
 
  private:
-  // Declared before 'table_' so that it is released after it.
+  struct TableWithPool {
+    TableWithPool(
+        std::shared_ptr<facebook::velox::memory::MemoryPool> pool,
+        std::shared_ptr<facebook::velox::exec::BaseHashTable> table)
+        : pool(std::move(pool)), table(std::move(table)) {}
+
+    ~TableWithPool() {
+      table.reset();
+      // The managed root keeps unused capacity until its arbitrator returns it to Spark.
+      // The overhead allocator releases its bytes directly when the table is destroyed.
+      auto* root = pool->root();
+      if (auto* arbitrator = root->arbitrator()) {
+        try {
+          arbitrator->shrinkCapacity(root, 0);
+        } catch (const std::exception& e) {
+          LOG(ERROR) << "Failed to release broadcast table reservation: " << e.what();
+        }
+      }
+    }
+
+    std::shared_ptr<facebook::velox::memory::MemoryPool> pool;
+    std::shared_ptr<facebook::velox::exec::BaseHashTable> table;
+  };
+
   const std::shared_ptr<void> owner_;
-  const std::shared_ptr<facebook::velox::exec::BaseHashTable> table_;
+  const std::shared_ptr<TableWithPool> tableWithPool_;
   const bool joinHasNullKeys_;
   const int64_t memoryUsage_;
 };

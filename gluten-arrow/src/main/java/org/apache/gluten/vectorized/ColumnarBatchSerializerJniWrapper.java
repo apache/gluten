@@ -16,9 +16,11 @@
  */
 package org.apache.gluten.vectorized;
 
+import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators;
 import org.apache.gluten.runtime.Runtime;
 import org.apache.gluten.runtime.RuntimeAware;
 
+import org.apache.arrow.memory.BufferAllocator;
 import org.apache.spark.sql.execution.unsafe.JniUnsafeByteBuffer;
 
 public class ColumnarBatchSerializerJniWrapper implements RuntimeAware {
@@ -37,9 +39,13 @@ public class ColumnarBatchSerializerJniWrapper implements RuntimeAware {
     return runtime.getHandle();
   }
 
-  public native JniUnsafeByteBuffer serialize(long handle);
+  public JniUnsafeByteBuffer serialize(long handle) {
+    return serialize(handle, ArrowBufferAllocators.globalInstance());
+  }
 
-  public native JniUnsafeByteBuffer serializeAll(long[] handles);
+  public native JniUnsafeByteBuffer serialize(long handle, BufferAllocator allocator);
+
+  public native JniUnsafeByteBuffer serializeAll(long[] handles, BufferAllocator allocator);
 
   // Framed [magic=0x02 | statsLen | statsBlob | bytesLen | bytesBlob] payload (V2) produced by
   // VeloxColumnarBatchSerializer::framedSerializeWithStats. Returns byte[] (not

@@ -60,6 +60,12 @@ class TestJniEnvironment {
     functions_.ExceptionCheck = [](JNIEnv* env) -> jboolean { return from(env).pending != nullptr; };
     functions_.ExceptionOccurred = [](JNIEnv* env) { return from(env).pending; };
     functions_.ExceptionClear = [](JNIEnv* env) { from(env).pending = nullptr; };
+    functions_.IsInstanceOf = [](JNIEnv* env, jobject object, jclass type) -> jboolean {
+      auto& self = from(env);
+      auto global = self.globalRefs.find(object);
+      auto cls = self.objectClasses.find(global == self.globalRefs.end() ? object : global->second);
+      return cls != self.objectClasses.end() && cls->second == type;
+    };
     functions_.NewGlobalRef = [](JNIEnv* env, jobject object) -> jobject {
       auto& self = from(env);
       if (self.failGlobalRef) {
@@ -173,6 +179,7 @@ class TestJniEnvironment {
   std::string fallbackMessage;
   jthrowable pending{nullptr};
   std::unordered_map<jobject, jthrowable> globalRefs;
+  std::unordered_map<jobject, jclass> objectClasses;
   std::vector<std::string> foundClassNames;
   int createdGlobalRefs{0};
   int deletedGlobalRefs{0};
