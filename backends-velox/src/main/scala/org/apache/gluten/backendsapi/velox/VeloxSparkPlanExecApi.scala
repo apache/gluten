@@ -44,7 +44,7 @@ import org.apache.spark.sql.catalyst.catalog.CatalogTypes.TablePartitionSpec
 import org.apache.spark.sql.catalyst.expressions._
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, CollectList, CollectSet}
 import org.apache.spark.sql.catalyst.expressions.objects.{AssertNotNull, StaticInvoke}
-import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, BuildSide}
+import org.apache.spark.sql.catalyst.optimizer.{BuildLeft, BuildSide, NormalizeNaNAndZero}
 import org.apache.spark.sql.catalyst.plans.{ExistenceJoin, FullOuter, InnerLike, JoinType, LeftAnti, LeftOuter, LeftSemi, RightOuter}
 import org.apache.spark.sql.catalyst.plans.logical.Join
 import org.apache.spark.sql.catalyst.plans.physical._
@@ -1342,6 +1342,13 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
       original: CreateNamedStruct,
       attributeSeq: Seq[Attribute]): ExpressionTransformer = {
     VeloxNamedStructTransformer(substraitExprName, original, attributeSeq)
+  }
+
+  override def genNormalizeNaNAndZeroTransformer(
+      substraitExprName: String,
+      childTransformer: ExpressionTransformer,
+      original: NormalizeNaNAndZero): ExpressionTransformer = {
+    GenericExpressionTransformer(substraitExprName, Seq(childTransformer), original)
   }
 
   /** Generate an ExpressionTransformer to transform GetStructFiled expression. */
