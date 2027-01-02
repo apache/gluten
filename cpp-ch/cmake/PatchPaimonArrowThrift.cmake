@@ -263,13 +263,13 @@ string(
 if(NOT _contents STREQUAL _original_contents)
   file(WRITE "${_root_cmake}" "${_contents}")
 endif()
-# These two implementation files are already compiled into paimon_objlib.
+# These implementation files are already compiled into paimon_objlib.
 set(_global_index_cmake
     "${PAIMON_SOURCE_DIR}/src/paimon/common/global_index/CMakeLists.txt")
 file(READ "${_global_index_cmake}" _contents)
 set(_anchor "add_paimon_lib(paimon_global_index")
 set(_replacement
-    "list(REMOVE_ITEM PAIMON_GLOBAL_INDEX_SRC\n    offset_global_index_reader.cpp union_global_index_reader.cpp)\n\n${_anchor}"
+    "list(REMOVE_ITEM PAIMON_GLOBAL_INDEX_SRC\n    offset_global_index_reader.cpp scored_global_index_result_utils.cpp union_global_index_reader.cpp)\n\n${_anchor}"
 )
 if(NOT _contents MATCHES "list\\(REMOVE_ITEM PAIMON_GLOBAL_INDEX_SRC")
   string(FIND "${_contents}" "${_anchor}" _position)

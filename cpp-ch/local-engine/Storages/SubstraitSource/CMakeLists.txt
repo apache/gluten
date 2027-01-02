@@ -28,7 +28,7 @@ endif()
 add_library(substrait_source ${substrait_source_sources})
 
 if(GLUTEN_ENABLE_NATIVE_PAIMON)
-  find_package(Paimon 0.3.0 CONFIG REQUIRED)
+  find_package(Paimon 0.4.0 CONFIG REQUIRED)
   if(NOT PAIMON_BUNDLED_DEPS_DIR)
     message(FATAL_ERROR "PAIMON_BUNDLED_DEPS_DIR is required for native Paimon")
   endif()
