@@ -15,7 +15,11 @@
  * limitations under the License.
  */
 
+#include <fmt/format.h>
+
 #include "memory/VeloxColumnarBatch.h"
+#include "utils/VeloxWriterUtils.h"
+#include "velox/common/base/tests/GTestUtils.h"
 #include "velox/vector/arrow/Bridge.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
 
@@ -106,6 +110,103 @@ TEST_F(VeloxColumnarBatchTest, firstNullColumnIndexRowNullsAndTruncatedChildren)
   auto child = makeNullableFlatVector<int64_t>({1, 2, std::nullopt});
   auto truncated = std::make_shared<RowVector>(pool(), ROW({BIGINT()}), nullptr, 2, std::vector<VectorPtr>{child});
   ASSERT_EQ(std::make_shared<VeloxColumnarBatch>(truncated)->firstNullColumnIndex({0}), -1);
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForThreeAndFourCorrelatedKeys) {
+  // 43,690 distinct values plus Hive's 50% reserve and one null ID give exactly 65,536 IDs
+  // per key. The fourth multiplier overflows even though the actual tuples fit.
+  constexpr vector_size_t kDistinct = 43'690;
+  const auto valueAt = [](auto row) { return row % kDistinct; };
+  auto key = makeFlatVector<int32_t>(kDistinct + 2, valueAt);
+  auto last = makeFlatVector<int32_t>(kDistinct + 2, valueAt);
+  last->setNull(kDistinct + 1, true);
+  VeloxColumnarBatch batch(makeRowVector({key, key, key, last}));
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(batch.select(pool(), {0, 1, 2})->getRowVector(), ids), kDistinct);
+  ASSERT_EQ(ids.size(), kDistinct + 2);
+  ASSERT_EQ(ids[kDistinct], 0);
+  ASSERT_EQ(ids[kDistinct + 1], 1);
+
+  ASSERT_EQ(computePartitionIds(batch.getRowVector(), ids), kDistinct + 1);
+  ASSERT_EQ(ids.size(), kDistinct + 2);
+  for (auto row = 0; row < kDistinct; ++row) {
+    ASSERT_EQ(ids[row], row);
+  }
+  ASSERT_EQ(ids[kDistinct], 0);
+  ASSERT_EQ(ids[kDistinct + 1], kDistinct);
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionLimitCountsDistinctKeysNotRows) {
+  constexpr vector_size_t kLimit = 65'536;
+  constexpr vector_size_t kRows = kLimit + 1;
+  raw_vector<uint64_t> ids(pool());
+
+  auto repeated = makeFlatVector<int32_t>(
+      kRows, [](auto) { return 7; }, nullEvery(2));
+  ASSERT_EQ(computePartitionIds(makeRowVector({repeated}), ids), 2);
+  ASSERT_EQ(ids.size(), kRows);
+  for (auto row = 0; row < kRows; ++row) {
+    ASSERT_EQ(ids[row], row % 2);
+  }
+
+  // The final null must reuse ID 0 even after all 65,536 partitions have been seen.
+  auto key = makeFlatIdentityVector<int32_t>(kRows);
+  key->setNull(0, true);
+  key->setNull(kLimit, true);
+  auto keys = makeRowVector({key});
+  ASSERT_EQ(computePartitionIds(keys, ids), kLimit);
+  ASSERT_EQ(ids.size(), kRows);
+  for (auto row = 0; row < kLimit; ++row) {
+    ASSERT_EQ(ids[row], row);
+  }
+  EXPECT_EQ(ids[kLimit], 0);
+
+  key->set(kLimit, kLimit);
+  VELOX_ASSERT_USER_THROW(computePartitionIds(keys, ids), "Exceeded limit of 65536 distinct partitions.");
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForDateAndShortDecimal) {
+  auto dates = makeNullableFlatVector<int32_t>({0, std::nullopt, 0, -1, 0, std::nullopt, 0, 0}, DATE());
+  auto amounts = makeNullableFlatVector<int64_t>({0, 0, std::nullopt, 0, -125, 0, std::nullopt, 0}, DECIMAL(18, 2));
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(makeRowVector({dates, amounts}), ids), 5);
+  EXPECT_EQ(
+      std::vector<uint64_t>(ids.data(), ids.data() + ids.size()), (std::vector<uint64_t>{0, 1, 2, 3, 4, 1, 2, 0}));
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForLongStrings) {
+  // The IDs fit, but 2 MiB of distinct strings exceed VectorHasher's 1 MiB storage limit.
+  constexpr vector_size_t kDistinct = 32'768;
+  auto key =
+      makeFlatVector<std::string>(kDistinct + 1, [](auto row) { return fmt::format("{:064d}", row % kDistinct); });
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(makeRowVector({key}), ids), kDistinct);
+  ASSERT_EQ(ids.size(), kDistinct + 1);
+  for (auto row = 0; row <= kDistinct; ++row) {
+    ASSERT_EQ(ids[row], row % kDistinct);
+  }
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForNullableDictionaryKeys) {
+  auto base = makeNullableFlatVector<int64_t>({std::nullopt, 7});
+  auto key = wrapInDictionary(makeIndices({0, 1, 0, 1, 0, 1}), 6, base);
+  auto other = makeFlatVector<int16_t>({1, 1, 1, 2, 2, 1});
+  auto keys = makeRowVector({key, other});
+  raw_vector<uint64_t> ids(pool());
+
+  ASSERT_EQ(computePartitionIds(keys, ids), 4);
+  ASSERT_EQ(ids.size(), 6);
+  EXPECT_EQ(std::vector<uint64_t>(ids.data(), ids.data() + ids.size()), (std::vector<uint64_t>{0, 1, 0, 2, 3, 1}));
+
+  // A null row masks the child values, even if they are different.
+  keys->setNull(1, true);
+  keys->setNull(4, true);
+  ASSERT_EQ(computePartitionIds(keys, ids), 4);
+  EXPECT_EQ(ids[1], ids[4]);
+  EXPECT_NE(ids[1], ids[5]);
 }
 
 TEST_F(VeloxColumnarBatchTest, compose) {

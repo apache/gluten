@@ -26,11 +26,9 @@
 #include <folly/futures/Future.h>
 #include <glog/logging.h>
 #include <jni/JniCommon.h>
-#include <velox/connectors/hive/PartitionIdGenerator.h>
 #include <velox/exec/OperatorUtils.h>
 
 #include <exception>
-#include <type_traits>
 #include "JniUdf.h"
 #include "compute/Runtime.h"
 #include "compute/VeloxBackend.h"
@@ -49,6 +47,7 @@
 #include "substrait/SubstraitToVeloxPlanValidator.h"
 #include "utils/ObjectStore.h"
 #include "utils/VeloxBatchResizer.h"
+#include "utils/VeloxWriterUtils.h"
 #include "velox/common/base/BloomFilter.h"
 #include "velox/common/file/FileSystems.h"
 #include "velox/common/hyperloglog/HllUtils.h"
@@ -104,28 +103,6 @@ jmethodID blockStripesConstructor;
 
 jclass batchWriteMetricsClass;
 jmethodID batchWriteMetricsConstructor;
-
-template <typename PartitionChannels>
-auto makePartitionIdGenerator(
-    const facebook::velox::RowTypePtr& inputType,
-    PartitionChannels&& partitionChannels,
-    uint32_t maxPartitions,
-    facebook::velox::memory::MemoryPool* pool) {
-  using PartitionIdGenerator = facebook::velox::connector::hive::PartitionIdGenerator;
-  using ChannelsType = std::decay_t<PartitionChannels>;
-  if constexpr (std::is_constructible_v<
-                    PartitionIdGenerator,
-                    const facebook::velox::RowTypePtr&,
-                    ChannelsType,
-                    uint32_t,
-                    facebook::velox::memory::MemoryPool*,
-                    bool>) {
-    return PartitionIdGenerator(
-        inputType, std::forward<PartitionChannels>(partitionChannels), maxPartitions, pool, false);
-  } else {
-    return PartitionIdGenerator(inputType, std::forward<PartitionChannels>(partitionChannels), maxPartitions, pool);
-  }
-}
 } // namespace
 
 #ifdef __cplusplus
@@ -690,10 +667,11 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
 
   auto partitionKeyArray = gluten::getIntArrayElementsSafe(env, partitionColIndices);
   int numPartitionKeys = partitionKeyArray.length();
-  std::vector<uint32_t> partitionColIndicesVec;
+  std::vector<int32_t> partitionColIndicesVec;
   for (int i = 0; i < numPartitionKeys; ++i) {
     const auto partitionColumnIndex = partitionKeyArray.elems()[i];
-    GLUTEN_CHECK(partitionColumnIndex < batch->numColumns(), "Partition column index overflow");
+    GLUTEN_CHECK(
+        partitionColumnIndex >= 0 && partitionColumnIndex < batch->numColumns(), "Partition column index overflow");
     partitionColIndicesVec.emplace_back(partitionColumnIndex);
   }
 
@@ -714,11 +692,10 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
   const auto inputRowVector = veloxBatch->getRowVector();
   const auto numRows = inputRowVector->size();
 
-  auto idGen = makePartitionIdGenerator(asRowType(inputRowVector->type()), partitionColIndicesVec, 65536, pool.get());
-  raw_vector<uint64_t> partitionIds{};
-  idGen.run(inputRowVector, partitionIds);
+  const auto partitionKeys = veloxBatch->select(pool.get(), partitionColIndicesVec)->getRowVector();
+  raw_vector<uint64_t> partitionIds(pool.get());
+  const auto numPartitions = computePartitionIds(partitionKeys, partitionIds);
   GLUTEN_CHECK(partitionIds.size() == numRows, "Mismatched number of partition ids");
-  const auto numPartitions = static_cast<int32_t>(idGen.numPartitions());
 
   std::vector<vector_size_t> partitionSizes(numPartitions);
   std::vector<BufferPtr> partitionRows(numPartitions);
