@@ -24,10 +24,10 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.spark.Partition
 import org.apache.spark.internal.config.IGNORE_CORRUPT_FILES
 import org.apache.spark.sql.SparkSession
-import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, HiveTableRelation}
-import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, AttributeSeq, Expression}
+import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTablePartition, ExternalCatalogUtils, HiveTableRelation}
+import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeMap, AttributeReference, AttributeSeq, Expression}
 import org.apache.spark.sql.catalyst.plans.QueryPlan
-import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.execution.{ExecSubqueryExpression, SparkPlan}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.hive.HiveTableScanExecTransformer._
 import org.apache.spark.sql.hive.client.HiveClientImpl
@@ -100,7 +100,7 @@ case class HiveTableScanExecTransformer(
     var hasTableFormatPartitions = false
     val formatCache =
       collection.mutable.Map[(Class[_ <: InputFormat[_, _]], Option[String]), ReadFileFormat]()
-    basePrunedPartitions.foreach {
+    partitionsToValidate.foreach {
       partition =>
         val cls = partition.getInputFormatClass
         if (cls == tableInputFormatClass) {
@@ -118,6 +118,46 @@ case class HiveTableScanExecTransformer(
       otherFormats
     }
   }
+
+  // When the optimizer has not pruned the partitions and metastore partition pruning is on,
+  // basePrunedPartitions lists the partitions with the partition pruning predicates, and the
+  // catalog evaluates the predicates it can't push to the metastore on the listed partitions. A
+  // subquery in the predicates, e.g. of dynamic partition pruning, has not run while validating,
+  // so list every partition instead. The scan then prunes this listing once the subquery has run,
+  // the same way the catalog does, rather than listing the partitions again with the predicates.
+  @transient private lazy val listsAllPartitions: Boolean =
+    relation.prunedPartitions.isEmpty &&
+      sparkSession.sessionState.conf.metastorePartitionPruning &&
+      partitionPruningPred.exists(ExecSubqueryExpression.hasSubquery)
+
+  @transient private lazy val allCatalogPartitions: Seq[CatalogTablePartition] =
+    sparkSession.sessionState.catalog.listPartitions(relation.tableMeta.identifier)
+
+  @transient private lazy val partitionsToValidate: Seq[HivePartition] =
+    if (listsAllPartitions) {
+      allCatalogPartitions.map(HiveClientImpl.toHivePartition(_, hiveQlTable))
+    } else {
+      basePrunedPartitions
+    }
+
+  @transient private lazy val partitionsToScan: Seq[HivePartition] =
+    if (listsAllPartitions) {
+      // Use the relation's attributes, as basePrunedPartitions does, so the names match the
+      // partition columns.
+      val relationAttributes = AttributeMap(relation.output.map(a => a -> a))
+      val normalizedFilters = partitionPruningPred.map(_.transform {
+        case a: AttributeReference => relationAttributes(a)
+      })
+      ExternalCatalogUtils
+        .prunePartitionsByFilter(
+          relation.tableMeta,
+          allCatalogPartitions,
+          normalizedFilters,
+          sparkSession.sessionState.conf.sessionLocalTimeZone)
+        .map(HiveClientImpl.toHivePartition(_, hiveQlTable))
+    } else {
+      prunedPartitions
+    }
 
   override def getPartitionSchema: StructType = relation.tableMeta.partitionSchema
 
@@ -147,7 +187,7 @@ case class HiveTableScanExecTransformer(
       val formatCache =
         collection.mutable.Map[(Class[_ <: InputFormat[_, _]], Option[String]), ReadFileFormat]()
 
-      val readFileFormats = prunedPartitions.map {
+      val readFileFormats = partitionsToScan.map {
         partition =>
           val cls = partition.getInputFormatClass
           if (cls == tableInputFormatClass) {
@@ -158,7 +198,7 @@ case class HiveTableScanExecTransformer(
       }
 
       hivePartitionConverter.createFilePartition(
-        prunedPartitions,
+        partitionsToScan,
         relation.partitionCols.map(_.dataType),
         readFileFormats)
     }
