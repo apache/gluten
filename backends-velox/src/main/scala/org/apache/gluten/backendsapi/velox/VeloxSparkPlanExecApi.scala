@@ -66,6 +66,7 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.task.TaskResources
+import org.apache.spark.unsafe.types.CalendarInterval
 import org.apache.spark.unsafe.types.UTF8String
 
 import io.substrait.proto.JoinRel
@@ -1514,6 +1515,16 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         // Spark rejects non-deterministic aggregate arguments, so Velox compiles the repeated
         // child once.
         Some(ExpressionConverter.replaceWithExpressionTransformer(n.asCaseWhen, attributeSeq))
+      // Only a months-only constant interval (days == 0, microseconds == 0) is rewritten to
+      // add_months; everything else falls back.
+      case d: DateAddInterval =>
+        d.interval match {
+          case Literal(interval: CalendarInterval, CalendarIntervalType)
+              if interval.days == 0 && interval.microseconds == 0 =>
+            val addMonths = AddMonths(d.start, Literal(interval.months))
+            Some(ExpressionConverter.replaceWithExpressionTransformer(addMonths, attributeSeq))
+          case _ => None
+        }
       case _ => None
     }
   }
