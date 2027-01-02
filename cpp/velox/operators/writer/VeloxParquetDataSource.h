@@ -51,6 +51,8 @@
 
 namespace gluten {
 
+class SparkCalendarFileSink;
+
 inline bool isSupportedS3SdkPath(const std::string& filePath) {
   // support scheme
   const std::array<const char*, 5> supported_schemes = {"s3:", "s3a:", "oss:", "cos:", "cosn:"};
@@ -89,7 +91,9 @@ class VeloxParquetDataSource : public VeloxDataSource {
         schema_(schema),
         pool_(std::move(veloxPool)) {}
 
-  void init(const std::unordered_map<std::string, std::string>& sparkConfs) override;
+  void init(
+      const std::unordered_map<std::string, std::string>& sparkConfs,
+      facebook::velox::RowTypePtr rowType = nullptr) override;
   virtual void initSink(const std::unordered_map<std::string, std::string>& sparkConfs);
   void inspectSchema(struct ArrowSchema* out) override;
   void write(const std::shared_ptr<ColumnarBatch>& cb) override;
@@ -106,6 +110,7 @@ class VeloxParquetDataSource : public VeloxDataSource {
  private:
   std::shared_ptr<arrow::Schema> schema_;
   std::shared_ptr<facebook::velox::parquet::Writer> parquetWriter_;
+  SparkCalendarFileSink* calendarSink_{nullptr}; // Owned by parquetWriter_.
   std::shared_ptr<facebook::velox::memory::MemoryPool> pool_;
 };
 

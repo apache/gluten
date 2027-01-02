@@ -30,6 +30,7 @@
 #include <arrow/memory_pool.h>
 #include <arrow/type.h>
 #include <arrow/util/compression.h>
+#include <utility>
 
 namespace gluten {
 
@@ -53,6 +54,9 @@ void toArrowSchema(
 std::shared_ptr<arrow::Schema> toArrowSchema(
     const facebook::velox::TypePtr& rowType,
     facebook::velox::memory::MemoryPool* pool);
+
+/// Consumes the C schema, preserving Velox logical types before Arrow C++ drops map field metadata.
+std::pair<std::shared_ptr<arrow::Schema>, facebook::velox::RowTypePtr> importArrowSchema(ArrowSchema* schema);
 
 facebook::velox::TypePtr fromArrowSchema(const std::shared_ptr<arrow::Schema>& schema);
 

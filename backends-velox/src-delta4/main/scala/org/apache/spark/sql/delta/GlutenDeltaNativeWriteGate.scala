@@ -60,10 +60,6 @@ object GlutenDeltaNativeWriteGate {
         // Delta drops VOID columns or rejects the write; the Velox writer has no VOID type.
         "VOID columns are not supported by the Velox writer"
       })
-      .orElse(Option.when(exists(schema, _ == TimestampNTZType)) {
-        // The Velox writer annotates TIMESTAMP_NTZ as isAdjustedToUTC=true; Delta requires false.
-        "TIMESTAMP_NTZ columns are not supported by the Velox writer"
-      })
   }
 
   /**
@@ -156,9 +152,6 @@ object GlutenDeltaNativeWriteGate {
     partitionColumns.collectFirst {
       case column if column.dataType == FloatType || column.dataType == DoubleType =>
         s"${column.dataType.sql} partition columns are not supported by the native Delta writer"
-      // PartitionIdGenerator needs millisecond precision even when the file omits partition keys.
-      case column if column.dataType == TimestampType =>
-        "TIMESTAMP partition columns are not supported by the native Delta writer"
     }
 
   private def unsupportedOption(options: Map[String, String]): Option[String] =

@@ -54,4 +54,6 @@ std::shared_ptr<facebook::velox::dwio::common::WriterOptions> makeParquetWriteOp
 std::unordered_map<std::string, std::string> makeParquetWriteSerdeParameters(
     const std::unordered_map<std::string, std::string>& sparkConfs);
 
+facebook::velox::RowVectorPtr prepareParquetWriteInput(const facebook::velox::RowVectorPtr& input);
+
 } // namespace gluten

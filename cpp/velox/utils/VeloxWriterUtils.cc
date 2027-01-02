@@ -48,6 +48,63 @@ const int32_t kZSTDDefaultCompressionLevel = 3;
 // writes, must keep Velox's defaults.
 const std::string kGlutenParquetWrite = "gluten.parquet.write";
 
+bool hasNullStructs(const VectorPtr& vector) {
+  switch (vector->encoding()) {
+    case VectorEncoding::Simple::ROW: {
+      const auto* row = vector->asUnchecked<RowVector>();
+      if (row->mayHaveNulls() && BaseVector::countNulls(row->nulls(), row->size()) != 0) {
+        return true;
+      }
+      return std::any_of(row->children().begin(), row->children().end(), hasNullStructs);
+    }
+    case VectorEncoding::Simple::ARRAY:
+      return hasNullStructs(vector->asUnchecked<ArrayVector>()->elements());
+    case VectorEncoding::Simple::MAP: {
+      const auto* map = vector->asUnchecked<MapVector>();
+      return hasNullStructs(map->mapKeys()) || hasNullStructs(map->mapValues());
+    }
+    case VectorEncoding::Simple::FLAT:
+      return false;
+    default:
+      return !vector->isScalar();
+  }
+}
+
+void propagateStructNulls(const VectorPtr& vector) {
+  switch (vector->encoding()) {
+    case VectorEncoding::Simple::ROW: {
+      auto* row = vector->asUnchecked<RowVector>();
+      const SelectivityVector allRows(row->size());
+      for (auto& child : row->children()) {
+        child->addNulls(row->rawNulls(), allRows);
+        propagateStructNulls(child);
+      }
+      break;
+    }
+    case VectorEncoding::Simple::ARRAY:
+    case VectorEncoding::Simple::MAP: {
+      auto* array = vector->asUnchecked<ArrayVectorBase>();
+      for (auto row = 0; row < array->size(); ++row) {
+        if (array->isNullAt(row)) {
+          array->setOffsetAndSize(row, 0, 0);
+        }
+      }
+      if (vector->encoding() == VectorEncoding::Simple::ARRAY) {
+        propagateStructNulls(vector->asUnchecked<ArrayVector>()->elements());
+      } else {
+        auto* map = vector->asUnchecked<MapVector>();
+        propagateStructNulls(map->mapKeys());
+        propagateStructNulls(map->mapValues());
+      }
+      break;
+    }
+    case VectorEncoding::Simple::FLAT:
+      break;
+    default:
+      VELOX_FAIL("Expected a materialized Parquet input, got {}", vector->encoding());
+  }
+}
+
 template <typename Generator = connector::hive::PartitionIdGenerator>
 auto makePartitionIdGenerator(const RowVectorPtr& keys) {
   std::vector<column_index_t> channels(keys->childrenSize());
@@ -239,6 +296,27 @@ std::unordered_map<std::string, std::string> makeParquetWriteSerdeParameters(
   auto serdeParameters = sparkConfs;
   serdeParameters[kGlutenParquetWrite] = "true";
   return serdeParameters;
+}
+
+RowVectorPtr prepareParquetWriteInput(const RowVectorPtr& input) {
+  auto children = input->children();
+  bool changed = false;
+  for (auto& child : children) {
+    if (!hasNullStructs(child)) {
+      continue;
+    }
+    // Arrow conversion visits child payloads even underneath null structs.
+    // Materialize only affected columns, then mask their unreachable children.
+    auto materialized = BaseVector::create(child->type(), child->size(), input->pool());
+    materialized->copy(child.get(), 0, 0, child->size());
+    propagateStructNulls(materialized);
+    child = std::move(materialized);
+    changed = true;
+  }
+  if (!changed) {
+    return input;
+  }
+  return std::make_shared<RowVector>(input->pool(), input->type(), input->nulls(), input->size(), std::move(children));
 }
 
 } // namespace gluten

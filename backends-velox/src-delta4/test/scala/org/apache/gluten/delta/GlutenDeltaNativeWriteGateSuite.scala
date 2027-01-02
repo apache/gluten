@@ -99,16 +99,33 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
   }
 
   test("unsupported partition key types fall back with or without materialization") {
-    withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
-      for (dataType <- Seq(FloatType, DoubleType, TimestampType); materialize <- Seq(false, true)) {
-        val column = AttributeReference("part", dataType)()
-        val reason = unsupported(
-          deltaOptions(writePartitionColumns = materialize),
-          plainSchema.add(column.name, dataType),
-          partitioned = true,
-          partitionColumns = Seq(column))
-        assert(reason.contains(
-          s"${dataType.sql} partition columns are not supported by the native Delta writer"))
+    for (dataType <- Seq(FloatType, DoubleType); materialize <- Seq(false, true)) {
+      val column = AttributeReference("part", dataType)()
+      val reason = unsupported(
+        deltaOptions(writePartitionColumns = materialize),
+        plainSchema.add(column.name, dataType),
+        partitioned = true,
+        partitionColumns = Seq(column))
+      assert(reason.contains(
+        s"${dataType.sql} partition columns are not supported by the native Delta writer"))
+    }
+  }
+
+  test("timestamp encoding checks only apply to partition keys stored in the file") {
+    val part = AttributeReference("part", TimestampType)()
+    val schema = plainSchema.add(part.name, TimestampType)
+    for ((encoding, mode) <- Seq(("INT96", "CORRECTED"), ("TIMESTAMP_MICROS", "LEGACY"))) {
+      withSQLConf(
+        SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> encoding,
+        SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> mode) {
+        for (materialize <- Seq(false, true)) {
+          val reason = unsupported(
+            deltaOptions(writePartitionColumns = materialize),
+            schema,
+            partitioned = true,
+            partitionColumns = Seq(part))
+          assert(reason.isDefined == materialize, s"$encoding, $mode, $materialize: $reason")
+        }
       }
     }
   }
@@ -265,16 +282,14 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
         .isDefined)
   }
 
-  test("VOID and TIMESTAMP_NTZ columns fall back, at any depth") {
+  test("VOID columns fall back, at any depth") {
     assert(GlutenDeltaNativeWriteGate.unsupportedSchema(plainSchema).isEmpty)
     for (
       dataType <- Seq(
         NullType,
         new StructType().add("v", NullType),
         ArrayType(NullType),
-        TimestampNTZType,
-        new StructType().add("t", TimestampNTZType),
-        MapType(StringType, TimestampNTZType)
+        MapType(StringType, NullType)
       )
     ) {
       val schema = plainSchema.add("c", dataType)
@@ -351,5 +366,49 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
     // This suite loads no Gluten plugin, so the native probe cannot run here. The gate must still
     // return a reason (or none, if another suite loaded the library) without throwing.
     GlutenDeltaNativeWriteGate.unsupportedPath(new Path("s3a://b/t"))
+  }
+
+  test("TIMESTAMP_NTZ is written natively at any depth, independently of LTZ encoding") {
+    for (
+      dataType <- Seq(
+        TimestampNTZType,
+        new StructType().add("t", TimestampNTZType),
+        ArrayType(TimestampNTZType),
+        MapType(TimestampNTZType, TimestampNTZType)
+      );
+      timestampType <- Seq("INT96", "TIMESTAMP_MILLIS", "TIMESTAMP_MICROS");
+      rebaseMode <- Seq("LEGACY", "EXCEPTION", "CORRECTED")
+    ) {
+      val schema = plainSchema.add("c", dataType)
+      withSQLConf(
+        SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> timestampType,
+        SQLConf.PARQUET_REBASE_MODE_IN_WRITE.key -> rebaseMode) {
+        assert(GlutenDeltaNativeWriteGate.unsupportedSchema(schema).isEmpty, dataType)
+        assert(unsupported(schema = schema).isEmpty, dataType)
+        val mixed = schema.add("ltz", TimestampType)
+        assert(
+          unsupported(schema = mixed).isEmpty ==
+            (timestampType == "TIMESTAMP_MICROS" && rebaseMode == "CORRECTED"),
+          s"$dataType, $timestampType, $rebaseMode")
+      }
+    }
+
+  }
+
+  test("TIMESTAMP_NTZ still falls back when native type validation rejects it") {
+    withSQLConf(
+      "spark.gluten.sql.columnar.backend.velox.enableTimestampNtzValidation" -> "true") {
+      for (
+        dataType <- Seq(
+          TimestampNTZType,
+          new StructType().add("t", TimestampNTZType),
+          ArrayType(TimestampNTZType),
+          MapType(TimestampNTZType, TimestampNTZType))
+      ) {
+        val schema = plainSchema.add("c", dataType)
+        assert(GlutenDeltaNativeWriteGate.unsupportedSchema(schema).isDefined, dataType)
+        assert(unsupported(schema = schema).isDefined, dataType)
+      }
+    }
   }
 }

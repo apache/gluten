@@ -56,6 +56,7 @@ class GoogleBenchmarkVeloxParquetWriteCacheScanBenchmark {
     auto* threadManager = ThreadManager::create(kVeloxBackendKind, ThreadInitializer::noop());
     auto runtime = Runtime::create(kVeloxBackendKind, memoryManager, threadManager);
     auto veloxPool = memoryManager->getAggregateMemoryPool();
+    auto readerPool = memoryManager->getLeafMemoryPool();
 
     for (auto _ : state) {
       const auto output = "velox_parquet_write.parquet";
@@ -63,10 +64,10 @@ class GoogleBenchmarkVeloxParquetWriteCacheScanBenchmark {
       // Init VeloxParquetDataSource
       auto reader = [&] {
         ScopedTimer timer(&elapseRead);
-        return std::make_unique<ParquetBufferedReaderIterator>(fileName_, kBatchBufferSize, veloxPool);
+        return std::make_unique<ParquetBufferedReaderIterator>(fileName_, kBatchBufferSize, readerPool);
       }();
 
-      const auto localSchema = toArrowSchema(reader->getRowType(), veloxPool.get());
+      const auto localSchema = toArrowSchema(reader->getRowType(), readerPool.get());
 
       auto veloxParquetDataSource = std::make_unique<gluten::VeloxParquetDataSource>(
           outputPath_ + "/" + output,

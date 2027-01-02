@@ -710,28 +710,43 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
     }
   }
 
-  for (materialize <- Seq(false, true)) {
-    test(s"sub-millisecond TIMESTAMP partitions fall back: materialize=$materialize") {
+  for (partitionType <- Seq("TIMESTAMP", "TIMESTAMP_NTZ"); materialize <- Seq(false, true)) {
+    test(s"native microsecond $partitionType partitions: materialize=$materialize") {
       withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
         withTempDir {
           dir =>
             val path = dir.getCanonicalPath
-            sql(s"CREATE TABLE delta.`$path` (id BIGINT, part TIMESTAMP) USING delta " +
+            sql(s"CREATE TABLE delta.`$path` (id BIGINT, part $partitionType) USING delta " +
               "PARTITIONED BY (part) TBLPROPERTIES " +
               s"('delta.writePartitionColumnsToParquet' = '$materialize')")
             val input = spark.range(0, 4, 1, 1)
-              .selectExpr("id", "timestamp_micros(1704067200000000 + id) AS part")
-            val expected = input.collect().toSeq
+              .selectExpr(
+                "id",
+                s"CAST(timestamp_micros(1704067200000000 + id) AS $partitionType) AS part")
             input.write.format("delta").mode("append").save(path)
 
             withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              val expected = input.collect().toSeq
               val files = footers(path)
               assert(files.size == 4)
+              assert(files.map(_._1.partitionValues("part")).distinct.size == 4)
               val columns = if (materialize) Seq("id", "part") else Seq("id")
               files.foreach {
                 case (file, metadata) =>
-                  assert(!writtenByVelox(metadata), file.path)
+                  val footer = metadata.getFileMetaData
+                  assert(
+                    footer.getCreatedBy.startsWith("parquet-cpp-velox"),
+                    s"${file.path}: $footer")
                   assert(fieldNames(metadata) == columns, file.path)
+                  if (materialize) {
+                    val part = footer.getSchema.getType(1).asPrimitiveType
+                    assert(part.getPrimitiveTypeName == PrimitiveTypeName.INT64, part)
+                    assert(
+                      part.getLogicalTypeAnnotation == LogicalTypeAnnotation.timestampType(
+                        partitionType == "TIMESTAMP",
+                        TimeUnit.MICROS),
+                      part)
+                  }
               }
               if (materialize) {
                 val stored = files.flatMap {
@@ -746,33 +761,43 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
     }
   }
 
-  test("TIMESTAMP_NTZ falls back, at any depth") {
-    for (column <- Seq("ts", "named_struct('ts', ts)")) {
-      withTempDir {
-        dir =>
-          val path = dir.getCanonicalPath
-          val data = spark
-            .range(10)
-            .selectExpr("id", "CAST(timestamp_seconds(1704067200 + id) AS TIMESTAMP_NTZ) AS ts")
-            .selectExpr("id", s"$column AS ts")
-          // A DataFrame write, which Gluten offloads; plain INSERT INTO is never offloaded.
-          data.coalesce(1).write.format("delta").save(path)
+  test("TIMESTAMP_NTZ uses the native writer unless type validation rejects it") {
+    for (
+      validateNtz <- Seq(false, true);
+      column <- Seq("ts", "named_struct('ts', ts)")
+    ) {
+      withSQLConf(
+        "spark.gluten.sql.columnar.backend.velox.enableTimestampNtzValidation" ->
+          validateNtz.toString) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            val data = spark
+              .range(10)
+              .selectExpr("id", "CAST(timestamp_seconds(1704067200 + id) AS TIMESTAMP_NTZ) AS ts")
+              .selectExpr("id", s"$column AS ts")
+            // A DataFrame write, which Gluten offloads; plain INSERT INTO is never offloaded.
+            data.coalesce(1).write.format("delta").save(path)
 
-          footers(path).foreach {
-            case (file, footer) =>
-              assert(!writtenByVelox(footer), s"$column: ${file.path}")
-              // The Delta protocol stores TIMESTAMP_NTZ with isAdjustedToUTC=false.
-              def child(group: GroupType) = group.getFields.asScala.find(_.getName == "ts").get
-              val field = child(footer.getFileMetaData.getSchema)
-              val leaf = if (field.isPrimitive) field else child(field.asGroupType)
-              assert(
-                leaf.getLogicalTypeAnnotation ==
-                  LogicalTypeAnnotation.timestampType(false, TimeUnit.MICROS),
-                s"$column: $leaf")
-          }
-          assert(
-            spark.read.format("delta").load(path).collect().toSet == data.collect().toSet,
-            column)
+            val files = footers(path)
+            assert(files.nonEmpty)
+            files.foreach {
+              case (file, footer) =>
+                val writer = if (validateNtz) "parquet-mr" else "parquet-cpp-velox"
+                assert(footer.getFileMetaData.getCreatedBy.startsWith(writer), file.path)
+                // The Delta protocol stores TIMESTAMP_NTZ with isAdjustedToUTC=false.
+                def child(group: GroupType) = group.getFields.asScala.find(_.getName == "ts").get
+                val field = child(footer.getFileMetaData.getSchema)
+                val leaf = if (field.isPrimitive) field else child(field.asGroupType)
+                assert(
+                  leaf.getLogicalTypeAnnotation ==
+                    LogicalTypeAnnotation.timestampType(false, TimeUnit.MICROS),
+                  s"$column: $leaf")
+            }
+            assert(
+              spark.read.format("delta").load(path).collect().toSet == data.collect().toSet,
+              column)
+        }
       }
     }
   }

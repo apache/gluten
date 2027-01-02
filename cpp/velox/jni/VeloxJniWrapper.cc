@@ -46,6 +46,7 @@
 #include "shuffle/rss/RssPartitionWriter.h"
 #include "substrait/SubstraitToVeloxPlanValidator.h"
 #include "utils/ObjectStore.h"
+#include "utils/VeloxArrowUtils.h"
 #include "utils/VeloxBatchResizer.h"
 #include "utils/VeloxWriterUtils.h"
 #include "velox/common/base/BloomFilter.h"
@@ -606,10 +607,10 @@ JNIEXPORT jlong JNICALL Java_org_apache_gluten_datasource_VeloxDataSourceJniWrap
     auto datasourceOptions = gluten::parseConfMap(env, safeArray.elems(), safeArray.length());
     auto& sparkConf = ctx->getConfMap();
     datasourceOptions.insert(sparkConf.begin(), sparkConf.end());
-    auto schema = gluten::arrowGetOrThrow(arrow::ImportSchema(reinterpret_cast<struct ArrowSchema*>(cSchema)));
+    auto [schema, rowType] = gluten::importArrowSchema(reinterpret_cast<ArrowSchema*>(cSchema));
     handle = ctx->saveObject(runtime->createDataSource(jStringToCString(env, filePath), schema));
     auto datasource = ObjectStore::retrieve<VeloxDataSource>(handle);
-    datasource->init(datasourceOptions);
+    datasource->init(datasourceOptions, std::move(rowType));
   }
 
   return handle;
