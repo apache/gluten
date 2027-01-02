@@ -109,8 +109,8 @@ thread, `checkException` restores the original throwable before local-reference
 cleanup unless a newer Java exception is pending. Without such an entry, it clears
 pending JNI state before propagating the native failure so an attached worker can
 be reused. Successfully captured carriers remain transferable across threads.
-Successful carrier propagation keeps JNI clear until the return boundary restores
-the throwable.
+Normally, JNI stays clear until the return boundary restores the captured
+throwable.
 Do not replace this carrier with an exception constructed from `what()`.
 
 Same-object preservation applies at the JNI return boundary. Public iterator
@@ -186,9 +186,23 @@ the operator context Velox recorded in the wrapper, since the restored Java
 throwable does not carry it.
 
 Velox also wraps Java `reserve` and `unreserve` failures at the JNI allocation
-listener for task and global memory managers. Velox plan and expression
-validation propagate Java reservation failures instead of treating the plan or
-expression as unsupported. Shared memory accounting is unchanged.
+listener for task and global memory managers. In a guarded JNI entry, an
+earlier pending throwable prevents a new reservation and stays pending even if
+Velox's `maybeReserve` catches the native error and returns `false`. A subsequent
+input pull unwinds without calling Java `hasNext` or `next` with that throwable
+pending. Velox plan and expression validation propagate Java reservation failures
+instead of treating the plan or expression as unsupported. For a repayment,
+the listener clears the pending throwable for `unreserve` and
+restores it for Java. If rollback also fails, the original reservation error
+takes precedence when it was captured or is still pending. In a guarded JNI
+entry, Gluten restores the captured `reserve` error when `unreserve` throws,
+even if JNI captured both errors. This keeps `maybeReserve` from hiding the
+failure. If JNI captured the `reserve` error and rollback succeeds,
+`maybeReserve` can return `false` without blocking a retry.
+On a native worker without a JNI return boundary, a failed capture leaves
+no pending throwable, so a subsequent rollback failure can surface instead.
+A preallocated system-error wrapper retains an already-captured throwable if
+allocating its usual wrapper fails. Shared memory accounting is unchanged.
 
 `gluten-arrow/src/test/java/org/apache/gluten/jni/JavaExceptionJniTest.java` runs
 these cases through JUnit and Maven Surefire without starting Spark or a backend.
