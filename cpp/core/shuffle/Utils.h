@@ -86,6 +86,17 @@ arrow::Result<std::unique_ptr<arrow::ResizableBuffer>> allocatePaddedBuffer(int6
 // capacity after it.
 arrow::Status resizeWithPadding(arrow::ResizableBuffer& buffer, int64_t size);
 
+// The most bytes readExactly asks of one InputStream::Read. OnHeapJniByteInputStream stages a read of
+// up to 2 GiB in a Java array of the requested size, so a larger request grows that array, even when
+// the stream has fewer bytes left.
+constexpr int64_t kMaxReadBytes = 32 << 20;
+
+// Reads exactly 'nbytes' bytes from 'is' into 'out'. InputStream::Read may return fewer bytes than
+// requested before the end of the stream, so this reads until it has them all. It returns IOError
+// if the stream ends first or a read returns a count outside [0, requested]. A negative 'nbytes' is
+// Invalid.
+arrow::Status readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out);
+
 // MmapFileStream is used to optimize sequential file reading. It uses madvise
 // to prefetch and release memory timely.
 class MmapFileStream : public arrow::io::InputStream {

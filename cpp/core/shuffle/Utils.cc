@@ -22,6 +22,7 @@
 #include <glog/logging.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -281,5 +282,24 @@ arrow::Status gluten::resizeWithPadding(arrow::ResizableBuffer& buffer, int64_t 
   RETURN_NOT_OK(buffer.Reserve(size + kSimdPadding));
   RETURN_NOT_OK(buffer.Resize(size, /*shrink_to_fit=*/false));
   buffer.ZeroPadding();
+  return arrow::Status::OK();
+}
+
+arrow::Status gluten::readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out) {
+  ARROW_RETURN_IF(nbytes < 0, arrow::Status::Invalid("Failed to read: negative length ", nbytes, "."));
+  auto* dst = static_cast<uint8_t*>(out);
+  int64_t bytesRead = 0;
+  while (bytesRead < nbytes) {
+    const auto request = std::min(nbytes - bytesRead, kMaxReadBytes);
+    ARROW_ASSIGN_OR_RAISE(auto bytes, is->Read(request, dst + bytesRead));
+    ARROW_RETURN_IF(
+        bytes < 0 || bytes > request,
+        arrow::Status::IOError("Failed to read: asked for ", request, " bytes but the stream returned ", bytes, "."));
+    ARROW_RETURN_IF(
+        bytes == 0,
+        arrow::Status::IOError(
+            "Failed to read: expected ", nbytes, " bytes but reached EOS after ", bytesRead, " bytes."));
+    bytesRead += bytes;
+  }
   return arrow::Status::OK();
 }
