@@ -337,6 +337,58 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
     }
   }
 
+  for (materialize <- Seq(false, true)) {
+    test(
+      s"native Delta keeps files grouped across oversized batch slices: materialize=$materialize") {
+      withSQLConf(
+        GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "262144",
+        DeltaSQLConf.DELTA_OPTIMIZE_WRITE_ENABLED.key -> "false",
+        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+        SQLConf.SHUFFLE_PARTITIONS.key -> "2",
+        SQLConf.MAX_CONCURRENT_OUTPUT_FILE_WRITERS.key -> "0"
+      ) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            val writer = spark.range(0, 131073, 1, 1)
+              .selectExpr("id", "IF(id < 65537, CAST(NULL AS INT), 7) AS part")
+              .write.format("delta").partitionBy("part")
+              .option("delta.writePartitionColumnsToParquet", "false")
+              .option("maxRecordsPerFile", "40000")
+            if (materialize) {
+              writer.option("delta.feature.materializePartitionColumns", "supported")
+            }
+            val plan = DeltaTestUtils.withNativeWritePlanCaptured {
+              writer.save(path)
+            }.getOrElse(fail("Expected a write by the Velox writer"))
+            assert(plan.isInstanceOf[VeloxColumnarToCarrierRowExec], plan)
+            assert(plan.metrics("numInputBatches").value == 1, plan)
+            assert(plan.metrics("numOutputRows").value == 131073, plan)
+
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              val columns = if (materialize) Seq("id", "part") else Seq("id")
+              val fileSizes = footers(path).map {
+                case (file, metadata) =>
+                  assert(metadata.getFileMetaData.getCreatedBy.startsWith("parquet-cpp-velox"))
+                  assert(fieldNames(metadata) == columns)
+                  if (materialize) {
+                    assertPartitionValues(path, file)
+                  }
+                  val rows = metadata.getBlocks.asScala.map(_.getRowCount).sum
+                  file.partitionValues("part") -> rows
+              }.groupBy(_._1).map { case (key, sizes) => key -> sizes.map(_._2).sorted }
+              assert(fileSizes == Map((null, Seq(25537L, 40000L)), "7" -> Seq(25536L, 40000L)))
+              val rows = spark.read.format("delta").load(path)
+              assert(rows.where("NOT (part <=> IF(id < 65537, CAST(NULL AS INT), 7))").isEmpty)
+              checkAnswer(
+                rows.selectExpr("count(*)", "count(DISTINCT id)", "min(id)", "max(id)"),
+                Row(131073L, 131073L, 0L, 131072L))
+            }
+        }
+      }
+    }
+  }
+
   test("enabling materialization preserves reads of older files without partition columns") {
     withTempDir {
       dir =>
