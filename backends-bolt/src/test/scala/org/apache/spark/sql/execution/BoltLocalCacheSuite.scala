@@ -17,13 +17,13 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.BoltConfig
-import org.apache.gluten.execution.{BasicScanExecTransformer, BoltWholeStageTransformerSuite}
+import org.apache.gluten.execution.{BasicScanExecTransformer, BoltTestBase}
 
 import org.apache.spark.SparkConf
 
 import java.io.File
 
-class BoltLocalCacheSuite extends BoltWholeStageTransformerSuite {
+class BoltLocalCacheSuite extends BoltTestBase {
   private val resourcePath: String = "/parquet-for-read"
 
   override protected def sparkConf: SparkConf = {

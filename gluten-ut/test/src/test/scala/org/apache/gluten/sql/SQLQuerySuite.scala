@@ -17,14 +17,14 @@
 package org.apache.gluten.sql
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.WholeStageTransformerSuite
+import org.apache.gluten.execution.GlutenTestBase
 import org.apache.gluten.utils.BackendTestUtils
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
 import org.apache.spark.sql.internal.SQLConf
 
-class SQLQuerySuite extends WholeStageTransformerSuite {
+class SQLQuerySuite extends GlutenTestBase {
   override protected def sparkConf: SparkConf = {
     val conf = super.sparkConf
       .set("spark.plugins", "org.apache.gluten.GlutenPlugin")

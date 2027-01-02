@@ -30,7 +30,7 @@ import org.apache.spark.sql.execution.unsafe.UnsafeColumnarBuildSideRelation
 import org.apache.spark.sql.functions.broadcast
 import org.apache.spark.sql.types.IntegerType
 
-class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
+class VeloxHashJoinSuite extends VeloxTestBase with TPCHTableSupport {
   import testImplicits._
 
   override def beforeAll(): Unit = {

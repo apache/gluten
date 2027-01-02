@@ -32,7 +32,7 @@ import org.apache.spark.SparkConf
  * -DwildcardSuites=org.apache.gluten.execution.CudfBroadcastJoinSuite
  */
 @CudfTest
-class CudfBroadcastJoinSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
+class CudfBroadcastJoinSuite extends VeloxTestBase with TPCHTableSupport {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

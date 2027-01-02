@@ -22,7 +22,7 @@ import org.apache.spark.task.TaskResources
  * A barrier stage, as XGBoost and LightGBM use, runs each task under a `BarrierTaskContext`. Its
  * task resources have to be released at completion like those of any other task.
  */
-class GlutenBarrierTaskSuite extends WholeStageTransformerSuite {
+class GlutenBarrierTaskSuite extends GlutenTestBase {
 
   test("barrier tasks release their task resources") {
     val registries = TaskResources.numRegistries()

@@ -30,7 +30,10 @@ import org.apache.spark.sql.types._
 
 import scala.reflect.ClassTag
 
-class BoltScanSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
+class BoltScanSuite
+  extends BoltTestBase
+  with TPCHTableSupport
+  with TPCHQuerySupport {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   protected val tpchQueries: String =

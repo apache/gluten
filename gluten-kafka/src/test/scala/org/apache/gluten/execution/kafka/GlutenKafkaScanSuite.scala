@@ -16,14 +16,14 @@
  */
 package org.apache.gluten.execution.kafka
 
-import org.apache.gluten.execution.{MicroBatchScanExecTransformer, WholeStageTransformerSuite}
+import org.apache.gluten.execution.{GlutenTestBase, MicroBatchScanExecTransformer}
 
 import org.apache.spark.sql.functions.{col, split}
 import org.apache.spark.sql.streaming.Trigger
 
 import scala.concurrent.duration.DurationInt
 
-trait GlutenKafkaScanSuite extends WholeStageTransformerSuite {
+trait GlutenKafkaScanSuite extends GlutenTestBase {
   protected val kafkaBootstrapServers: String
 
   test("test MicroBatchScanExecTransformer not fallback") {

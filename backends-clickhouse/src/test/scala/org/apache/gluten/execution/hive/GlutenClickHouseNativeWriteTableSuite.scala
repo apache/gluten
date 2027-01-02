@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.hive
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.GlutenClickHouseWholeStageTransformerSuite
+import org.apache.gluten.execution.ClickHouseTestBase
 import org.apache.gluten.test.AllDataTypesWithComplexType.genTestData
 
 import org.apache.spark.SparkConf
@@ -32,7 +32,7 @@ import java.io.File
 import java.sql.Date
 
 class GlutenClickHouseNativeWriteTableSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with AdaptiveSparkPlanHelper
   with ReCreateHiveSession
   with NativeWriteChecker {

@@ -18,7 +18,7 @@ package org.apache.gluten.execution
 
 import org.apache.spark.SparkConf
 
-abstract class PaimonSuite extends WholeStageTransformerSuite {
+abstract class PaimonSuite extends GlutenTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   override protected def sparkConf: SparkConf = {

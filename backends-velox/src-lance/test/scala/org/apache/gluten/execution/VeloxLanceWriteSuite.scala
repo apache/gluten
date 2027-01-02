@@ -46,7 +46,7 @@ import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
 
 /** Native Lance writes, and the writes that fall back to lance-spark's writer. */
-class VeloxLanceWriteSuite extends VeloxWholeStageTransformerSuite {
+class VeloxLanceWriteSuite extends VeloxTestBase {
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

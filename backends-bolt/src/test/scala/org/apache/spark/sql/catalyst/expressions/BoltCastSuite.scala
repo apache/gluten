@@ -16,7 +16,7 @@
  */
 package org.apache.spark.sql.catalyst.expressions
 
-import org.apache.gluten.execution.BoltWholeStageTransformerSuite
+import org.apache.gluten.execution.BoltTestBase
 
 import org.apache.spark.sql.catalyst.util.DateTimeTestUtils.UTC_OPT
 import org.apache.spark.sql.types._
@@ -24,7 +24,7 @@ import org.apache.spark.sql.types._
 import java.sql.Timestamp
 import java.util.TimeZone
 
-class BoltCastSuite extends BoltWholeStageTransformerSuite with ExpressionEvalHelper {
+class BoltCastSuite extends BoltTestBase with ExpressionEvalHelper {
   def cast(v: Any, targetType: DataType, timeZoneId: Option[String] = None): Cast = {
     v match {
       case lit: Expression =>

@@ -16,51 +16,21 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.utils.Arm
 
-import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
-import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanHelper
-import org.apache.spark.sql.test.SharedSparkSession
 import org.apache.spark.sql.types.DoubleType
 
 import java.io.File
 
 import scala.io.Source
 
-abstract class WholeStageTransformerSuite
-  extends GlutenQueryComparisonTest
-  with SharedSparkSession
-  with AdaptiveSparkPlanHelper {
-
-  protected val logLevel: String = "WARN"
-
-  override def beforeAll(): Unit = {
-    super.beforeAll()
-    sparkContext.setLogLevel(logLevel)
-  }
-
-  override protected def sparkConf: SparkConf = {
-    super.sparkConf
-      .set("spark.plugins", "org.apache.gluten.GlutenPlugin")
-      .set("spark.default.parallelism", "1")
-      .set("spark.memory.offHeap.enabled", "true")
-      .set("spark.memory.offHeap.size", "1024MB")
-      .set("spark.ui.enabled", "false")
-      .set(GlutenConfig.GLUTEN_UI_ENABLED.key, "false")
-  }
-
-  protected def checkFallbackOperators(df: DataFrame, num: Int): Unit = {
-    // Decrease one VeloxColumnarToRowExec for the top level node
-    assert(
-      collect(df.queryExecution.executedPlan) {
-        case p if p.isInstanceOf[ColumnarToRowExecBase] => p
-        case p if p.isInstanceOf[RowToColumnarExecBase] => p
-      }.size - 1 == num,
-      df.queryExecution
-    )
-  }
+/**
+ * Helpers for suites that run TPC-H queries: read a query from a directory of `q<N>.sql` files, run
+ * it, and compare its result with an expected `.out` file or with vanilla Spark. It does not create
+ * the tables; use [[TPCHTableSupport]] or set them up yourself.
+ */
+trait TPCHQuerySupport extends GlutenTestBase {
 
   protected def compareResultStr(sqlNum: String, result: Seq[Row], queriesResults: String): Unit = {
     val resultStr = new StringBuffer()
@@ -120,21 +90,19 @@ abstract class WholeStageTransformerSuite
         checkDataFrame(noFallBack, customCheck, df)
     }
 
-  protected def runSql(sql: String, noFallBack: Boolean = true)(
-      customCheck: DataFrame => Unit): Seq[Row] = withDataFrame(sql) {
-    df =>
-      val result = df.collect()
-      checkDataFrame(noFallBack, customCheck, df)
-      result
-  }
-
   /**
-   * run a query with native engine as well as vanilla spark then compare the result set for
-   * correctness check
+   * Runs a TPC-H query with Gluten and with vanilla Spark, and compares the results.
    *
    * @param queryNum
+   *   the TPC-H query number, read from `q<queryNum>.sql`
    * @param tpchQueries
+   *   the directory holding the query files
    * @param customCheck
+   *   extra checks on the Gluten DataFrame
+   * @param noFallBack
+   *   whether the plan is expected to have no fallback, when the fallback check is on
+   * @param compareResult
+   *   whether to compare the results with vanilla Spark
    */
   protected def compareTPCHQueryAgainstVanillaSpark(
       queryNum: Int,
@@ -147,8 +115,6 @@ abstract class WholeStageTransformerSuite
       compareResult,
       customCheck,
       noFallBack)
-
-  protected def withDataFrame[R](sql: String)(f: DataFrame => R): R = f(spark.sql(sql))
 
   protected def tpchSQL(queryNum: Int, tpchQueries: String): String =
     Arm.withResource(Source.fromFile(new File(s"$tpchQueries/q$queryNum.sql"), "UTF-8"))(_.mkString)

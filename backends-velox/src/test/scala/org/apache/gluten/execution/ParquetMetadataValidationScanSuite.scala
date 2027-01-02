@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * spark.gluten.sql.fallbackUnexpectedMetadataParquet is off (the default). Otherwise every scan
  * validation pays a storage round trip per root path for a check whose result is never used.
  */
-class ParquetMetadataValidationScanSuite extends VeloxWholeStageTransformerSuite {
+class ParquetMetadataValidationScanSuite extends VeloxTestBase {
   private val dataSchema = new StructType().add("id", IntegerType).add("name", StringType)
 
   // Same argument shapes as BasicScanExecTransformer.doValidateInternal. The counting file system

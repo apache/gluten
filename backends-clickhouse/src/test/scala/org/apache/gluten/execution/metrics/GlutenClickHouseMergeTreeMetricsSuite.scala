@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.execution.metrics
 
-import org.apache.gluten.execution.{ColumnarNativeIterator, GlutenClickHouseWholeStageTransformerSuite}
+import org.apache.gluten.execution.{ClickHouseTestBase, ColumnarNativeIterator}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.catalyst.expressions.Attribute
@@ -26,7 +26,7 @@ import org.scalatest.DoNotDiscover
 import scala.collection.JavaConverters._
 
 @DoNotDiscover
-class GlutenClickHouseMergeTreeMetricsSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickHouseMergeTreeMetricsSuite extends ClickHouseTestBase {
 
   protected val substraitPlansDatPath: String = resPath + "substrait-plans"
 

@@ -46,7 +46,7 @@ case class AllDataTypesWithNonPrimitiveType(
     // data: (Seq[Int], (Int, String))
 )
 
-class GlutenClickHouseExcelFormatSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickHouseExcelFormatSuite extends ClickHouseTestBase {
   import testImplicits._
 
   protected val orcDataPath: String = resPath + "orc-data"

@@ -25,7 +25,7 @@ import java.io.{File, FileOutputStream}
 import java.nio.file.Files
 import java.util.zip.{ZipEntry, ZipOutputStream}
 
-class VeloxArchiveScanSuite extends VeloxWholeStageTransformerSuite {
+class VeloxArchiveScanSuite extends VeloxTestBase {
   // Number of vanilla and native file scans in the plan.
   private def scans(df: DataFrame): (Int, Int) = {
     val plans = getExecutedPlan(df)

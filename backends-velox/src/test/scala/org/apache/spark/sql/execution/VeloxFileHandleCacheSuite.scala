@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.VeloxConfig
-import org.apache.gluten.execution.{BasicScanExecTransformer, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{BasicScanExecTransformer, VeloxTestBase}
 
 import org.apache.spark.SparkConf
 
@@ -30,7 +30,7 @@ import java.nio.file.NoSuchFileException
  * Tests correctness, config propagation, and edge cases for the file handle cache which caches open
  * file handles (descriptors) to avoid repeated open/close overhead.
  */
-class VeloxFileHandleCacheSuite extends VeloxWholeStageTransformerSuite {
+class VeloxFileHandleCacheSuite extends VeloxTestBase {
   // TTL for file handle cache eviction (used in sparkConf and sleep calculations).
   // Kept small to minimize CI time; the TTL test only asserts scan correctness after
   // the window elapses (it passes whether or not eviction has occurred), so a short

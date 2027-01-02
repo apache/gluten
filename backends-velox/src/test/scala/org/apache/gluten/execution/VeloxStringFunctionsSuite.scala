@@ -30,7 +30,7 @@ import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.types.{IntegerType, StringType}
 
-class VeloxStringFunctionsSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
+class VeloxStringFunctionsSuite extends VeloxTestBase with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
 

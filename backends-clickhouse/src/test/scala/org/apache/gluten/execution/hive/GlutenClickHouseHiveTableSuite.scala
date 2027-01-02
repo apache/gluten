@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.hive
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{FileSourceScanExecTransformer, GlutenClickHouseWholeStageTransformerSuite, ProjectExecTransformer, TransformSupport}
+import org.apache.gluten.execution.{ClickHouseTestBase, FileSourceScanExecTransformer, ProjectExecTransformer, TransformSupport}
 import org.apache.gluten.test.AllDataTypesWithComplexType
 
 import org.apache.spark.SparkConf
@@ -35,7 +35,7 @@ import java.io.{File, PrintWriter}
 import scala.reflect.ClassTag
 
 class GlutenClickHouseHiveTableSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with ReCreateHiveSession {
 
   override protected def sparkConf: SparkConf = {

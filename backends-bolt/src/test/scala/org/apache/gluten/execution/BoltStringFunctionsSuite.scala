@@ -23,7 +23,7 @@ import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.types.StringType
 
-class BoltStringFunctionsSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
+class BoltStringFunctionsSuite extends BoltTestBase with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
 

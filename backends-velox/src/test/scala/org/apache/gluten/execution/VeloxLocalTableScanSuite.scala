@@ -34,7 +34,7 @@ import java.io.{ByteArrayInputStream, ByteArrayOutputStream, ObjectInputStream, 
 import java.util.{Arrays => JArrays}
 
 class VeloxLocalTableScanSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with AdaptiveSparkPlanHelper {
 
   override protected def sparkConf: SparkConf = {

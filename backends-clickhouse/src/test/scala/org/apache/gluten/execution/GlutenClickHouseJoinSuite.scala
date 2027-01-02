@@ -25,7 +25,7 @@ import org.apache.spark.sql.execution.datasources.v2.clickhouse.ClickHouseConfig
 
 import java.util.concurrent.atomic.AtomicInteger
 
-class GlutenClickHouseJoinSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickHouseJoinSuite extends ClickHouseTestBase {
 
   private val joinAlgorithm = CHConfig.runtimeSettings("join_algorithm")
 

@@ -35,7 +35,7 @@ import scala.collection.JavaConverters._
  * Requires the lance-spark runtime (and its native library) on the classpath; see
  * docs/backends/velox/get-started/VeloxLance.md for the supported platforms.
  */
-class VeloxLanceSuite extends VeloxWholeStageTransformerSuite {
+class VeloxLanceSuite extends VeloxTestBase {
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")

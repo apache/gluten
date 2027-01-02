@@ -83,7 +83,7 @@ private case class BoltTerminationInput(
   }
 }
 
-class BoltPartialGenerateTerminationSuite extends BoltWholeStageTransformerSuite {
+class BoltPartialGenerateTerminationSuite extends BoltTestBase {
   private val cases: Seq[(String, Seq[Seq[(Int, String)]], Option[String], Int)] = Seq(
     (
       "trailing empty batches",

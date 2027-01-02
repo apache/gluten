@@ -24,7 +24,7 @@ import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
-class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTableSupport {
+class VeloxWindowExpressionSuite extends GlutenTestBase with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
   import testImplicits._

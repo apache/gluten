@@ -33,7 +33,7 @@ import org.apache.hadoop.fs.Path
 
 import scala.collection.JavaConverters._
 
-abstract class DeltaSuite extends WholeStageTransformerSuite {
+abstract class DeltaSuite extends GlutenTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   override protected def sparkConf: SparkConf = {

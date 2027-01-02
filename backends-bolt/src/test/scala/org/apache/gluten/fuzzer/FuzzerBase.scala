@@ -17,13 +17,13 @@
 package org.apache.gluten.fuzzer
 
 import org.apache.gluten.benchmarks.RandomParquetDataGenerator
-import org.apache.gluten.execution.BoltWholeStageTransformerSuite
+import org.apache.gluten.execution.BoltTestBase
 import org.apache.gluten.fuzzer.FuzzerResult.{Failed, OOM, Successful, TestResult}
 import org.apache.gluten.memory.memtarget.ThrowOnOomMemoryTarget
 
 import org.apache.spark.SparkConf
 
-abstract class FuzzerBase extends BoltWholeStageTransformerSuite {
+abstract class FuzzerBase extends BoltTestBase {
 
   protected val dataGenerator = RandomParquetDataGenerator(System.currentTimeMillis())
 

@@ -29,7 +29,7 @@ import org.apache.spark.utils.GlutenSuiteUtils
 
 import java.util.Locale
 
-class FallbackSuite extends VeloxWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
+class FallbackSuite extends VeloxTestBase with AdaptiveSparkPlanHelper {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   override protected def sparkConf: SparkConf = {

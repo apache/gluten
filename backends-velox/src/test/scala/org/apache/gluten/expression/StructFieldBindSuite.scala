@@ -16,7 +16,7 @@
  */
 package org.apache.gluten.expression
 
-import org.apache.gluten.execution.{FileSourceScanExecTransformer, ProjectExecTransformer, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{FileSourceScanExecTransformer, ProjectExecTransformer, VeloxTestBase}
 
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.catalyst.expressions.{AttributeReference, Expression, GetArrayStructFields}
@@ -25,7 +25,7 @@ import org.apache.spark.sql.execution.{FileSourceScanExec, ProjectExec, SQLExecu
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{ArrayType, IntegerType, LongType, MapType, StringType, StructField, StructType}
 
-class StructFieldBindSuite extends VeloxWholeStageTransformerSuite {
+class StructFieldBindSuite extends VeloxTestBase {
   private def bind(expr: Expression, input: Seq[AttributeReference]) =
     ExpressionConverter
       .replaceWithExpressionTransformer(expr, input)

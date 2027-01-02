@@ -16,14 +16,14 @@
  */
 package org.apache.gluten.execution.compatibility
 
-import org.apache.gluten.execution.GlutenClickHouseWholeStageTransformerSuite
+import org.apache.gluten.execution.ClickHouseTestBase
 import org.apache.gluten.test.GlutenSQLTestUtils
 import org.apache.gluten.utils.UTSystemParameters
 
 import org.apache.spark.internal.Logging
 
 class GlutenFunctionSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with GlutenSQLTestUtils
   with Logging {
 

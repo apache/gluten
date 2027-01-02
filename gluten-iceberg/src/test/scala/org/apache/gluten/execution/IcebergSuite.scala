@@ -29,7 +29,7 @@ import org.apache.iceberg.spark.source.GlutenIcebergSourceUtil
 
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
-abstract class IcebergSuite extends WholeStageTransformerSuite {
+abstract class IcebergSuite extends GlutenTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   override protected def sparkConf: SparkConf = {

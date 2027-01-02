@@ -16,11 +16,11 @@
  */
 package org.apache.gluten.execution.compatibility
 
-import org.apache.gluten.execution.GlutenClickHouseWholeStageTransformerSuite
+import org.apache.gluten.execution.ClickHouseTestBase
 
 import org.apache.spark.SparkConf
 
-class GlutenClickhouseStringFunctionsSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickhouseStringFunctionsSuite extends ClickHouseTestBase {
 
   /** Run Gluten + ClickHouse Backend with SortShuffleManager */
   override protected def sparkConf: SparkConf = {

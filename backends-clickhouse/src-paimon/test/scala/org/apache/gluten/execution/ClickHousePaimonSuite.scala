@@ -21,7 +21,7 @@ import org.apache.gluten.config.GlutenConfig
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 
-class ClickHousePaimonSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class ClickHousePaimonSuite extends ClickHouseTestBase {
   override protected def sparkConf: SparkConf = {
     super.sparkConf
       .set("spark.sql.adaptive.enabled", "false")

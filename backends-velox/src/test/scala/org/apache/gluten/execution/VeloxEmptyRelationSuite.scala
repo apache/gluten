@@ -39,7 +39,7 @@ import org.apache.spark.sql.internal.SQLConf
  * is absent on Spark 3.x.
  */
 class VeloxEmptyRelationSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with AdaptiveSparkPlanHelper
   with TPCHTableSupport {
 

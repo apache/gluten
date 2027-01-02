@@ -30,7 +30,7 @@ import org.apache.spark.storage.StorageLevel
 import scala.collection.JavaConverters._
 
 class VeloxColumnarCacheSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with AdaptiveSparkPlanHelper
   with TPCHTableSupport {
   override def beforeAll(): Unit = {

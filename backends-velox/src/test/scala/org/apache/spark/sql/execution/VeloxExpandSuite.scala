@@ -18,7 +18,7 @@ package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.events.GlutenPlanFallbackEvent
-import org.apache.gluten.execution.{ExpandExecTransformer, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{ExpandExecTransformer, VeloxTestBase}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.internal.config.UI.UI_ENABLED
@@ -29,7 +29,7 @@ import java.sql.Date
 
 import scala.collection.mutable.ArrayBuffer
 
-class VeloxExpandSuite extends VeloxWholeStageTransformerSuite {
+class VeloxExpandSuite extends VeloxTestBase {
   override def sparkConf: SparkConf = {
     super.sparkConf
       .set(GlutenConfig.GLUTEN_UI_ENABLED.key, "true")

@@ -32,7 +32,10 @@ import org.scalatest.Tag
 import java.io.File
 import java.nio.charset.StandardCharsets
 
-abstract class VeloxTPCHTableSupport extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
+abstract class VeloxTPCHTableSupport
+  extends VeloxTestBase
+  with TPCHTableSupport
+  with TPCHQuerySupport {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   protected val tpchQueries: String =

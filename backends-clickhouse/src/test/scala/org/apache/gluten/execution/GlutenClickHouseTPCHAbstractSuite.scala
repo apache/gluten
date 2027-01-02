@@ -152,7 +152,7 @@ trait TPCHBucketTableSource extends TPCHDatabase {
   }
 }
 
-trait withTPCHQuery extends GlutenClickHouseWholeStageTransformerSuite {
+trait withTPCHQuery extends ClickHouseTestBase with TPCHQuerySupport {
   private val tpchQueryPath: String = new File(s"$queryPath/tpch-queries-ch").getCanonicalPath
 
   // Reusable empty function to avoid creating a new lambda for each call
@@ -273,7 +273,7 @@ trait TPCHMergeTreeResult extends withCacheResult {
 }
 
 abstract class GlutenClickHouseTPCHAbstractSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with withTPCHQuery {
 
   override protected def sparkConf: SparkConf = {
@@ -377,6 +377,6 @@ class ParquetTPCHSuite
   with TPCHParquetSource
 
 class ParquetSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with withTPCHQuery
   with TPCHParquetSource

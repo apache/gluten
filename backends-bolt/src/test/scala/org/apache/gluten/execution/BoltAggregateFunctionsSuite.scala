@@ -31,7 +31,7 @@ import org.apache.spark.sql.types._
 import java.sql.Timestamp
 
 abstract class BoltAggregateFunctionsSuite
-  extends BoltWholeStageTransformerSuite
+  extends BoltTestBase
   with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath

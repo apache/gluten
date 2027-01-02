@@ -30,7 +30,7 @@ import org.apache.spark.sql.types.{IntegerType, LongType, StringType, StructFiel
 
 import java.util.Locale
 
-class GlutenFailOnFallbackSuite extends WholeStageTransformerSuite {
+class GlutenFailOnFallbackSuite extends GlutenTestBase {
 
   override protected def sparkConf: SparkConf = {
     val conf = super.sparkConf

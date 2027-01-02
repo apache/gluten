@@ -28,7 +28,7 @@ import org.apache.hadoop.fs.Path
 import java.nio.charset.Charset
 
 abstract class GlutenClickHouseCacheBaseTestSuite
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with TPCHDatabase
   with TPCHParquetResult {
 

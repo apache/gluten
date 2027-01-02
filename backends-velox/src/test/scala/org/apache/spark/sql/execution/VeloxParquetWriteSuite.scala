@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{TPCHTableSupport, VeloxWholeStageTransformerSuite}
+import org.apache.gluten.execution.{TPCHTableSupport, VeloxTestBase}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
@@ -35,7 +35,7 @@ import java.io.File
 import scala.collection.JavaConverters._
 
 class VeloxParquetWriteSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with WriteUtils
   with TPCHTableSupport {
 
@@ -383,7 +383,7 @@ class VeloxParquetWriteSuite
   }
 }
 
-class VeloxParquetWriteHadoopConfSuite extends VeloxWholeStageTransformerSuite with WriteUtils {
+class VeloxParquetWriteHadoopConfSuite extends VeloxTestBase with WriteUtils {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

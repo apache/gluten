@@ -28,7 +28,7 @@ import org.apache.spark.sql.types.{DecimalType, DoubleType, FloatType, IntegerTy
 import scala.reflect.ClassTag
 import scala.util.Random
 
-class BoltPaimonSuite extends WholeStageTransformerSuite {
+class BoltPaimonSuite extends GlutenTestBase {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   override protected def sparkConf: SparkConf = {
@@ -2345,7 +2345,7 @@ class BoltPaimonSuite extends WholeStageTransformerSuite {
   }
 }
 
-class DisableNativeSource extends WholeStageTransformerSuite {
+class DisableNativeSource extends GlutenTestBase {
 
   protected val rootPath: String = getClass.getResource("/").getPath
 

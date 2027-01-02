@@ -17,7 +17,7 @@
 package org.apache.gluten.benchmarks
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{TPCHTableSupport, VeloxWholeStageTransformerSuite, WholeStageTransformer}
+import org.apache.gluten.execution.{TPCHTableSupport, VeloxTestBase, WholeStageTransformer}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
@@ -30,7 +30,7 @@ import java.io.File
 
 object GenerateExample extends Tag("org.apache.gluten.tags.GenerateExample")
 
-class NativeBenchmarkPlanGenerator extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
+class NativeBenchmarkPlanGenerator extends VeloxTestBase with TPCHTableSupport {
   val generatedPlanDir = getClass.getResource("/").getPath + "../../../generated-native-benchmark/"
   val outputFileFormat = "parquet"
 

@@ -26,7 +26,7 @@ import org.apache.spark.sql.catalyst.expressions.aggregate.{Final, Partial}
 import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.internal.SQLConf
 
-class VeloxHLLFallbackSuite extends WholeStageTransformerSuite {
+class VeloxHLLFallbackSuite extends GlutenTestBase {
   private def withInput(rows: Long)(f: => Unit): Unit = {
     val valueCount = if (rows <= 128) 16 else 2048
     withTempPath {

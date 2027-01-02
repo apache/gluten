@@ -23,7 +23,7 @@ import org.apache.spark.sql.Row
  * above a union or a join calls them, a branch with no file source has to produce the attribute
  * too, or the union's children end up with different numbers of columns.
  */
-class GlutenInputFileExpressionSuite extends WholeStageTransformerSuite {
+class GlutenInputFileExpressionSuite extends GlutenTestBase {
 
   private def withParquetTable(query: String => Unit): Unit = {
     withTempPath {

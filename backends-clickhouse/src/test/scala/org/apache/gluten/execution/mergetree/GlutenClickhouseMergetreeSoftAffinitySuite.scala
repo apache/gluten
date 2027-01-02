@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.mergetree
 
 import org.apache.gluten.affinity.{CHUTAffinity, CHUTSoftAffinityManager}
-import org.apache.gluten.execution.{GlutenClickHouseWholeStageTransformerSuite, GlutenMergeTreePartition, MergeTreePartSplit}
+import org.apache.gluten.execution.{ClickHouseTestBase, GlutenMergeTreePartition, MergeTreePartSplit}
 
 import org.apache.spark.{Partition, SparkConf}
 import org.apache.spark.sql.delta.catalog.ClickHouseTableV2
@@ -34,7 +34,7 @@ import scala.collection.mutable.ArrayBuffer
 
 @DoNotDiscover
 class GlutenClickhouseMergetreeSoftAffinitySuite
-  extends GlutenClickHouseWholeStageTransformerSuite {
+  extends ClickHouseTestBase {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

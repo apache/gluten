@@ -18,7 +18,7 @@ package org.apache.spark.api.python
 
 import org.apache.gluten.columnarbatch.ColumnarBatches
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.WholeStageTransformerSuite
+import org.apache.gluten.execution.GlutenTestBase
 import org.apache.gluten.memory.arrow.alloc.ArrowBufferAllocators
 import org.apache.gluten.vectorized.{ArrowColumnVectors, RefCountedArrowColumnVector}
 
@@ -35,7 +35,7 @@ import java.util.Base64
 
 import scala.sys.process.Process
 
-class ColumnarArrowBatchOwnershipSuite extends WholeStageTransformerSuite {
+class ColumnarArrowBatchOwnershipSuite extends GlutenTestBase {
 
   import IntegratedUDFTestUtils.{pythonExec, pythonVer}
   import testImplicits._

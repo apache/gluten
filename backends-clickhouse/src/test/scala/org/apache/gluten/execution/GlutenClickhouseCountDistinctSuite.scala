@@ -21,7 +21,7 @@ import org.apache.gluten.test.AllDataTypesWithComplexType
 import org.apache.gluten.test.AllDataTypesWithComplexType.genTestData
 
 import org.apache.spark.SparkConf
-class GlutenClickhouseCountDistinctSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickhouseCountDistinctSuite extends ClickHouseTestBase {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

@@ -17,7 +17,7 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{BoltWholeStageTransformerSuite, TPCHTableSupport}
+import org.apache.gluten.execution.{BoltTestBase, TPCHTableSupport}
 import org.apache.gluten.test.FallbackUtil
 
 import org.apache.spark.SparkConf
@@ -33,7 +33,7 @@ import org.junit.Assert
 
 import java.io.IOException
 
-class BoltParquetWriteSuite extends BoltWholeStageTransformerSuite with TPCHTableSupport {
+class BoltParquetWriteSuite extends BoltTestBase with TPCHTableSupport {
   // The parquet compression codec extensions
   private val parquetCompressionCodecExtensions = if (isSparkVersionGE("3.5")) {
     Map(

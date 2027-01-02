@@ -17,7 +17,7 @@
 package org.apache.spark.sql.extension
 
 import org.apache.gluten.backendsapi.clickhouse.CHConfig
-import org.apache.gluten.execution.{GlutenClickHouseWholeStageTransformerSuite, ProjectExecTransformer}
+import org.apache.gluten.execution.{ClickHouseTestBase, ProjectExecTransformer}
 import org.apache.gluten.expression.ExpressionConverter
 
 import org.apache.spark.SparkConf
@@ -82,7 +82,7 @@ object CustomAdd {
 }
 
 class GlutenClickhouseCustomerExpressionTransformerSuite
-  extends GlutenClickHouseWholeStageTransformerSuite {
+  extends ClickHouseTestBase {
 
   override def sparkConf: SparkConf = {
     super.sparkConf

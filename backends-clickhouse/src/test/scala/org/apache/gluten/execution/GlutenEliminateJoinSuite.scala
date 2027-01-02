@@ -30,7 +30,7 @@ import org.apache.spark.sql.types._
 
 import java.nio.file.Files
 
-class GlutenEliminateJoinSuite extends GlutenClickHouseWholeStageTransformerSuite with Logging {
+class GlutenEliminateJoinSuite extends ClickHouseTestBase with Logging {
 
   private var parquetPath: String = _
 

@@ -28,7 +28,7 @@ import org.apache.spark.sql.types._
 
 import java.nio.file.Files
 
-class GlutenNothingValueCheck extends GlutenClickHouseWholeStageTransformerSuite with Logging {
+class GlutenNothingValueCheck extends ClickHouseTestBase with Logging {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

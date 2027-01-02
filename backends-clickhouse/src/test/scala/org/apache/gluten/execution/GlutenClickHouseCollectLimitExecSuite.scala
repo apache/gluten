@@ -19,7 +19,7 @@ package org.apache.gluten.execution
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 
-class GlutenClickHouseCollectLimitExecSuite extends GlutenClickHouseWholeStageTransformerSuite {
+class GlutenClickHouseCollectLimitExecSuite extends ClickHouseTestBase {
 
   override protected def sparkConf: SparkConf = {
     super.sparkConf

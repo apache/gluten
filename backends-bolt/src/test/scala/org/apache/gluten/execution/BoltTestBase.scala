@@ -16,6 +16,11 @@
  */
 package org.apache.gluten.execution
 
-abstract class BoltWholeStageTransformerSuite extends WholeStageTransformerSuite {
+/**
+ * Base class for Bolt backend suites that run queries in a shared Spark session with the Gluten
+ * plugin loaded. By default it turns off the fallback assertion in `checkDataFrame`; override
+ * `needCheckFallback` to turn it back on.
+ */
+abstract class BoltTestBase extends GlutenTestBase {
   disableFallbackCheck
 }

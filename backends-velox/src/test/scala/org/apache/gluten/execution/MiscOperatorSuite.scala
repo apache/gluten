@@ -47,7 +47,7 @@ import scala.collection.JavaConverters
 import scala.collection.JavaConverters._
 
 class MiscOperatorSuite
-  extends VeloxWholeStageTransformerSuite
+  extends VeloxTestBase
   with AdaptiveSparkPlanHelper
   with TPCHTableSupport {
   protected val rootPath: String = getClass.getResource("/").getPath

@@ -17,7 +17,7 @@
 package org.apache.spark.gluten
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.{CHColumnarToCarrierRowExec, GlutenClickHouseWholeStageTransformerSuite}
+import org.apache.gluten.execution.{CHColumnarToCarrierRowExec, ClickHouseTestBase}
 
 import org.apache.spark.sql.{Dataset, Row}
 import org.apache.spark.sql.execution.{ColumnarWriteFilesExec, QueryExecution}
@@ -29,7 +29,7 @@ import java.io.File
 import scala.reflect.runtime.universe.TypeTag
 
 trait NativeWriteChecker
-  extends GlutenClickHouseWholeStageTransformerSuite
+  extends ClickHouseTestBase
   with AdaptiveSparkPlanHelper {
 
   private val formats: Seq[String] = Seq("orc", "parquet")

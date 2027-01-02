@@ -17,7 +17,7 @@
 package org.apache.gluten.execution.python
 
 import org.apache.gluten.config.GlutenConfig
-import org.apache.gluten.execution.WholeStageTransformerSuite
+import org.apache.gluten.execution.GlutenTestBase
 
 import org.apache.spark.SparkConf
 import org.apache.spark.api.python.ColumnarArrowEvalPythonExec
@@ -27,7 +27,7 @@ import org.apache.spark.util.SparkVersionUtil
 
 import scala.sys.process.{Process, ProcessLogger}
 
-class ArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
+class ArrowEvalPythonExecSuite extends GlutenTestBase {
 
   import IntegratedUDFTestUtils._
   import testImplicits.localSeqToDatasetHolder

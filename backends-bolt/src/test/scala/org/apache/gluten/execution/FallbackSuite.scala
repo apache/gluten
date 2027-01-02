@@ -28,7 +28,7 @@ import org.apache.spark.sql.execution.joins.{BroadcastHashJoinExec, SortMergeJoi
 
 import scala.collection.mutable.ArrayBuffer
 
-class FallbackSuite extends BoltWholeStageTransformerSuite with AdaptiveSparkPlanHelper {
+class FallbackSuite extends BoltTestBase with AdaptiveSparkPlanHelper {
   protected val rootPath: String = getClass.getResource("/").getPath
 
   override protected def sparkConf: SparkConf = {

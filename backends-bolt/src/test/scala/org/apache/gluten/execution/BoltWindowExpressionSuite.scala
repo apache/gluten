@@ -23,7 +23,7 @@ import org.apache.spark.sql.Row
 import org.apache.spark.sql.execution.window.WindowExec
 import org.apache.spark.sql.types._
 
-class BoltWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTableSupport {
+class BoltWindowExpressionSuite extends GlutenTestBase with TPCHTableSupport {
 
   protected val rootPath: String = getClass.getResource("/").getPath
   import testImplicits._

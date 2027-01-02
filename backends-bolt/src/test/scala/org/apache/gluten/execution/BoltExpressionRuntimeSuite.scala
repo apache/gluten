@@ -29,7 +29,7 @@ import org.apache.spark.sql.classic.ClassicColumn
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
 
-class BoltExpressionRuntimeSuite extends BoltWholeStageTransformerSuite {
+class BoltExpressionRuntimeSuite extends BoltTestBase {
   private def withInput(schema: StructType, rows: Seq[Row])(f: => Unit): Unit = {
     withTempPath {
       path =>
