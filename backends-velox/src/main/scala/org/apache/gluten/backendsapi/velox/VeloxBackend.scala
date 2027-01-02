@@ -191,14 +191,16 @@ object VeloxBackendSettings extends BackendSettingsApi {
         }
       }
 
+      // This guard checks the catalog type, not the physical ORC type. A VARCHAR column
+      // backed by physical CHAR files (e.g. after ALTER COLUMN) can still fail in the reader.
       def isCharType(stringType: StringType, metadata: Metadata): Boolean = {
         val charTypePattern = "char\\((\\d+)\\)".r
-        GlutenConfig.get.forceOrcCharTypeScanFallbackEnabled && charTypePattern
-          .findFirstIn(
+        GlutenConfig.get.forceOrcCharTypeScanFallbackEnabled && charTypePattern.pattern
+          .matcher(
             CharVarcharUtils
               .getRawTypeString(metadata)
               .getOrElse(stringType.catalogString))
-          .isDefined
+          .matches()
       }
 
       format match {
@@ -234,7 +236,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
             val schemaTypeValidator: PartialFunction[StructField, String] = {
               case StructField(_, stringType: StringType, _, metadata)
                   if isCharType(stringType, metadata) =>
-                CharVarcharUtils.getRawTypeString(metadata) + "(force fallback)"
+                CharVarcharUtils.getRawTypeString(metadata).getOrElse("char") + "(force fallback)"
             }
             validateTypes(fieldTypeValidator, fields)
               .orElse(validateTypes(schemaTypeValidator, dataSchema.fields))
