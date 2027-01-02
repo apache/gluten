@@ -18,6 +18,10 @@
 #include "utils/VeloxWriterUtils.h"
 
 #include <boost/algorithm/string.hpp>
+#include <algorithm>
+#include <numeric>
+#include <type_traits>
+#include <utility>
 
 #include "config/GlutenConfig.h"
 #include "utils/ConfigExtractor.h"
@@ -25,7 +29,10 @@
 
 #include "memory/VeloxMemoryManager.h"
 #include "velox/common/compression/Compression.h"
+#include "velox/connectors/hive/PartitionIdGenerator.h"
+#include "velox/exec/VectorHasher.h"
 #include "velox/type/Type.h"
+#include "velox/vector/VectorMap.h"
 
 namespace gluten {
 
@@ -40,7 +47,59 @@ const int32_t kZSTDDefaultCompressionLevel = 3;
 // Marks the serde parameters of a write planned by Gluten. Other writes through the factory, such as Iceberg
 // writes, must keep Velox's defaults.
 const std::string kGlutenParquetWrite = "gluten.parquet.write";
+
+template <typename Generator = connector::hive::PartitionIdGenerator>
+auto makePartitionIdGenerator(const RowVectorPtr& keys) {
+  std::vector<column_index_t> channels(keys->childrenSize());
+  std::iota(channels.begin(), channels.end(), 0);
+  if constexpr (
+      std::is_constructible_v<Generator, RowTypePtr, decltype(channels), uint32_t, memory::MemoryPool*, bool>) {
+    return Generator(keys->rowType(), std::move(channels), keys->size(), keys->pool(), false);
+  } else {
+    return Generator(keys->rowType(), std::move(channels), keys->size(), keys->pool());
+  }
+}
 } // namespace
+
+int32_t computePartitionIds(const RowVectorPtr& keys, raw_vector<uint64_t>& partitionIds) {
+  constexpr int32_t kMaxPartitions = 65'536;
+  const auto& columns = keys->children();
+  VELOX_USER_CHECK(!columns.empty(), "There must be at least one partition key.");
+
+  // With Hive's 50% reserve and one null ID, 65,536 rows need at most 17 bits per integer-backed key.
+  // Three keys fit in 64 bits, but four can overflow. Hive reads child nulls, not row-level nulls.
+  // Strings can exceed VectorHasher's separate storage limit for distinct values even when their IDs fit.
+  if (columns.size() <= 3 && keys->size() > 0 && keys->size() <= kMaxPartitions && !keys->mayHaveNulls() &&
+      std::all_of(
+          columns.begin(), columns.end(), [](const auto& column) { return column->type()->isIntegralKind(); })) {
+    auto generator = makePartitionIdGenerator(keys);
+    generator.run(keys, partitionIds);
+    return generator.numPartitions();
+  }
+
+  // Keep the Hive type guard: Velox treats signed zeros and different NaN payloads as equal,
+  // while Spark compares UnsafeRow bytes. FLOAT/DOUBLE partition keys need separate handling.
+  for (column_index_t i = 0; i < columns.size(); ++i) {
+    const auto& type = keys->type()->childAt(i);
+    VELOX_USER_CHECK(
+        exec::VectorHasher(type, i).typeSupportsValueIds(), "Unsupported partition type: {}.", type->toString());
+  }
+
+  // Index only observed tuples. Velox's null-safe equality resolves hash collisions.
+  VectorValueSet distinctKeys;
+  partitionIds.resize(keys->size());
+  for (vector_size_t row = 0; row < keys->size(); ++row) {
+    const auto [first, inserted] = distinctKeys.insert({keys.get(), row});
+    if (inserted) {
+      const auto id = distinctKeys.size() - 1;
+      VELOX_USER_CHECK_LT(id, kMaxPartitions, "Exceeded limit of {} distinct partitions.", kMaxPartitions);
+      partitionIds[row] = id;
+    } else {
+      partitionIds[row] = partitionIds[first->index];
+    }
+  }
+  return distinctKeys.size();
+}
 
 std::unique_ptr<dwio::common::Writer> GlutenParquetWriterFactory::createWriter(
     std::unique_ptr<dwio::common::FileSink> sink,
