@@ -37,6 +37,8 @@ import io.github.zhztheplayer.velox4j.stateful.StatefulRecord;
 import io.github.zhztheplayer.velox4j.stateful.StatefulWatermark;
 import io.github.zhztheplayer.velox4j.type.RowType;
 
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.contrib.streaming.state.RocksDBKeyedStateBackend;
 import org.apache.flink.runtime.state.StateInitializationContext;
 import org.apache.flink.runtime.state.StateSnapshotContext;
@@ -46,12 +48,16 @@ import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.streaming.runtime.watermarkstatus.WatermarkStatus;
 import org.apache.flink.table.runtime.operators.TableStreamOperator;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 /** Calculate operator in gluten, which will call Velox to run. */
 public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
     implements OneInputStreamOperator<IN, OUT>, GlutenOperator, NativeCallbackTarget {
+
+  private static final String CHECKPOINT_STATE_NAME = "gluten-native-one-input-checkpoint";
 
   private final StatefulPlanNode glutenPlan;
   private final String id;
@@ -69,6 +75,7 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   private final Class<OUT> outClass;
   private transient VectorInputBridge<IN> inputBridge;
   private transient VectorOutputBridge<OUT> outputBridge;
+  private transient ListState<String> checkpointState;
   private final GlutenMailboxHolder mailboxHolder = new GlutenMailboxHolder();
 
   public GlutenOneInputOperator(
@@ -336,7 +343,11 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   }
 
   protected void snapshotNativeState(StateSnapshotContext context) throws Exception {
-    task.snapshotState(context.getCheckpointId());
+    String[] checkpointRecords = task.snapshotState(context.getCheckpointId());
+    if (checkpointState == null) {
+      return;
+    }
+    checkpointState.update(Arrays.asList(checkpointRecords));
   }
 
   @Override
@@ -350,7 +361,21 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
       initSession();
     }
     if (!(getKeyedStateBackend() instanceof RocksDBKeyedStateBackend)) {
-      task.initializeState(0, null);
+      // The native task keeps its state itself (the heap backend), so its
+      // checkpoint records are the only copy of it. They live in the
+      // operator state, as the source function keeps its own, and go back
+      // to the task when it is restored.
+      checkpointState =
+          context
+              .getOperatorStateStore()
+              .getListState(new ListStateDescriptor<>(CHECKPOINT_STATE_NAME, String.class));
+      List<String> checkpointRecords = new ArrayList<>();
+      if (context.isRestored()) {
+        for (String checkpointRecord : checkpointState.get()) {
+          checkpointRecords.add(checkpointRecord);
+        }
+      }
+      task.initializeState(0, null, checkpointRecords.toArray(new String[0]));
     }
   }
 

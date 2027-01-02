@@ -16,33 +16,15 @@
  */
 package org.apache.flink.table.planner.plan.nodes.exec.stream;
 
-import org.apache.gluten.rexnode.AggregateCallConverter;
-import org.apache.gluten.rexnode.Utils;
-import org.apache.gluten.rexnode.WindowUtils;
-import org.apache.gluten.util.LogicalTypeConverter;
-import org.apache.gluten.util.PlanNodeIdGenerator;
-
-import io.github.zhztheplayer.velox4j.aggregate.Aggregate;
-import io.github.zhztheplayer.velox4j.aggregate.AggregateStep;
-import io.github.zhztheplayer.velox4j.expression.FieldAccessTypedExpr;
-import io.github.zhztheplayer.velox4j.plan.AggregationNode;
-import io.github.zhztheplayer.velox4j.plan.EmptyNode;
-import io.github.zhztheplayer.velox4j.plan.HashPartitionFunctionSpec;
-import io.github.zhztheplayer.velox4j.plan.PartitionFunctionSpec;
-import io.github.zhztheplayer.velox4j.plan.PlanNode;
-import io.github.zhztheplayer.velox4j.plan.StatefulPlanNode;
-import io.github.zhztheplayer.velox4j.plan.StreamWindowAggregationNode;
-import io.github.zhztheplayer.velox4j.plan.StreamWindowPartitionFunctionSpec;
-
 import org.apache.flink.FlinkVersion;
 import org.apache.flink.api.dag.Transformation;
-import org.apache.flink.api.java.tuple.Tuple2;
-import org.apache.flink.api.java.tuple.Tuple5;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
 import org.apache.flink.streaming.api.operators.SimpleOperatorFactory;
 import org.apache.flink.streaming.api.transformations.OneInputTransformation;
 import org.apache.flink.table.data.RowData;
+import org.apache.flink.table.planner.codegen.CodeGeneratorContext;
+import org.apache.flink.table.planner.codegen.agg.AggsHandlerCodeGenerator;
 import org.apache.flink.table.planner.delegation.PlannerBase;
 import org.apache.flink.table.planner.plan.logical.WindowingStrategy;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecEdge;
@@ -57,10 +39,18 @@ import org.apache.flink.table.planner.plan.utils.AggregateUtil;
 import org.apache.flink.table.planner.plan.utils.KeySelectorUtil;
 import org.apache.flink.table.planner.utils.JavaScalaConversionUtil;
 import org.apache.flink.table.planner.utils.TableConfigUtils;
+import org.apache.flink.table.runtime.generated.GeneratedNamespaceAggsHandleFunction;
 import org.apache.flink.table.runtime.groupwindow.NamedWindowProperty;
+import org.apache.flink.table.runtime.groupwindow.WindowProperty;
 import org.apache.flink.table.runtime.keyselector.RowDataKeySelector;
+import org.apache.flink.table.runtime.operators.aggregate.window.WindowAggOperatorBuilder;
+import org.apache.flink.table.runtime.operators.window.tvf.common.WindowAssigner;
+import org.apache.flink.table.runtime.operators.window.tvf.slicing.SliceAssigner;
 import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
+import org.apache.flink.table.runtime.typeutils.PagedTypeSerializer;
+import org.apache.flink.table.runtime.typeutils.RowDataSerializer;
 import org.apache.flink.table.runtime.util.TimeWindowUtil;
+import org.apache.flink.table.types.DataType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.RowType;
 
@@ -68,7 +58,7 @@ import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCre
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.apache.calcite.rel.core.AggregateCall;
-import org.apache.commons.math3.util.ArithmeticUtils;
+import org.apache.calcite.tools.RelBuilder;
 
 import javax.annotation.Nullable;
 
@@ -76,13 +66,10 @@ import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.TimeZone;
-import java.util.stream.Collectors;
 
-import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
+import static org.apache.flink.util.Preconditions.checkState;
 
 /** Stream {@link ExecNode} for window table-valued based global aggregate. */
 @ExecNodeMetadata(
@@ -179,6 +166,21 @@ public class StreamExecGlobalWindowAggregate extends StreamExecWindowAggregateBa
     final ZoneId shiftTimeZone =
         TimeWindowUtil.getShiftTimeZone(
             windowing.getTimeAttributeType(), TableConfigUtils.getLocalTimeZone(config));
+    final WindowAssigner windowAssigner = createWindowAssigner(windowing, shiftTimeZone);
+    checkState(
+        windowAssigner instanceof SliceAssigner,
+        "Two-stage optimization on unslicing window like SESSION are not supported yet");
+    final SliceAssigner sliceAssigner = (SliceAssigner) windowAssigner;
+
+    final AggregateInfoList localAggInfoList =
+        AggregateUtil.deriveStreamWindowAggregateInfoList(
+            planner.getTypeFactory(),
+            localAggInputRowType, // should use original input here
+            JavaScalaConversionUtil.toScala(Arrays.asList(aggCalls)),
+            needRetraction,
+            windowing.getWindow(),
+            false); // isStateBackendDataViews
+
     final AggregateInfoList globalAggInfoList =
         AggregateUtil.deriveStreamWindowAggregateInfoList(
             planner.getTypeFactory(),
@@ -186,102 +188,72 @@ public class StreamExecGlobalWindowAggregate extends StreamExecWindowAggregateBa
             JavaScalaConversionUtil.toScala(Arrays.asList(aggCalls)),
             needRetraction,
             windowing.getWindow(),
-            true);
+            true); // isStateBackendDataViews
 
-    // --- Begin Gluten-specific code changes ---
-    // TODO: velox window not equal to flink window.
-    io.github.zhztheplayer.velox4j.type.RowType inputType =
-        (io.github.zhztheplayer.velox4j.type.RowType) LogicalTypeConverter.toVLType(inputRowType);
-    io.github.zhztheplayer.velox4j.type.RowType outputType =
-        (io.github.zhztheplayer.velox4j.type.RowType)
-            LogicalTypeConverter.toVLType(getOutputType());
-    List<FieldAccessTypedExpr> groupingKeys = Utils.generateFieldAccesses(inputType, grouping);
-    List<Aggregate> aggregates = AggregateCallConverter.toAggregates(aggCalls, inputType);
-    checkArgument(outputType.getNames().size() >= grouping.length + aggCalls.length);
-    List<String> aggNames =
-        outputType.getNames().stream()
-            .skip(grouping.length)
-            .limit(aggCalls.length)
-            .collect(Collectors.toList());
-    List<Integer> keyIndexes = Arrays.stream(grouping).boxed().collect(Collectors.toList());
-    PartitionFunctionSpec keySelectorSpec = new HashPartitionFunctionSpec(inputType, keyIndexes);
-    // TODO: support more window types.
-    Tuple5<Long, Long, Long, Integer, Integer> windowSpecParams =
-        WindowUtils.extractWindowParameters(windowing);
-    Tuple2<Integer, Integer> windowStartAndEndIndexes =
-        WindowUtils.getWindowStartAndEndIndexes(namedWindowProperties, (RowType) getOutputType());
-    long size = windowSpecParams.f0;
-    long slide = windowSpecParams.f1;
-    long offset = windowSpecParams.f2;
-    int rowtimeIndex = windowSpecParams.f3;
-    int windowType = windowSpecParams.f4;
-    int windowStartIndex = windowStartAndEndIndexes.f0;
-    int windowEndIndex = windowStartAndEndIndexes.f1;
-    PartitionFunctionSpec sliceAssignerSpec =
-        new StreamWindowPartitionFunctionSpec(
-            inputType, rowtimeIndex, size, slide, offset, windowType);
-    PlanNode aggregation =
-        new AggregationNode(
-            PlanNodeIdGenerator.newId(),
-            AggregateStep.SINGLE,
-            groupingKeys,
-            groupingKeys,
-            aggNames,
-            aggregates,
+    // handler used to merge multiple local accumulators into one accumulator,
+    // where the accumulators are all on memory
+    final GeneratedNamespaceAggsHandleFunction<Long> localAggsHandler =
+        createAggsHandler(
+            "LocalWindowAggsHandler",
+            sliceAssigner,
+            localAggInfoList,
+            grouping.length,
+            true,
+            localAggInfoList.getAccTypes(),
+            config,
+            planner.getFlinkContext().getClassLoader(),
+            planner.createRelBuilder(),
+            shiftTimeZone);
+
+    // handler used to merge the single local accumulator (on memory) into state accumulator
+    final GeneratedNamespaceAggsHandleFunction<Long> globalAggsHandler =
+        createAggsHandler(
+            "GlobalWindowAggsHandler",
+            sliceAssigner,
+            globalAggInfoList,
+            0,
+            true,
+            localAggInfoList.getAccTypes(),
+            config,
+            planner.getFlinkContext().getClassLoader(),
+            planner.createRelBuilder(),
+            shiftTimeZone);
+
+    // handler used to merge state accumulators for merging slices into window,
+    // e.g. Hop and Cumulate
+    final GeneratedNamespaceAggsHandleFunction<Long> stateAggsHandler =
+        createAggsHandler(
+            "StateWindowAggsHandler",
+            sliceAssigner,
+            globalAggInfoList,
+            0,
             false,
-            List.of(new EmptyNode(inputType)),
-            null,
-            List.of());
-    PlanNode localAgg =
-        new AggregationNode(
-            PlanNodeIdGenerator.newId(),
-            AggregateStep.SINGLE,
-            groupingKeys,
-            groupingKeys,
-            aggNames,
-            aggregates,
-            false,
-            List.of(new EmptyNode(inputType)),
-            null,
-            List.of());
-    PlanNode windowAgg =
-        new StreamWindowAggregationNode(
-            PlanNodeIdGenerator.newId(),
-            aggregation,
-            localAgg,
-            keySelectorSpec,
-            sliceAssignerSpec,
-            ArithmeticUtils.gcd(size, slide),
-            TimeZone.getTimeZone(shiftTimeZone).useDaylightTime(),
-            false,
-            size,
-            slide,
-            offset,
-            windowType,
-            outputType,
-            windowing.isRowtime(),
-            rowtimeIndex,
-            windowStartIndex,
-            windowEndIndex);
-    final LogicalType[] accTypes = convertToLogicalTypes(globalAggInfoList.getAccTypes());
+            globalAggInfoList.getAccTypes(),
+            config,
+            planner.getFlinkContext().getClassLoader(),
+            planner.createRelBuilder(),
+            shiftTimeZone);
+
     final RowDataKeySelector selector =
         KeySelectorUtil.getRowDataSelector(
             planner.getFlinkContext().getClassLoader(),
             grouping,
             InternalTypeInfo.of(inputRowType));
+    final LogicalType[] accTypes = convertToLogicalTypes(globalAggInfoList.getAccTypes());
+
     final OneInputStreamOperator<RowData, RowData> windowOperator =
-        new org.apache.gluten.table.runtime.operators.WindowAggOperator<RowData, RowData, Long>(
-            new StatefulPlanNode(windowAgg.getId(), windowAgg),
-            PlanNodeIdGenerator.newId(),
-            inputType,
-            Map.of(windowAgg.getId(), outputType),
-            RowData.class,
-            RowData.class,
-            "StreamExecWindowAggregate",
-            selector.getProducedType(),
-            globalAggInfoList.getAggNames(),
-            accTypes);
-    // --- End Gluten-specific code changes ---
+        WindowAggOperatorBuilder.builder()
+            .inputSerializer(new RowDataSerializer(inputRowType))
+            .shiftTimeZone(shiftTimeZone)
+            .keySerializer((PagedTypeSerializer<RowData>) selector.getProducedType().toSerializer())
+            .assigner(sliceAssigner)
+            .countStarIndex(globalAggInfoList.getIndexOfCountStar())
+            .globalAggregate(
+                localAggsHandler,
+                globalAggsHandler,
+                stateAggsHandler,
+                new RowDataSerializer(accTypes))
+            .build();
 
     final OneInputTransformation<RowData, RowData> transform =
         ExecNodeUtil.createOneInputTransformation(
@@ -297,5 +269,41 @@ public class StreamExecGlobalWindowAggregate extends StreamExecWindowAggregateBa
     transform.setStateKeySelector(selector);
     transform.setStateKeyType(selector.getProducedType());
     return transform;
+  }
+
+  private GeneratedNamespaceAggsHandleFunction<Long> createAggsHandler(
+      String name,
+      SliceAssigner sliceAssigner,
+      AggregateInfoList aggInfoList,
+      int mergedAccOffset,
+      boolean mergedAccIsOnHeap,
+      DataType[] mergedAccExternalTypes,
+      ExecNodeConfig config,
+      ClassLoader classLoader,
+      RelBuilder relBuilder,
+      ZoneId shifTimeZone) {
+    final AggsHandlerCodeGenerator generator =
+        new AggsHandlerCodeGenerator(
+                new CodeGeneratorContext(config, classLoader),
+                relBuilder,
+                JavaScalaConversionUtil.toScala(localAggInputRowType.getChildren()),
+                true) // copyInputField
+            .needAccumulate()
+            .needMerge(mergedAccOffset, mergedAccIsOnHeap, mergedAccExternalTypes);
+
+    final List<WindowProperty> windowProperties =
+        Arrays.asList(
+            Arrays.stream(namedWindowProperties)
+                .map(NamedWindowProperty::getProperty)
+                .toArray(WindowProperty[]::new));
+
+    return generator.generateNamespaceAggsHandler(
+        name,
+        aggInfoList,
+        JavaScalaConversionUtil.toScala(windowProperties),
+        sliceAssigner,
+        // we use window end timestamp to indicate a slicing window, see SliceAssigner
+        Long.class,
+        shifTimeZone);
   }
 }
