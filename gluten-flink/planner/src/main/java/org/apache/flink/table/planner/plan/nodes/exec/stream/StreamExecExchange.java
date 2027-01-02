@@ -159,6 +159,7 @@ public class StreamExecExchange extends CommonExecExchange implements StreamExec
           if (maxParallelism <= 0) {
             maxParallelism = KeyGroupRangeAssignment.computeDefaultMaxParallelism(parallelism);
           }
+          KeySelector rowDataKeySelector = keySelector;
           keySelector = new GlutenKeySelector();
           final ExecEdge inputEdge = getInputEdges().get(0);
           io.github.zhztheplayer.velox4j.type.RowType glutenInputType =
@@ -199,7 +200,8 @@ public class StreamExecExchange extends CommonExecExchange implements StreamExec
                   inputTransform.getOutputType(),
                   parallelism,
                   false);
-          partitioner = new GlutenKeyGroupStreamPartitioner(keySelector, maxParallelism);
+          partitioner =
+              new GlutenKeyGroupStreamPartitioner(keySelector, rowDataKeySelector, maxParallelism);
         } else {
           parallelism = ExecutionConfig.PARALLELISM_DEFAULT;
           partitioner =

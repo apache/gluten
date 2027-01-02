@@ -26,6 +26,7 @@ import org.apache.flink.runtime.state.KeyGroupRangeAssignment;
 import org.apache.flink.streaming.runtime.partitioner.ConfigurableStreamPartitioner;
 import org.apache.flink.streaming.runtime.partitioner.StreamPartitioner;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
+import org.apache.flink.table.data.RowData;
 import org.apache.flink.util.Preconditions;
 
 import java.util.Objects;
@@ -42,12 +43,20 @@ public class GlutenKeyGroupStreamPartitioner extends StreamPartitioner<StatefulR
 
   private final KeySelector<StatefulRecord, Integer> keySelector;
 
+  // An exchange carries RowData instead of StatefulRecord when the consuming vertex does not
+  // start with a gluten operator; those records are routed exactly as Flink's own partitioner
+  // does, so that downstream keyed state finds its key groups.
+  private final KeySelector<RowData, ?> rowDataKeySelector;
+
   private int maxParallelism;
 
   public GlutenKeyGroupStreamPartitioner(
-      KeySelector<StatefulRecord, Integer> keySelector, int maxParallelism) {
+      KeySelector<StatefulRecord, Integer> keySelector,
+      KeySelector<RowData, ?> rowDataKeySelector,
+      int maxParallelism) {
     Preconditions.checkArgument(maxParallelism > 0, "Number of key-groups must be > 0!");
     this.keySelector = Preconditions.checkNotNull(keySelector);
+    this.rowDataKeySelector = Preconditions.checkNotNull(rowDataKeySelector);
     this.maxParallelism = maxParallelism;
   }
 
@@ -58,8 +67,12 @@ public class GlutenKeyGroupStreamPartitioner extends StreamPartitioner<StatefulR
   @Override
   public int selectChannel(SerializationDelegate<StreamRecord<StatefulRecord>> record) {
     try {
-      int channel = keySelector.getKey(record.getInstance().getValue());
-      return channel;
+      Object value = record.getInstance().getValue();
+      if (value instanceof StatefulRecord) {
+        return keySelector.getKey((StatefulRecord) value);
+      }
+      return KeyGroupRangeAssignment.assignKeyToParallelOperator(
+          rowDataKeySelector.getKey((RowData) value), maxParallelism, numberOfChannels);
     } catch (Exception e) {
       throw new RuntimeException(
           "Could not extract key from " + record.getInstance().getValue(), e);
@@ -104,11 +117,13 @@ public class GlutenKeyGroupStreamPartitioner extends StreamPartitioner<StatefulR
       return false;
     }
     final GlutenKeyGroupStreamPartitioner that = (GlutenKeyGroupStreamPartitioner) o;
-    return maxParallelism == that.maxParallelism && keySelector.equals(that.keySelector);
+    return maxParallelism == that.maxParallelism
+        && keySelector.equals(that.keySelector)
+        && rowDataKeySelector.equals(that.rowDataKeySelector);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), keySelector, maxParallelism);
+    return Objects.hash(super.hashCode(), keySelector, rowDataKeySelector, maxParallelism);
   }
 }
