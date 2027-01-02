@@ -49,8 +49,8 @@ set(PAIMON_GIT_REPOSITORY
     "https://github.com/apache/paimon-cpp.git"
     CACHE STRING "paimon-cpp git repository")
 set(PAIMON_GIT_TAG
-    "v0.3.0"
-    CACHE STRING "paimon-cpp git tag (must match find_package version 0.3.0)")
+    "v0.4.0"
+    CACHE STRING "paimon-cpp git tag (must match find_package version 0.4.0)")
 
 string(REGEX REPLACE "[^A-Za-z0-9_.-]" "_" PAIMON_BUILD_TAG "${PAIMON_GIT_TAG}")
 set(PAIMON_EP_SOURCE_DIR
@@ -213,8 +213,9 @@ ExternalProject_Add(
 # bundled dependencies before compiling Paimon in a parallel build.
 ExternalProject_Add_Step(
   paimon_cpp prepare_dependencies
-  COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target arrow_ep avro_ep fmt_ep
-          glog_ep orc_ep protobuf_ep rapidjson_ep tbb_ep --parallel
+  COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target arrow_ep avro_ep
+          datasketches_ep fmt_ep glog_ep orc_ep protobuf_ep rapidjson_ep tbb_ep
+          --parallel
   DEPENDEES configure
   DEPENDERS build
   USES_TERMINAL TRUE)

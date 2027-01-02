@@ -205,7 +205,8 @@ ClickHouse native Paimon reader, including for primary-key tables.
 
 A native reader uses the Paimon C++ API from `libch.so` and
 links it against a separate shared
-[`paimon-cpp`](https://github.com/apache/paimon-cpp) v0.3.0 build. The build
+[`paimon-cpp`](https://github.com/apache/paimon-cpp) v0.4.0 build, which supports
+the DataSplit v9 format written by Paimon Java 2.1.1. The build
 host needs libc++ development headers and libraries for the selected Clang
 version. The libc++, libc++abi, and libunwind runtimes are linked statically
 into `libpaimon.so`. With `-DGLUTEN_ENABLE_NATIVE_PAIMON=ON` (the default),

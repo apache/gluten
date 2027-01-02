@@ -57,27 +57,10 @@ Status hdfsError(const std::string & operation, const std::string & path)
     return Status::IOError(operation, " ", path, ": ", hdfsGetLastError());
 }
 
-class HdfsStatus final : public ::paimon::FileStatus, public ::paimon::BasicFileStatus
+::paimon::FileStatus toFileStatus(const hdfsFileInfo & info)
 {
-    std::string path_;
-    int64_t size_;
-    int64_t modification_time_;
-    bool directory_;
-
-public:
-    explicit HdfsStatus(const hdfsFileInfo & info)
-        : path_(info.mName)
-        , size_(info.mSize)
-        , modification_time_(static_cast<int64_t>(info.mLastMod) * 1000)
-        , directory_(info.mKind == kObjectKindDirectory)
-    {
-    }
-
-    int64_t GetLen() const override { return size_; }
-    bool IsDir() const override { return directory_; }
-    std::string GetPath() const override { return path_; }
-    int64_t GetModificationTime() const override { return modification_time_; }
-};
+    return {info.mName, info.mSize, info.mKind == kObjectKindDirectory, static_cast<int64_t>(info.mLastMod) * 1000};
+}
 
 class HdfsInputStream final : public ::paimon::InputStream
 {
@@ -195,6 +178,8 @@ public:
         connection_ = std::make_shared<HdfsConnection>(uri.getScheme() + "://" + uri.getAuthority(), context);
     }
 
+    using ::paimon::FileSystem::Open;
+
     ::paimon::Result<std::unique_ptr<::paimon::InputStream>> Open(const std::string & path) const override
     {
         auto hdfs_path = pathPart(path);
@@ -234,18 +219,18 @@ public:
         return hdfsError("exists", path);
     }
 
-    ::paimon::Result<std::unique_ptr<::paimon::FileStatus>> GetFileStatus(const std::string & path) const override
+    ::paimon::Result<::paimon::FileStatus> GetFileStatus(const std::string & path) const override
     {
         auto hdfs_path = pathPart(path);
         auto * info = hdfsGetPathInfo(connection_->fs.get(), hdfs_path.c_str());
         if (!info)
             return hdfsError("stat", path);
-        std::unique_ptr<::paimon::FileStatus> status = std::make_unique<HdfsStatus>(*info);
+        auto status = toFileStatus(*info);
         hdfsFreeFileInfo(info, 1);
         return status;
     }
 
-    Status ListDir(const std::string & path, std::vector<std::unique_ptr<::paimon::BasicFileStatus>> * result) const override
+    Status ListDir(const std::string & path, std::vector<::paimon::BasicFileStatus> * result) const override
     {
         int count = 0;
         auto hdfs_path = pathPart(path);
@@ -254,13 +239,13 @@ public:
         if (!files && errno != 0)
             return hdfsError("list", path);
         for (int i = 0; i < count; ++i)
-            result->push_back(std::make_unique<HdfsStatus>(files[i]));
+            result->emplace_back(files[i].mName, files[i].mKind == kObjectKindDirectory);
         if (files)
             hdfsFreeFileInfo(files, count);
         return Status::OK();
     }
 
-    Status ListFileStatus(const std::string & path, std::vector<std::unique_ptr<::paimon::FileStatus>> * result) const override
+    Status ListFileStatus(const std::string & path, std::vector<::paimon::FileStatus> * result) const override
     {
         int count = 0;
         auto hdfs_path = pathPart(path);
@@ -269,7 +254,7 @@ public:
         if (!files && errno != 0)
             return hdfsError("list", path);
         for (int i = 0; i < count; ++i)
-            result->push_back(std::make_unique<HdfsStatus>(files[i]));
+            result->push_back(toFileStatus(files[i]));
         if (files)
             hdfsFreeFileInfo(files, count);
         return Status::OK();
