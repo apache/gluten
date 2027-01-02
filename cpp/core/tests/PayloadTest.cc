@@ -282,7 +282,7 @@ TEST(PayloadTest, deserializeCompletesShortReads) {
   }
 }
 
-// A read after a short read asks for at most 32 MiB (see readExactly in Payload.cc).
+// A read after a short read asks for at most 32 MiB (see readExactly in shuffle/Utils.cc).
 TEST(PayloadTest, deserializeBoundsReadsAfterShortReadOfTruncatedBody) {
   constexpr int64_t kMaxRetryReadBytes = 32 << 20;
   // After its first byte, the rest of the body is one byte over the bound.

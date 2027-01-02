@@ -60,29 +60,6 @@ arrow::Result<uint8_t> readPayloadType(arrow::io::InputStream* is) {
   return type;
 }
 
-// OnHeapJniByteInputStream reads over 2 GiB in 32 MiB chunks, but stages a smaller read in a Java
-// array of the requested size. A read after a short read asks for at most this many bytes: the rest
-// of a truncated body over 2 GiB can be just under 2 GiB, and asking for it would grow that array to
-// nearly 2 GiB before the stream reports the end.
-static constexpr int64_t kMaxRetryReadBytes = 32 << 20;
-
-// InputStream::Read may return fewer bytes than requested before the end of the stream.
-arrow::Status readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out) {
-  auto* dst = static_cast<uint8_t*>(out);
-  int64_t bytesRead = 0;
-  while (bytesRead < nbytes) {
-    const auto remaining = nbytes - bytesRead;
-    const auto request = bytesRead == 0 ? remaining : std::min(remaining, kMaxRetryReadBytes);
-    ARROW_ASSIGN_OR_RAISE(auto bytes, is->Read(request, dst + bytesRead));
-    ARROW_RETURN_IF(
-        bytes == 0,
-        arrow::Status::IOError(
-            "Failed to read payload: expected ", nbytes, " bytes but reached EOS after ", bytesRead, " bytes."));
-    bytesRead += bytes;
-  }
-  return arrow::Status::OK();
-}
-
 arrow::Result<int64_t> compressBuffer(
     const std::shared_ptr<arrow::Buffer> buffer,
     uint8_t* output,
