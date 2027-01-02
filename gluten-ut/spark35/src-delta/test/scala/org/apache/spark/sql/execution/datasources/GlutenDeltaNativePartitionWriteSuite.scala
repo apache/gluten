@@ -117,9 +117,10 @@ class GlutenDeltaNativePartitionWriteSuite extends GlutenQueryTest with SharedSp
                       DeltaFileOperations.absolutePath(path, file.path),
                       spark.sessionState.newHadoopConf()))
                   try {
-                    // Vanilla Spark writes with parquet-mr; the Velox writer does not.
+                    // Vanilla Spark writes its version to the footer; the Velox writer does not.
                     assert(
-                      !reader.getFooter.getFileMetaData.getCreatedBy.startsWith("parquet-mr"),
+                      !reader.getFooter.getFileMetaData.getKeyValueMetaData
+                        .containsKey("org.apache.spark.version"),
                       s"${file.path} was not written by the native writer")
                   } finally {
                     reader.close()

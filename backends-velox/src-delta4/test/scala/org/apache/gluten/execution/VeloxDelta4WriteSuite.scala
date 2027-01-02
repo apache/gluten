@@ -104,9 +104,9 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
   private def fieldNames(footer: ParquetMetadata): Seq[String] =
     footer.getFileMetaData.getSchema.getFields.asScala.map(_.getName).toSeq
 
-  // Vanilla Spark writes with parquet-mr; the Velox writer does not.
+  // Vanilla Spark writes its version to the footer; the Velox writer does not.
   private def writtenByVelox(footer: ParquetMetadata): Boolean =
-    !footer.getFileMetaData.getCreatedBy.startsWith("parquet-mr")
+    !footer.getFileMetaData.getKeyValueMetaData.containsKey("org.apache.spark.version")
 
   private def createTable(
       path: String,
@@ -642,34 +642,46 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
           .getPrimitiveTypeName
     }
 
-  test("timestamps are written natively only when Spark writes them as microseconds") {
+  test("timestamps are written natively in the type that Spark writes them in") {
     def writeTimestamps(path: String, tblProperties: String = ""): Unit = {
       sql(s"CREATE TABLE delta.`$path` (id BIGINT, ts TIMESTAMP) USING delta $tblProperties")
       spark
         .range(10)
-        .selectExpr("id", "timestamp_seconds(1704067200 + id) AS ts")
+        .selectExpr("id", "timestamp_micros(1704067200123456 + id) AS ts")
         .coalesce(1)
         .write
         .format("delta")
         .mode("append")
         .save(path)
     }
-    withTempDir {
-      dir =>
-        // Spark writes INT96 by default.
-        val path = dir.getCanonicalPath
-        writeTimestamps(path)
-        footers(path).foreach { case (file, footer) => assert(!writtenByVelox(footer), file.path) }
-        assert(timestampTypeName(path, "ts").forall(_ == PrimitiveTypeName.INT96))
+    def checkRows(path: String, truncateToMillis: Boolean): Unit =
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        val micros = if (truncateToMillis) "1704067200123000" else "(1704067200123456 + id)"
+        checkAnswer(
+          spark.read.format("delta").load(path),
+          spark.range(10).selectExpr("id", s"timestamp_micros($micros) AS ts"))
+      }
+    // Spark writes INT96 by default.
+    for (
+      (timestampType, physicalType) <- Seq(
+        "INT96" -> PrimitiveTypeName.INT96,
+        "TIMESTAMP_MICROS" -> PrimitiveTypeName.INT64,
+        "TIMESTAMP_MILLIS" -> PrimitiveTypeName.INT64)
+    ) {
+      withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> timestampType) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            writeTimestamps(path)
+            footers(path).foreach {
+              case (file, footer) => assert(writtenByVelox(footer), s"$timestampType ${file.path}")
+            }
+            assert(timestampTypeName(path, "ts").forall(_ == physicalType), timestampType)
+            checkRows(path, truncateToMillis = timestampType == "TIMESTAMP_MILLIS")
+        }
+      }
     }
     withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
-      withTempDir {
-        dir =>
-          val path = dir.getCanonicalPath
-          writeTimestamps(path)
-          footers(path).foreach { case (file, footer) => assert(writtenByVelox(footer), file.path) }
-          assert(timestampTypeName(path, "ts").forall(_ == PrimitiveTypeName.INT64))
-      }
       withTempDir {
         dir =>
           // Table properties reach vanilla's writer through the job conf; Spark 4.2 honors this one.
@@ -677,6 +689,16 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
           writeTimestamps(
             path,
             s"TBLPROPERTIES ('${SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key}' = 'INT96')")
+          footers(path).foreach {
+            case (file, footer) => assert(!writtenByVelox(footer), file.path)
+          }
+      }
+    }
+    withSQLConf(SQLConf.PARQUET_INT96_REBASE_MODE_IN_WRITE.key -> "LEGACY") {
+      withTempDir {
+        dir =>
+          val path = dir.getCanonicalPath
+          writeTimestamps(path)
           footers(path).foreach {
             case (file, footer) => assert(!writtenByVelox(footer), file.path)
           }

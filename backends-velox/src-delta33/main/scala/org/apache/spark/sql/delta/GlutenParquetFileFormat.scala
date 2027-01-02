@@ -22,6 +22,8 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.execution.datasources.{OutputWriter, OutputWriterFactory}
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFileFormat, ParquetOptions}
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.sources.DataSourceRegister
 import org.apache.spark.sql.types.StructType
 
@@ -60,9 +62,13 @@ class GlutenParquetFileFormat
     val conf = ContextUtil.getConfiguration(job)
     val parquetOptions = new ParquetOptions(options, sparkSession.sessionState.conf)
     conf.set(ParquetOutputFormat.COMPRESSION, parquetOptions.compressionCodecClassName)
-    val nativeConf =
+    val requestedConf =
       GlutenFormatFactory("parquet")
         .nativeConf(options, parquetOptions.compressionCodecClassName)
+    val nativeConf = VeloxParquetWriterInjects.withNativeOutputTimestampType(
+      requestedConf,
+      requestedConf.get(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key),
+      dataSchema)
 
     new OutputWriterFactory {
       override def getFileExtension(context: TaskAttemptContext): String = {

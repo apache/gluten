@@ -41,6 +41,7 @@ import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.execution.datasources.FileFormat
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetFileFormat, ParquetOptions}
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
 import org.apache.spark.sql.hive.execution.HiveFileFormat
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
@@ -513,6 +514,18 @@ object VeloxBackendSettings extends BackendSettingsApi {
       }
     }
 
+    def validateTimestampEncoding(): Option[String] = format match {
+      case _: ParquetFileFormat =>
+        VeloxParquetWriterInjects
+          .nativeOutputTimestampType(
+            VeloxParquetWriterInjects.outputTimestampType(options.get),
+            StructType(fields))
+          .left
+          .toOption
+          .map(reason => s"Native Parquet write doesn't support $reason")
+      case _ => None
+    }
+
     def validateFieldMetadata(): Option[String] = {
       fields.find(_.metadata != Metadata.empty).map {
         filed =>
@@ -524,6 +537,7 @@ object VeloxBackendSettings extends BackendSettingsApi {
       .orElse(validateCompressionCodec())
       .orElse(validateFieldMetadata())
       .orElse(validateDataTypes())
+      .orElse(validateTimestampEncoding())
       .orElse(validateWriteFilesOptions())
       .orElse(validateBucketSpec()) match {
       case Some(reason) => ValidationResult.failed(reason)

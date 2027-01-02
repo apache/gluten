@@ -34,6 +34,7 @@ import org.apache.spark.util.Utils
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.apache.parquet.schema.PrimitiveType
 
 import java.io.File
 
@@ -201,6 +202,88 @@ class VeloxParquetWriteForHiveSuite extends GlutenQueryTest with SQLTestUtils wi
         checkNativeWrite("INSERT OVERWRITE TABLE t SELECT 1 as c")
       }
       checkAnswer(spark.table("t"), Row(1))
+    }
+  }
+
+  test("test hive write timestamp as INT96 whatever outputTimestampType says") {
+    // Hive SerDe writes ignore spark.sql.parquet.outputTimestampType and write INT96.
+    def firstColumn(table: String): PrimitiveType = {
+      val dir = new Path(s"${conf.getConf(StaticSQLConf.WAREHOUSE_PATH)}/$table")
+      val hadoopConf = spark.sessionState.newHadoopConf()
+      val files = dir
+        .getFileSystem(hadoopConf)
+        .listStatus(dir)
+        .filterNot(f => f.getPath.getName.startsWith(".") || f.getPath.getName.startsWith("_"))
+      assert(files.nonEmpty)
+      val in = HadoopInputFile.fromStatus(files.head, hadoopConf)
+      Utils.tryWithResource(ParquetFileReader.open(in)) {
+        reader => reader.getFooter.getFileMetaData.getSchema.getFields.get(0).asPrimitiveType
+      }
+    }
+    val query = "SELECT * FROM VALUES (TIMESTAMP'2024-01-02 03:04:05.123456'), " +
+      "(TIMESTAMP'1969-12-31 23:59:59.999999'), (CAST(NULL AS TIMESTAMP)) AS t(ts)"
+    withTable("native", "vanilla") {
+      withSQLConf(
+        "spark.sql.hive.convertMetastoreParquet" -> "false",
+        SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MILLIS") {
+        spark.sql("CREATE TABLE native (ts TIMESTAMP) STORED AS PARQUET")
+        spark.sql("CREATE TABLE vanilla (ts TIMESTAMP) STORED AS PARQUET")
+        checkNativeWrite(s"INSERT OVERWRITE TABLE native $query")
+        withSQLConf(GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false") {
+          checkNativeWrite(s"INSERT OVERWRITE TABLE vanilla $query", expectNative = false)
+        }
+        val column = firstColumn("native")
+        assert(column.getPrimitiveTypeName == PrimitiveType.PrimitiveTypeName.INT96)
+        assert(column == firstColumn("vanilla"))
+        checkAnswer(spark.table("native"), spark.table("vanilla").collect().toSeq)
+      }
+    }
+  }
+
+  test("native INT96 timestamps read as vanilla's where readers check the created_by") {
+    // Hive, and Spark under spark.sql.parquet.int96TimestampConversion, convert the INT96
+    // timestamps of files not written by parquet-mr to the JVM's or the session's time zone.
+    val zone = "America/Los_Angeles"
+    val defaultZone = java.util.TimeZone.getDefault
+    java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zone))
+    try {
+      withSQLConf(
+        SQLConf.SESSION_LOCAL_TIMEZONE.key -> zone,
+        SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "INT96") {
+        withTempPath {
+          dir =>
+            val query = "SELECT * FROM VALUES (1, TIMESTAMP'1969-12-31 16:00:00'), " +
+              "(2, TIMESTAMP'2024-06-01 12:34:56.123456') AS t(id, ts)"
+            val nativeDir = new File(dir, "native").getCanonicalPath
+            val vanillaDir = new File(dir, "vanilla").getCanonicalPath
+            checkNativeWrite(s"INSERT OVERWRITE DIRECTORY '$nativeDir' USING PARQUET $query")
+            withSQLConf(GlutenConfig.NATIVE_WRITER_ENABLED.key -> "false") {
+              spark.sql(s"INSERT OVERWRITE DIRECTORY '$vanillaDir' USING PARQUET $query")
+            }
+            withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+              withSQLConf("spark.sql.parquet.int96TimestampConversion" -> "true") {
+                checkAnswer(
+                  spark.read.parquet(nativeDir),
+                  spark.read.parquet(vanillaDir).collect().toSeq)
+              }
+              withTable("native_t", "vanilla_t") {
+                Seq("native_t" -> nativeDir, "vanilla_t" -> vanillaDir).foreach {
+                  case (table, location) =>
+                    spark.sql(
+                      s"CREATE EXTERNAL TABLE $table (id INT, ts TIMESTAMP) STORED AS PARQUET " +
+                        s"LOCATION '$location'")
+                }
+                withSQLConf(HiveUtils.CONVERT_METASTORE_PARQUET.key -> "false") {
+                  checkAnswer(
+                    spark.table("native_t"),
+                    spark.table("vanilla_t").collect().toSeq)
+                }
+              }
+            }
+        }
+      }
+    } finally {
+      java.util.TimeZone.setDefault(defaultZone)
     }
   }
 

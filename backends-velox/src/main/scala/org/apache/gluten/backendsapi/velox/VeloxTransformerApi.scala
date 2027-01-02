@@ -35,7 +35,9 @@ import org.apache.spark.sql.catalyst.expressions.{Attribute, Expression}
 import org.apache.spark.sql.catalyst.util.CaseInsensitiveMap
 import org.apache.spark.sql.execution.datasources.{HadoopFsRelation, PartitionDirectory}
 import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
 import org.apache.spark.sql.hive.execution.HiveFileFormat
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import org.apache.spark.task.TaskResources
 import org.apache.spark.util.collection.BitSet
@@ -197,7 +199,7 @@ class VeloxTransformerApi extends TransformerApi with Logging {
             CaseInsensitiveMap(hadoopConf.iterator().asScala.map(
               entry => entry.getKey -> entry.getValue).toMap)
         }.getOrElse(write.caseInsensitiveOptions)
-        val nativeConf =
+        val nativeConf = new java.util.HashMap[String, String](
           GlutenFormatFactory(shortName)
             .nativeConf(
               writeOptions,
@@ -205,7 +207,13 @@ class VeloxTransformerApi extends TransformerApi with Logging {
               // through for filesystem and writer settings, but inherited Hadoop properties must
               // not be treated as explicit data source options.
               WriteFilesExecTransformer.getCompressionCodec(write.caseInsensitiveOptions)
-            )
+            ))
+        if (write.fileFormat.isInstanceOf[HiveFileFormat]) {
+          // Hive SerDe writes ignore spark.sql.parquet.outputTimestampType and write INT96.
+          nativeConf.put(
+            SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key,
+            VeloxParquetWriterInjects.hiveSerDeOutputTimestampType)
+        }
         packPBMessage(
           ConfigMap
             .newBuilder()

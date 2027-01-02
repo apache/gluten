@@ -23,6 +23,7 @@ import org.apache.spark.sql.catalyst.expressions.Attribute
 import org.apache.spark.sql.catalyst.util.CaseInsensitiveMap
 import org.apache.spark.sql.delta.actions.Metadata
 import org.apache.spark.sql.execution.datasources.parquet.{ParquetOptions, ParquetUtils}
+import org.apache.spark.sql.execution.datasources.velox.VeloxParquetWriterInjects
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
@@ -204,10 +205,11 @@ object GlutenDeltaNativeWriteGate {
       DeltaOptions.MAX_RECORDS_PER_FILE).map(_.toLong).getOrElse(sqlConf.maxRecordsPerFile)
 
   /**
-   * Velox writes timestamps as INT64 microseconds and never rebases dates or timestamps. Vanilla
-   * writes INT96 by default (spark.sql.parquet.outputTimestampType). Spark 4.0/4.1 take the type
-   * from the session conf, Spark 4.2 from the job conf, where a table property overrides the
-   * session. Those, and the writer option of that name, must all ask for microseconds.
+   * The Velox writer writes timestamps with spark.sql.parquet.outputTimestampType, as
+   * VeloxParquetWriterInjects.nativeOutputTimestampType allows, and never rebases dates or
+   * timestamps. Spark 4.0/4.1 take the type from the session conf, Spark 4.2 from the job conf,
+   * where a table property overrides the session. Those, and the writer option of that name, must
+   * all ask for the same type.
    */
   private def unsupportedDatetimeEncoding(
       sqlConf: SQLConf,
@@ -216,13 +218,21 @@ object GlutenDeltaNativeWriteGate {
       schema: StructType): Option[String] = {
     val hasTimestamp = exists(schema, _ == TimestampType)
     val hasDatetime = hasTimestamp || exists(schema, _ == DateType)
-    val micros = SQLConf.ParquetOutputTimestampType.TIMESTAMP_MICROS.toString
-    val timestampTypes = Seq(sqlConf.parquetOutputTimestampType.toString) ++
+    val sessionTimestampType = sqlConf.parquetOutputTimestampType.toString
+    val timestampTypes = Seq(sessionTimestampType) ++
       Option(hadoopConf.get(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key)) ++
       find(options, DeltaOptions.PARQUET_OUTPUT_TIMESTAMP_TYPE)
     val rebaseMode = sqlConf.getConf(SQLConf.PARQUET_REBASE_MODE_IN_WRITE).toString
-    if (hasTimestamp && !timestampTypes.forall(_.equalsIgnoreCase(micros))) {
-      Some(s"Timestamps are written as ${timestampTypes.mkString("/")}, not by the Velox writer")
+    lazy val unsupportedTimestamps = VeloxParquetWriterInjects
+      .nativeOutputTimestampType(sessionTimestampType, schema)
+      .left
+      .toOption
+    if (hasTimestamp && !timestampTypes.forall(_.equalsIgnoreCase(sessionTimestampType))) {
+      Some(
+        s"The timestamp types ${timestampTypes.mkString("/")} of the session, job conf and " +
+          "writer option differ, but the Velox writer takes the session's")
+    } else if (hasTimestamp && unsupportedTimestamps.isDefined) {
+      unsupportedTimestamps.map(reason => s"Native Delta write doesn't support $reason")
     } else if (hasDatetime && !rebaseMode.equalsIgnoreCase("CORRECTED")) {
       Some(s"Datetime rebase mode $rebaseMode is not supported by the Velox writer")
     } else {
