@@ -87,8 +87,9 @@ arrow::Result<std::unique_ptr<arrow::ResizableBuffer>> allocatePaddedBuffer(int6
 arrow::Status resizeWithPadding(arrow::ResizableBuffer& buffer, int64_t size);
 
 // Reads exactly 'nbytes' bytes from 'is' into 'out'. InputStream::Read may return fewer bytes than
-// requested before the end of the stream, so this reads until it has them all, and returns IOError
-// if the stream ends first.
+// requested before the end of the stream, so this reads until it has them all. It returns IOError
+// if the stream ends first or a read returns a count outside [0, requested]. A negative 'nbytes' is
+// Invalid.
 arrow::Status readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out);
 
 // MmapFileStream is used to optimize sequential file reading. It uses madvise

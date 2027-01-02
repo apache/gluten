@@ -145,6 +145,42 @@ class ShortReadInputStream final : public arrow::io::InputStream {
   std::vector<int64_t> requests_;
 };
 
+// Returns 'count' from its first Read without writing to 'out', then reports the end of the stream.
+class FixedCountInputStream final : public arrow::io::InputStream {
+ public:
+  explicit FixedCountInputStream(int64_t count) : count_(count) {}
+
+  arrow::Status Close() override {
+    closed_ = true;
+    return arrow::Status::OK();
+  }
+
+  bool closed() const override {
+    return closed_;
+  }
+
+  arrow::Result<int64_t> Tell() const override {
+    return 0;
+  }
+
+  arrow::Result<int64_t> Read(int64_t /*nbytes*/, void* /*out*/) override {
+    return ++reads_ == 1 ? count_ : 0;
+  }
+
+  arrow::Result<std::shared_ptr<arrow::Buffer>> Read(int64_t /*nbytes*/) override {
+    return arrow::Status::NotImplemented("FixedCountInputStream reads into a caller's buffer only");
+  }
+
+  int reads() const {
+    return reads_;
+  }
+
+ private:
+  const int64_t count_;
+  bool closed_ = false;
+  int reads_ = 0;
+};
+
 struct Layout {
   std::string name;
   Payload::Type type;
@@ -309,6 +345,25 @@ TEST(PayloadTest, deserializeBoundsReadsAfterShortReadOfTruncatedBody) {
   ASSERT_NE(bodyRead + 1, requests.end());
   for (auto it = bodyRead + 1; it != requests.end(); ++it) {
     EXPECT_LE(*it, kMaxRetryReadBytes);
+  }
+}
+
+TEST(PayloadTest, readExactlyRejectsNegativeLength) {
+  arrow::io::BufferReader in(makeBuffer(8, 11));
+  uint8_t out[8];
+  EXPECT_TRUE(readExactly(&in, -1, out).IsInvalid());
+}
+
+TEST(PayloadTest, readExactlyRejectsReadCountOutsideRequest) {
+  constexpr int64_t kLength = 8;
+  for (int64_t count : {int64_t{-1}, kLength + 1}) {
+    SCOPED_TRACE("Read returns " + std::to_string(count));
+    FixedCountInputStream in(count);
+    uint8_t out[kLength];
+    auto status = readExactly(&in, kLength, out);
+    EXPECT_TRUE(status.IsIOError()) << status.ToString();
+    // It stops at the bad count rather than reading on from a wrong offset.
+    EXPECT_EQ(in.reads(), 1);
   }
 }
 

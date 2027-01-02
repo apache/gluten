@@ -294,12 +294,16 @@ constexpr int64_t kMaxRetryReadBytes = 32 << 20;
 } // namespace
 
 arrow::Status gluten::readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out) {
+  ARROW_RETURN_IF(nbytes < 0, arrow::Status::Invalid("Failed to read: negative length ", nbytes, "."));
   auto* dst = static_cast<uint8_t*>(out);
   int64_t bytesRead = 0;
   while (bytesRead < nbytes) {
     const auto remaining = nbytes - bytesRead;
     const auto request = bytesRead == 0 ? remaining : std::min(remaining, kMaxRetryReadBytes);
     ARROW_ASSIGN_OR_RAISE(auto bytes, is->Read(request, dst + bytesRead));
+    ARROW_RETURN_IF(
+        bytes < 0 || bytes > request,
+        arrow::Status::IOError("Failed to read: asked for ", request, " bytes but the stream returned ", bytes, "."));
     ARROW_RETURN_IF(
         bytes == 0,
         arrow::Status::IOError(
