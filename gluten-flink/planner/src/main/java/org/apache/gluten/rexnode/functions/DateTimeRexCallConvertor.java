@@ -64,7 +64,12 @@ class TimestampIntervalRexCallConverter extends BaseRexCallConverter {
   public TypedExpr toTypedExpr(RexCall callNode, RexConversionContext context) {
     List<TypedExpr> params = getParams(callNode, context);
     Type resultType = getResultType(callNode);
-    // TODO: for comparison, should return boolean. Refine it.
+    // Casting both timestamps to epoch seconds drops sub-second range boundaries.
+    if (resultType instanceof BooleanType
+        && params.get(0).getReturnType() instanceof TimestampType
+        && params.get(1).getReturnType() instanceof TimestampType) {
+      return new CallTypedExpr(resultType, params, functionName);
+    }
     if (!(resultType instanceof BooleanType)) {
       resultType = new BigIntType();
     }
