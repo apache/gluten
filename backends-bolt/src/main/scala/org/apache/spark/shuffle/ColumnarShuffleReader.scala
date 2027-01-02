@@ -178,16 +178,20 @@ class ColumnarShuffleReader[K, C](
       fetchContinuousBlocksInBatch
     ).toCompletionIterator
 
-    val recordIter = dep match {
-      case columnarDep: ColumnarShuffleDependency[K, _, C] =>
-        // If the dependency is a ColumnarShuffleDependency, we use the columnar serializer.
-        columnarDep.serializer
-          .newInstance()
-          .asInstanceOf[ColumnarBatchSerializerInstance]
-          .deserializeStreams(wrappedStreams)
-          .asKeyValueIterator
-      case _ =>
-        val serializerInstance = dep.serializer.newInstance()
+    // Dispatch on the concrete serializer instance type rather than the dependency type.
+    // A ColumnarShuffleDependency does not always carry Gluten's ColumnarBatchSerializerInstance:
+    // when the CelebornShuffleManager falls back to the local ColumnarShuffleManager (Celeborn
+    // service unavailable / fallback policy), the dependency was already bound to the Celeborn
+    // serializer at plan build time, so testing the dependency type would wrongly take the
+    // columnar path and crash with a ClassCastException.
+    val recordIter = dep.serializer.newInstance() match {
+      case columnarSerializer: ColumnarBatchSerializerInstance =>
+        // Gluten's own columnar serializer deserializes all streams in one batch.
+        columnarSerializer.deserializeStreams(wrappedStreams).asKeyValueIterator
+      case serializerInstance =>
+        // The dependency's serializer is not Gluten's ColumnarBatchSerializerInstance. This
+        // covers the Celeborn fallback case as well as row-based dependencies. Fall back to the
+        // per-stream path, which the standard SerializerInstance supports.
         // Create a key/value iterator for each stream
         wrappedStreams.flatMap {
           case (blockId, wrappedStream) =>
