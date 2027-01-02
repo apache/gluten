@@ -1793,8 +1793,10 @@ object GlutenConfig extends ConfigRegistry {
   val AUTO_ADJUST_STAGE_RESOURCE_PROFILE_ENABLED =
     buildConf("spark.gluten.auto.adjustStageResource.enabled")
       .experimental()
-      .doc("Experimental: If enabled, gluten will try to set the stage resource according " +
-        "to stage execution plan. Only worked when aqe is enabled at the same time!!")
+      .doc(
+        "Experimental: Adjusts executor heap and off-heap memory for each stage based on how " +
+          "much of the stage falls back to Spark. Memory adjustment works with or without AQE. " +
+          "CPU/GPU hybrid execution requires AQE.")
       .booleanConf
       .createWithDefault(false)
 
