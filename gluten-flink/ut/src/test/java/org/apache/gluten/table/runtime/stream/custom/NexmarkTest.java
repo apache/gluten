@@ -28,7 +28,9 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.transformations.PartitionTransformation;
 import org.apache.flink.streaming.runtime.partitioner.StreamPartitioner;
 import org.apache.flink.table.api.EnvironmentSettings;
+import org.apache.flink.table.api.ExplainDetail;
 import org.apache.flink.table.api.Table;
+import org.apache.flink.table.api.TableException;
 import org.apache.flink.table.api.TableResult;
 import org.apache.flink.table.api.bridge.java.StreamTableEnvironment;
 import org.apache.flink.types.Row;
@@ -68,6 +70,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.flink.runtime.state.KeyGroupRangeAssignment.DEFAULT_LOWER_BOUND_MAX_PARALLELISM;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -76,19 +79,9 @@ public class NexmarkTest {
   private static final Logger LOG = LoggerFactory.getLogger(NexmarkTest.class);
   private static final String NEXMARK_RESOURCE_DIR = "nexmark";
 
-  // Message markers of stream features that Velox does not support yet. Queries
-  // hitting them are tolerated until the support lands:
-  // - keyed stream operators not yet migrated to operator-owned keyed state
-  // - group aggregation before the operator-owned implementation lands
-  // - group aggregation with DISTINCT aggregates
-  // - aggregate type mismatches between the Velox signature and the handler
-  //   output column (e.g. Flink AVG(BIGINT) is BIGINT, Velox avg(BIGINT) is DOUBLE)
-  private static final List<String> UNSUPPORTED_FEATURE_MARKERS =
-      List.of(
-          "not yet migrated to operator-owned keyed state",
-          "GroupAggregation operator is not supported yet",
-          "Distinct aggregates are not supported yet",
-          "but the handler output column declares");
+  // TODO: Remove this marker once the keyed stream operators are migrated.
+  private static final String UNSUPPORTED_KEYED_STATE =
+      "not yet migrated to operator-owned keyed state";
 
   private static final Map<String, String> NEXMARK_VARIABLES =
       new HashMap<String, String>() {
@@ -346,6 +339,14 @@ public class NexmarkTest {
 
     String insertQuery = sqlStatements[sqlStatements.length - 2].trim();
     if (!insertQuery.isEmpty()) {
+      // Q15 and Q16 retain DISTINCT calls. Expect a planning error, never a failed job.
+      // TODO: Run both queries normally when native DISTINCT support lands.
+      if ("q15.sql".equals(queryFileName) || "q16.sql".equals(queryFileName)) {
+        assertThatThrownBy(() -> tEnv.explainSql(insertQuery, ExplainDetail.JSON_EXECUTION_PLAN))
+            .isInstanceOf(TableException.class)
+            .hasMessageContaining("Velox group aggregation does not support DISTINCT");
+        return;
+      }
       TableResult insertResult = tEnv.executeSql(insertQuery);
       if (kafkaSource) {
         assertThat(checkJobRunningStatus(insertResult, 30000) == true);
@@ -507,7 +508,7 @@ public class NexmarkTest {
   private static boolean isCausedByUnsupportedFeature(Throwable error) {
     for (Throwable cause = error; cause != null; cause = cause.getCause()) {
       String message = cause.getMessage();
-      if (message != null && UNSUPPORTED_FEATURE_MARKERS.stream().anyMatch(message::contains)) {
+      if (message != null && message.contains(UNSUPPORTED_KEYED_STATE)) {
         return true;
       }
     }
