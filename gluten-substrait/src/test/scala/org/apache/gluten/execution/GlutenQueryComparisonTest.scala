@@ -21,10 +21,12 @@ package org.apache.gluten.execution
  * check the fallback status.
  */
 import org.apache.gluten.config.GlutenConfig
+import org.apache.gluten.sql.shims.{SparkShimDescriptor, SparkShimLoader}
 import org.apache.gluten.test.FallbackUtil
 
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.{DataFrame, GlutenQueryTest, Row}
+import org.apache.spark.sql.internal.SQLConf
 
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -40,7 +42,19 @@ abstract class GlutenQueryComparisonTest extends GlutenQueryTest {
   protected def needCheckFallback: Boolean = !isFallbackCheckDisabled0.get()
 
   protected def vanillaSparkConfs(): Seq[(String, String)] = {
-    List((GlutenConfig.GLUTEN_ENABLED.key, "false"))
+    val confs = List((GlutenConfig.GLUTEN_ENABLED.key, "false"))
+    if (SparkShimDescriptor(SparkShimLoader.getSparkVersion) == SparkShimDescriptor(4, 3, 0)) {
+      // Spark 4.3.0's generated code of higher-order functions such as `transform`, `filter`,
+      // `exists` and `aggregate` reads each array element before checking whether it is null
+      // (SPARK-63234, fixed in 4.3.1). For a null element of a dictionary-encoded Parquet array
+      // read into an `OffHeapColumnVector`, the dictionary id is uninitialized memory, so vanilla
+      // Spark can fail with an `ArrayIndexOutOfBoundsException` while computing the expected
+      // answer. A new on-heap column vector zero-initializes it.
+      // TODO: Remove once the Spark 4.3 profile moves to 4.3.1.
+      confs :+ (SQLConf.COLUMN_VECTOR_OFFHEAP_ENABLED.key -> "false")
+    } else {
+      confs
+    }
   }
 
   /**
