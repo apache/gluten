@@ -16,9 +16,16 @@
  */
 package org.apache.gluten.functions
 
+import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.ProjectExecTransformer
+import org.apache.gluten.expression.VeloxToJsonInputTransformer.{CAST_MATCH_STRUCT_BY_NAME, JSON_IGNORE_NULL_FIELDS}
 
+import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.catalyst.expressions.{Expression, StructsToJson}
+import org.apache.spark.sql.catalyst.expressions.objects.StructsToJsonInvoke
 import org.apache.spark.sql.execution.ProjectExec
+import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.{IntegerType, MetadataBuilder, StructField, StructType}
 
 class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
 
@@ -421,15 +428,258 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
       }
 
       runQueryAndCompare("select to_json(d) from t") {
-        checkGlutenPlan[ProjectExecTransformer]
+        checkToJsonNative
       }
 
       runQueryAndCompare("select to_json(e) from t") {
+        checkToJsonNative
+      }
+
+      runQueryAndCompare("select to_json(array(named_struct('aA', a))) from t") {
+        checkToJsonNative
+      }
+
+      runQueryAndCompare(
+        "select to_json(named_struct('outer', named_struct('UserId', a, 'userid', b))) from t") {
+        checkToJsonFallback
+      }
+
+      runQueryAndCompare(
+        "select to_json(named_struct('outer', named_struct('UserId', a, 'userid', a + 1))) from t") {
+        checkToJsonNative
+      }
+
+      runQueryAndCompare("select to_json(map('key', named_struct('UserId', a))) from t") {
+        checkToJsonFallback
+      }
+
+      val mixedCaseMap =
+        runQueryAndCompare("select to_json(map(1, named_struct('UserId', a))) from t")(
+          checkToJsonFallback)
+      checkAnswer(mixedCaseMap, (1 to 3).map(i => Row(s"""{"1":{"UserId":$i}}""")))
+
+      runQueryAndCompare("select to_json(e, map('ignoreNullFields', 'false')) from t") {
         checkSparkPlan[ProjectExec]
       }
 
-      runQueryAndCompare("select to_json(Array(named_struct('aA', a))) from t") {
-        checkSparkPlan[ProjectExec]
+      Seq("""A"B""", """a"b""").foreach {
+        fieldName =>
+          runQueryAndCompare(s"select to_json(named_struct('$fieldName', a)) from t") {
+            checkSparkPlan[ProjectExec]
+          }
+      }
+
+      withSQLConf(CAST_MATCH_STRUCT_BY_NAME -> "true") {
+        runQueryAndCompare("select to_json(e) from t") {
+          checkToJsonFallback
+        }
+      }
+    }
+  }
+
+  test("to_json escapes backslash-only struct field names on Spark") {
+    val sql = """SELECT to_json(named_struct(r'a\b', id)) FROM range(1)"""
+    val result = runQueryAndCompare(sql)(checkToJsonFallback)
+    checkAnswer(result, Row("""{"a\\b":0}"""))
+  }
+
+  test("to_json restores field names only when native struct casts are positional") {
+    val mixedCase = "SELECT to_json(named_struct('X', id)) FROM range(1)"
+    val lowerCase = "SELECT to_json(named_struct('x', id)) FROM range(1)"
+    withSQLConf("spark.sql.caseSensitive" -> "false") {
+      checkAnswer(
+        runQueryAndCompare(mixedCase)(checkToJsonNative),
+        Row("""{"X":0}"""))
+      Seq("false", "FaLsE", "0", " 00 ", "off").foreach {
+        value =>
+          withClue(s"$CAST_MATCH_STRUCT_BY_NAME=$value: ") {
+            withSQLConf(CAST_MATCH_STRUCT_BY_NAME -> value) {
+              checkAnswer(
+                runQueryAndCompare(mixedCase)(checkToJsonNative),
+                Row("""{"X":0}"""))
+            }
+          }
+      }
+      Seq("true", "1", "unknown").foreach {
+        value =>
+          withClue(s"$CAST_MATCH_STRUCT_BY_NAME=$value: ") {
+            withSQLConf(CAST_MATCH_STRUCT_BY_NAME -> value) {
+              checkAnswer(runQueryAndCompare(mixedCase)(checkToJsonFallback), Row("""{"X":0}"""))
+              checkAnswer(
+                runQueryAndCompare(lowerCase)(checkToJsonNative),
+                Row("""{"x":0}"""))
+            }
+          }
+      }
+    }
+    withSQLConf("spark.sql.caseSensitive" -> "true", CAST_MATCH_STRUCT_BY_NAME -> "1") {
+      checkAnswer(
+        runQueryAndCompare(mixedCase)(checkToJsonNative),
+        Row("""{"X":0}"""))
+    }
+  }
+
+  test("to_json keeps Spark decimal formatting when a nested field needs renaming") {
+    withTable("json_decimal") {
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        spark.sql("""
+                    |CREATE TABLE json_decimal USING parquet AS
+                    |SELECT CAST(0.0000001 AS DECIMAL(8, 7)) AS d FROM range(1)
+                    |""".stripMargin)
+      }
+      withSQLConf("spark.sql.caseSensitive" -> "false") {
+        val result = runQueryAndCompare(
+          "SELECT to_json(array(named_struct('Amount', d))) FROM json_decimal")(checkToJsonFallback)
+        checkAnswer(result, Row("""[{"Amount":1E-7}]"""))
+      }
+    }
+  }
+
+  test("to_json keeps Spark replacement of malformed UTF-8 when a field needs renaming") {
+    withTable("json_invalid_utf8") {
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        spark.sql("""
+                    |CREATE TABLE json_invalid_utf8 USING parquet AS
+                    |SELECT CAST(X'FF' AS STRING) AS s FROM range(1)
+                    |""".stripMargin)
+      }
+      withSQLConf("spark.sql.caseSensitive" -> "false") {
+        val result = runQueryAndCompare(
+          "SELECT hex(to_json(named_struct('S', s))) FROM json_invalid_utf8")(checkToJsonFallback)
+        checkAnswer(result, Row("7B2253223A22EFBFBD227D"))
+      }
+    }
+  }
+
+  test("to_json keeps Spark null fields with existence defaults when a field needs renaming") {
+    withTempPath {
+      path =>
+        withTempView("json_defaults") {
+          withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+            spark.sql("SELECT named_struct('UserId', CAST(NULL AS INT)) AS s FROM range(1)")
+              .write
+              .parquet(path.getCanonicalPath)
+          }
+          val default = new MetadataBuilder().putString("EXISTS_DEFAULT", "1").build()
+          val struct = StructType(Seq(StructField("UserId", IntegerType, metadata = default)))
+          val schema = new StructType().add("s", struct)
+          spark.read.schema(schema).parquet(path.getCanonicalPath).createOrReplaceTempView(
+            "json_defaults")
+          withSQLConf(
+            "spark.sql.caseSensitive" -> "false",
+            "spark.sql.jsonGenerator.ignoreNullFields" -> "true",
+            "spark.sql.jsonGenerator.writeNullIfWithDefaultValue" -> "true") {
+            val result = runQueryAndCompare("SELECT to_json(s) FROM json_defaults")(
+              checkToJsonFallback)
+            checkAnswer(result, Row("""{"UserId":null}"""))
+          }
+        }
+    }
+  }
+
+  test("to_json keeps Spark formatting of struct map keys when a field needs renaming") {
+    withTable("json_map_keys") {
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        spark.sql("""
+                    |CREATE TABLE json_map_keys USING parquet AS
+                    |SELECT map(named_struct('KeyId', id), 1) AS m FROM range(11, 12)
+                    |""".stripMargin)
+      }
+      // Keep Spark's struct-key string deterministic instead of using ColumnarRow's identity.
+      withSQLConf(
+        "spark.sql.caseSensitive" -> "false",
+        "spark.sql.parquet.enableVectorizedReader" -> "false") {
+        val result = runQueryAndCompare("SELECT to_json(m) FROM json_map_keys")(checkToJsonFallback)
+        checkAnswer(result, Row("""{"[0,b]":1}"""))
+      }
+    }
+  }
+
+  test("to_json keeps Spark null handling when a Velox override disagrees") {
+    val query = "SELECT to_json(named_struct('X', IF(id = 0, NULL, id), 'y', id)) FROM range(1)"
+    val sparkSetting = SQLConf.JSON_GENERATOR_IGNORE_NULL_FIELDS.key
+    withSQLConf("spark.sql.caseSensitive" -> "false") {
+      withSQLConf(sparkSetting -> "true", JSON_IGNORE_NULL_FIELDS -> "0") {
+        checkAnswer(runQueryAndCompare(query)(checkToJsonFallback), Row("""{"y":0}"""))
+      }
+      withSQLConf(sparkSetting -> "false", JSON_IGNORE_NULL_FIELDS -> "1") {
+        checkAnswer(runQueryAndCompare(query)(checkToJsonFallback), Row("""{"X":null,"y":0}"""))
+      }
+      withSQLConf(sparkSetting -> "false", JSON_IGNORE_NULL_FIELDS -> "off") {
+        checkAnswer(runQueryAndCompare(query)(checkToJsonNative), Row("""{"X":null,"y":0}"""))
+      }
+    }
+  }
+
+  test("to_json keeps Spark key order for map_zip_with under a restored field name") {
+    val sql = "SELECT to_json(named_struct('X', " +
+      "map_zip_with(map(2, id), map(1, id), (k, l, r) -> k))) FROM range(1)"
+    checkToJsonMapFallback(sql, """{"X":{"2":2,"1":1}}""")
+  }
+
+  test("to_json keeps Spark output for flat maps with a restored field name") {
+    withSQLConf(
+      "spark.gluten.sql.columnar.backend.velox.generate_constant_maps_as_flat_maps" -> "true") {
+      val sql = "SELECT to_json(map(1, named_struct('UserId', id))) FROM range(1)"
+      checkToJsonMapFallback(sql, """{"1":{"UserId":0}}""")
+    }
+  }
+
+  private def checkToJsonMapFallback(sql: String, expected: String): Unit = {
+    withSQLConf(
+      SQLConf.CASE_SENSITIVE.key -> "false",
+      SQLConf.ANSI_ENABLED.key -> "false",
+      GlutenConfig.ENABLE_COLUMNAR_PARTIAL_PROJECT.key -> "false") {
+      withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
+        checkAnswer(spark.sql(sql), Row(expected))
+      }
+      val result = spark.sql(sql)
+      withClue(s"Gluten plan:\n${result.queryExecution.executedPlan}\n") {
+        checkAnswer(result, Row(expected))
+        checkToJsonFallback(result)
+      }
+    }
+  }
+
+  private def checkToJsonFallback(df: DataFrame): Unit = checkToJsonPlan(df, native = false)
+
+  private def checkToJsonNative(df: DataFrame): Unit = checkToJsonPlan(df, native = true)
+
+  private def checkToJsonPlan(df: DataFrame, native: Boolean): Unit = {
+    val plan = getExecutedPlan(df)
+    val inSpark = plan.exists {
+      case project: ProjectExec => project.projectList.exists(_.exists(isToJson))
+      case _ => false
+    }
+    val inVelox = plan.exists {
+      case project: ProjectExecTransformer => project.projectList.exists(_.exists(isToJson))
+      case _ => false
+    }
+    assert(inSpark == !native && inVelox == native, s"Unexpected to_json projection: $plan")
+  }
+
+  private def isToJson(expr: Expression): Boolean = expr match {
+    case _: StructsToJson | StructsToJsonInvoke(_, _, _) => true
+    case _ => false
+  }
+
+  test("to_json falls back when restoring field names requires a timestamp cast") {
+    withTable("json_events") {
+      spark.sql("""
+                  |CREATE TABLE json_events USING parquet AS
+                  |SELECT id, timestamp_micros(id) AS event_time FROM range(3)
+                  |""".stripMargin)
+      withSQLConf("spark.sql.caseSensitive" -> "false") {
+        runQueryAndCompare(
+          "SELECT to_json(named_struct('eventid', id, 'eventtime', event_time)) FROM json_events") {
+          checkGlutenPlan[ProjectExecTransformer]
+        }
+
+        // Keep the fallback for timestamp children, which native cast validation also rejects.
+        runQueryAndCompare(
+          "SELECT to_json(named_struct('eventId', id, 'eventTime', event_time)) FROM json_events") {
+          checkToJsonFallback
+        }
       }
     }
   }

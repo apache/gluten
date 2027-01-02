@@ -52,14 +52,30 @@ object ToJsonRestrictions extends ExpressionRestrictions {
   val NOT_SUPPORT_WITH_OPTIONS: String =
     s"${ExpressionNames.TO_JSON} with options is not supported in Velox"
 
-  val NOT_SUPPORT_UPPERCASE_STRUCT: String =
-    s"When 'spark.sql.caseSensitive = false', ${ExpressionNames.TO_JSON} produces unexpected" +
-      s" result for struct field with uppercase name"
+  val NOT_SUPPORT_ESCAPED_FIELD_NAMES: String =
+    s"${ExpressionNames.TO_JSON} with struct field names requiring JSON escaping is not supported"
+
+  val NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST: String =
+    s"${ExpressionNames.TO_JSON} needs positional struct casts to restore struct field names"
+
+  val NOT_SUPPORT_RENAME_WITH_DIFFERENT_NULL_HANDLING: String =
+    s"${ExpressionNames.TO_JSON} needs the same ignoreNullFields setting in Spark and Velox" +
+      " to restore struct field names"
+
+  val NOT_SUPPORT_RENAME_FOR_SCHEMA: String =
+    s"${ExpressionNames.TO_JSON} restores struct field names only for structs and arrays with" +
+      " boolean, integral or null leaf values, no maps, and no existence defaults"
 
   override val functionName: String = ExpressionNames.TO_JSON
 
   override val restrictionMessages: Array[String] =
-    Array(NOT_SUPPORT_WITH_OPTIONS, NOT_SUPPORT_UPPERCASE_STRUCT)
+    Array(
+      NOT_SUPPORT_WITH_OPTIONS,
+      NOT_SUPPORT_ESCAPED_FIELD_NAMES,
+      NOT_SUPPORT_RENAME_WITH_NAME_BASED_CAST,
+      NOT_SUPPORT_RENAME_WITH_DIFFERENT_NULL_HANDLING,
+      NOT_SUPPORT_RENAME_FOR_SCHEMA
+    )
 }
 
 object Unbase64Restrictions extends ExpressionRestrictions {
