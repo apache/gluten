@@ -318,33 +318,40 @@ TEST(PayloadTest, deserializeCompletesShortReads) {
   }
 }
 
-// A read after a short read asks for at most 32 MiB (see readExactly in shuffle/Utils.cc).
-TEST(PayloadTest, deserializeBoundsReadsAfterShortReadOfTruncatedBody) {
-  constexpr int64_t kMaxRetryReadBytes = 32 << 20;
-  // After its first byte, the rest of the body is one byte over the bound.
-  constexpr int64_t kBodyLength = kMaxRetryReadBytes + 2;
-  // An uncompressed payload with one buffer whose body is cut after its first byte.
+// An uncompressed payload with one buffer whose header declares 'bodyLength' bytes, followed by the
+// first 'written' bytes of that body.
+std::shared_ptr<arrow::Buffer> oneBufferPayload(int64_t bodyLength, int64_t written) {
   auto out = arrow::io::BufferOutputStream::Create().ValueOrDie();
   const uint8_t type = Payload::kUncompressed;
   const uint32_t numBuffers = 1;
-  const uint8_t firstByte = 42;
-  ASSERT_TRUE(out->Write(&type, sizeof(type)).ok());
-  ASSERT_TRUE(out->Write(&kNumRows, sizeof(kNumRows)).ok());
-  ASSERT_TRUE(out->Write(&numBuffers, sizeof(numBuffers)).ok());
-  ASSERT_TRUE(out->Write(&kBodyLength, sizeof(kBodyLength)).ok());
-  ASSERT_TRUE(out->Write(&firstByte, sizeof(firstByte)).ok());
-  ShortReadInputStream in(out->Finish().ValueOrDie(), kBodyLength);
+  EXPECT_TRUE(out->Write(&type, sizeof(type)).ok());
+  EXPECT_TRUE(out->Write(&kNumRows, sizeof(kNumRows)).ok());
+  EXPECT_TRUE(out->Write(&numBuffers, sizeof(numBuffers)).ok());
+  EXPECT_TRUE(out->Write(&bodyLength, sizeof(bodyLength)).ok());
+  EXPECT_TRUE(out->Write(makeBuffer(written, 12)).ok());
+  return out->Finish().ValueOrDie();
+}
 
-  auto status = deserialize(&in, nullptr).status();
+TEST(PayloadTest, deserializeAsksAtMostMaxReadBytesPerRead) {
+  // One byte over the bound.
+  constexpr int64_t kBodyLength = kMaxReadBytes + 1;
+  // A body cut after its first byte, and a complete one.
+  for (int64_t written : {int64_t{1}, kBodyLength}) {
+    SCOPED_TRACE("body of " + std::to_string(written) + " bytes");
+    ShortReadInputStream in(oneBufferPayload(kBodyLength, written), kBodyLength);
 
-  EXPECT_TRUE(status.IsIOError()) << status.ToString();
-  const auto& requests = in.requests();
-  // The first read of the body still asks for all of it.
-  auto bodyRead = std::find(requests.begin(), requests.end(), kBodyLength);
-  ASSERT_NE(bodyRead, requests.end());
-  ASSERT_NE(bodyRead + 1, requests.end());
-  for (auto it = bodyRead + 1; it != requests.end(); ++it) {
-    EXPECT_LE(*it, kMaxRetryReadBytes);
+    auto result = deserialize(&in, nullptr);
+
+    if (written < kBodyLength) {
+      EXPECT_TRUE(result.status().IsIOError()) << result.status().ToString();
+    } else {
+      ASSERT_TRUE(result.ok()) << result.status().ToString();
+      ASSERT_EQ(result->size(), 1u);
+      expectSameData(*(*result)[0], *makeBuffer(kBodyLength, 12));
+    }
+    for (auto request : in.requests()) {
+      EXPECT_LE(request, kMaxReadBytes);
+    }
   }
 }
 

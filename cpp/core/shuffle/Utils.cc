@@ -285,21 +285,12 @@ arrow::Status gluten::resizeWithPadding(arrow::ResizableBuffer& buffer, int64_t 
   return arrow::Status::OK();
 }
 
-namespace {
-// OnHeapJniByteInputStream reads over 2 GiB in 32 MiB chunks, but stages a smaller read in a Java
-// array of the requested size. A read after a short read asks for at most this many bytes: the rest
-// of a truncated body over 2 GiB can be just under 2 GiB, and asking for it would grow that array to
-// nearly 2 GiB before the stream reports the end.
-constexpr int64_t kMaxRetryReadBytes = 32 << 20;
-} // namespace
-
 arrow::Status gluten::readExactly(arrow::io::InputStream* is, int64_t nbytes, void* out) {
   ARROW_RETURN_IF(nbytes < 0, arrow::Status::Invalid("Failed to read: negative length ", nbytes, "."));
   auto* dst = static_cast<uint8_t*>(out);
   int64_t bytesRead = 0;
   while (bytesRead < nbytes) {
-    const auto remaining = nbytes - bytesRead;
-    const auto request = bytesRead == 0 ? remaining : std::min(remaining, kMaxRetryReadBytes);
+    const auto request = std::min(nbytes - bytesRead, kMaxReadBytes);
     ARROW_ASSIGN_OR_RAISE(auto bytes, is->Read(request, dst + bytesRead));
     ARROW_RETURN_IF(
         bytes < 0 || bytes > request,
