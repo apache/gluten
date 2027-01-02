@@ -16,19 +16,21 @@
  */
 package org.apache.gluten.expression
 
+import org.apache.gluten.exception.GlutenNotSupportException
 import org.apache.gluten.expression.ConverterUtils.FunctionConfig
 import org.apache.gluten.expression.ExpressionConverter.replaceWithExpressionTransformer
+import org.apache.gluten.extension.columnar.validator.Validators.FallbackByCollation
 import org.apache.gluten.substrait.`type`.StructNode
 import org.apache.gluten.substrait.SubstraitContext
 import org.apache.gluten.substrait.expression._
 
 import org.apache.spark.sql.catalyst.expressions._
-import org.apache.spark.sql.types.{IntegerType, LongType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{TimestampNTZType, TimestampType}
 
 import java.lang.{Integer => JInteger}
 import java.util.{ArrayList => JArrayList}
 
-import scala.language.existentials
+import scala.collection.JavaConverters._
 
 case class VeloxAliasTransformer(
     substraitExprName: String,
@@ -84,26 +86,20 @@ case class VeloxHashExpressionTransformer(
   extends ExpressionTransformer {
 
   override def doTransform(context: SubstraitContext): ExpressionNode = {
-    // As of Spark 3.3, there are 3 kinds of HashExpression.
-    // HiveHash is not supported in native backend and will fail native validation.
-    val (seedNode, seedType) = original match {
-      case XxHash64(_, seed) =>
-        (ExpressionBuilder.makeLongLiteral(seed), LongType)
-      case Murmur3Hash(_, seed) =>
-        (ExpressionBuilder.makeIntLiteral(seed), IntegerType)
-      case HiveHash(_) =>
-        (ExpressionBuilder.makeIntLiteral(0), IntegerType)
+    val seed = Literal(original.seed, original.dataType)
+    val inputTypes = original.children.map(_.dataType)
+    val hashName = substraitExprName match {
+      case ExpressionNames.COLLATION_AWARE_HASH =>
+        if (inputTypes.exists(FallbackByCollation.hasUnsupportedCollation)) {
+          throw new GlutenNotSupportException("Velox hash does not support non-binary collations")
+        }
+        ExpressionNames.MURMUR3HASH
+      case _ => substraitExprName
     }
-    val nodes = new JArrayList[ExpressionNode]()
-    // Seed as the first argument
-    nodes.add(seedNode)
-    children.foreach(
-      expression => {
-        nodes.add(expression.doTransform(context))
-      })
-    val childrenTypes = seedType +: original.children.map(child => child.dataType)
+    val nodes = (LiteralTransformer(seed) +: children).map(_.doTransform(context)).asJava
+    val childrenTypes = seed.dataType +: inputTypes
     val functionName =
-      ConverterUtils.makeFuncName(substraitExprName, childrenTypes, FunctionConfig.OPT)
+      ConverterUtils.makeFuncName(hashName, childrenTypes, FunctionConfig.OPT)
     val functionId = context.registerFunction(functionName)
     val typeNode = ConverterUtils.getTypeNode(original.dataType, original.nullable)
     ExpressionBuilder.makeScalarFunction(functionId, nodes, typeNode)

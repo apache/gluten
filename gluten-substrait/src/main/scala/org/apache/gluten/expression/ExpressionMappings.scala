@@ -278,7 +278,7 @@ object ExpressionMappings {
     // Directly use child expression transformer
     Sig[KnownNotNull](KNOWN_NOT_NULL),
     Sig[KnownFloatingPointNormalized](KNOWN_FLOATING_POINT_NORMALIZED),
-    Sig[NormalizeNaNAndZero](NORMALIZE_NANAND_ZERO),
+    Sig[NormalizeNaNAndZero](NORMALIZE_NAN_AND_ZERO),
     // Specific expression
     Sig[If](IF),
     Sig[AttributeReference](ATTRIBUTE_REFERENCE),

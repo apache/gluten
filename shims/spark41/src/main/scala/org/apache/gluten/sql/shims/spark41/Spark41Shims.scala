@@ -65,6 +65,7 @@ class Spark41Shims extends SparkShims {
 
   override def scalarExpressionMappings: Seq[Sig] = {
     Seq(
+      Sig[CollationAwareMurmur3Hash](ExpressionNames.COLLATION_AWARE_HASH),
       Sig[Empty2Null](ExpressionNames.EMPTY2NULL),
       Sig[Mask](ExpressionNames.MASK),
       Sig[ArrayInsert](ExpressionNames.ARRAY_INSERT),

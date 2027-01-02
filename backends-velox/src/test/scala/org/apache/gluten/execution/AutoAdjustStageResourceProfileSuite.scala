@@ -158,7 +158,7 @@ class AutoAdjustStageResourceProfileSuite
             +- ShuffleQueryStage 0
                 +- ColumnarExchange hashpartitioning(c1#10, 5), REBALANCE_PARTITIONS_BY_COL, [c1#10], [plan_id=1194], [shuffle_writer_type=hash], [output=[c1#10: int]]
                     +- VeloxResizeBatches
-                      +- ^(1) ProjectExecTransformer [hash(c1#10, 42) AS hash_partition_key#31, c1#10]
+                      +- ^(1) ProjectExecTransformer [hashpartitioning(c1#10, 5) AS hash_partition_key#31, c1#10]
                         +- ^(1) FilterExecTransformer isnotnull(c1#10)
                           +- ^(1) FileFileSourceScanExecTransformer parquet spark_catalog.default.tmp2[c1#10] Batched: true, DataFilters: [isnotnull(c1#10)]
         */
