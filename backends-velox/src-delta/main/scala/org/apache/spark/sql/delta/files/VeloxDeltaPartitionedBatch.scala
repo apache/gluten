@@ -24,8 +24,8 @@ import org.apache.spark.sql.vectorized.ColumnarBatch
 import org.apache.spark.util.Utils
 
 private[sql] object VeloxDeltaPartitionedBatch {
-  // A slice cannot have more distinct keys than rows. Keep this in sync with the limit passed to
-  // makePartitionIdGenerator in splitBlockByPartitionAndBucket (cpp/velox/jni/VeloxJniWrapper.cc).
+  // A slice cannot have more distinct keys than rows. MaxSliceRows must not exceed
+  // kMaxPartitions in computePartitionIds (cpp/velox/utils/VeloxWriterUtils.cc).
   private val MaxSliceRows = 65536
 
   def foreachStripe(

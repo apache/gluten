@@ -62,6 +62,7 @@ auto makePartitionIdGenerator(const RowVectorPtr& keys) {
 } // namespace
 
 int32_t computePartitionIds(const RowVectorPtr& keys, raw_vector<uint64_t>& partitionIds) {
+  // VeloxDeltaPartitionedBatch.MaxSliceRows must not exceed this limit.
   constexpr int32_t kMaxPartitions = 65'536;
   const auto& columns = keys->children();
   VELOX_USER_CHECK(!columns.empty(), "There must be at least one partition key.");
