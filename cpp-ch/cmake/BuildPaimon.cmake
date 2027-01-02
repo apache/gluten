@@ -213,9 +213,10 @@ ExternalProject_Add(
 # bundled dependencies before compiling Paimon in a parallel build.
 ExternalProject_Add_Step(
   paimon_cpp prepare_dependencies
-  COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target arrow_ep avro_ep
-          datasketches_ep fmt_ep glog_ep orc_ep protobuf_ep rapidjson_ep tbb_ep
-          --parallel
+  COMMAND
+    ${CMAKE_COMMAND} --build <BINARY_DIR> --target arrow_ep avro_ep
+    datasketches_ep fmt_ep glog_ep orc_ep protobuf_ep rapidjson_ep tbb_ep
+    --parallel
   DEPENDEES configure
   DEPENDERS build
   USES_TERMINAL TRUE)
