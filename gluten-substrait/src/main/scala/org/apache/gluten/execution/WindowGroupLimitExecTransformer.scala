@@ -134,6 +134,7 @@ case class WindowGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        mode == GlutenPartial,
         extensionNode,
         context,
         operatorId)
@@ -143,9 +144,11 @@ case class WindowGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        mode == GlutenPartial,
         RelBuilder.createExtensionNode(originalInputAttributes.asJava),
         context,
-        operatorId)
+        operatorId
+      )
     }
   }
 

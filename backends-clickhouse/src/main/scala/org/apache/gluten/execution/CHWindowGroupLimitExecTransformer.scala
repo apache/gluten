@@ -136,6 +136,7 @@ case class CHWindowGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        mode == GlutenPartial,
         extensionNode,
         context,
         operatorId)
@@ -153,6 +154,7 @@ case class CHWindowGroupLimitExecTransformer(
         partitionsExpressions,
         sortFieldList,
         limit,
+        mode == GlutenPartial,
         extensionNode,
         context,
         operatorId)

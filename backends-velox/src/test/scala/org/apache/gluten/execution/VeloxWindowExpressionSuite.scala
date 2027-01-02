@@ -16,11 +16,11 @@
  */
 package org.apache.gluten.execution
 
-import org.apache.gluten.config.VeloxConfig
+import org.apache.gluten.config.{GlutenConfig, VeloxConfig}
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
-import org.apache.spark.sql.execution.window.WindowExec
+import org.apache.spark.sql.execution.window.{GlutenFinal, GlutenPartial, WindowExec}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 
@@ -87,6 +87,71 @@ class VeloxWindowExpressionSuite extends WholeStageTransformerSuite with TPCHTab
         |SELECT * FROM t WHERE rn = 1
         |""".stripMargin
     )
+  }
+
+  private def withWindowGroupLimitConf(shufflePartitions: Int)(f: => Unit): Unit = {
+    withSQLConf(
+      "spark.sql.adaptive.enabled" -> "false",
+      "spark.sql.shuffle.partitions" -> shufflePartitions.toString,
+      // Exercise Velox even when Spark enables ANSI mode by default.
+      GlutenConfig.GLUTEN_ANSI_FALLBACK_ENABLED.key -> "false"
+    )(f)
+  }
+
+  testWithMinSparkVersion("window group limit passes partial and final modes to Velox", "3.5") {
+    withWindowGroupLimitConf(shufflePartitions = 2) {
+      runQueryAndCompare("""
+                           |SELECT * FROM (
+                           |  SELECT l_partkey, l_orderkey,
+                           |    row_number() OVER (PARTITION BY l_partkey ORDER BY l_orderkey) AS rn
+                           |  FROM lineitem
+                           |) WHERE rn <= 2
+                           |""".stripMargin) {
+        df =>
+          val topNs = df.queryExecution.executedPlan.collect {
+            case stage: WholeStageTransformer => stage.nativePlanString()
+          }.flatMap(_.split("\n")).filter(_.contains("TopNRowNumber["))
+          // Spark visits the final stage first, then the partial stage below the exchange.
+          assert(topNs.size == 2, topNs.mkString("\n"))
+          assert(topNs.head.contains("limit 2]"), topNs.head)
+          assert(topNs.last.contains("limit 2 partial]"), topNs.last)
+      }
+    }
+  }
+
+  testWithMinSparkVersion("final window group limit never abandons top 1", "3.5") {
+    withWindowGroupLimitConf(shufflePartitions = 1) {
+      // With Velox's current defaults, partial TopN can stop filtering after 100,000 rows
+      // if it retains at least 80% of the input. Each partition starts with distinct keys
+      // and ends with 20,000 repeated keys.
+      val numKeys = 105000
+      val rowsPerPartition = numKeys + 20000
+      def runLimit(numPartitions: Int): Seq[WindowGroupLimitExecTransformer] = {
+        val numRows = rowsPerPartition * numPartitions
+        val df = spark.sql(s"""
+                              |SELECT * FROM (
+                              |  SELECT k, v, row_number() OVER (PARTITION BY k ORDER BY v) AS rn
+                              |  FROM (
+                              |    SELECT id % $numKeys AS k, id AS v
+                              |    FROM range(0, $numRows, 1, $numPartitions)
+                              |  )
+                              |) WHERE rn <= 1
+                              |""".stripMargin)
+        val plan = df.queryExecution.executedPlan
+        assert(plan.execute().count() == numKeys)
+        plan.collect { case w: WindowGroupLimitExecTransformer => w }
+      }
+
+      val limits = runLimit(numPartitions = 2)
+      assert(limits.map(_.mode) == Seq(GlutenFinal, GlutenPartial))
+      // Check Final's output directly because a downstream Window and Filter can hide duplicates.
+      assert(limits.head.metrics("numOutputRows").value == numKeys)
+
+      // A single partition already satisfies Final's distribution, so Spark removes Partial.
+      val finalOnly = runLimit(numPartitions = 1)
+      assert(finalOnly.map(_.mode) == Seq(GlutenFinal))
+      assert(finalOnly.head.metrics("numOutputRows").value == numKeys)
+    }
   }
 
   test("collect_list / collect_set") {
