@@ -16,6 +16,8 @@
  */
 
 #include <fmt/format.h>
+#include <bit>
+#include <limits>
 
 #include "memory/VeloxColumnarBatch.h"
 #include "utils/VeloxWriterUtils.h"
@@ -174,6 +176,42 @@ TEST_F(VeloxColumnarBatchTest, partitionIdsForDateAndShortDecimal) {
   ASSERT_EQ(computePartitionIds(makeRowVector({dates, amounts}), ids), 5);
   EXPECT_EQ(
       std::vector<uint64_t>(ids.data(), ids.data() + ids.size()), (std::vector<uint64_t>{0, 1, 2, 3, 4, 1, 2, 0}));
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForFloatingPointKeys) {
+  const auto check = [&](auto nan1, auto nan2) {
+    using T = decltype(nan1);
+    const auto infinity = std::numeric_limits<T>::infinity();
+    auto base = makeNullableFlatVector<T>({0.0, -0.0, nan1, nan2, std::nullopt, infinity, -infinity, 1.5});
+    auto key = wrapInDictionary(makeIndices({1, 0, 1, 2, 3, 2, 4, 4, 5, 6, 7, 7}), 12, base);
+    raw_vector<uint64_t> ids(pool());
+    ASSERT_EQ(computePartitionIds(makeRowVector({key}), ids), 8);
+    EXPECT_EQ(
+        std::vector<uint64_t>(ids.data(), ids.data() + ids.size()),
+        (std::vector<uint64_t>{0, 1, 0, 2, 3, 2, 4, 4, 5, 6, 7, 7}));
+
+    auto other = makeFlatVector<int32_t>({1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2});
+    ASSERT_EQ(computePartitionIds(makeRowVector({other, key}), ids), 10);
+    EXPECT_EQ(
+        std::vector<uint64_t>(ids.data(), ids.data() + ids.size()),
+        (std::vector<uint64_t>{0, 1, 0, 2, 3, 2, 4, 5, 6, 7, 8, 9}));
+  };
+  check(std::bit_cast<float>(0x7fc00001u), std::bit_cast<float>(0x7fc00002u));
+  check(std::bit_cast<double>(0x7ff8000000000001ULL), std::bit_cast<double>(0x7ff8000000000002ULL));
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionIdsForMixedFloatingPointKeys) {
+  auto floats = makeFlatVector<float>({0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f});
+  auto doubles = makeFlatVector<double>({0.0, 0.0, -0.0, -0.0, 0.0, -0.0});
+  auto keys = makeRowVector({floats, doubles});
+  keys->setNull(4, true);
+  keys->setNull(5, true);
+  raw_vector<uint64_t> ids(pool());
+  ASSERT_EQ(computePartitionIds(keys, ids), 5);
+  EXPECT_EQ(std::vector<uint64_t>(ids.data(), ids.data() + ids.size()), (std::vector<uint64_t>{0, 1, 2, 3, 4, 4}));
+
+  auto unsupported = makeRowVector({floats, makeRowVector({doubles})});
+  VELOX_ASSERT_USER_THROW(computePartitionIds(unsupported, ids), "Unsupported partition type: ROW");
 }
 
 TEST_F(VeloxColumnarBatchTest, partitionIdsForLongStrings) {

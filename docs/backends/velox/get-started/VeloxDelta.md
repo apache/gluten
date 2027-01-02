@@ -163,7 +163,6 @@ On Spark 3.5, native write sends column-mapped tables, including UniForm tables,
 
 On Spark 4.x, native Delta write writes what Delta Lake's own writer would write: the same rows, schema, Parquet physical types, field IDs and partition columns, honoring the compression codec, `maxRecordsPerFile`, Parquet version and encryption. Row group and page sizes, encodings and other Parquet tuning are Velox's own. Settings are read where Delta Lake's writer reads them: the session, the writer options, and the job's Hadoop configuration, which includes the table properties. Writes the Velox writer cannot match fall back to Delta Lake's writer. These are:
 
-- `FLOAT` and `DOUBLE` partition columns, which the native partition splitter does not support;
 - `TIMESTAMP` partition columns, whether or not written into the data files. The native partition
   splitter cannot represent sub-millisecond values, so all TIMESTAMP partition writes
   conservatively fall back, including those whose values happen to have millisecond precision;
@@ -375,7 +374,7 @@ The Read column covers Spark 3.5 to 4.2. It covers Spark 3.4 only where the row 
 | Row tracking | Offload, ResultMismatch for `_metadata.row_id` when older files lack base row IDs | Offload | Seen on 4.1. See [Read problems](#read-problems). |
 | Liquid clustering | Offload | PartialOffload | Reads use the same native scan as other tables. Native commands write to clustered tables. `OPTIMIZE`, which clusters the data, uses Delta's writer. All three are from code. |
 | UniForm (IcebergCompatV1, V2) | | Fallback | Iceberg compatibility requires column mapping. The write status is from code. No test reads a UniForm table. |
-| Type widening | Offload, Exception for DATE to TIMESTAMP_NTZ data columns | Offload. Writes to FLOAT or DOUBLE partition columns and some TIMESTAMP_NTZ writes failed (seen on 4.1). Spark 4.x now sends those writes to Delta's writer (from code). | Seen on 4.1. Spark 3.5 and 4.0 are not covered. Delta Lake 3.3.2 on Spark 3.5 allows only TINYINT to SMALLINT to INT. |
+| Type widening | Offload, Exception for DATE to TIMESTAMP_NTZ data columns | Offload. Some TIMESTAMP_NTZ writes failed (seen on 4.1). Spark 4.x now sends those writes to Delta's writer (from code). | Seen on 4.1. Spark 3.5 and 4.0 are not covered. Delta Lake 3.3.2 on Spark 3.5 allows only TINYINT to SMALLINT to INT. |
 | TIMESTAMP_NTZ | PartialOffload, also on Spark 3.4 | Offload on Spark 3.5, Exception for some writes. Fallback on Spark 4.x. Both are from code. | See [DataType](#datatype). |
 | Variant, including shredding | Fallback | Fallback | Spark 4.x. From code. See [DataType](#datatype). |
 | Collations | Fallback | | Spark 4.x. From code. See [DataType](#datatype). |
@@ -389,7 +388,7 @@ The Read column applies to Spark 3.4 to 4.1. On all of them, Gluten's tests read
 |---|---|---|---|---|
 | BOOLEAN | Offload | Offload | Offload | |
 | TINYINT, SMALLINT, INT, BIGINT | Offload | Offload | Offload | |
-| FLOAT, DOUBLE | Offload | Offload | Exception on Spark 3.5. Fallback on Spark 4.x (from code). | See [Write problems](#write-problems). |
+| FLOAT, DOUBLE | Offload | Offload | Offload | Spark 3.5 and 4.x support single and multi-column partition keys, including nulls and infinities. Delta logs `-0.0` and `0.0` separately and all NaNs as `NaN`. Spark 4.x supports both [partition materialization settings](#native-write-on-spark-4x). |
 | DECIMAL | Offload | Offload | Offload | Precision above 18 included. |
 | STRING | Offload | Offload | Offload | |
 | CHAR, VARCHAR | Offload | Offload | | Stored as STRING. Delta checks the length on the JVM before the native write. Both statuses are from code. Reads return correct results (seen on 4.1). |
@@ -449,7 +448,7 @@ The `mergeSchema` and `overwriteSchema` rows need native write on Spark 3.5 or 4
 | Schema evolution in `MERGE` | PartialOffload, Exception for some STRUCT map key changes | The merged table contents match Delta Lake. Some STRUCT map key changes fail in Velox (see [MERGE, UPDATE and DELETE problems](#merge-update-and-delete-problems)). The two TIMESTAMP_NTZ widening tests fail before the MERGE runs, in a setup write of TIMESTAMP_NTZ values. Seen on 4.1. |
 | `RENAME COLUMN` with column mapping | Offload in name mode, Fallback in id mode | Reads after top-level and nested renames return correct results. After a top-level rename, partition pruning and file skipping still work. |
 | `DROP COLUMN` with column mapping | Offload in name mode, Fallback in id mode | The drop is a metadata-only commit. Reads after the drop run in Velox for name mode and Spark for id mode. Both are from code. Delta Lake's `DeltaDropColumnSuite` passes (seen on 4.1). |
-| Type widening | Offload, Exception for DATE to TIMESTAMP_NTZ and for native writes to FLOAT or DOUBLE partition columns | Seen on 4.1. See [Table features](#table-features). |
+| Type widening | Offload, Exception for DATE to TIMESTAMP_NTZ | Seen on 4.1. See [Table features](#table-features). |
 | Parquet schema merging on read (`spark.sql.parquet.mergeSchema=true`) | Fallback | This is Spark's Parquet read option. Delta Lake's `mergeSchema` write option is a different setting, and it is Offload (see the first row). With the read option on, every Parquet scan falls back, Delta scans included. From code. |
 
 ## Known problems
@@ -474,7 +473,6 @@ These need native write on, unless a row says otherwise. On Spark 4.x, many of t
 
 | Problem | Status | Versions | Issue |
 |---|---|---|---|
-| A write partitioned by a FLOAT or DOUBLE column fails with `Unsupported partition type`. | Exception | 3.5, from code. Spark 4.x falls back (from code). | [#13138](https://github.com/apache/gluten/issues/13138) |
 | A write to a path scheme the native library cannot write fails at task time. This covers custom Hadoop file systems, and S3, GCS, HDFS or ABFS in a build without that connector. | Exception | 3.5, from code. Spark 4.x falls back: seen on 4.1 for custom file systems, including materialized writes and `OPTIMIZE`; from code for a missing connector | [#4963](https://github.com/apache/gluten/issues/4963) |
 | Spark's reader fails on id-mode files written natively on Spark 3.5 before [#13383](https://github.com/apache/gluten/pull/13383), which have no Parquet field IDs, with `Spark read schema expects field Ids, but Parquet file schema doesn't contain any field Ids`. Id-mode scans now always fall back, so this error occurs with Gluten enabled too, including for files previously read natively by physical name. New writes fall back to Delta's writer, which does not repair these files. With `spark.sql.parquet.fieldId.read.ignoreMissing=true`, Spark skips this check and returns NULL for the data columns of these files (from code, not tested with these files). It does not restore the stored values and is not a correctness-preserving workaround. | Exception | Files written natively on Spark 3.5 before #13383, from code | [#13383](https://github.com/apache/gluten/pull/13383) |
 | Some writes of a TIMESTAMP_NTZ data column fail with `The file schema type should be equal with the input rowvector type`. Delta Lake's type widening tests fail this way when they write `CAST(value AS TIMESTAMP_NTZ)`. Delta Lake's data skipping tests also write that cast and pass. | Exception | Seen on 4.1, from code on 3.5. Spark 4.x now falls back | |
@@ -631,7 +629,7 @@ A blank cell means unknown.
 | delta.enableChangeDataFeed | false | Change data feed reads offload, except ranges with deletion vectors. With native write on, Velox writes the `_change_data` files of UPDATE and DELETE (from code). For MERGE, see [MERGE, UPDATE and DELETE problems](#merge-update-and-delete-problems). | ⚠️ |
 | delta.columnMapping.mode | none | Name-mode reads offload; id-mode reads fall back to Spark. Native writes fall back (from code). For id-mode files written natively on Spark 3.5 before this fallback, see [Write problems](#write-problems). | ⚠️ |
 | delta.enableRowTracking | false | Reads and native writes offload. Seen on 4.1. For `_metadata.row_id` when older files lack base row IDs, see [Read problems](#read-problems). | ⚠️ |
-| delta.enableTypeWidening | false | Most widenings read natively. Seen on 4.1. For DATE to TIMESTAMP_NTZ and for FLOAT or DOUBLE partition columns, see [Known problems](#known-problems). | ⚠️ |
+| delta.enableTypeWidening | false | Most widenings read natively. Seen on 4.1. For DATE to TIMESTAMP_NTZ, see [Known problems](#known-problems). | ⚠️ |
 | delta.universalFormat.enabledFormats | (empty) | Native writes fall back. From code. | ⚠️ |
 | delta.enableIcebergCompatV2 | (unset) | Same as `delta.universalFormat.enabledFormats`. | ⚠️ |
 | delta.autoOptimize.optimizeWrite | (unset) | Native writes run the optimized write shuffle in Velox. From code. | ✅ |
