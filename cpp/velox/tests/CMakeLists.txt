@@ -109,6 +109,8 @@ if(ENABLE_GPU)
   add_velox_gpu_test(velox_gpu_cudf_functions_test SOURCES CudfFunctionsTest.cc)
   add_velox_gpu_test(velox_cudf_value_stream_test SOURCES
                      CudfValueStreamTest.cc)
+  add_velox_gpu_test(velox_cudf_plan_validator_test SOURCES
+                     CudfPlanValidatorTest.cc)
 endif()
 
 set(VELOX_TEST_COMMON_SRCS JsonToProtoConverter.cc FilePathGenerator.cc)
