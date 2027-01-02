@@ -27,6 +27,7 @@ import io.github.zhztheplayer.velox4j.type.BooleanType;
 import io.github.zhztheplayer.velox4j.type.Type;
 import io.github.zhztheplayer.velox4j.variant.BooleanValue;
 
+import org.apache.flink.calcite.shaded.com.google.common.collect.BoundType;
 import org.apache.flink.calcite.shaded.com.google.common.collect.Range;
 
 import org.apache.calcite.rex.RexCall;
@@ -66,8 +67,8 @@ public class SearchRexCallConverter extends BaseRexCallConverter {
                 new ConstantTypedExpr(new BooleanType(), new BooleanValue(true), null);
             return new CallTypedExpr(resultType, params, "in");
           } else {
-            List<TypedExpr> exprs =
-                RexNodeConverter.toTypedExpr(ranges.iterator().next(), rexLiteral.getType());
+            Range<?> range = ranges.iterator().next();
+            List<TypedExpr> exprs = RexNodeConverter.toTypedExpr(range, rexLiteral.getType());
             if (col.getReturnType().getClass() != exprs.get(0).getReturnType().getClass()) {
               params.add(CastTypedExpr.create(col.getReturnType(), exprs.get(0), true));
               params.add(CastTypedExpr.create(col.getReturnType(), exprs.get(1), true));
@@ -75,7 +76,23 @@ public class SearchRexCallConverter extends BaseRexCallConverter {
               params.addAll(exprs);
             }
 
-            return new CallTypedExpr(resultType, params, "between");
+            // BETWEEN includes both endpoints. Preserve strict bounds in a half-open or open Sarg.
+            boolean includeLower = range.lowerBoundType() == BoundType.CLOSED;
+            boolean includeUpper = range.upperBoundType() == BoundType.CLOSED;
+            if (includeLower && includeUpper) {
+              return new CallTypedExpr(resultType, params, "between");
+            }
+            TypedExpr lower =
+                new CallTypedExpr(
+                    resultType,
+                    List.of(col, params.get(1)),
+                    includeLower ? "greaterthanorequal" : "greaterthan");
+            TypedExpr upper =
+                new CallTypedExpr(
+                    resultType,
+                    List.of(col, params.get(2)),
+                    includeUpper ? "lessthanorequal" : "lessthan");
+            return new CallTypedExpr(resultType, List.of(lower, upper), "and");
           }
         }
       }
