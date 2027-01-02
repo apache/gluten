@@ -17,8 +17,11 @@
 package org.apache.spark.sql.execution
 
 import org.apache.gluten.backendsapi.BackendsApiManager
+import org.apache.gluten.columnarbatch.{ColumnarBatches, ColumnarBatchJniWrapper, VeloxColumnarBatches}
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.exception.GlutenException
+import org.apache.gluten.execution.TerminalRow
+import org.apache.gluten.execution.datasource.GlutenFormatFactory
 import org.apache.gluten.memory.{NativeMemoryManager, NativeMemoryManagerJniWrapper}
 import org.apache.gluten.memory.listener.ReservationListener
 import org.apache.gluten.memory.memtarget.{Spiller, ThrowOnOomMemoryTarget}
@@ -30,17 +33,22 @@ import org.apache.gluten.substrait.plan.PlanBuilder
 import org.apache.gluten.substrait.rel.RelBuilder
 import org.apache.gluten.threads.NativeThreadManager
 import org.apache.gluten.utils.ConfigUtil
-import org.apache.gluten.vectorized.{ColumnarBatchInIterator, ColumnarBatchOutIterator, NativePlanEvaluator, PlanEvaluatorJniWrapper}
+import org.apache.gluten.vectorized.{ArrowColumnVectors, ColumnarBatchInIterator, ColumnarBatchOutIterator, NativePlanEvaluator, PlanEvaluatorJniWrapper}
 
 import org.apache.spark.{QueryContext, SparkArithmeticException, SparkConf, SparkNumberFormatException, SparkThrowable}
 import org.apache.spark.memory.{MemoryConsumer, MemoryMode}
 import org.apache.spark.sql.GlutenQueryTest
+import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.test.SharedSparkSession
+import org.apache.spark.sql.types.{IntegerType, StructType}
 import org.apache.spark.sql.vectorized.{ColumnarBatch, ColumnVector}
 import org.apache.spark.task.TaskResources
 import org.apache.spark.util.SparkTaskUtil
 
-import java.io.PrintWriter
+import org.apache.hadoop.mapreduce.TaskAttemptID
+import org.apache.hadoop.mapreduce.task.TaskAttemptContextImpl
+
+import java.io.{File, PrintWriter}
 import java.util.{Collections, Iterator => JIterator}
 
 import scala.collection.JavaConverters._
@@ -444,6 +452,48 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
           otherConsumer.freeMemory(offHeapBytes)
         }
       }
+    }
+  }
+
+  test("a failed native write surfaces its error and releases the retained batch") {
+    withTempDir {
+      dir =>
+        TaskResources.runUnsafe {
+          val schema = new StructType().add("id", IntegerType)
+          val parquet = GlutenFormatFactory("parquet")
+          val writer = parquet.createOutputWriter(
+            new File(dir, "part.parquet").toURI.toString,
+            schema,
+            new TaskAttemptContextImpl(spark.sessionState.newHadoopConf(), new TaskAttemptID()),
+            parquet.nativeConf(Map.empty, "snappy")
+          )
+          val input = VeloxColumnarBatches.ensureVeloxBatch(
+            ArrowColumnVectors.fromRows(schema, Iterator(InternalRow(7))))
+          val handle = ColumnarBatches.getNativeHandle(BackendsApiManager.getBackendName, input)
+          val row = new TerminalRow {
+            override def batch(): ColumnarBatch = input
+            override def withNewBatch(batch: ColumnarBatch): TerminalRow =
+              throw new UnsupportedOperationException()
+          }
+
+          writer.write(row)
+          // Closing the writer releases its native handle, so the next native write fails.
+          writer.close()
+          val writeFailure = intercept[GlutenException] {
+            writer.write(row)
+          }
+          assert(writeFailure.getMessage.contains("ResourceHandle not found"))
+
+          // The caller's own reference keeps the batch alive until the caller closes it.
+          assert(ColumnarBatchJniWrapper.numRows(handle) == input.numRows())
+          input.close()
+          withClue("The native batch is still alive after its owner closed it. ") {
+            val lookupFailure = intercept[GlutenException] {
+              ColumnarBatchJniWrapper.numRows(handle)
+            }
+            assert(lookupFailure.getMessage.contains("ResourceHandle not found"))
+          }
+        }
     }
   }
 }

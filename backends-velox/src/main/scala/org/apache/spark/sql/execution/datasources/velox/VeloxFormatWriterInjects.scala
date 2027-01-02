@@ -32,6 +32,7 @@ import org.apache.spark.sql.execution.datasources._
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.utils.SparkSchemaUtil
 import org.apache.spark.sql.vectorized.ColumnarBatch
+import org.apache.spark.util.Utils
 
 import org.apache.arrow.c.ArrowSchema
 import org.apache.hadoop.fs.{FileStatus, Path}
@@ -77,12 +78,13 @@ trait VeloxFormatWriterInjects extends GlutenFormatWriterInjectsBase {
           batch =>
             ColumnarBatches.checkOffloaded(batch)
             ColumnarBatches.retain(batch)
-            val batchHandle = {
-              ColumnarBatches.checkOffloaded(batch)
-              ColumnarBatches.getNativeHandle(BackendsApiManager.getBackendName, batch)
+            Utils.tryWithSafeFinally {
+              val batchHandle =
+                ColumnarBatches.getNativeHandle(BackendsApiManager.getBackendName, batch)
+              datasourceJniWrapper.writeBatch(dsHandle, batchHandle)
+            } {
+              batch.close()
             }
-            datasourceJniWrapper.writeBatch(dsHandle, batchHandle)
-            batch.close()
         }
       }
 
