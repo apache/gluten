@@ -40,23 +40,27 @@ case class InSetTransformer(
     original: InSet)
   extends UnaryExpressionTransformer {
   override def doTransform(context: SubstraitContext): ExpressionNode = {
-    InExpressionTransformer.toTransformer(
-      child.doTransform(context),
-      original.hset,
-      original.child.dataType)
+    val leftNode = child.doTransform(context)
+    val valueType = original.child.dataType
+    val rawValues = InExpressionTransformer.sortValues(original.hset, valueType).asJava
+    ExpressionBuilder.makeDeferredSingularOrListNode(leftNode, rawValues, valueType)
   }
 }
 
 object InExpressionTransformer {
+
+  private[expression] def sortValues(values: Set[Any], valueType: DataType): Seq[Any] = {
+    values.toSeq
+      // Sort elements for deterministic behaviours
+      .sortBy(Literal(_, valueType).toString())
+  }
 
   def toTransformer(
       leftNode: ExpressionNode,
       values: Set[Any],
       valueType: DataType): ExpressionNode = {
     val expressionNodes = new java.util.ArrayList[ExpressionNode](
-      values.toSeq
-        // Sort elements for deterministic behaviours
-        .sortBy(Literal(_, valueType).toString())
+      sortValues(values, valueType)
         .map(value => ExpressionBuilder.makeLiteral(value, valueType, value == null))
         .asJava)
 
