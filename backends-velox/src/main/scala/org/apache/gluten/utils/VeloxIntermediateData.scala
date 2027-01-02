@@ -180,9 +180,9 @@ object VeloxIntermediateData {
   }
 
   /**
-   * Obtain the name of the RowConstruct function, only decimal avg and sum currently require the
-   * use of row_constructor, while the rest use the Gluten custom modified
-   * row_constructor_with_null.
+   * Obtain the name of the RowConstruct function. Decimal avg and sum, first and last use
+   * row_constructor, min_by and max_by use row_constructor_with_all_null, and the rest use the
+   * Gluten custom modified row_constructor_with_null.
    */
   def getRowConstructFuncName(aggFunc: AggregateFunction): String = aggFunc match {
     case _: Average | _: Sum if aggFunc.dataType.isInstanceOf[DecimalType] =>
@@ -192,6 +192,11 @@ object VeloxIntermediateData {
     // are null
     case _: MaxMinBy =>
       "row_constructor_with_all_null"
+    // For first/last, the intermediate data is (value, valueSet). A partial aggregate with no
+    // qualifying rows is (null, false), and it must reach Velox as a non-null struct so that Velox
+    // skips it instead of merging it as a selected null.
+    case _: First | _: Last =>
+      "row_constructor"
     case _ => "row_constructor_with_null"
   }
 
