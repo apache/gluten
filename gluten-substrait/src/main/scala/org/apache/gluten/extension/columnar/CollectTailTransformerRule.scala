@@ -24,7 +24,10 @@ import org.apache.spark.sql.execution.{CollectTailExec, SparkPlan}
 
 case class CollectTailTransformerRule() extends Rule[SparkPlan] {
   override def apply(plan: SparkPlan): SparkPlan = {
-    if (!GlutenConfig.get.enableColumnarCollectTail) {
+    if (
+      !GlutenConfig.get.enableColumnarCollectTail ||
+      !BackendsApiManager.getSettings.supportColumnarShuffleExec()
+    ) {
       return plan
     }
 
