@@ -457,7 +457,7 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
         }
         val project =
           ProjectExecTransformer(
-            Alias(HashPartitionId(hashExpr, hp), "hash_partition_key")() +: child.output,
+            Alias(HashPartitionId(hashExpr), "hash_partition_key")() +: child.output,
             child)
         if (hashExpr.resolved && project.doValidate().ok()) {
           ColumnarShuffleExchangeExec(shuffle, project, child.output)
@@ -1867,11 +1867,21 @@ class VeloxSparkPlanExecApi extends SparkPlanExecApi with Logging {
 }
 
 object VeloxSparkPlanExecApi {
-  private case class HashPartitionId(child: Expression, partitioning: HashPartitioning)
-    extends TaggingExpression {
-    override def toString: String = partitioning.toString
+  private case class HashPartitionId(child: Expression) extends TaggingExpression {
+    // Project collapse can rewrite the partition keys, so display the current child.
+    override def toString: String = child match {
+      case p: Pmod =>
+        (p.left, p.right) match {
+          case (hash: HashExpression[_], Literal(n: Int, _)) =>
+            HashPartitioning(hash.children, n).toString
+          // An empty hash was replaced by its seed when building the project.
+          case (_: Literal, Literal(n: Int, _)) =>
+            HashPartitioning(Nil, n).toString
+          case _ => child.toString
+        }
+      case _ => child.toString
+    }
 
-    // Keep the original partitioning description out of plan comparisons.
     override lazy val canonicalized: Expression = child.canonicalized
 
     override protected def withNewChildInternal(newChild: Expression): HashPartitionId =

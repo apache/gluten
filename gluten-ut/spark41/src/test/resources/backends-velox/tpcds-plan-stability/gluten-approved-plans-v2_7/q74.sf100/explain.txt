@@ -365,29 +365,29 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ss_net_paid#22))#17]
 Results [5]: [c_customer_id#29, c_first_name#30, c_last_name#31, d_year#26, sum(UnscaledValue(ss_net_paid#22))#17]
 
 (64) ProjectExecTransformer
-Output [5]: [hashpartitioning(customer_id#36, 1) AS hash_partition_key#37, c_customer_id#29 AS customer_id#36, c_first_name#30 AS customer_first_name#38, c_last_name#31 AS customer_last_name#39, MakeDecimal(sum(UnscaledValue(ss_net_paid#22))#17,17,2) AS year_total#40]
+Output [5]: [hashpartitioning(c_customer_id#29, 1) AS hash_partition_key#36, c_customer_id#29 AS customer_id#37, c_first_name#30 AS customer_first_name#38, c_last_name#31 AS customer_last_name#39, MakeDecimal(sum(UnscaledValue(ss_net_paid#22))#17,17,2) AS year_total#40]
 Input [5]: [c_customer_id#29, c_first_name#30, c_last_name#31, d_year#26, sum(UnscaledValue(ss_net_paid#22))#17]
 
 (65) WholeStageCodegenTransformer (12)
-Input [5]: [hash_partition_key#37, customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40]
+Input [5]: [hash_partition_key#36, customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40]
 Arguments: false
 
 (66) VeloxResizeBatches
-Input [5]: [hash_partition_key#37, customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40]
+Input [5]: [hash_partition_key#36, customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40]
 
 (67) ColumnarExchange
-Input [5]: [hash_partition_key#37, customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40]
-Arguments: hashpartitioning(customer_id#36, 1), ENSURE_REQUIREMENTS, [customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40], [plan_id=7], [shuffle_writer_type=hash]
+Input [5]: [hash_partition_key#36, customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40]
+Arguments: hashpartitioning(customer_id#37, 1), ENSURE_REQUIREMENTS, [customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40], [plan_id=7], [shuffle_writer_type=hash]
 
 (68) InputAdapter
-Input [4]: [customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40]
+Input [4]: [customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40]
 
 (69) InputIteratorTransformer
-Input [4]: [customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40]
+Input [4]: [customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40]
 
 (70) ShuffledHashJoinExecTransformer
 Left keys [1]: [customer_id#18]
-Right keys [1]: [customer_id#36]
+Right keys [1]: [customer_id#37]
 Join type: Inner
 Join condition: None
 
@@ -529,8 +529,8 @@ Join type: Inner
 Join condition: None
 
 (105) ProjectExecTransformer
-Output [7]: [customer_id#18, year_total#19, customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40, year_total#57]
-Input [8]: [customer_id#18, year_total#19, customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40, customer_id#56, year_total#57]
+Output [7]: [customer_id#18, year_total#19, customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40, year_total#57]
+Input [8]: [customer_id#18, year_total#19, customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40, customer_id#56, year_total#57]
 
 (106) FileSourceScanExecTransformer parquet spark_catalog.default.web_sales
 Output [3]: [ws_bill_customer_sk#59, ws_net_paid#60, ws_sold_date_sk#61]
@@ -635,46 +635,46 @@ Aggregate Attributes [1]: [sum(UnscaledValue(ws_net_paid#60))#55]
 Results [5]: [c_customer_id#66, c_first_name#67, c_last_name#68, d_year#63, sum(UnscaledValue(ws_net_paid#60))#55]
 
 (131) ProjectExecTransformer
-Output [3]: [hashpartitioning(customer_id#73, 1) AS hash_partition_key#74, c_customer_id#66 AS customer_id#73, MakeDecimal(sum(UnscaledValue(ws_net_paid#60))#55,17,2) AS year_total#75]
+Output [3]: [hashpartitioning(c_customer_id#66, 1) AS hash_partition_key#73, c_customer_id#66 AS customer_id#74, MakeDecimal(sum(UnscaledValue(ws_net_paid#60))#55,17,2) AS year_total#75]
 Input [5]: [c_customer_id#66, c_first_name#67, c_last_name#68, d_year#63, sum(UnscaledValue(ws_net_paid#60))#55]
 
 (132) WholeStageCodegenTransformer (24)
-Input [3]: [hash_partition_key#74, customer_id#73, year_total#75]
+Input [3]: [hash_partition_key#73, customer_id#74, year_total#75]
 Arguments: false
 
 (133) VeloxResizeBatches
-Input [3]: [hash_partition_key#74, customer_id#73, year_total#75]
+Input [3]: [hash_partition_key#73, customer_id#74, year_total#75]
 
 (134) ColumnarExchange
-Input [3]: [hash_partition_key#74, customer_id#73, year_total#75]
-Arguments: hashpartitioning(customer_id#73, 1), ENSURE_REQUIREMENTS, [customer_id#73, year_total#75], [plan_id=13], [shuffle_writer_type=hash]
+Input [3]: [hash_partition_key#73, customer_id#74, year_total#75]
+Arguments: hashpartitioning(customer_id#74, 1), ENSURE_REQUIREMENTS, [customer_id#74, year_total#75], [plan_id=13], [shuffle_writer_type=hash]
 
 (135) InputAdapter
-Input [2]: [customer_id#73, year_total#75]
+Input [2]: [customer_id#74, year_total#75]
 
 (136) InputIteratorTransformer
-Input [2]: [customer_id#73, year_total#75]
+Input [2]: [customer_id#74, year_total#75]
 
 (137) ShuffledHashJoinExecTransformer
 Left keys [1]: [customer_id#18]
-Right keys [1]: [customer_id#73]
+Right keys [1]: [customer_id#74]
 Join type: Inner
 Join condition: (CASE WHEN (year_total#57 > 0.00) THEN (year_total#75 / year_total#57) END > CASE WHEN (year_total#19 > 0.00) THEN (year_total#40 / year_total#19) END)
 
 (138) ProjectExecTransformer
-Output [3]: [customer_id#36, customer_first_name#38, customer_last_name#39]
-Input [9]: [customer_id#18, year_total#19, customer_id#36, customer_first_name#38, customer_last_name#39, year_total#40, year_total#57, customer_id#73, year_total#75]
+Output [3]: [customer_id#37, customer_first_name#38, customer_last_name#39]
+Input [9]: [customer_id#18, year_total#19, customer_id#37, customer_first_name#38, customer_last_name#39, year_total#40, year_total#57, customer_id#74, year_total#75]
 
 (139) WholeStageCodegenTransformer (25)
-Input [3]: [customer_id#36, customer_first_name#38, customer_last_name#39]
+Input [3]: [customer_id#37, customer_first_name#38, customer_last_name#39]
 Arguments: false
 
 (140) TakeOrderedAndProjectExecTransformer
-Input [3]: [customer_id#36, customer_first_name#38, customer_last_name#39]
-Arguments: 100, [customer_first_name#38 ASC NULLS FIRST, customer_id#36 ASC NULLS FIRST, customer_last_name#39 ASC NULLS FIRST], [customer_id#36, customer_first_name#38, customer_last_name#39], 0
+Input [3]: [customer_id#37, customer_first_name#38, customer_last_name#39]
+Arguments: 100, [customer_first_name#38 ASC NULLS FIRST, customer_id#37 ASC NULLS FIRST, customer_last_name#39 ASC NULLS FIRST], [customer_id#37, customer_first_name#38, customer_last_name#39], 0
 
 (141) VeloxColumnarToRow
-Input [3]: [customer_id#36, customer_first_name#38, customer_last_name#39]
+Input [3]: [customer_id#37, customer_first_name#38, customer_last_name#39]
 
 ===== Subqueries =====
 

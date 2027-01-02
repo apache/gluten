@@ -225,29 +225,29 @@ Join type: Inner
 Join condition: None
 
 (41) ProjectExecTransformer
-Output [2]: [hashpartitioning(customer_sk#19, 1) AS hash_partition_key#20, ss_customer_sk#16 AS customer_sk#19]
+Output [2]: [hashpartitioning(ss_customer_sk#16, 1) AS hash_partition_key#19, ss_customer_sk#16 AS customer_sk#20]
 Input [3]: [ss_customer_sk#16, ss_sold_date_sk#17, d_date_sk#18]
 
 (42) WholeStageCodegenTransformer (13)
-Input [2]: [hash_partition_key#20, customer_sk#19]
+Input [2]: [hash_partition_key#19, customer_sk#20]
 Arguments: false
 
 (43) VeloxResizeBatches
-Input [2]: [hash_partition_key#20, customer_sk#19]
+Input [2]: [hash_partition_key#19, customer_sk#20]
 
 (44) ColumnarExchange
-Input [2]: [hash_partition_key#20, customer_sk#19]
-Arguments: hashpartitioning(customer_sk#19, 1), ENSURE_REQUIREMENTS, [customer_sk#19], [plan_id=4], [shuffle_writer_type=hash]
+Input [2]: [hash_partition_key#19, customer_sk#20]
+Arguments: hashpartitioning(customer_sk#20, 1), ENSURE_REQUIREMENTS, [customer_sk#20], [plan_id=4], [shuffle_writer_type=hash]
 
 (45) InputAdapter
-Input [1]: [customer_sk#19]
+Input [1]: [customer_sk#20]
 
 (46) InputIteratorTransformer
-Input [1]: [customer_sk#19]
+Input [1]: [customer_sk#20]
 
 (47) ShuffledHashJoinExecTransformer
 Left keys [1]: [c_customer_sk#1]
-Right keys [1]: [customer_sk#19]
+Right keys [1]: [customer_sk#20]
 Join type: LeftSemi
 Join condition: None
 

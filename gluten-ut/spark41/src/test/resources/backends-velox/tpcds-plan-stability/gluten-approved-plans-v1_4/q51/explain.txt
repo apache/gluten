@@ -294,48 +294,48 @@ Join type: FullOuter
 Join condition: None
 
 (60) ProjectExecTransformer
-Output [5]: [hashpartitioning(item_sk#32, 1) AS hash_partition_key#33, CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#28 END AS item_sk#32, CASE WHEN isnotnull(d_date#6) THEN d_date#6 ELSE d_date#21 END AS d_date#34, cume_sales#15 AS web_sales#35, cume_sales#30 AS store_sales#36]
+Output [5]: [hashpartitioning(CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#28 END, 1) AS hash_partition_key#32, CASE WHEN isnotnull(item_sk#13) THEN item_sk#13 ELSE item_sk#28 END AS item_sk#33, CASE WHEN isnotnull(d_date#6) THEN d_date#6 ELSE d_date#21 END AS d_date#34, cume_sales#15 AS web_sales#35, cume_sales#30 AS store_sales#36]
 Input [6]: [item_sk#13, d_date#6, cume_sales#15, item_sk#28, d_date#21, cume_sales#30]
 
 (61) WholeStageCodegenTransformer (11)
-Input [5]: [hash_partition_key#33, item_sk#32, d_date#34, web_sales#35, store_sales#36]
+Input [5]: [hash_partition_key#32, item_sk#33, d_date#34, web_sales#35, store_sales#36]
 Arguments: false
 
 (62) VeloxResizeBatches
-Input [5]: [hash_partition_key#33, item_sk#32, d_date#34, web_sales#35, store_sales#36]
+Input [5]: [hash_partition_key#32, item_sk#33, d_date#34, web_sales#35, store_sales#36]
 
 (63) ColumnarExchange
-Input [5]: [hash_partition_key#33, item_sk#32, d_date#34, web_sales#35, store_sales#36]
-Arguments: hashpartitioning(item_sk#32, 1), ENSURE_REQUIREMENTS, [item_sk#32, d_date#34, web_sales#35, store_sales#36], [plan_id=7], [shuffle_writer_type=hash]
+Input [5]: [hash_partition_key#32, item_sk#33, d_date#34, web_sales#35, store_sales#36]
+Arguments: hashpartitioning(item_sk#33, 1), ENSURE_REQUIREMENTS, [item_sk#33, d_date#34, web_sales#35, store_sales#36], [plan_id=7], [shuffle_writer_type=hash]
 
 (64) InputAdapter
-Input [4]: [item_sk#32, d_date#34, web_sales#35, store_sales#36]
+Input [4]: [item_sk#33, d_date#34, web_sales#35, store_sales#36]
 
 (65) InputIteratorTransformer
-Input [4]: [item_sk#32, d_date#34, web_sales#35, store_sales#36]
+Input [4]: [item_sk#33, d_date#34, web_sales#35, store_sales#36]
 
 (66) SortExecTransformer
-Input [4]: [item_sk#32, d_date#34, web_sales#35, store_sales#36]
-Arguments: [item_sk#32 ASC NULLS FIRST, d_date#34 ASC NULLS FIRST], false, 0
+Input [4]: [item_sk#33, d_date#34, web_sales#35, store_sales#36]
+Arguments: [item_sk#33 ASC NULLS FIRST, d_date#34 ASC NULLS FIRST], false, 0
 
 (67) WindowExecTransformer
-Input [4]: [item_sk#32, d_date#34, web_sales#35, store_sales#36]
-Arguments: [max(web_sales#35) windowspecdefinition(item_sk#32, d_date#34 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS web_cumulative#37, max(store_sales#36) windowspecdefinition(item_sk#32, d_date#34 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS store_cumulative#38], [item_sk#32], [d_date#34 ASC NULLS FIRST]
+Input [4]: [item_sk#33, d_date#34, web_sales#35, store_sales#36]
+Arguments: [max(web_sales#35) windowspecdefinition(item_sk#33, d_date#34 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS web_cumulative#37, max(store_sales#36) windowspecdefinition(item_sk#33, d_date#34 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS store_cumulative#38], [item_sk#33], [d_date#34 ASC NULLS FIRST]
 
 (68) FilterExecTransformer
-Input [6]: [item_sk#32, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
+Input [6]: [item_sk#33, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
 Arguments: ((isnotnull(web_cumulative#37) AND isnotnull(store_cumulative#38)) AND (web_cumulative#37 > store_cumulative#38))
 
 (69) WholeStageCodegenTransformer (12)
-Input [6]: [item_sk#32, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
+Input [6]: [item_sk#33, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
 Arguments: false
 
 (70) TakeOrderedAndProjectExecTransformer
-Input [6]: [item_sk#32, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
-Arguments: 100, [item_sk#32 ASC NULLS FIRST, d_date#34 ASC NULLS FIRST], [item_sk#32, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38], 0
+Input [6]: [item_sk#33, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
+Arguments: 100, [item_sk#33 ASC NULLS FIRST, d_date#34 ASC NULLS FIRST], [item_sk#33, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38], 0
 
 (71) VeloxColumnarToRow
-Input [6]: [item_sk#32, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
+Input [6]: [item_sk#33, d_date#34, web_sales#35, store_sales#36, web_cumulative#37, store_cumulative#38]
 
 ===== Subqueries =====
 

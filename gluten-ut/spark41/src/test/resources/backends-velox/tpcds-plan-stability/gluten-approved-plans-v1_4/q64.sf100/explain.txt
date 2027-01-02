@@ -1053,25 +1053,25 @@ Aggregate Attributes [4]: [count(1)#105, sum(UnscaledValue(ss_wholesale_cost#9))
 Results [19]: [i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#9))#106, sum(UnscaledValue(ss_list_price#10))#107, sum(UnscaledValue(ss_coupon_amt#11))#108]
 
 (196) ProjectExecTransformer
-Output [18]: [hashpartitioning(item_sk#109, store_name#110, store_zip#111, 1) AS hash_partition_key#112, i_product_name#92 AS product_name#113, i_item_sk#89 AS item_sk#109, s_store_name#48 AS store_name#110, s_zip#49 AS store_zip#111, ca_street_number#76 AS b_street_number#114, ca_street_name#77 AS b_streen_name#115, ca_city#78 AS b_city#116, ca_zip#79 AS b_zip#117, ca_street_number#83 AS c_street_number#118, ca_street_name#84 AS c_street_name#119, ca_city#85 AS c_city#120, ca_zip#86 AS c_zip#121, d_year#46 AS syear#122, count(1)#105 AS cnt#123, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#9))#106,17,2) AS s1#124, MakeDecimal(sum(UnscaledValue(ss_list_price#10))#107,17,2) AS s2#125, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#11))#108,17,2) AS s3#126]
+Output [18]: [hashpartitioning(i_item_sk#89, s_store_name#48, s_zip#49, 1) AS hash_partition_key#109, i_product_name#92 AS product_name#110, i_item_sk#89 AS item_sk#111, s_store_name#48 AS store_name#112, s_zip#49 AS store_zip#113, ca_street_number#76 AS b_street_number#114, ca_street_name#77 AS b_streen_name#115, ca_city#78 AS b_city#116, ca_zip#79 AS b_zip#117, ca_street_number#83 AS c_street_number#118, ca_street_name#84 AS c_street_name#119, ca_city#85 AS c_city#120, ca_zip#86 AS c_zip#121, d_year#46 AS syear#122, count(1)#105 AS cnt#123, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#9))#106,17,2) AS s1#124, MakeDecimal(sum(UnscaledValue(ss_list_price#10))#107,17,2) AS s2#125, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#11))#108,17,2) AS s3#126]
 Input [19]: [i_product_name#92, i_item_sk#89, s_store_name#48, s_zip#49, ca_street_number#76, ca_street_name#77, ca_city#78, ca_zip#79, ca_street_number#83, ca_street_name#84, ca_city#85, ca_zip#86, d_year#46, d_year#59, d_year#61, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#9))#106, sum(UnscaledValue(ss_list_price#10))#107, sum(UnscaledValue(ss_coupon_amt#11))#108]
 
 (197) WholeStageCodegenTransformer (31)
-Input [18]: [hash_partition_key#112, product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
+Input [18]: [hash_partition_key#109, product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
 Arguments: false
 
 (198) VeloxResizeBatches
-Input [18]: [hash_partition_key#112, product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
+Input [18]: [hash_partition_key#109, product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
 
 (199) ColumnarExchange
-Input [18]: [hash_partition_key#112, product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
-Arguments: hashpartitioning(item_sk#109, store_name#110, store_zip#111, 1), ENSURE_REQUIREMENTS, [product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126], [plan_id=23], [shuffle_writer_type=hash]
+Input [18]: [hash_partition_key#109, product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
+Arguments: hashpartitioning(item_sk#111, store_name#112, store_zip#113, 1), ENSURE_REQUIREMENTS, [product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126], [plan_id=23], [shuffle_writer_type=hash]
 
 (200) InputAdapter
-Input [17]: [product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
+Input [17]: [product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
 
 (201) InputIteratorTransformer
-Input [17]: [product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
+Input [17]: [product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126]
 
 (202) FileSourceScanExecTransformer parquet spark_catalog.default.store_sales
 Output [12]: [ss_item_sk#127, ss_customer_sk#128, ss_cdemo_sk#129, ss_hdemo_sk#130, ss_addr_sk#131, ss_store_sk#132, ss_promo_sk#133, ss_ticket_number#134, ss_wholesale_cost#135, ss_list_price#136, ss_coupon_amt#137, ss_sold_date_sk#138]
@@ -1550,63 +1550,63 @@ Aggregate Attributes [4]: [count(1)#105, sum(UnscaledValue(ss_wholesale_cost#135
 Results [19]: [i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#135))#106, sum(UnscaledValue(ss_list_price#136))#107, sum(UnscaledValue(ss_coupon_amt#137))#108]
 
 (328) ProjectExecTransformer
-Output [9]: [hashpartitioning(item_sk#197, store_name#198, store_zip#199, 1) AS hash_partition_key#200, i_item_sk#185 AS item_sk#197, s_store_name#147 AS store_name#198, s_zip#148 AS store_zip#199, d_year#145 AS syear#201, count(1)#105 AS cnt#202, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#135))#106,17,2) AS s1#203, MakeDecimal(sum(UnscaledValue(ss_list_price#136))#107,17,2) AS s2#204, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#137))#108,17,2) AS s3#205]
+Output [9]: [hashpartitioning(i_item_sk#185, s_store_name#147, s_zip#148, 1) AS hash_partition_key#197, i_item_sk#185 AS item_sk#198, s_store_name#147 AS store_name#199, s_zip#148 AS store_zip#200, d_year#145 AS syear#201, count(1)#105 AS cnt#202, MakeDecimal(sum(UnscaledValue(ss_wholesale_cost#135))#106,17,2) AS s1#203, MakeDecimal(sum(UnscaledValue(ss_list_price#136))#107,17,2) AS s2#204, MakeDecimal(sum(UnscaledValue(ss_coupon_amt#137))#108,17,2) AS s3#205]
 Input [19]: [i_product_name#186, i_item_sk#185, s_store_name#147, s_zip#148, ca_street_number#173, ca_street_name#174, ca_city#175, ca_zip#176, ca_street_number#179, ca_street_name#180, ca_city#181, ca_zip#182, d_year#145, d_year#157, d_year#159, count(1)#105, sum(UnscaledValue(ss_wholesale_cost#135))#106, sum(UnscaledValue(ss_list_price#136))#107, sum(UnscaledValue(ss_coupon_amt#137))#108]
 
 (329) WholeStageCodegenTransformer (62)
-Input [9]: [hash_partition_key#200, item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205]
+Input [9]: [hash_partition_key#197, item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205]
 Arguments: false
 
 (330) VeloxResizeBatches
-Input [9]: [hash_partition_key#200, item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205]
+Input [9]: [hash_partition_key#197, item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205]
 
 (331) ColumnarExchange
-Input [9]: [hash_partition_key#200, item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205]
-Arguments: hashpartitioning(item_sk#197, store_name#198, store_zip#199, 1), ENSURE_REQUIREMENTS, [item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205], [plan_id=31], [shuffle_writer_type=hash]
+Input [9]: [hash_partition_key#197, item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205]
+Arguments: hashpartitioning(item_sk#198, store_name#199, store_zip#200, 1), ENSURE_REQUIREMENTS, [item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205], [plan_id=31], [shuffle_writer_type=hash]
 
 (332) InputAdapter
-Input [8]: [item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205]
+Input [8]: [item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205]
 
 (333) InputIteratorTransformer
-Input [8]: [item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205]
+Input [8]: [item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205]
 
 (334) ShuffledHashJoinExecTransformer
-Left keys [3]: [item_sk#109, store_name#110, store_zip#111]
-Right keys [3]: [item_sk#197, store_name#198, store_zip#199]
+Left keys [3]: [item_sk#111, store_name#112, store_zip#113]
+Right keys [3]: [item_sk#198, store_name#199, store_zip#200]
 Join type: Inner
 Join condition: (cnt#202 <= cnt#123)
 
 (335) ProjectExecTransformer
-Output [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
-Input [25]: [product_name#113, item_sk#109, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, item_sk#197, store_name#198, store_zip#199, syear#201, cnt#202, s1#203, s2#204, s3#205]
+Output [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [25]: [product_name#110, item_sk#111, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, item_sk#198, store_name#199, store_zip#200, syear#201, cnt#202, s1#203, s2#204, s3#205]
 
 (336) WholeStageCodegenTransformer (63)
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
 Arguments: false
 
 (337) VeloxResizeBatches
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
 
 (338) ColumnarExchange
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
-Arguments: rangepartitioning(product_name#113 ASC NULLS FIRST, store_name#110 ASC NULLS FIRST, cnt#202 ASC NULLS FIRST, 1), ENSURE_REQUIREMENTS, [plan_id=32], [shuffle_writer_type=hash]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Arguments: rangepartitioning(product_name#110 ASC NULLS FIRST, store_name#112 ASC NULLS FIRST, cnt#202 ASC NULLS FIRST, 1), ENSURE_REQUIREMENTS, [plan_id=32], [shuffle_writer_type=hash]
 
 (339) InputAdapter
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
 
 (340) InputIteratorTransformer
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
 
 (341) SortExecTransformer
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
-Arguments: [product_name#113 ASC NULLS FIRST, store_name#110 ASC NULLS FIRST, cnt#202 ASC NULLS FIRST], true, 0
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Arguments: [product_name#110 ASC NULLS FIRST, store_name#112 ASC NULLS FIRST, cnt#202 ASC NULLS FIRST], true, 0
 
 (342) WholeStageCodegenTransformer (64)
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
 Arguments: false
 
 (343) VeloxColumnarToRow
-Input [21]: [product_name#113, store_name#110, store_zip#111, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
+Input [21]: [product_name#110, store_name#112, store_zip#113, b_street_number#114, b_streen_name#115, b_city#116, b_zip#117, c_street_number#118, c_street_name#119, c_city#120, c_zip#121, syear#122, cnt#123, s1#124, s2#125, s3#126, s1#203, s2#204, s3#205, syear#201, cnt#202]
 
 ===== Subqueries =====
 
