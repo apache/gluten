@@ -17,7 +17,7 @@
 package org.apache.spark.memory
 
 import org.apache.gluten.config.GlutenCoreConfig
-import org.apache.gluten.memory.memtarget.{MemoryTarget, MemoryTargets, NoopMemoryTarget}
+import org.apache.gluten.memory.memtarget.{MemoryTarget, MemoryTargets, MemoryTargetVisitor, NoopMemoryTarget}
 
 /**
  * API #acuqire is for reserving some global off-heap memory from Spark memory manager. Once
@@ -29,10 +29,24 @@ import org.apache.gluten.memory.memtarget.{MemoryTarget, MemoryTargets, NoopMemo
  * BlockId to be extended by user, TestBlockId is chosen for the storage memory reservations.
  */
 object GlobalOffHeapMemory {
-  val target: MemoryTarget = if (GlutenCoreConfig.get.memoryUntracked) {
-    new NoopMemoryTarget()
-  } else {
-    MemoryTargets.throwOnOom(MemoryTargets.global())
+  private lazy val untrackedTarget: MemoryTarget = new NoopMemoryTarget()
+  private lazy val trackedTarget: MemoryTarget = MemoryTargets.throwOnOom(MemoryTargets.global())
+
+  // Callers cache the returned reference (e.g. in static initializers), so the reference must stay
+  // stable while the untracked flag is resolved per call from the SparkConf: it is neither frozen
+  // by a possibly premature initialization nor stale across SparkContexts in one JVM.
+  val target: MemoryTarget = new MemoryTarget {
+    private def current: MemoryTarget =
+      if (GlutenCoreConfig.getStatic(GlutenCoreConfig.COLUMNAR_MEMORY_UNTRACKED)) {
+        untrackedTarget
+      } else {
+        trackedTarget
+      }
+
+    override def borrow(size: Long): Long = current.borrow(size)
+    override def repay(size: Long): Long = current.repay(size)
+    override def usedBytes(): Long = current.usedBytes()
+    override def accept[T](visitor: MemoryTargetVisitor[T]): T = current.accept(visitor)
   }
 
   def acquire(numBytes: Long): Unit = {
