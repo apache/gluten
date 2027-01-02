@@ -19,6 +19,7 @@
 
 #include "memory/VeloxColumnarBatch.h"
 #include "utils/VeloxWriterUtils.h"
+#include "velox/common/base/tests/GTestUtils.h"
 #include "velox/vector/arrow/Bridge.h"
 #include "velox/vector/tests/utils/VectorTestBase.h"
 
@@ -134,6 +135,35 @@ TEST_F(VeloxColumnarBatchTest, partitionIdsForThreeAndFourCorrelatedKeys) {
   }
   ASSERT_EQ(ids[kDistinct], 0);
   ASSERT_EQ(ids[kDistinct + 1], kDistinct);
+}
+
+TEST_F(VeloxColumnarBatchTest, partitionLimitCountsDistinctKeysNotRows) {
+  constexpr vector_size_t kLimit = 65'536;
+  constexpr vector_size_t kRows = kLimit + 1;
+  raw_vector<uint64_t> ids(pool());
+
+  auto repeated = makeFlatVector<int32_t>(
+      kRows, [](auto) { return 7; }, nullEvery(2));
+  ASSERT_EQ(computePartitionIds(makeRowVector({repeated}), ids), 2);
+  ASSERT_EQ(ids.size(), kRows);
+  for (auto row = 0; row < kRows; ++row) {
+    ASSERT_EQ(ids[row], row % 2);
+  }
+
+  // The final null must reuse ID 0 even after all 65,536 partitions have been seen.
+  auto key = makeFlatIdentityVector<int32_t>(kRows);
+  key->setNull(0, true);
+  key->setNull(kLimit, true);
+  auto keys = makeRowVector({key});
+  ASSERT_EQ(computePartitionIds(keys, ids), kLimit);
+  ASSERT_EQ(ids.size(), kRows);
+  for (auto row = 0; row < kLimit; ++row) {
+    ASSERT_EQ(ids[row], row);
+  }
+  EXPECT_EQ(ids[kLimit], 0);
+
+  key->set(kLimit, kLimit);
+  VELOX_ASSERT_USER_THROW(computePartitionIds(keys, ids), "Exceeded limit of 65536 distinct partitions.");
 }
 
 TEST_F(VeloxColumnarBatchTest, partitionIdsForDateAndShortDecimal) {
