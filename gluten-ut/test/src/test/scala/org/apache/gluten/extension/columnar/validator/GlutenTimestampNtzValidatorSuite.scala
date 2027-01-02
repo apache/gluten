@@ -172,6 +172,49 @@ class GlutenTimestampNtzValidatorSuite extends SparkFunSuite {
     }
   }
 
+  test("projected NTZ comparisons respect backend support and the validation setting") {
+    val ts = AttributeReference("ts", TimestampNTZType)()
+    val lower = AttributeReference("lower", TimestampNTZType)()
+    val upper = Literal(1L, TimestampNTZType)
+    val inRange = And(GreaterThan(ts, lower), LessThan(ts, upper))
+    val expressions = Seq(
+      EqualTo(ts, lower),
+      EqualNullSafe(ts, lower),
+      LessThanOrEqual(ts, upper),
+      GreaterThanOrEqual(ts, lower),
+      If(inRange, Literal(1), Literal(0)),
+      CaseWhen(Seq(inRange -> Literal(1)), Some(Literal(0)))
+    )
+    val plan = ProjectExec(
+      expressions.zipWithIndex.map { case (expr, i) => Alias(expr, s"result$i")() },
+      InputPlan(Seq(ts, lower)))
+    for {
+      supportsNtz <- Seq(false, true)
+      enableValidation <- Seq(false, true)
+    } {
+      val expected = if (supportsNtz && !enableValidation) {
+        Validator.Passed
+      } else {
+        Validator.Failed("Project has TimestampNTZType in input/output schema")
+      }
+      assert(validator(supportsNtz, enableValidation).validate(plan) == expected)
+    }
+  }
+
+  test("a comparison does not enable unrelated NTZ operations in the same projection") {
+    val a = AttributeReference("a", TimestampNTZType)()
+    val b = AttributeReference("b", TimestampNTZType)()
+    val comparison = GreaterThan(a, b)
+    val computed = LessThan(Coalesce(Seq(a, b)), b)
+    val check = validator(supportsNtz = true, enableValidation = false)
+    Seq(computed, And(comparison, computed), If(comparison, a, b)).foreach {
+      expr =>
+        val plan = ProjectExec(Seq(Alias(expr, "result")()), InputPlan(Seq(a, b)))
+        assert(check.validate(plan) == Validator.Failed(
+          "Project has TimestampNTZType in input/output schema"))
+    }
+  }
+
   test("existing NTZ input schema validation is unchanged") {
     val timestamp = AttributeReference("ts", TimestampNTZType)()
     val plan = ProjectExec(
