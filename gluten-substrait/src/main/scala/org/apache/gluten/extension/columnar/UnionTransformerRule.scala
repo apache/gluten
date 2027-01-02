@@ -19,7 +19,7 @@ package org.apache.gluten.extension.columnar
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.execution.{ColumnarUnionExec, UnionExecTransformer}
 
-import org.apache.spark.sql.catalyst.plans.physical.UnknownPartitioning
+import org.apache.spark.sql.catalyst.plans.physical.{Partitioning, PartitioningCollection, RangePartitioning, UnknownPartitioning}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.SparkPlan
 
@@ -57,11 +57,19 @@ case class UnionTransformerRule() extends Rule[SparkPlan] {
 
   private def sameNumPartitions(plans: Seq[SparkPlan]): Boolean = {
     val partitioning = plans.map(_.outputPartitioning)
-    if (partitioning.exists(p => p.isInstanceOf[UnknownPartitioning])) {
+    // A range shuffle creates fewer partitions than its partitioning reports when there are fewer
+    // distinct keys, so the reported number can't be trusted.
+    if (partitioning.exists(p => p.isInstanceOf[UnknownPartitioning] || hasRangePartitioning(p))) {
       return false
     }
     val numPartitions = plans.map(_.outputPartitioning.numPartitions)
     numPartitions.forall(_ == numPartitions.head)
+  }
+
+  private def hasRangePartitioning(partitioning: Partitioning): Boolean = partitioning match {
+    case _: RangePartitioning => true
+    case PartitioningCollection(partitionings) => partitionings.exists(hasRangePartitioning)
+    case _ => false
   }
 
   private def validate(union: UnionExecTransformer): Boolean = {
