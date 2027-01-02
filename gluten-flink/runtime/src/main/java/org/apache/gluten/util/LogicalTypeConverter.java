@@ -20,6 +20,7 @@ import io.github.zhztheplayer.velox4j.type.Type;
 
 import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.BigIntType;
+import org.apache.flink.table.types.logical.BinaryType;
 import org.apache.flink.table.types.logical.BooleanType;
 import org.apache.flink.table.types.logical.CharType;
 import org.apache.flink.table.types.logical.DateType;
@@ -32,10 +33,12 @@ import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.SmallIntType;
 import org.apache.flink.table.types.logical.SymbolType;
 import org.apache.flink.table.types.logical.TimeType;
 import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.TinyIntType;
+import org.apache.flink.table.types.logical.VarBinaryType;
 import org.apache.flink.table.types.logical.VarCharType;
 import org.apache.flink.table.types.logical.YearMonthIntervalType;
 
@@ -56,6 +59,9 @@ public class LogicalTypeConverter {
               BooleanType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.BooleanType()),
           Map.entry(
+              SmallIntType.class,
+              logicalType -> new io.github.zhztheplayer.velox4j.type.SmallIntType()),
+          Map.entry(
               IntType.class, logicalType -> new io.github.zhztheplayer.velox4j.type.IntegerType()),
           Map.entry(
               BigIntType.class,
@@ -65,6 +71,12 @@ public class LogicalTypeConverter {
           Map.entry(
               DoubleType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.DoubleType()),
+          Map.entry(
+              BinaryType.class,
+              logicalType -> new io.github.zhztheplayer.velox4j.type.VarbinaryType()),
+          Map.entry(
+              VarBinaryType.class,
+              logicalType -> new io.github.zhztheplayer.velox4j.type.VarbinaryType()),
           Map.entry(
               VarCharType.class,
               logicalType -> new io.github.zhztheplayer.velox4j.type.VarCharType()),

@@ -43,6 +43,7 @@ import org.apache.flink.calcite.shaded.com.google.common.collect.Range;
 import org.apache.flink.table.planner.calcite.FlinkTypeFactory;
 import org.apache.flink.util.Preconditions;
 
+import org.apache.calcite.avatica.util.ByteString;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexCall;
@@ -57,7 +58,6 @@ import org.apache.calcite.util.TimeString;
 import org.apache.calcite.util.TimestampString;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -270,9 +270,11 @@ public class RexNodeConverter {
       case BIGINT:
       case DOUBLE:
       case FLOAT:
+      case REAL:
       case VARCHAR:
       case CHAR:
       case BINARY:
+      case VARBINARY:
       case DECIMAL:
       case DATE:
       case INTERVAL_SECOND:
@@ -308,15 +310,16 @@ public class RexNodeConverter {
       case DOUBLE:
         return new DoubleValue(Double.valueOf(literal.getValue().toString()));
       case FLOAT:
-        return new RealValue(Float.valueOf(literal.getValue().toString()));
+      case REAL:
+        return new RealValue(Float.parseFloat(literal.getValue().toString()));
       case VARCHAR:
         return new VarCharValue(literal.getValueAs(String.class));
       case CHAR:
         // For CHAR, we convert it to VARCHAR
         return new VarCharValue(literal.getValueAs(String.class));
       case BINARY:
-        return VarBinaryValue.create(
-            literal.getValue().toString().getBytes(StandardCharsets.UTF_8));
+      case VARBINARY:
+        return VarBinaryValue.create(((ByteString) literal.getValue()).getBytes());
       case DECIMAL:
         BigDecimal bigDecimal = literal.getValueAs(BigDecimal.class);
         if (bigDecimal.precision() <= 18) {

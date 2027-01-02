@@ -29,6 +29,7 @@ import java.util.Properties;
 
 public class HiveSourceSinkFactory extends FileSystemSinkFactory {
   private static final String COMPRESSION_KIND = "sink.file.compression";
+
   private static final String[] SUPPORTED_COMPRESSION_TABLE_KEYS = {
     "orc.compress", "parquet.compression", "parquet.compression.codec", "parquet.compression-codec"
   };

@@ -117,4 +117,6 @@ jobs:
         if: github.event_name != 'schedule'
         run: |
           cd $GITHUB_WORKSPACE/gluten-flink
+          export PULSAR_HOME="${PULSAR_HOME:-$GITHUB_WORKSPACE/deps-download/apache-pulsar-3.2.0}"
+          echo "Using PULSAR_HOME=${PULSAR_HOME}"
           $GITHUB_WORKSPACE/build/mvn test
