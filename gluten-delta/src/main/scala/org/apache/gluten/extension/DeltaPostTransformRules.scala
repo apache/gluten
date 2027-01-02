@@ -26,10 +26,11 @@ import org.apache.spark.sql.catalyst.expressions.{ArrayTransform, TransformKeys,
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 import org.apache.spark.sql.delta.{DeltaColumnMapping, DeltaParquetFileFormat, NoMapping}
-import org.apache.spark.sql.execution.{FilterExec, ProjectExec, SparkPlan}
+import org.apache.spark.sql.execution.{FilterExec, ProjectExec, SparkPlan, UnaryExecNode}
 import org.apache.spark.sql.execution.datasources.FileFormat
 import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
@@ -158,8 +159,8 @@ object DeltaPostTransformRules {
    *   DeltaScanTransformer [key, value]
    * }}}
    *
-   * `__delta_internal_row_index` is preserved when an upstream operator still references it.
-   * Non-offloaded scans are untouched and keep vanilla JVM filtering.
+   * `__delta_internal_row_index` is preserved when an upstream operator still references it. Scans
+   * that expose the deletion flag stay on Delta's reader so it can return the flag as data.
    */
   val nativeDeletionVectorRule: Rule[SparkPlan] = (plan: SparkPlan) => {
     tagRowIndexRequiredSubtrees(plan)
@@ -186,7 +187,7 @@ object DeltaPostTransformRules {
             dataFilters = cleanedDataFilters,
             pushDownFilters = cleanedPushDownFilters)
         }
-      case project: ProjectExecTransformer if containsNativeDeltaScan(project.child) =>
+      case project: ProjectExecTransformer if aboveNativeDeltaScan(project.child) =>
         val cleanedProjectList = stripDeletionVectorInternalProjectList(
           project.projectList,
           shouldPreserveDeletionVectorRowIndex(project))
@@ -197,7 +198,7 @@ object DeltaPostTransformRules {
         } else {
           ProjectExecTransformer(cleanedProjectList, project.child)
         }
-      case project: ProjectExec if containsNativeDeltaScan(project.child) =>
+      case project: ProjectExec if aboveNativeDeltaScan(project.child) =>
         val cleanedProjectList = stripDeletionVectorInternalProjectList(
           project.projectList,
           shouldPreserveDeletionVectorRowIndex(project))
@@ -208,7 +209,7 @@ object DeltaPostTransformRules {
         } else {
           ProjectExec(cleanedProjectList, project.child)
         }
-      case filter: FilterExecTransformerBase if containsNativeDeltaScan(filter.child) =>
+      case filter: FilterExecTransformerBase if aboveNativeDeltaScan(filter.child) =>
         stripDeletionVectorPredicate(filter.cond) match {
           case Some(cleanCondition) if cleanCondition != filter.cond =>
             BackendsApiManager.getSparkPlanExecApiInstance
@@ -218,7 +219,7 @@ object DeltaPostTransformRules {
           case None =>
             filter.child
         }
-      case filter: FilterExec if containsNativeDeltaScan(filter.child) =>
+      case filter: FilterExec if aboveNativeDeltaScan(filter.child) =>
         stripDeletionVectorPredicate(filter.condition) match {
           case Some(cleanCondition) if cleanCondition != filter.condition =>
             FilterExec(cleanCondition, filter.child)
@@ -231,18 +232,16 @@ object DeltaPostTransformRules {
   }
 
   /**
-   * Checks whether a plan subtree contains a DeltaScanTransformer. Uses a shallow check (direct
-   * child or grandchild) rather than a full subtree traversal, which is safe because transformUp
-   * processes bottom-up and the DV-related Filter/Project nodes sit directly above the scan in
-   * Delta's injected plan shape.
+   * Delta's injected projects and filter sit directly above one scan. Do not look through joins or
+   * unions: another input may be materializing the deletion flag on Spark.
    */
-  private def containsNativeDeltaScan(plan: SparkPlan): Boolean = {
+  @tailrec
+  private def aboveNativeDeltaScan(plan: SparkPlan, remainingDepth: Int = 2): Boolean = {
     plan match {
       case _: DeltaScanTransformer => true
-      case _ => plan.children.exists {
-          case _: DeltaScanTransformer => true
-          case child => child.children.exists(_.isInstanceOf[DeltaScanTransformer])
-        }
+      case unary: UnaryExecNode if remainingDepth > 0 =>
+        aboveNativeDeltaScan(unary.child, remainingDepth - 1)
+      case _ => false
     }
   }
 
