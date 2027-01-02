@@ -18,7 +18,9 @@ package org.apache.gluten.functions
 
 import org.apache.gluten.execution.ProjectExecTransformer
 
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.ProjectExec
+import org.apache.spark.sql.internal.SQLConf
 
 class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
 
@@ -99,6 +101,24 @@ class JsonFunctionsValidateSuite extends FunctionsValidateSuite {
 
         runQueryAndCompare("select txt, from_json(txt, 'id BOOLEAN') from tbl") {
           checkGlutenPlan[ProjectExecTransformer]
+        }
+    }
+  }
+
+  test("from_json without timestamps runs natively after a session time zone change") {
+    withTempPath {
+      path =>
+        Seq("""{"id":1}""").toDF("txt").write.parquet(path.getCanonicalPath)
+        var df: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("from_json(txt, 'id INT')")
+        }
+        // The time zone is only used to parse timestamps.
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(Row(1)))
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
         }
     }
   }

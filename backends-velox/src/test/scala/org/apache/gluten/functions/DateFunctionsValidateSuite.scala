@@ -18,15 +18,179 @@ package org.apache.gluten.functions
 
 import org.apache.gluten.execution.{BatchScanExecTransformer, FilterExecTransformer, ProjectExecTransformer}
 
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.ProjectExec
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.Decimal
 
 import java.sql.Timestamp
+import java.time.{Instant, LocalDateTime}
 
 class DateFunctionsValidateSuite extends FunctionsValidateSuite {
   disableFallbackCheck
 
   import testImplicits._
+
+  test("a time-zone-aware expression falls back when its time zone differs from the session's") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-01-01 08:30:00 UTC' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        var df: DataFrame = null
+        // Analyzing the query sets the session time zone on hour().
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("hour(ts)")
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(0))
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.isEmpty)
+        }
+    }
+  }
+
+  test("unix_timestamp of a timestamp runs natively after a session time zone change") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-01-01 08:30:00 UTC' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        // Converting a timestamp to seconds doesn't use the time zone.
+        var df: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("unix_timestamp(ts)")
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(1704097800L))
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+        }
+        // A plan validated in one time zone also runs in another.
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("unix_timestamp(ts)")
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(1704097800L))
+        }
+    }
+  }
+
+  test("hour of a timestamp_ntz runs natively after a session time zone change") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP_NTZ '2024-01-01 08:30:00' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        // A timestamp_ntz is evaluated in UTC, whatever the time zone of the expression.
+        var df: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("hour(ts)")
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(8))
+        }
+    }
+  }
+
+  test("expressions that don't use their time zone run natively after a session time zone change") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-03-10 09:30:00.123456 UTC' AS ts, 2024 AS y, 8 AS h, " +
+            "1 AS a, 3 AS b")
+          .write
+          .parquet(path.getCanonicalPath)
+        var df: DataFrame = null
+        var dfDay: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          df = spark.read
+            .parquet(path.getCanonicalPath)
+            .selectExpr(
+              "sequence(a, b)",
+              "make_timestamp(y, 1, 1, h, 30, 0, 'UTC')",
+              "make_timestamp_ntz(y, 1, 1, h, 30, 0)",
+              "timestampadd(HOUR, 1, ts)",
+              "date_trunc('SECOND', ts)"
+            )
+          dfDay = spark.read.parquet(path.getCanonicalPath).selectExpr("date_trunc('DAY', ts)")
+        }
+        // Los Angeles moves its clocks forward at 10:00 UTC on 2024-03-10.
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          checkAnswer(
+            df,
+            Row(
+              Seq(1, 2, 3),
+              Timestamp.from(Instant.parse("2024-01-01T08:30:00Z")),
+              LocalDateTime.of(2024, 1, 1, 8, 30),
+              Timestamp.from(Instant.parse("2024-03-10T10:30:00.123456Z")),
+              Timestamp.from(Instant.parse("2024-03-10T09:30:00Z"))
+            )
+          )
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+          // Truncation to a day uses the time zone of the expression.
+          checkAnswer(dfDay, Row(Timestamp.from(Instant.parse("2024-03-09T15:00:00Z"))))
+          assert(collect(dfDay.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.isEmpty)
+        }
+    }
+  }
+
+  test("filter on a time-zone-aware expression after a session time zone change") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-01-01 08:30:00 UTC' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        var df: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).where("hour(ts) = 0").selectExpr("1")
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          checkAnswer(df, Row(1))
+        }
+    }
+  }
+
+  test("a plan validated in another session time zone fails instead of returning wrong results") {
+    withTempPath {
+      path =>
+        spark
+          .sql("SELECT TIMESTAMP '2024-01-01 08:30:00 UTC' AS ts")
+          .write
+          .parquet(path.getCanonicalPath)
+        var df: DataFrame = null
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "America/Los_Angeles") {
+          df = spark.read.parquet(path.getCanonicalPath).selectExpr("hour(ts)")
+          assert(collect(df.queryExecution.executedPlan) {
+            case p: ProjectExecTransformer => p
+          }.nonEmpty)
+        }
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> "Asia/Tokyo") {
+          val e = intercept[Exception](df.collect())
+          assert(
+            Iterator
+              .iterate[Throwable](e)(_.getCause)
+              .takeWhile(_ != null)
+              .exists(t => Option(t.getMessage).exists(_.contains("different from session"))))
+        }
+    }
+  }
 
   test("date_add") {
     withTempPath {
