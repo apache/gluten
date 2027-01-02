@@ -158,6 +158,9 @@ class VeloxTestSettings extends BackendTestSettings {
     .exclude("SPARK-42635: timestampadd near daylight saving transition")
     // https://github.com/facebookincubator/velox/pull/10563/files#diff-140dc50e6dac735f72d29014da44b045509df0dd1737f458de1fe8cfd33d8145
     .excludeGlutenTest("from_unixtime")
+    // Velox drops the seconds of local mean time offsets, which time zones used before
+    // standard time, so values for such timestamps differ.
+    .exclude("SPARK-38284: difference between two timestamps in units")
   enableSuite[GlutenDecimalExpressionSuite]
   enableSuite[GlutenDecimalPrecisionSuite]
   enableSuite[GlutenGeneratorExpressionSuite]
@@ -197,6 +200,9 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenMathExpressionsSuite]
     // Spark round UT for round(3.1415,3) is not correct.
     .exclude("round/bround/floor/ceil")
+    // This Spark version computes asinh as log(x + sqrt(x * x + 1)), which returns 0.0 for tiny x.
+    // Velox returns the exact value.
+    .exclude("asinh")
   enableSuite[GlutenMiscExpressionsSuite]
   enableSuite[GlutenNondeterministicSuite]
     .exclude("MonotonicallyIncreasingID")

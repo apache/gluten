@@ -36,6 +36,8 @@ import org.apache.spark.unsafe.types.UTF8String
 
 import org.apache.commons.io.FileUtils
 import org.apache.commons.math3.util.Precision
+import org.scalacheck.Gen
+import org.scalacheck.rng.Seed
 import org.scalactic.TripleEqualsSupport.Spread
 
 import java.io.File
@@ -172,6 +174,154 @@ trait GlutenTestsTrait extends GlutenTestsCommonTrait {
     } else {
       super.checkExceptionInExpression[T](expression, inputRow, expectedErrMsg)
     }
+  }
+
+  // Spark's checkConsistencyBetweenInterpretedAndCodegen helpers evaluate random literals with
+  // Spark's interpreted and codegen paths, so the backend never runs them. The overrides below
+  // check the backend's result against Spark's interpreted result instead. The literals come from
+  // fixed seeds, so each run checks the same values.
+  private val consistencyCheckSeeds: Seq[Long] = 0L until 10L
+
+  private def generateLiterals[T](gen: Gen[T]): Seq[T] =
+    consistencyCheckSeeds.flatMap(seed => gen(Gen.Parameters.default, Seed(seed)))
+
+  override def checkConsistencyBetweenInterpretedAndCodegen(
+      c: Expression => Expression,
+      dataType: DataType): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded()) {
+      super.checkConsistencyBetweenInterpretedAndCodegen(c, dataType)
+      return
+    }
+    generateLiterals(LiteralGenerator.randomGen(dataType)).foreach {
+      l => cmpInterpretWithCodegen(EmptyRow, c(l), exceptionAllowed = false)
+    }
+  }
+
+  override def checkConsistencyBetweenInterpretedAndCodegenAllowingException(
+      c: Expression => Expression,
+      dataType: DataType): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded()) {
+      super.checkConsistencyBetweenInterpretedAndCodegenAllowingException(c, dataType)
+      return
+    }
+    generateLiterals(LiteralGenerator.randomGen(dataType)).foreach {
+      l => cmpInterpretWithCodegen(EmptyRow, c(l), exceptionAllowed = true)
+    }
+  }
+
+  override def checkConsistencyBetweenInterpretedAndCodegen(
+      c: (Expression, Expression) => Expression,
+      dataType1: DataType,
+      dataType2: DataType): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded()) {
+      super.checkConsistencyBetweenInterpretedAndCodegen(c, dataType1, dataType2)
+      return
+    }
+    generateLiterals(
+      Gen.zip(
+        LiteralGenerator.randomGen(dataType1),
+        LiteralGenerator.randomGen(dataType2))).foreach {
+      case (l1, l2) => cmpInterpretWithCodegen(EmptyRow, c(l1, l2), exceptionAllowed = false)
+    }
+  }
+
+  override def checkConsistencyBetweenInterpretedAndCodegenAllowingException(
+      c: (Expression, Expression) => Expression,
+      dataType1: DataType,
+      dataType2: DataType): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded()) {
+      super.checkConsistencyBetweenInterpretedAndCodegenAllowingException(c, dataType1, dataType2)
+      return
+    }
+    generateLiterals(
+      Gen.zip(
+        LiteralGenerator.randomGen(dataType1),
+        LiteralGenerator.randomGen(dataType2))).foreach {
+      case (l1, l2) => cmpInterpretWithCodegen(EmptyRow, c(l1, l2), exceptionAllowed = true)
+    }
+  }
+
+  override def checkConsistencyBetweenInterpretedAndCodegen(
+      c: (Expression, Expression, Expression) => Expression,
+      dataType1: DataType,
+      dataType2: DataType,
+      dataType3: DataType): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded()) {
+      super.checkConsistencyBetweenInterpretedAndCodegen(c, dataType1, dataType2, dataType3)
+      return
+    }
+    generateLiterals(
+      Gen.zip(
+        LiteralGenerator.randomGen(dataType1),
+        LiteralGenerator.randomGen(dataType2),
+        LiteralGenerator.randomGen(dataType3))).foreach {
+      case (l1, l2, l3) =>
+        cmpInterpretWithCodegen(EmptyRow, c(l1, l2, l3), exceptionAllowed = false)
+    }
+  }
+
+  override def checkConsistencyBetweenInterpretedAndCodegen(
+      c: Seq[Expression] => Expression,
+      dataType: DataType,
+      minNumElements: Int): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded()) {
+      super.checkConsistencyBetweenInterpretedAndCodegen(c, dataType, minNumElements)
+      return
+    }
+    generateLiterals(Gen.listOf(LiteralGenerator.randomGen(dataType)))
+      .filter(_.size >= minNumElements)
+      .foreach(literals => cmpInterpretWithCodegen(EmptyRow, c(literals), exceptionAllowed = false))
+  }
+
+  override def cmpInterpretWithCodegen(
+      inputRow: InternalRow,
+      expr: Expression,
+      exceptionAllowed: Boolean): Unit = {
+    if (!BackendTestUtils.isVeloxBackendLoaded() || !canConvertToDataFrame(inputRow)) {
+      super.cmpInterpretWithCodegen(inputRow, expr, exceptionAllowed)
+      return
+    }
+    val resolved = resolveExpression(expr)
+    // The backend evaluates time-zone-aware expressions in the session time zone, which the
+    // analyzer also sets on them. Use the expression's time zone as the session time zone.
+    val timeZoneId = resolved.collectFirst {
+      case e: TimeZoneAwareExpression if e.timeZoneId.isDefined => e.timeZoneId.get
+    }
+    timeZoneId match {
+      case Some(tz) =>
+        withSQLConf(SQLConf.SESSION_LOCAL_TIMEZONE.key -> tz) {
+          checkOnBackend(resolved, inputRow, exceptionAllowed)
+        }
+      case None => checkOnBackend(resolved, inputRow, exceptionAllowed)
+    }
+  }
+
+  private def checkOnBackend(
+      expr: Expression,
+      inputRow: InternalRow,
+      exceptionAllowed: Boolean): Unit = {
+    val interpreted =
+      try {
+        expr.eval(inputRow)
+      } catch {
+        case e: Exception if exceptionAllowed =>
+          // Both failing is enough: the backend may report the error with another exception type.
+          val actual =
+            try {
+              Some(buildResultDF(expr, inputRow).collect().head.get(0))
+            } catch {
+              case _: Exception => None
+            }
+          actual.foreach {
+            value =>
+              fail(
+                s"Incorrect evaluation: $expr, interpreted evaluation threw $e, " +
+                  s"but the backend returned $value")
+          }
+          return
+        case e: Exception => fail(s"Exception evaluating $expr", e)
+      }
+    doCheckExpression(expr, interpreted, inputRow, buildResultDF(expr, inputRow))
   }
 
   /**
