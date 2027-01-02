@@ -19,11 +19,133 @@ package org.apache.gluten.execution
 import org.apache.gluten.config.{GlutenConfig, VeloxDeltaConfig}
 
 import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.delta.DeltaLog
+import org.apache.spark.sql.delta.util.DeltaFileOperations
 import org.apache.spark.sql.execution.FileSourceScanExec
+import org.apache.spark.sql.functions.{col, input_file_name}
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types.{DoubleType, IntegerType, LongType, StructType}
 import org.apache.spark.util.SparkVersionUtil
 
+import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.util.HadoopInputFile
+import org.json4s.{JInt, JNothing}
+import org.json4s.jackson.JsonMethods.parse
+
+import java.net.URI
+
+import scala.collection.JavaConverters._
+
 class VeloxDeltaSuite extends DeltaSuite {
+  for (
+    (keyType, keys) <- Seq("DOUBLE" -> Seq("part"), "FLOAT" -> Seq("part", "region"));
+    materialize <- Seq(false, true)
+  ) {
+    testWithMinSparkVersion(
+      s"native Delta $keyType partition writes match vanilla: materialize=$materialize",
+      if (materialize) "4.0" else "3.5") {
+      // Construct the NaNs on the executor: Java serialization canonicalizes their payloads.
+      val input = spark.sparkContext.parallelize(0 until 15, 1).map {
+        id =>
+          val part: java.lang.Double = id match {
+            case 0 | 1 => null
+            case 2 => Double.NegativeInfinity
+            case 3 | 4 | 5 => -1.25
+            case 6 | 8 => -0.0
+            case 7 => 0.0
+            case 9 => 1.5
+            case 10 => Double.PositiveInfinity
+            case 13 => java.lang.Double.longBitsToDouble(0x7ffc000000000000L)
+            case _ => Double.NaN
+          }
+          Row(id.toLong, part, if (id == 5) 1 else 0)
+      }
+      val schema = new StructType()
+        .add("id", LongType).add("value", DoubleType).add("region", IntegerType)
+
+      // String comparison distinguishes the signs of zero and matches AddFile.partitionValues.
+      def partition(row: Row): Map[String, String] =
+        keys.map(key => key -> Option(row.getAs[Any](key)).map(_.toString).orNull).toMap
+
+      def write(table: String, native: Boolean): Unit = {
+        withSQLConf(
+          GlutenConfig.GLUTEN_ENABLED.key -> native.toString,
+          VeloxDeltaConfig.ENABLE_NATIVE_WRITE.key -> native.toString) {
+          // Break SQL ordering ties deterministically so both writers see the same runs.
+          val writer = spark.createDataFrame(input, schema)
+            .selectExpr((Seq("id", s"CAST(value AS $keyType) AS part") ++ keys.tail): _*)
+            .sortWithinPartitions("part", (keys.tail :+ "id"): _*)
+            .writeTo(table)
+            .partitionedBy(col("part"), keys.tail.map(col): _*)
+            .using("delta")
+          if (SparkVersionUtil.gteSpark40) {
+            writer.tableProperty("delta.writePartitionColumnsToParquet", materialize.toString)
+          }
+          writer.create()
+        }
+      }
+
+      def rows(table: String) =
+        spark.table(table).collect().toSeq.map(row => row.getLong(0) -> partition(row)).sortBy(_._1)
+
+      def groups(table: String, writer: String) = {
+        val log = DeltaLog.forTable(spark, TableIdentifier(table))
+        val hadoopConf = log.newDeltaHadoopConf()
+        val files = log.update().allFiles.collect().toSeq
+        assert(files.nonEmpty)
+        val columns = if (materialize) "id" +: keys else Seq("id")
+        val physical = spark.read.option("recursiveFileLookup", "true")
+          .parquet(log.dataPath.toString)
+          .withColumn("file", input_file_name())
+          .collect().groupBy(row => new URI(row.getAs[String]("file")))
+        files.map {
+          file =>
+            val path = DeltaFileOperations.absolutePath(log.dataPath.toString, file.path)
+            val reader = ParquetFileReader.open(HadoopInputFile.fromPath(path, hadoopConf))
+            val meta =
+              try reader.getFooter.getFileMetaData
+              finally reader.close()
+            assert(meta.getCreatedBy.startsWith(writer), s"$path: ${meta.getCreatedBy}")
+            assert(meta.getSchema.getFields.asScala.map(_.getName).toSeq == columns, file.path)
+            val stored = physical(path.toUri)
+            if (materialize) {
+              assert(stored.forall(row => partition(row) == file.partitionValues), file.path)
+            }
+            val ids = stored.map(_.getLong(0)).sorted.toSeq
+            val stats = parse(file.stats)
+            assert(stats \ "numRecords" == JInt(ids.size), file.stats)
+            assert(stats \ "minValues" \ "id" == JInt(ids.head), file.stats)
+            assert(stats \ "maxValues" \ "id" == JInt(ids.last), file.stats)
+            assert(stats \ "nullCount" \ "id" == JInt(0), file.stats)
+            for (field <- Seq("minValues", "maxValues", "nullCount"); key <- keys) {
+              assert(stats \ field \ key == JNothing, file.stats)
+            }
+            file.partitionValues -> ids
+        }.sortBy(_._2.head)
+      }
+
+      withSQLConf(
+        "spark.databricks.delta.snapshotPartitions" -> "1",
+        "spark.databricks.delta.optimizeWrite.enabled" -> "false",
+        "spark.databricks.delta.stats.collect" -> "true",
+        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+        SQLConf.MAX_CONCURRENT_OUTPUT_FILE_WRITERS.key -> "0"
+      ) {
+        withTable("vanilla_partitions", "native_partitions") {
+          write("vanilla_partitions", native = false)
+          write("native_partitions", native = true)
+          val actual = rows("native_partitions")
+          withSQLConf(vanillaSparkConfs(): _*) {
+            assert(actual == rows("vanilla_partitions"))
+            assert(groups("native_partitions", "parquet-cpp-velox") ==
+              groups("vanilla_partitions", "parquet-mr"))
+          }
+        }
+      }
+    }
+  }
+
   testWithMinSparkVersion("delta: converted existence defaults fall back only when read", "4.0") {
     withSQLConf(
       SQLConf.ENABLE_DEFAULT_COLUMNS.key -> "true",

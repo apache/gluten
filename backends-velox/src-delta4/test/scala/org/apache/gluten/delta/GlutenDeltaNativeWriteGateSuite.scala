@@ -98,17 +98,20 @@ class GlutenDeltaNativeWriteGateSuite extends SharedSparkSession {
     }
   }
 
-  test("unsupported partition key types fall back with or without materialization") {
+  test("FLOAT and DOUBLE partitions are supported, but a TIMESTAMP key still forces fallback") {
+    val columns = Seq(AttributeReference("f", FloatType)(), AttributeReference("d", DoubleType)())
+    val schema = plainSchema.add("f", FloatType).add("d", DoubleType)
     withSQLConf(SQLConf.PARQUET_OUTPUT_TIMESTAMP_TYPE.key -> "TIMESTAMP_MICROS") {
-      for (dataType <- Seq(FloatType, DoubleType, TimestampType); materialize <- Seq(false, true)) {
-        val column = AttributeReference("part", dataType)()
+      for (materialize <- Seq(false, true)) {
+        val options = deltaOptions(writePartitionColumns = materialize)
+        assert(unsupported(options, schema, partitioned = true, partitionColumns = columns).isEmpty)
         val reason = unsupported(
-          deltaOptions(writePartitionColumns = materialize),
-          plainSchema.add(column.name, dataType),
+          options,
+          schema.add("ts", TimestampType),
           partitioned = true,
-          partitionColumns = Seq(column))
+          partitionColumns = columns :+ AttributeReference("ts", TimestampType)())
         assert(reason.contains(
-          s"${dataType.sql} partition columns are not supported by the native Delta writer"))
+          "TIMESTAMP partition columns are not supported by the native Delta writer"))
       }
     }
   }

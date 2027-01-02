@@ -19,6 +19,7 @@
 
 #include <boost/algorithm/string.hpp>
 #include <algorithm>
+#include <bit>
 #include <numeric>
 #include <type_traits>
 #include <utility>
@@ -31,7 +32,10 @@
 #include "velox/common/compression/Compression.h"
 #include "velox/connectors/hive/PartitionIdGenerator.h"
 #include "velox/exec/VectorHasher.h"
+#include "velox/type/CppToType.h"
 #include "velox/type/Type.h"
+#include "velox/vector/DecodedVector.h"
+#include "velox/vector/FlatVector.h"
 #include "velox/vector/VectorMap.h"
 
 namespace gluten {
@@ -59,6 +63,47 @@ auto makePartitionIdGenerator(const RowVectorPtr& keys) {
     return Generator(keys->rowType(), std::move(channels), keys->size(), keys->pool());
   }
 }
+
+template <typename T, typename Bits>
+VectorPtr floatingPointKeyBits(const RowVector& keys, column_index_t index) {
+  const DecodedVector decoded(*keys.childAt(index), SelectivityVector(keys.size()));
+  auto bits = BaseVector::create<FlatVector<Bits>>(CppToType<Bits>::create(), keys.size(), keys.pool());
+  for (vector_size_t row = 0; row < keys.size(); ++row) {
+    if (keys.isNullAt(row) || decoded.isNullAt(row)) {
+      bits->setNull(row, true);
+    } else {
+      bits->set(row, std::bit_cast<Bits>(decoded.valueAt<T>(row)));
+    }
+  }
+  return bits;
+}
+
+// Spark compares the projected UnsafeRow bytes, distinguishing signed zeros and NaN payloads.
+// Use integer bits for both hashing and equality, leaving the heading row and file columns intact.
+RowVectorPtr partitionKeysForGrouping(const RowVectorPtr& keys) {
+  std::vector<VectorPtr> columns;
+  std::vector<TypePtr> types;
+  for (column_index_t i = 0; i < keys->childrenSize(); ++i) {
+    const auto& type = keys->type()->childAt(i);
+    if (type != REAL() && type != DOUBLE()) {
+      VELOX_USER_CHECK(
+          exec::VectorHasher(type, i).typeSupportsValueIds(), "Unsupported partition type: {}.", type->toString());
+      continue;
+    }
+    if (columns.empty()) {
+      columns = keys->children();
+      types = keys->rowType()->children();
+    }
+    columns[i] = type == REAL() ? floatingPointKeyBits<float, int32_t>(*keys, i)
+                                : floatingPointKeyBits<double, int64_t>(*keys, i);
+    types[i] = columns[i]->type();
+  }
+  if (columns.empty()) {
+    return keys;
+  }
+  return std::make_shared<RowVector>(
+      keys->pool(), ROW(std::move(types)), keys->nulls(), keys->size(), std::move(columns));
+}
 } // namespace
 
 int32_t computePartitionIds(const RowVectorPtr& keys, raw_vector<uint64_t>& partitionIds) {
@@ -77,19 +122,12 @@ int32_t computePartitionIds(const RowVectorPtr& keys, raw_vector<uint64_t>& part
     return generator.numPartitions();
   }
 
-  // Keep the Hive type guard: Velox treats signed zeros and different NaN payloads as equal,
-  // while Spark compares UnsafeRow bytes. FLOAT/DOUBLE partition keys need separate handling.
-  for (column_index_t i = 0; i < columns.size(); ++i) {
-    const auto& type = keys->type()->childAt(i);
-    VELOX_USER_CHECK(
-        exec::VectorHasher(type, i).typeSupportsValueIds(), "Unsupported partition type: {}.", type->toString());
-  }
-
   // Index only observed tuples. Velox's null-safe equality resolves hash collisions.
+  const auto groupingKeys = partitionKeysForGrouping(keys);
   VectorValueSet distinctKeys;
   partitionIds.resize(keys->size());
   for (vector_size_t row = 0; row < keys->size(); ++row) {
-    const auto [first, inserted] = distinctKeys.insert({keys.get(), row});
+    const auto [first, inserted] = distinctKeys.insert({groupingKeys.get(), row});
     if (inserted) {
       const auto id = distinctKeys.size() - 1;
       VELOX_USER_CHECK_LT(id, kMaxPartitions, "Exceeded limit of {} distinct partitions.", kMaxPartitions);

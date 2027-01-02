@@ -28,6 +28,7 @@
 #include <jni/JniCommon.h>
 #include <velox/exec/OperatorUtils.h>
 
+#include <algorithm>
 #include <exception>
 #include "JniUdf.h"
 #include "compute/Runtime.h"
@@ -694,8 +695,25 @@ Java_org_apache_gluten_datasource_VeloxDataSourceJniWrapper_splitBlockByPartitio
 
   const auto partitionKeys = veloxBatch->select(pool.get(), partitionColIndicesVec)->getRowVector();
   raw_vector<uint64_t> partitionIds(pool.get());
-  const auto numPartitions = computePartitionIds(partitionKeys, partitionIds);
+  auto numPartitions = computePartitionIds(partitionKeys, partitionIds);
   GLUTEN_CHECK(partitionIds.size() == numRows, "Mismatched number of partition ids");
+
+  // The sort can interleave signed zeros or NaN payloads because they tie in SQL ordering.
+  // Spark starts a new file on every change of UnsafeRow bytes, even on returning to an earlier key.
+  const auto& types = partitionKeys->rowType()->children();
+  if (numPartitions > 1 && numPartitions < numRows &&
+      std::any_of(types.begin(), types.end(), [](const auto& type) { return type == REAL() || type == DOUBLE(); })) {
+    auto previous = partitionIds[0];
+    numPartitions = 1;
+    for (auto row = 1; row < numRows; ++row) {
+      const auto current = partitionIds[row];
+      if (current != previous) {
+        ++numPartitions;
+        previous = current;
+      }
+      partitionIds[row] = numPartitions - 1;
+    }
+  }
 
   std::vector<vector_size_t> partitionSizes(numPartitions);
   std::vector<BufferPtr> partitionRows(numPartitions);
