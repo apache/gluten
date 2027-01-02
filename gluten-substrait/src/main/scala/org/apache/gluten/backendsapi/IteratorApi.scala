@@ -23,6 +23,7 @@ import org.apache.gluten.substrait.rel.LocalFilesNode.ReadFileFormat
 import org.apache.gluten.substrait.rel.SplitInfo
 
 import org.apache.spark._
+import org.apache.spark.sql.errors.NativeQueryContexts
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.utils.SparkInputMetricsUtil.InputMetricsWrapper
@@ -87,7 +88,8 @@ trait IteratorApi {
       partitionIndex: Int,
       materializeInput: Boolean = false,
       enableCudf: Boolean = false,
-      supportsValueStreamDynamicFilter: Boolean = true): Iterator[ColumnarBatch]
+      supportsValueStreamDynamicFilter: Boolean = true,
+      queryContexts: NativeQueryContexts = new NativeQueryContexts()): Iterator[ColumnarBatch]
   // scalastyle:on argcount
 
   /**

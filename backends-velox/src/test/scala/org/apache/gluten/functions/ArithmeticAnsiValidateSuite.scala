@@ -114,6 +114,9 @@ class ArithmeticAnsiValidateSuite extends FunctionsValidateSuite {
           val sparkError = divideByZeroError(intercept[Exception](df.collect()))
           // The native error is kept as the cause.
           assert(sparkError.getCause.getMessage.contains("division by zero"))
+          // Like Spark, the error shows the SQL fragment that failed.
+          assert(sparkError.getQueryContext.map(_.fragment).toSeq == Seq("a / b"))
+          assert(sparkError.getMessage.contains("== SQL"), sparkError.getMessage)
         }
     }
   }

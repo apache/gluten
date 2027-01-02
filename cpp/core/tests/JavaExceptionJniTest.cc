@@ -144,7 +144,8 @@ std::optional<gluten::JniExceptionMetadata> describeMetadataTestError(const std:
   if (dynamic_cast<const MetadataTestError*>(&error) == nullptr) {
     return std::nullopt;
   }
-  return gluten::JniExceptionMetadata{"test_function", std::string("a\0b", 3), error.what(), "TEST_CONDITION"};
+  return gluten::JniExceptionMetadata{
+      "test_function", std::string("a\0b", 3), error.what(), "TEST_CONDITION", "test_tag"};
 }
 
 void throwMetadataError(JNIEnv* env) {

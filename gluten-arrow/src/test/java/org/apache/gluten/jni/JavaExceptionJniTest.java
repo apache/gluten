@@ -315,6 +315,7 @@ public final class JavaExceptionJniTest {
       Assert.assertEquals("a\0b", actual.getReason());
       Assert.assertEquals("native metadata diagnostic", actual.getMessage());
       Assert.assertEquals("TEST_CONDITION", actual.getErrorCondition());
+      Assert.assertEquals("test_tag", actual.getExpressionTag());
       Assert.assertNull(actual.getCause());
     }
   }

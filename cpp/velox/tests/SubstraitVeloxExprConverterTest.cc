@@ -67,6 +67,76 @@ TEST(SubstraitVeloxExprConverterTest, arrayOfEmptyStructLiterals) {
   EXPECT_EQ(array->sizeAt(0), 2);
 }
 
+TEST(SubstraitVeloxExprConverterTest, queryContextIdBecomesExpressionTag) {
+  memory::MemoryManager::testingSetInstance({});
+  auto pool = memory::memoryManager()->addLeafPool();
+  const std::unordered_map<uint64_t, std::string> functionMap{
+      {0, "add:i32_i32"}, {1, "extract:str_date"}, {2, "lambdafunction"}, {3, "namedlambdavariable"}};
+  SubstraitVeloxExprConverter converter(pool.get(), functionMap);
+  const auto inputType = ROW({}, {});
+
+  // Only the expression that carries the ID is tagged, not its inputs. Without an ID it has no tag.
+  const auto expectTag = [&](::substrait::Expression expression, const std::string& kind) {
+    SCOPED_TRACE(kind);
+    EXPECT_EQ(converter.toVeloxExpr(expression, inputType)->tag(), "");
+    expression.set_query_context_id(3);
+    const auto tagged = converter.toVeloxExpr(expression, inputType);
+    EXPECT_EQ(tagged->tag(), "3");
+    for (const auto& input : tagged->inputs()) {
+      EXPECT_EQ(input->tag(), "");
+    }
+  };
+
+  for (const auto failureBehavior :
+       {::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_UNSPECIFIED,
+        ::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_THROW_EXCEPTION,
+        ::substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_RETURN_NULL}) {
+    ::substrait::Expression expression;
+    auto* cast = expression.mutable_cast();
+    cast->mutable_type()->mutable_i64();
+    cast->mutable_input()->mutable_literal()->set_i32(1);
+    cast->set_failure_behavior(failureBehavior);
+    expectTag(expression, "cast " + std::to_string(failureBehavior));
+  }
+
+  {
+    ::substrait::Expression expression;
+    auto* add = expression.mutable_scalar_function();
+    add->set_function_reference(0);
+    add->mutable_output_type()->mutable_i32();
+    add->add_arguments()->mutable_value()->mutable_literal()->set_i32(1);
+    add->add_arguments()->mutable_value()->mutable_literal()->set_i32(2);
+    expectTag(expression, "function");
+  }
+
+  {
+    ::substrait::Expression expression;
+    auto* extract = expression.mutable_scalar_function();
+    extract->set_function_reference(1);
+    extract->mutable_output_type()->mutable_i32();
+    extract->add_arguments()->mutable_value()->mutable_literal()->set_string("YEAR");
+    extract->add_arguments()->mutable_value()->mutable_literal()->set_date(0);
+    expectTag(expression, "extract");
+  }
+
+  ::substrait::Expression variable;
+  auto* namedVariable = variable.mutable_scalar_function();
+  namedVariable->set_function_reference(3);
+  namedVariable->mutable_output_type()->mutable_i32();
+  namedVariable->add_arguments()->mutable_value()->mutable_literal()->set_string("x");
+  expectTag(variable, "lambda variable");
+
+  {
+    ::substrait::Expression expression;
+    auto* lambda = expression.mutable_scalar_function();
+    lambda->set_function_reference(2);
+    lambda->mutable_output_type()->mutable_i32();
+    *lambda->add_arguments()->mutable_value() = variable;
+    *lambda->add_arguments()->mutable_value() = variable;
+    expectTag(expression, "lambda");
+  }
+}
+
 TEST_F(SubstraitVeloxExprConverterExecutionTest, timestampLiterals) {
   const std::unordered_map<uint64_t, std::string> functionMap;
   SubstraitVeloxExprConverter converter(pool(), functionMap);

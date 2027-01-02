@@ -454,6 +454,8 @@ class Spark40Shims extends SparkShims {
     }
   }
 
+  override def getQueryContextSummary(context: QueryContext): String = context.summary()
+
   override def throwExceptionInWrite(
       t: Throwable,
       writePath: String,

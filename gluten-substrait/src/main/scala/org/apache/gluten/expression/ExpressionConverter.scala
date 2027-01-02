@@ -22,7 +22,7 @@ import org.apache.gluten.sql.shims.SparkShimLoader
 import org.apache.gluten.test.TestStats
 import org.apache.gluten.utils.DecimalArithmeticUtil
 
-import org.apache.spark.{SPARK_REVISION, SPARK_VERSION_SHORT}
+import org.apache.spark.{QueryContext, SPARK_REVISION, SPARK_VERSION_SHORT}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.SQLConfHelper
 import org.apache.spark.sql.catalyst.expressions.{StringTrimBoth, _}
@@ -333,14 +333,28 @@ object ExpressionConverter extends SQLConfHelper with Logging with PredicateHelp
       s"replaceWithExpressionTransformer expr: $expr class: ${expr.getClass} " +
         s"name: ${expr.prettyName}")
 
-    tryTransformWithoutExpressionMapping(expr, attributeSeq, expressionsMap).getOrElse {
-      val substraitExprName: String = getAndCheckSubstraitName(expr, expressionsMap)
-      val backendConverted = BackendsApiManager.getSparkPlanExecApiInstance
-        .extraExpressionConverter(substraitExprName, expr, attributeSeq)
+    val transformer =
+      tryTransformWithoutExpressionMapping(expr, attributeSeq, expressionsMap).getOrElse {
+        val substraitExprName: String = getAndCheckSubstraitName(expr, expressionsMap)
+        val backendConverted = BackendsApiManager.getSparkPlanExecApiInstance
+          .extraExpressionConverter(substraitExprName, expr, attributeSeq)
 
-      backendConverted.getOrElse(
-        transformExpression(expr, attributeSeq, expressionsMap, substraitExprName))
-    }
+        backendConverted.getOrElse(
+          transformExpression(expr, attributeSeq, expressionsMap, substraitExprName))
+      }
+    withQueryContext(expr, transformer)
+  }
+
+  // Spark sets the query context of an expression that can fail, such as an ANSI divide or cast,
+  // and shows it in the error message. The context is passed to the native engine with the
+  // expression so a native error can show it as well.
+  private def withQueryContext(
+      expr: Expression,
+      transformer: ExpressionTransformer): ExpressionTransformer = expr match {
+    case e: SupportQueryContext =>
+      val queryContext: QueryContext = e.getContextOrNull()
+      if (queryContext == null) transformer else QueryContextTransformer(transformer, queryContext)
+    case _ => transformer
   }
 
   /**

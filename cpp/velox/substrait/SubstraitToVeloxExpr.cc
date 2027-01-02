@@ -332,7 +332,8 @@ std::shared_ptr<const core::FieldAccessTypedExpr> SubstraitVeloxExprConverter::t
 
 core::TypedExprPtr SubstraitVeloxExprConverter::toExtractExpr(
     const std::vector<core::TypedExprPtr>& params,
-    const TypePtr& outputType) {
+    const TypePtr& outputType,
+    const std::string& tag) {
   VELOX_CHECK_EQ(params.size(), 2);
   auto functionArg = std::dynamic_pointer_cast<const core::ConstantTypedExpr>(params[0]);
   if (functionArg) {
@@ -350,7 +351,7 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toExtractExpr(
     exprParams.emplace_back(params[1]);
     auto iter = extractDatetimeFunctionMap_.find(from);
     if (iter != extractDatetimeFunctionMap_.end()) {
-      return std::make_shared<const core::CallTypedExpr>(outputType, std::move(exprParams), iter->second);
+      return std::make_shared<const core::CallTypedExpr>(outputType, std::move(exprParams), iter->second, tag);
     } else {
       VELOX_NYI("Extract from {} not supported.", from);
     }
@@ -360,7 +361,8 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toExtractExpr(
 
 core::TypedExprPtr SubstraitVeloxExprConverter::toLambdaExpr(
     const ::substrait::Expression::ScalarFunction& substraitFunc,
-    const RowTypePtr& inputType) {
+    const RowTypePtr& inputType,
+    const std::string& tag) {
   // Arguments names and types.
   std::vector<std::string> argumentNames;
   VELOX_CHECK_GT(substraitFunc.arguments().size(), 1, "lambda should have at least 2 args.");
@@ -378,14 +380,14 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toLambdaExpr(
   }
   auto rowType = ROW(std::move(argumentNames), std::move(argumentTypes));
   // Arg[0] -> function.
-  auto lambda =
-      std::make_shared<core::LambdaTypedExpr>(rowType, toVeloxExpr(substraitFunc.arguments(0).value(), inputType));
-  return lambda;
+  return std::make_shared<core::LambdaTypedExpr>(
+      rowType, toVeloxExpr(substraitFunc.arguments(0).value(), inputType), tag);
 }
 
 core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     const ::substrait::Expression::ScalarFunction& substraitFunc,
-    const RowTypePtr& inputType) {
+    const RowTypePtr& inputType,
+    const std::string& tag) {
   std::vector<core::TypedExprPtr> params;
   params.reserve(substraitFunc.arguments().size());
   for (const auto& sArg : substraitFunc.arguments()) {
@@ -395,15 +397,16 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
   const auto& outputType = SubstraitParser::parseType(substraitFunc.output_type());
 
   if (veloxFunction == "lambdafunction") {
-    return toLambdaExpr(substraitFunc, inputType);
+    return toLambdaExpr(substraitFunc, inputType, tag);
   }
   if (veloxFunction == "namedlambdavariable") {
-    return makeFieldAccessExpr(substraitFunc.arguments(0).value().literal().string(), outputType, nullptr);
+    return std::make_shared<core::FieldAccessTypedExpr>(
+        outputType, substraitFunc.arguments(0).value().literal().string(), tag);
   }
   if (veloxFunction == "extract") {
-    return toExtractExpr(std::move(params), outputType);
+    return toExtractExpr(std::move(params), outputType, tag);
   }
-  return std::make_shared<const core::CallTypedExpr>(outputType, std::move(params), veloxFunction);
+  return std::make_shared<const core::CallTypedExpr>(outputType, std::move(params), veloxFunction, tag);
 }
 
 std::shared_ptr<const core::ConstantTypedExpr> SubstraitVeloxExprConverter::literalsToConstantExpr(
@@ -714,20 +717,21 @@ RowVectorPtr SubstraitVeloxExprConverter::literalsToRowVector(const ::substrait:
 
 core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     const ::substrait::Expression::Cast& castExpr,
-    const RowTypePtr& inputType) {
+    const RowTypePtr& inputType,
+    const std::string& tag) {
   auto type = SubstraitParser::parseType(castExpr.type());
   std::vector<core::TypedExprPtr> inputs{toVeloxExpr(castExpr.input(), inputType)};
   switch (sparkCastMode(castExpr.failure_behavior())) {
     case SparkCastMode::kLegacy:
-      return std::make_shared<const core::CallTypedExpr>(type, std::move(inputs), kSparkLegacyCast);
+      return std::make_shared<const core::CallTypedExpr>(type, std::move(inputs), kSparkLegacyCast, tag);
     case SparkCastMode::kAnsi: {
       const auto castName = functions::sparksql::SparkCastCallToSpecialForm::isAnsiSupported(inputs[0]->type(), type)
           ? kSparkAnsiCast
           : kSparkLegacyCast;
-      return std::make_shared<const core::CallTypedExpr>(type, std::move(inputs), castName);
+      return std::make_shared<const core::CallTypedExpr>(type, std::move(inputs), castName, tag);
     }
     case SparkCastMode::kTry:
-      return std::make_shared<core::CastTypedExpr>(type, std::move(inputs), true);
+      return std::make_shared<core::CastTypedExpr>(type, std::move(inputs), true, tag);
     default:
       VELOX_UNREACHABLE();
   }
@@ -770,16 +774,20 @@ core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
 core::TypedExprPtr SubstraitVeloxExprConverter::toVeloxExpr(
     const ::substrait::Expression& substraitExpr,
     const RowTypePtr& inputType) {
+  // Velox reports the tag of a failing expression, which lets Gluten find its Spark query context. Gluten sets
+  // the ID on scalar function and cast nodes only.
+  const auto tag =
+      substraitExpr.query_context_id() == 0 ? std::string{} : std::to_string(substraitExpr.query_context_id());
   auto typeCase = substraitExpr.rex_type_case();
   switch (typeCase) {
     case ::substrait::Expression::RexTypeCase::kLiteral:
       return toVeloxExpr(substraitExpr.literal());
     case ::substrait::Expression::RexTypeCase::kScalarFunction:
-      return toVeloxExpr(substraitExpr.scalar_function(), inputType);
+      return toVeloxExpr(substraitExpr.scalar_function(), inputType, tag);
     case ::substrait::Expression::RexTypeCase::kSelection:
       return toVeloxOrdinalFieldReferenceExpr(substraitExpr.selection(), inputType);
     case ::substrait::Expression::RexTypeCase::kCast:
-      return toVeloxExpr(substraitExpr.cast(), inputType);
+      return toVeloxExpr(substraitExpr.cast(), inputType, tag);
     case ::substrait::Expression::RexTypeCase::kIfThen:
       return toVeloxExpr(substraitExpr.if_then(), inputType);
     case ::substrait::Expression::RexTypeCase::kSingularOrList:
