@@ -358,7 +358,12 @@ class VeloxDelta4WriteSuite extends QueryTest with DeltaSQLCommandTest {
             if (materialize) {
               writer.option("delta.feature.materializePartitionColumns", "supported")
             }
-            writer.save(path)
+            val plan = DeltaTestUtils.withNativeWritePlanCaptured {
+              writer.save(path)
+            }.getOrElse(fail("Expected a write by the Velox writer"))
+            assert(plan.isInstanceOf[VeloxColumnarToCarrierRowExec], plan)
+            assert(plan.metrics("numInputBatches").value == 1, plan)
+            assert(plan.metrics("numOutputRows").value == 131073, plan)
 
             withSQLConf(GlutenConfig.GLUTEN_ENABLED.key -> "false") {
               val columns = if (materialize) Seq("id", "part") else Seq("id")

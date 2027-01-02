@@ -25,6 +25,7 @@ import org.apache.spark.sql.catalyst.util.{quietly, FailFastMode}
 import org.apache.spark.sql.delta.DeltaTestUtils.Plans
 import org.apache.spark.sql.delta.actions._
 import org.apache.spark.sql.delta.commands.cdc.CDCReader
+import org.apache.spark.sql.delta.files.GlutenDeltaFileFormatWriter
 import org.apache.spark.sql.delta.sources.DeltaSQLConf
 import org.apache.spark.sql.delta.test.DeltaSQLTestUtils
 import org.apache.spark.sql.delta.util.FileNames
@@ -369,6 +370,13 @@ trait DeltaCheckpointTestUtils
 }
 
 object DeltaTestUtils extends DeltaTestUtilsBase {
+
+  // The native writer adds its sort and carrier conversion after Spark builds the query plan.
+  def withNativeWritePlanCaptured(write: => Unit): Option[SparkPlan] = {
+    GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
+    write
+    GlutenDeltaFileFormatWriter.getExecutedPlanForTesting
+  }
 
   sealed trait TableIdentifierOrPath
   object TableIdentifierOrPath {

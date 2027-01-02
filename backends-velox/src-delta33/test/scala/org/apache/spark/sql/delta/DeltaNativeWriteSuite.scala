@@ -18,7 +18,7 @@ package org.apache.spark.sql.delta
 
 import org.apache.gluten.config.GlutenConfig
 import org.apache.gluten.config.VeloxDeltaConfig
-import org.apache.gluten.execution.SortExecTransformer
+import org.apache.gluten.execution.{SortExecTransformer, VeloxColumnarToCarrierRowExec}
 
 import org.apache.spark.sql.{Column, DataFrame, QueryTest, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
@@ -519,6 +519,41 @@ class DeltaNativeWriteSuite extends DeltaSQLCommandTest {
             assert(
               spark.read.format("delta").load(path).select("id", "s", "p").orderBy("id")
                 .collect().toSeq == expected)
+        }
+      }
+    }
+  }
+
+  test("native Delta keeps files grouped across oversized batch slices") {
+    withNativeWriteOffloadConf {
+      withSQLConf(
+        GlutenConfig.COLUMNAR_MAX_BATCH_SIZE.key -> "262144",
+        DeltaSQLConf.DELTA_OPTIMIZE_WRITE_ENABLED.key -> "false",
+        SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+        SQLConf.MAX_CONCURRENT_OUTPUT_FILE_WRITERS.key -> "0"
+      ) {
+        withTempDir {
+          dir =>
+            val path = dir.getCanonicalPath
+            GlutenDeltaFileFormatWriter.clearExecutedPlanForTesting()
+            spark.range(0, 131073, 1, 1)
+              .selectExpr("id", "IF(id < 65537, CAST(NULL AS INT), 7) AS part")
+              .write.format("delta").partitionBy("part")
+              .option("maxRecordsPerFile", "40000")
+              .save(path)
+
+            val plan = writerPlan
+            assert(plan.isInstanceOf[VeloxColumnarToCarrierRowExec], plan)
+            assert(plan.metrics("numInputBatches").value == 1, plan)
+            assert(plan.metrics("numOutputRows").value == 131073, plan)
+
+            val fileSizes = footers(path).map {
+              case (file, metadata) =>
+                assert(writtenByVelox(metadata), file.path)
+                val rows = metadata.getBlocks.asScala.map(_.getRowCount).sum
+                file.partitionValues("part") -> rows
+            }.groupBy(_._1).map { case (key, sizes) => key -> sizes.map(_._2).sorted }
+            assert(fileSizes == Map((null, Seq(25537L, 40000L)), "7" -> Seq(25536L, 40000L)))
         }
       }
     }
