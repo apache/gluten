@@ -27,8 +27,6 @@ import org.apache.spark.sql.execution.joins.SortMergeJoinExec
 import org.apache.spark.sql.internal.SQLConf
 
 class GlutenCollationShuffleSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = ""
-  override protected val fileFormat: String = "parquet"
 
   override protected def sparkConf: SparkConf = super.sparkConf
     .set("spark.shuffle.manager", "org.apache.spark.shuffle.sort.ColumnarShuffleManager")
