@@ -177,6 +177,8 @@ class BoltDeltaSuite extends DeltaSuite {
         }
         assert(prunedScans.size == 1)
         val prunedScan = prunedScans.head.copy()
+        // Preserve the logical link that distinguishes an injected DV filter from a flag read.
+        prunedScan.copyTagsFrom(prunedScans.head)
         FallbackTags.untag(prunedScan)
         assert(
           BoltOffloadDeltaScan().offload(prunedScan).isInstanceOf[DeltaScanTransformer],
