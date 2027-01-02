@@ -40,10 +40,7 @@ import org.apache.spark.task.TaskResources
 
 import scala.concurrent.duration.DurationInt
 
-class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite {
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
-
+class VeloxHashJoinSuite extends VeloxWholeStageTransformerSuite with TPCHTableSupport {
   import testImplicits._
 
   override def beforeAll(): Unit = {

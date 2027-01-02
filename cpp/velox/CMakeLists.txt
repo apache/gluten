@@ -265,6 +265,30 @@ if(ENABLE_GLUTEN_VCPKG)
   list(APPEND VELOX_SRCS utils/TlsTrustStore.cc)
 endif()
 
+if(ENABLE_PAIMON_CPP)
+  find_package(Paimon 0.4 CONFIG REQUIRED)
+  set(PAIMON_FILE_FORMATS
+      Paimon::paimon_avro_file_format_shared
+      Paimon::paimon_parquet_file_format_shared
+      Paimon::paimon_orc_file_format_shared)
+  foreach(required_target Paimon::paimon_shared ${PAIMON_FILE_FORMATS})
+    if(NOT TARGET ${required_target})
+      message(
+        FATAL_ERROR
+          "Missing ${required_target}. Build paimon-cpp with PAIMON_BUILD_SHARED=ON, "
+          "PAIMON_ENABLE_ORC=ON and PAIMON_ENABLE_AVRO=ON.")
+    endif()
+  endforeach()
+  list(
+    APPEND
+    VELOX_SRCS
+    compute/paimon/PaimonArrow.cc
+    compute/paimon/PaimonConnector.cc
+    compute/paimon/PaimonFileSystem.cc
+    compute/paimon/PaimonPredicate.cc
+    compute/paimon/PaimonSplit.cc)
+endif()
+
 add_library(gluten_velox_impl OBJECT ${VELOX_SRCS})
 set_target_properties(gluten_velox_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(ENABLE_GLUTEN_VCPKG)
@@ -357,6 +381,22 @@ endif()
 
 target_link_libraries(gluten_velox_impl PUBLIC gluten_core_impl)
 
+if(ENABLE_PAIMON_CPP)
+  target_compile_definitions(gluten_velox_impl PUBLIC ENABLE_PAIMON_CPP)
+  # Format plugins register with the SDK in their static initializers.
+  foreach(format blob lance mosaic vortex)
+    if(TARGET Paimon::paimon_${format}_file_format_shared)
+      list(APPEND PAIMON_FILE_FORMATS
+           Paimon::paimon_${format}_file_format_shared)
+    endif()
+  endforeach()
+  target_link_libraries(
+    gluten_velox_impl
+    PUBLIC Paimon::paimon_shared
+           "$<$<PLATFORM_ID:Linux>:-Wl,--push-state,--no-as-needed>"
+           ${PAIMON_FILE_FORMATS} "$<$<PLATFORM_ID:Linux>:-Wl,--pop-state>")
+endif()
+
 # Requires VELOX_MONO_LIBRARY=ON when building Velox.
 import_library(facebook::velox ${VELOX_BUILD_PATH}/lib/libvelox.a)
 target_link_libraries(facebook::velox INTERFACE Arrow::arrow)
@@ -414,7 +454,11 @@ if(BUILD_TESTS)
               facebook::velox::vector_fuzzer
               facebook::velox::dwio_common_test
               facebook::velox::file_test_utils)
-  set(GLUTEN_VELOX_TEST_LIBRARIES facebook::velox::exec_test_lib)
+  # Velox's test utilities (TempDirectoryPath) use boost::filesystem. Folly's
+  # CMake config no longer exports it as of v2026.11.23.00, so link it here.
+  find_package(Boost REQUIRED COMPONENTS filesystem)
+  set(GLUTEN_VELOX_TEST_LIBRARIES facebook::velox::exec_test_lib
+                                  Boost::filesystem)
 endif()
 
 target_link_libraries(gluten_velox_impl ${GLUTEN_VELOX_LINK_SCOPE}
@@ -425,11 +469,13 @@ target_link_libraries(gluten_velox_impl PUBLIC ${GLUTEN_ROARING_LINK_LIBRARY})
 find_re2()
 target_link_libraries(gluten_velox_impl PUBLIC ${RE2_LIBRARY})
 
-if(ENABLE_GLUTEN_VCPKG)
-  # FBThrift -> mvfst -> fizz -> OpenSSL; with VCPKG_DYNAMIC_OPENSSL=ON vcpkg
-  # only provides libssl.so/libcrypto.so, so resolve it before forcing ".a".
-  find_package(OpenSSL REQUIRED)
+# Resolve OpenSSL before forcing ".a" below: the system OpenSSL (dynamic build)
+# and vcpkg's with VCPKG_DYNAMIC_OPENSSL=ON (FBThrift -> mvfst -> fizz) ship
+# only libssl.so/libcrypto.so, and folly-config.cmake (since folly
+# v2026.09.21.00) and FBThrift look up OpenSSL inside that section.
+find_package(OpenSSL REQUIRED)
 
+if(ENABLE_GLUTEN_VCPKG)
   # utils/TlsTrustStore.cc asks OpenSSL for its default certificate locations
   # (X509_get_default_cert_file() and friends), so it needs the OpenSSL headers.
   # Only the include directories are taken here; the library is already linked

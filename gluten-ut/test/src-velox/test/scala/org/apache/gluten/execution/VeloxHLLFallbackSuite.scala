@@ -27,9 +27,6 @@ import org.apache.spark.sql.execution.aggregate.BaseAggregateExec
 import org.apache.spark.sql.internal.SQLConf
 
 class VeloxHLLFallbackSuite extends WholeStageTransformerSuite {
-  override protected val resourcePath: String = null
-  override protected val fileFormat: String = null
-
   private def withInput(rows: Long)(f: => Unit): Unit = {
     val valueCount = if (rows <= 128) 16 else 2048
     withTempPath {

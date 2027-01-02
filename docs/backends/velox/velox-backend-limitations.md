@@ -36,6 +36,14 @@ spark.gluten.sql.fallbackRegexpExpressions
 #### FileSource format
 Currently, Gluten only fully supports parquet file format and partially support ORC. If other format is used, scan operator falls back to vanilla spark.
 
+Hive text tables (`STORED AS TEXTFILE` with the default `LazySimpleSerDe`) are read natively when all their data
+columns are of boolean, integral, decimal or string types, or arrays of them, and their files are uncompressed.
+Tables with FLOAT, DOUBLE, DATE, TIMESTAMP, BINARY, CHAR, VARCHAR, MAP or STRUCT columns, other SerDes, or compressed
+files fall back to vanilla spark, as do partitions whose SerDe or SerDe properties differ from their table's,
+and sessions that set `textinputformat.record.delimiter`, or set
+`hive.lazysimple.extended_boolean_literal` for a table with BOOLEAN columns. As in vanilla Spark,
+`skip.header.line.count`, `skip.footer.line.count` and `collection.delim` are ignored.
+
 #### Partitioned Table Scan
 Gluten only support the partitioned table scan when the file path contain the partition info, otherwise will fall back to vanilla spark.
 
@@ -53,6 +61,15 @@ also escape control characters and ignore text after the root JSON value.
 NULL where Spark returns a result.
 
 Velox doesn't support [*] in path when get_json_object function is called and returns null instead.
+
+#### Case conversion functions
+For non-ASCII input, `upper` and `initcap` can return different results from Spark, because Velox maps each character
+to one character while Spark uses the full Unicode case mapping. For example, `upper('straße')` is `STRASSE` in Spark
+but `STRAẞE` in Velox ([velox#20208](https://github.com/velox-foundation/velox/issues/20208)). To run them in Spark
+instead, set:
+```
+spark.gluten.expression.blacklist=upper,initcap
+```
 
 #### Parquet read conf
 The native scan can't skip corrupt files. When Spark would skip them, file source and Hive table scans fall back to Spark: when `spark.sql.files.ignoreCorruptFiles` or the `ignoreCorruptFiles` read option is true, or, for Hive tables before Spark 4.0, `spark.files.ignoreCorruptFiles`. This applies to every such scan, also when no file is corrupt, so setting it session-wide moves these scans to Spark. `spark.gluten.sql.scan.fallbackOnIgnoreCorruptFiles.enabled=false` keeps them native, where a corrupt file fails the query.

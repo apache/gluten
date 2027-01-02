@@ -33,8 +33,6 @@ class ArrowEvalPythonExecSuite extends WholeStageTransformerSuite {
   import testImplicits.localSeqToDatasetHolder
   import testImplicits.newProductEncoder
 
-  override protected val resourcePath: String = "/tpch-data-parquet"
-  override protected val fileFormat: String = "parquet"
   private val pyarrowTestUDFString =
     newTestScalarPandasUDF(name = "pyarrowUDF", returnType = Some(StringType))
   private val pyarrowTestUDFLong =

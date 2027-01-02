@@ -24,9 +24,6 @@ import org.apache.spark.task.TaskResources
  */
 class GlutenBarrierTaskSuite extends WholeStageTransformerSuite {
 
-  override protected val resourcePath: String = "N/A"
-  override protected val fileFormat: String = "N/A"
-
   test("barrier tasks release their task resources") {
     val registries = TaskResources.numRegistries()
     val counts =
