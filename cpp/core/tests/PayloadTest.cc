@@ -46,8 +46,9 @@ std::shared_ptr<arrow::Buffer> makeBuffer(int64_t size, uint8_t seed) {
   return arrow::Buffer::FromVector(std::move(bytes));
 }
 
-std::vector<std::shared_ptr<arrow::Buffer>> makeBuffers(uint8_t seed) {
-  return {makeBuffer(kNumRows / 8, seed), makeBuffer(kNumRows * sizeof(int64_t), seed + 1)};
+// A validity buffer and a values buffer for 'numRows' rows.
+std::vector<std::shared_ptr<arrow::Buffer>> makeBuffers(uint8_t seed, uint32_t numRows = kNumRows) {
+  return {makeBuffer(numRows / 8, seed), makeBuffer(numRows * sizeof(int64_t), seed + 1)};
 }
 
 void expectZeroPadding(const arrow::Buffer& buffer) {
@@ -190,21 +191,22 @@ struct Layout {
 };
 
 // One layout per way a buffer body is written: uncompressed, codec-compressed, stored raw in a
-// compressed payload because compression did not shrink it, and type-aware compressed.
-std::vector<Layout> layouts() {
+// compressed payload because compression did not shrink it, and type-aware compressed. 'numRows'
+// sizes the buffers only: each payload declares kNumRows rows.
+std::vector<Layout> layouts(uint32_t numRows = kNumRows) {
   std::shared_ptr<arrow::util::Codec> codec = createCompressionCodec(arrow::Compression::LZ4_FRAME, CodecBackend::NONE);
-  std::vector<uint64_t> smallValues(kNumRows);
-  for (uint32_t i = 0; i < kNumRows; ++i) {
+  std::vector<uint64_t> smallValues(numRows);
+  for (uint32_t i = 0; i < numRows; ++i) {
     smallValues[i] = i % 16;
   }
   return {
-      {"uncompressed", Payload::kUncompressed, nullptr, makeBuffers(6), {}},
-      {"codec", Payload::kCompressed, codec, makeBuffers(7), {}},
+      {"uncompressed", Payload::kUncompressed, nullptr, makeBuffers(6, numRows), {}},
+      {"codec", Payload::kCompressed, codec, makeBuffers(7, numRows), {}},
       {"raw in compressed", Payload::kCompressed, codec, {makeBuffer(1, 8), makeBuffer(16, 9)}, {}},
       {"type-aware",
        Payload::kCompressed,
        codec,
-       {makeBuffer(kNumRows / 8, 10), arrow::Buffer::FromVector(std::move(smallValues))},
+       {makeBuffer(numRows / 8, 10), arrow::Buffer::FromVector(std::move(smallValues))},
        {tac::kUnsupported, tac::kUInt64}},
   };
 }
@@ -286,7 +288,9 @@ TEST(PayloadTest, copiedBuffersArePadded) {
 }
 
 TEST(PayloadTest, deserializeRejectsTruncatedPayload) {
-  for (const auto& layout : layouts()) {
+  // The loop deserializes every prefix of a payload, so its cost grows with the square of the
+  // payload size; 64 rows keep each payload small.
+  for (const auto& layout : layouts(64)) {
     auto serialized = serialize(layout.buffers, layout.type, layout.codec, &layout.bufferTypes);
     // Longest prefix first, so the first cut lands in the body of the last buffer.
     for (int64_t size = serialized->size() - 1; size >= 0; --size) {
