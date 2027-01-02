@@ -29,6 +29,11 @@ import java.util.Properties;
 
 public class HiveSourceSinkFactory extends FileSystemSinkFactory {
   private static final String COMPRESSION_KIND = "sink.file.compression";
+  private static final String HIVE_VERSION = "hive-version";
+  private static final String HIVE_SHIM_LOADER =
+      "org.apache.flink.table.catalog.hive.client.HiveShimLoader";
+  private static final String INT96_TIMESTAMP = "parquet.write.int96.timestamp";
+  private static final String INT96_TIMESTAMP_TIME_ZONE = "parquet.write.int96.timestamp.time-zone";
   private static final String[] SUPPORTED_COMPRESSION_TABLE_KEYS = {
     "orc.compress", "parquet.compression", "parquet.compression.codec", "parquet.compression-codec"
   };
@@ -51,7 +56,58 @@ public class HiveSourceSinkFactory extends FileSystemSinkFactory {
     tableParams.putIfAbsent("format", resolveWriteFormat(bucketsBuilder));
     tableParams.put("connector", "hive");
     addHiveCompressionParams(bucketsBuilder, tableParams);
+    if (isParquetFormat(tableParams.get("format"))
+        && !"false".equalsIgnoreCase(tableParams.get(INT96_TIMESTAMP))
+        && !tableParams.containsKey(INT96_TIMESTAMP_TIME_ZONE)) {
+      // The configured catalog version takes precedence over the runtime's Hive JAR.
+      Object metaStoreFactory =
+          partitionCommitter == null
+              ? null
+              : ReflectUtils.tryGetObjectField(partitionCommitter, "metaStoreFactory");
+      Object writerFactory = ReflectUtils.tryGetObjectField(bucketsBuilder, "writerFactory");
+      ClassLoader hiveClassLoader =
+          writerFactory != null
+              ? writerFactory.getClass().getClassLoader()
+              : Thread.currentThread().getContextClassLoader();
+      addHiveVersion(tableParams, metaStoreFactory, hiveClassLoader);
+    }
     return tableParams;
+  }
+
+  static void addHiveVersion(
+      Map<String, String> tableParams, Object metaStoreFactory, ClassLoader hiveClassLoader) {
+    Object version =
+        metaStoreFactory == null
+            ? null
+            : ReflectUtils.tryGetObjectField(metaStoreFactory, "hiveVersion");
+    if (version instanceof String && !((String) version).isEmpty()) {
+      tableParams.put(HIVE_VERSION, (String) version);
+    } else if (!tableParams.containsKey(HIVE_VERSION)) {
+      try {
+        Class<?> loader;
+        try {
+          loader = Class.forName(HIVE_SHIM_LOADER, false, hiveClassLoader);
+        } catch (ClassNotFoundException e) {
+          // The native Parquet writer can be loaded separately from the Hive connector.
+          loader =
+              Class.forName(
+                  HIVE_SHIM_LOADER, false, Thread.currentThread().getContextClassLoader());
+        }
+        String detectedVersion = (String) loader.getMethod("getHiveVersion").invoke(null);
+        if (detectedVersion == null
+            || detectedVersion.isEmpty()
+            || "unknown".equalsIgnoreCase(detectedVersion)) {
+          throw new IllegalStateException("Hive connector reported version " + detectedVersion);
+        }
+        tableParams.put(HIVE_VERSION, detectedVersion);
+      } catch (ReflectiveOperationException | LinkageError | IllegalStateException e) {
+        throw new IllegalStateException(
+            "Cannot determine the Hive version for INT96 timestamps. Set '"
+                + INT96_TIMESTAMP_TIME_ZONE
+                + "' explicitly to select the timestamp encoding convention.",
+            e);
+      }
+    }
   }
 
   @Override

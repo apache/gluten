@@ -31,6 +31,7 @@ import org.apache.flink.table.runtime.typeutils.RowDataSerializer;
 import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
+import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.RowType;
@@ -41,6 +42,7 @@ import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.FieldVector;
 import org.apache.arrow.vector.TimeStampMilliVector;
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -194,6 +196,29 @@ public class ArrowVectorWriterTest {
   public void testTimestampKeepsNanoseconds() {
     TimestampData in = TimestampData.fromEpochMillis(1704170096123L, 456789);
     assertThat(writeAndRead(new TimestampType(9), in)).isEqualTo(in);
+  }
+
+  @Test
+  public void testTimestampArrowTimezoneFollowsLogicalType() {
+    ArrowVectorWriter rowWriter =
+        ArrowVectorWriter.create(
+            "row_time",
+            LogicalTypeConverter.toVLType(new TimestampType(3)),
+            allocator,
+            "Asia/Shanghai");
+    ArrowVectorWriter ltzWriter =
+        ArrowVectorWriter.create(
+            "ltz_time",
+            LogicalTypeConverter.toVLType(new LocalZonedTimestampType(3)),
+            allocator,
+            "Asia/Shanghai");
+    try (FieldVector rowVector = rowWriter.getVector();
+        FieldVector ltzVector = ltzWriter.getVector()) {
+      assertThat(((ArrowType.Timestamp) rowVector.getField().getType()).getTimezone())
+          .isEqualTo("UTC");
+      assertThat(((ArrowType.Timestamp) ltzVector.getField().getType()).getTimezone())
+          .isEqualTo("Asia/Shanghai");
+    }
   }
 
   @Test

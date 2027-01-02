@@ -26,6 +26,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class HiveSourceSinkFactoryTest {
 
+  private static class Hive2MetaStoreFactory {
+    private final String hiveVersion = "2.3.9";
+  }
+
+  @Test
+  void int96UsesTheCatalogHiveVersion() {
+    Map<String, String> tableParams = new HashMap<>();
+    tableParams.put("hive-version", "3.1.3");
+    HiveSourceSinkFactory.addHiveVersion(tableParams, new Hive2MetaStoreFactory(), null);
+    assertThat(tableParams).containsEntry("hive-version", "2.3.9");
+  }
+
+  @Test
+  void int96CanResolveHiveVersionFromTheConnectorClassLoader() {
+    Map<String, String> tableParams = new HashMap<>();
+    HiveSourceSinkFactory.addHiveVersion(tableParams, null, getClass().getClassLoader());
+    assertThat(tableParams).containsEntry("hive-version", "2.3.9");
+  }
+
+  @Test
+  void int96CanResolveHiveVersionWhenTheWriterHasAnotherClassLoader() {
+    Map<String, String> tableParams = new HashMap<>();
+    HiveSourceSinkFactory.addHiveVersion(tableParams, null, new ClassLoader(null) {});
+    assertThat(tableParams).containsEntry("hive-version", "2.3.9");
+  }
+
   @Test
   void addNativeCompressionParamMapsSupportedParquetCodecs() {
     String[][] compressionCodecs = {

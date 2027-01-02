@@ -39,10 +39,15 @@ public interface VectorInputBridge<IN> extends Serializable {
    * @param allocator buffer allocator for creating RowVector
    * @param session Velox session
    * @param inputType the RowType schema of the input
+   * @param sessionTimeZoneId resolved {@code table.local-time-zone} (IANA id) for LTZ columns
    * @return StatefulRecord containing the converted or original data
    */
   StatefulRecord convertToStatefulRecord(
-      StreamRecord<IN> inputData, BufferAllocator allocator, Session session, RowType inputType);
+      StreamRecord<IN> inputData,
+      BufferAllocator allocator,
+      Session session,
+      RowType inputType,
+      String sessionTimeZoneId);
 
   /** Factory for creating VectorInputBridge instances based on input type. */
   class Factory {
@@ -87,11 +92,12 @@ public interface VectorInputBridge<IN> extends Serializable {
         StreamRecord<org.apache.flink.table.data.RowData> inputData,
         BufferAllocator allocator,
         Session session,
-        RowType inputType) {
+        RowType inputType,
+        String sessionTimeZoneId) {
       org.apache.flink.table.data.RowData rowData = inputData.getValue();
       var rowVector =
           org.apache.gluten.vectorized.FlinkRowToVLVectorConvertor.fromRowData(
-              rowData, allocator, session, inputType);
+              rowData, allocator, session, inputType, sessionTimeZoneId);
       StatefulRecord statefulRecord = new StatefulRecord(nodeId, rowVector.id(), 0, false, -1);
       statefulRecord.setRowVector(rowVector);
       return statefulRecord;
@@ -107,7 +113,8 @@ public interface VectorInputBridge<IN> extends Serializable {
         StreamRecord<StatefulRecord> inputData,
         BufferAllocator allocator,
         Session session,
-        RowType inputType) {
+        RowType inputType,
+        String sessionTimeZoneId) {
       // Pass through the StatefulRecord directly. This bridge does not take ownership of or close.
       return inputData.getValue();
     }

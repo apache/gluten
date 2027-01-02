@@ -16,6 +16,8 @@
  */
 package org.apache.gluten.vectorized;
 
+import org.apache.gluten.util.FlinkTimestampUtils;
+
 import io.github.zhztheplayer.velox4j.type.*;
 
 import org.apache.flink.table.data.ArrayData;
@@ -101,7 +103,12 @@ public abstract class ArrowVectorWriter {
 
   public static ArrowVectorWriter create(
       String fieldName, Type fieldType, BufferAllocator allocator) {
-    return create(fieldName, fieldType, allocator, null);
+    return create(fieldName, fieldType, allocator, null, null);
+  }
+
+  public static ArrowVectorWriter create(
+      String fieldName, Type fieldType, BufferAllocator allocator, String sessionTimeZoneId) {
+    return create(fieldName, fieldType, allocator, null, sessionTimeZoneId);
   }
 
   // The registered keys are base classes; a subclass (e.g. a Flink timestamp
@@ -117,9 +124,18 @@ public abstract class ArrowVectorWriter {
 
   protected static ArrowVectorWriter create(
       String fieldName, Type fieldType, BufferAllocator allocator, FieldVector vector) {
+    return create(fieldName, fieldType, allocator, vector, null);
+  }
+
+  private static ArrowVectorWriter create(
+      String fieldName,
+      Type fieldType,
+      BufferAllocator allocator,
+      FieldVector vector,
+      String sessionTimeZoneId) {
     if (vector == null) {
       // Build an empty vector
-      vector = FieldVectorCreator.create(fieldName, fieldType, false, allocator, null);
+      vector = FieldVectorCreator.create(fieldName, fieldType, false, allocator, sessionTimeZoneId);
     }
     WriterBuilder builder = lookup(writerBuilders, fieldType);
     if (builder == null) {
@@ -196,7 +212,7 @@ class FieldVectorCreator {
                       ((TimestampType) dataType).getPrecision() <= 6
                           ? TimeUnit.MICROSECOND
                           : TimeUnit.NANOSECOND,
-                      timeZoneId == null ? "UTC" : timeZoneId)),
+                      FlinkTimestampUtils.arrowTimezoneId(dataType, timeZoneId))),
           Map.entry(DateType.class, (dataType, timeZoneId) -> new ArrowType.Date(DateUnit.DAY)),
           Map.entry(
               DecimalType.class,

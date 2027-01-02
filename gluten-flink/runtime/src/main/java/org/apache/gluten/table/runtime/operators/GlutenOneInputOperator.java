@@ -69,6 +69,7 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
   private final Class<OUT> outClass;
   private transient VectorInputBridge<IN> inputBridge;
   private transient VectorOutputBridge<OUT> outputBridge;
+  private transient String sessionTimeZoneId;
   private final GlutenMailboxHolder mailboxHolder = new GlutenMailboxHolder();
 
   public GlutenOneInputOperator(
@@ -159,6 +160,7 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
       ensureMailboxInitialized(getContainingTask());
     }
     initSession();
+    sessionTimeZoneId = VeloxQueryConfig.sessionTimeZoneId(getRuntimeContext());
   }
 
   @Override
@@ -168,7 +170,11 @@ public class GlutenOneInputOperator<IN, OUT> extends TableStreamOperator<OUT>
     }
     StatefulRecord statefulRecord =
         inputBridge.convertToStatefulRecord(
-            element, sessionResource.getAllocator(), sessionResource.getSession(), inputType);
+            element,
+            sessionResource.getAllocator(),
+            sessionResource.getSession(),
+            inputType,
+            sessionTimeZoneId);
     try {
       inputQueue.put(statefulRecord.getRowVector());
     } finally {

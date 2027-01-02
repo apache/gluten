@@ -141,4 +141,14 @@ public class LogicalTypeConverter {
     }
     return converter.build(logicalType);
   }
+
+  /**
+   * Returns whether two timestamp types have identical Flink precision and local-time-zone kind.
+   */
+  public static boolean sameTimestampMetadata(
+      io.github.zhztheplayer.velox4j.type.TimestampType left,
+      io.github.zhztheplayer.velox4j.type.TimestampType right) {
+    return left.getPrecision() == right.getPrecision()
+        && left.isLocalZoned() == right.isLocalZoned();
+  }
 }

@@ -22,6 +22,7 @@ import io.github.zhztheplayer.velox4j.config.ConnectorConfig;
 import org.apache.flink.api.common.TaskInfo;
 import org.apache.flink.api.common.functions.RuntimeContext;
 
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,6 @@ public class VeloxConnectorConfig {
           "connector-kafka",
           "connector-pulsar",
           "connector-fuzzer",
-          "connector-filesystem",
           "connector-from-elements",
           "connector-print");
   private static final String keyTaskIndex = "task_index";
@@ -56,6 +56,9 @@ public class VeloxConnectorConfig {
     for (String connectorId : CONNECTORS) {
       connectorConfigMap.put(connectorId, commonConfig);
     }
+    Map<String, String> filesystemConfig = new HashMap<>(configMap);
+    filesystemConfig.put("jvm_timezone", ZoneId.systemDefault().getId());
+    connectorConfigMap.put("connector-filesystem", Config.create(filesystemConfig));
     return ConnectorConfig.create(connectorConfigMap);
   }
 }
