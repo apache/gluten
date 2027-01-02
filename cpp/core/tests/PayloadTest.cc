@@ -36,12 +36,14 @@ namespace {
 constexpr uint32_t kNumRows = 4096;
 const std::vector<bool> kIsValidityBuffer = {true, false};
 
+// Fills a std::vector rather than Buffer::mutable_data(): GCC 12 on aarch64 sees the nullptr
+// branch of mutable_data() and fails the build with -Werror=stringop-overflow.
 std::shared_ptr<arrow::Buffer> makeBuffer(int64_t size, uint8_t seed) {
-  auto buffer = arrow::AllocateBuffer(size).ValueOrDie();
+  std::vector<uint8_t> bytes(size);
   for (int64_t i = 0; i < size; ++i) {
-    buffer->mutable_data()[i] = static_cast<uint8_t>(seed + i * 7);
+    bytes[i] = static_cast<uint8_t>(seed + i * 7);
   }
-  return std::shared_ptr<arrow::Buffer>(std::move(buffer));
+  return arrow::Buffer::FromVector(std::move(bytes));
 }
 
 std::vector<std::shared_ptr<arrow::Buffer>> makeBuffers(uint8_t seed) {
