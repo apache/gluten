@@ -1178,13 +1178,7 @@ class VeloxTestSettings extends BackendTestSettings {
   enableSuite[GlutenRuntimeNullChecksV2Writes]
   enableSuite[GlutenTableOptionsConstantFoldingSuite]
   enableSuite[GlutenDeltaBasedMergeIntoTableSuite]
-    // Replaced by Gluten versions that handle wrapped exceptions
-    .excludeByPrefix("merge cardinality check with")
-    .exclude("merge with NOT NULL checks")
   enableSuite[GlutenDeltaBasedMergeIntoTableUpdateAsDeleteAndInsertSuite]
-    // Replaced by Gluten versions that handle wrapped exceptions
-    .excludeByPrefix("merge cardinality check with")
-    .exclude("merge with NOT NULL checks")
   enableSuite[GlutenDeltaBasedUpdateAsDeleteAndInsertTableSuite]
     // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
@@ -1192,9 +1186,6 @@ class VeloxTestSettings extends BackendTestSettings {
     // Velox assert_not_null's error does not name the field, so walkedTypePath is empty
     .exclude("update with NOT NULL checks")
   enableSuite[GlutenGroupBasedMergeIntoTableSuite]
-    // Replaced by Gluten versions that handle wrapped exceptions
-    .excludeByPrefix("merge cardinality check with")
-    .exclude("merge with NOT NULL checks")
   enableSuite[GlutenFileSourceCustomMetadataStructSuite]
   enableSuite[GlutenParquetFileMetadataStructRowIndexSuite]
   enableSuite[GlutenTableLocationSuite]

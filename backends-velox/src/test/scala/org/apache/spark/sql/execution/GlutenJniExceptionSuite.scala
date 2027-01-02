@@ -304,7 +304,7 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
     }
   }
 
-  test("a Spark exception from a Java input is wrapped unless it was translated by Gluten") {
+  test("a Spark exception from a Java input is thrown as it is") {
     val parameters = Map(
       "expression" -> "'invalid'",
       "sourceType" -> "\"STRING\"",
@@ -318,10 +318,10 @@ class GlutenJniExceptionSuite extends GlutenQueryTest with SharedSparkSession {
         "")
     withNativeIterator(failingInput(original, failInHasNext = true)) {
       out =>
-        val actual = intercept[GlutenException] {
+        val actual = intercept[SparkNumberFormatException] {
           out.hasNext()
         }
-        assert(actual.getCause eq original)
+        assert(actual eq original)
     }
 
     val translated = new SparkArithmeticException(

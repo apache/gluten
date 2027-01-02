@@ -136,12 +136,10 @@ public class ColumnarBatchOutIterator extends ClosableIterator<ColumnarBatch>
 
   @Override
   protected RuntimeException translateException(Exception e) {
-    // A Spark exception whose cause is a native error was translated by a nested iterator, such as
-    // the input of a shuffle, so it is returned as-is rather than nested in a GlutenException. Any
-    // other Spark exception, such as one thrown by a Java input callback, is wrapped below.
-    if (e instanceof SparkThrowable
-        && e instanceof RuntimeException
-        && e.getCause() instanceof GlutenException) {
+    // Spark exceptions pass through unwrapped, so Spark reports them as it would without Gluten.
+    // These are native errors that a nested iterator already translated, or errors that Spark's
+    // own code throws in a Java input callback, such as MERGE's cardinality check.
+    if (e instanceof SparkThrowable && e instanceof RuntimeException) {
       return (RuntimeException) e;
     }
     RuntimeException translated = NativeErrorTranslator.translate(e);

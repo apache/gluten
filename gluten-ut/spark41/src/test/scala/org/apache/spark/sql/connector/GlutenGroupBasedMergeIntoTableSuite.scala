@@ -16,9 +16,8 @@
  */
 package org.apache.spark.sql.connector
 
-import org.apache.spark.sql.GlutenSQLTestsBaseTrait
+import org.apache.spark.sql.GlutenSQLTestsTrait
 
 class GlutenGroupBasedMergeIntoTableSuite
   extends GroupBasedMergeIntoTableSuite
-  with GlutenSQLTestsBaseTrait
-  with GlutenMergeIntoTableSuiteBase {}
+  with GlutenSQLTestsTrait {}
