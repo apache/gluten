@@ -247,17 +247,17 @@ object BroadcastUtils {
             ColumnarBatches.release(b)
           }
       }
+      if (values.nonEmpty) {
+        val useOffheapBroadcastBuildRelation =
+          VeloxConfig.get.enableBroadcastBuildRelationInOffheap
+        new ColumnarBatchSerializeResult(useOffheapBroadcastBuildRelation, numRows, values.asJava)
+      } else {
+        ColumnarBatchSerializeResult.EMPTY
+      }
     } catch {
       case failure: Throwable =>
         AutoCloseables.close(failure, values.asJava)
         throw failure
-    }
-    if (values.nonEmpty) {
-      val useOffheapBroadcastBuildRelation =
-        VeloxConfig.get.enableBroadcastBuildRelationInOffheap
-      new ColumnarBatchSerializeResult(useOffheapBroadcastBuildRelation, numRows, values.asJava)
-    } else {
-      ColumnarBatchSerializeResult.EMPTY
     }
   }
 
